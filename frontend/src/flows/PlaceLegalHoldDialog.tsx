@@ -55,7 +55,7 @@ export function placeErrorCopy(err: unknown): { text: string; blocks: boolean } 
   }
   if (reason === "target_limit") {
     return {
-      text: "A legal hold takes up to 500 targets. Add a source instead of its documents, or place a second hold for the same matter.",
+      text: "A legal hold takes up to 500 targets, and when your labels may hide a document, each address a link is held at counts as one. Add a source instead of its documents, or place a second hold for the same matter.",
       blocks: false,
     };
   }

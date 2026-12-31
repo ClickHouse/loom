@@ -392,8 +392,8 @@ class Released:
     do at once (`left`): a full page of holds let go, which more may follow, holds or shards
     past its stop time, namespaces past their shard's share of that time, or a namespace's
     waits past its own share when those read last held one no hold names. A hold on a
-    namespace that is not active, waits a hold still names, and a failure, are left for a
-    later pass and do not set it."""
+    namespace that is not active, waits a hold still names, a failure, and the holds and
+    waits a shut cell gate leaves, are left for a later pass and do not set it."""
 
     holds: int = 0
     erased: int = 0
@@ -426,13 +426,17 @@ async def release_holds(result: Released, stop_at: float) -> None:
     of the holds let go from a random start, which keeps holds that stay in place from
     filling every page. An org a move between cells fences keeps its holds, with their keys,
     for the cell that serves it after the flip, as its waits are kept
-    (`content_erasure.finish_waits`): both cells reach its shards between the fences."""
+    (`content_erasure.finish_waits`): both cells reach its shards between the fences. While
+    the cell gate is shut, when this process's listing may be older than such a fence, the
+    walk ends: what it leaves is no work a pass can do at once, and does not set `left`."""
     page = int(settings.content_hold_release_page)
     async with pg.connection() as conn:
         let_go = await hold_keys.let_go(conn, page, secrets.randbits(63))
     for org, owner, hold_no in let_go:
         if time.monotonic() >= stop_at:
             result.left = True
+            return
+        if org_registry.gate_shut():
             return
         if org_registry.fenced(org):
             continue

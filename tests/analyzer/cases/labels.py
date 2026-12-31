@@ -323,6 +323,25 @@ async def _decision_records(ch: RecordingCH, c: dict[str, Any]) -> None:
     await record_store.decision_record_versions(ORG, NS, [("decision:k", _RECORD_ID)], ch=ch)
 
 
+async def _mentor_records(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The insights mentor's count of a namespace's active records, which judges a record by
+    its writer's memory row too: the mentor hands its statements the scope it resolved for
+    its caller, which no handler case drives under a scope that leaves rows out."""
+    from server.insights.store.mentor import ProfileReads
+
+    reads = ProfileReads(
+        ORG,
+        NS,
+        "a",
+        86400,
+        ops=dict.fromkeys(("sets", "gets", "searches", "packs", "reads"), ()),
+        limits=dict.fromkeys(("ttl", "large", "huge", "advisory", "clip", "episodic_chars"), 1),
+        scope=await label_scope.scope(ORG, [NS]),
+        ch=ch,
+    )
+    await reads.active_records()
+
+
 _RECORD_ID = "00000000-0000-4000-8000-000000000002"
 
 
@@ -442,16 +461,21 @@ async def _carried_removals(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _list_watermark(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The part of a list's change watermark read in its namespace's shadow: the newest
-    version among the rows of the sets a scope reads there, less those a removal entry the
-    request does not hold leaves out, and among the rows of a person's kept sets alone."""
+    """A list's change watermark: the newest version among the namespace's rows a scope
+    reads, less those a removal entry the request does not hold leaves out, and among the
+    rows of the sets it reads in the namespace's shadow and of a person's kept sets alone;
+    each inside a read scope bound to a user's session, and with none."""
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
     from server.memory.store import reads
 
     label = LabelScope(
         targets=(NS,), shadows={naming.shadow_of(NS): (3, 4)}, unheld={NS: ("team#0:everyone",)}
     )
-    await reads.readable_shadow_version(ORG, label, ch=ch)
-    await reads.readable_shadow_version(ORG, label, kept_sets=(3,), ch=ch)
+    session = ReadFilters(scope="own_session", user_id="u1", session_id="s1")
+    for within in (WHOLE_NAMESPACE, session):
+        await reads.namespace_version(ORG, NS, label=label, scope=within, ch=ch)
+        await reads.readable_shadow_version(ORG, label, scope=within, ch=ch)
+        await reads.readable_shadow_version(ORG, label, kept_sets=(3,), scope=within, ch=ch)
 
 
 async def _held_rows(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -513,6 +537,14 @@ def cases() -> list[Case]:
             "label.decision_records",
             "server.memory.store.records",
             _under_forms(_decision_records),
+            {"label": FORMS},
+        )
+    )
+    out.append(
+        Case(
+            "label.mentor_records",
+            "server.insights.store.mentor",
+            _under_forms(_mentor_records),
             {"label": FORMS},
         )
     )

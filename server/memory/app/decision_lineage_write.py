@@ -1173,7 +1173,7 @@ async def _prepared(target: _Target, *, ordered: bool) -> _Target | None:
     if authored is None:
         return target
     said = await decision_current.stamp_said(
-        org, target.row.namespace, target.key, target.record_id, authored
+        org, target.row.namespace, target.key, target.record_id, authored, row=target.row
     )
     if said is None:
         return None
@@ -1211,20 +1211,21 @@ async def _audited(
 ) -> None:
     """The audit row of a version or a proposal this document placed onto the target, and
     whether this document's edge on it landed. The document is named by its address's
-    hash, as `decision.cascade` names one: an audit row outlives the document's erasure."""
-    await decision_current.audit_version(
-        ctx.org,
-        target.row.namespace,
-        {
-            "memory_key": target.key,
-            "action": where,
-            "record_id": record_id,
-            "base_record_id": target.record_id,
-            "doc_namespace": ctx.doc_namespace,
-            "address_sha256": address_sha256(ctx.source_uri),
-            "edge_landed": edge_landed,
-        },
-    )
+    hash, as `decision.cascade` names one: an audit row outlives the document's erasure.
+    It carries the label of the target's row as `_reread` read it, which holds every
+    removal entry of the document's label (`decision_current.audit_version`), so only a
+    reader of the decision is served it, in a run outside a request or worker pass too
+    (`loom decisions extract`), where no read or write notes the row."""
+    subject = {
+        "memory_key": target.key,
+        "action": where,
+        "record_id": record_id,
+        "base_record_id": target.record_id,
+        "doc_namespace": ctx.doc_namespace,
+        "address_sha256": address_sha256(ctx.source_uri),
+        "edge_landed": edge_landed,
+    }
+    await decision_current.audit_version(ctx.org, target.row.namespace, subject, row=target.row)
 
 
 async def _propose(

@@ -146,10 +146,12 @@ async def delete_source_links_by_user(
 # erasure finished: that data stays, even once memory.delete tombstones it (it
 # can still be restored).
 ROW_LINK_TABLES = ("loom.entity_triple_rows", "loom.entity_edge_rows", "loom.entity_type_rows")
-# What the re-verify checks: the row links, and the PR and issue refs a build without
-# loom.memory_event_refs left (rolling-upgrades rule 208). The saga's own graph steps
-# delete from ROW_LINK_TABLES alone; `code_links.delete` owns the refs.
-ORPHAN_LINK_TABLES = (*ROW_LINK_TABLES, "loom.memory_event_refs")
+# What the re-verify checks: the row links, the PR and issue refs a build without
+# loom.memory_event_refs left (rolling-upgrades rule 208), and the folded rows a build
+# without loom.memory_folds left (rule 1302). The saga's own graph steps delete from
+# ROW_LINK_TABLES alone; `code_links.delete` owns the refs and `memory_folds.delete` the
+# folded rows.
+ORPHAN_LINK_TABLES = (*ROW_LINK_TABLES, "loom.memory_event_refs", "loom.memory_folds")
 _KEY_LINK_TABLES = ("loom.entity_triple_memories", "loom.entity_edge_memories")
 # Entity-graph link tables: no soft-delete column → ALTER DELETE. A user's key
 # links are found by the user's keys, row links by the writer they carry, which
