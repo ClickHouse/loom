@@ -17,12 +17,12 @@ the mark and the scope that pass one over. One is the count of overridden opinio
 the decisions people made on the proposals it names, each with the content hash the
 audit log recorded for it and the labels of its audit row, which the handler compares
 and never serves. The statements that read audit rows count, or let the handler count,
-only the rows the request is served (`audit_label.served_labels`). A usage credit counts
-only on a row of its id the request is served (`_HARMED_SQL`), and the failed-run keys
-and the served days count only a key or an id a live row the request is served holds.
-Every read of memory the findings make (`flagged`, `stale`, `pin`, `primer`, `unpin`), and
-the read of the served-read log by id, holds the request's store figures back where a row
-it reads can be one the request is not served (`_held_scope`)."""
+only the rows the request is served (`audit_label.served_labels`). The failed-run keys
+count only a key a live row the request is served holds, as the served days count only an
+id of one. Every read of memory the findings make (`flagged`, `stale`, `pin`, `primer`,
+`unpin`), and the reads of the served-read log and the usage labels by id, hold the
+request's store figures back where a row they read can be one the request is not served
+(`_held_scope`), before they look at what they were asked for."""
 
 from __future__ import annotations
 
@@ -34,6 +34,7 @@ from server.core import audit_label, label_scope, org_registry, pg, pg_registry,
 from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now
 from server.core.hashing import hash_text
+from server.core.naming import key_names
 from server.core.principals import HUMAN_PREFIX
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.knowledge.domain.citation_pointer import MAX_STORED_BYTES
@@ -132,37 +133,79 @@ _DECISIONS_BY_PEOPLE_SQL = (
 """
 )
 
-# A usage credit counts where the request's label scope admits, after `FINAL`, a row of
-# its id stored under the name it was recorded under, of any status. Every writer records
-# a credit under the name its row is stored in, and a person's kept version holds the
-# shared row's id under the shadow, so a credit counts for the row of its id under its
-# name alone, and only for a caller that row's label set admits; a credit recorded under
-# the target's name for a row only the shadow holds, or for an id with no row, counts for
-# nothing. No version an open publication request alone lets in is read, and no value.
-# `_USAGE_LABELLED_SQL` and `_USED_SQL` take this rule too.
-#
+
+def _read_rows(bound: str) -> str:
+    """`(namespace, memory_id)` of the live rows that the request's label condition admits
+    (`/*label*/`) among those `bound`, a condition over `loom.memory`, names. The ledger
+    names a credit by the namespace and memory id it was recorded under and holds no label
+    column, so a credit counts for the row stored under that name alone: one under labels
+    the request does not hold, such as a person's kept version, which keeps the shared
+    version's id under the shadow, adds nothing to a row the request reads."""
+    return (
+        "(SELECT namespace, memory_id FROM loom.memory FINAL"
+        " WHERE org = {org:String} AND /*label*/ AND tombstoned_at IS NULL"
+        f" AND {bound})"
+    )
+
+
+async def _held_scope(org: str, namespace: str) -> label_scope.LabelScope:
+    """The request's label scope over `namespace` with no version an open publication
+    request lets in, the request's store figures held back by that scope first
+    (`request_work.scope_and_withhold`): a read of `loom.memory` here, by `_read_rows`, the
+    usage label probe, a key, an id or a scan of the names, prunes by the names and ids
+    alone and judges the rows after, so the rows and bytes it reads grow with a row the
+    caller is not served. A read calls it before it looks at what it was asked for, since
+    the keys and ids a section asks for can come from such rows."""
+    scope = await request_work.scope_and_withhold(org, [namespace])
+    return label_scope.without_requested(scope)
+
+
+async def _filled_and_held(sql: str, params: dict[str, Any], *, org: str, namespace: str) -> str:
+    """`sql` under the condition of `_held_scope` over `namespace` for `loom.memory`."""
+    return label_scope.fill(sql, await _held_scope(org, namespace), params, table="loom.memory")
+
+
+# Each statement that reads `loom.memory` FINAL by memory id (`_read_rows`, the usage
+# label probe) sends these, as the store's other FINAL reads by a skip index do: with
+# exact mode FINAL keeps every granule that holds a newer version of a kept key. The
+# memory_id bloom filter passes a granule for a set of n ids with a chance of about
+# 1 - 0.99^n, so a set of a few hundred ids reads the names' whole range once.
+_BY_ID_FINAL = "SETTINGS use_skip_indexes_if_final = 1, use_skip_indexes_if_final_exact_mode = 1"
+
+
+def _totals_with(column: str) -> str:
+    """The (namespace, memory_id) of the namespace's totals, under both names, whose
+    `column` is not 0: bound by the pair, a read of `loom.memory` takes only the names that
+    hold such a total, and the shadow's alone where only its rows have one."""
+    return (
+        "(SELECT namespace, memory_id FROM loom.memory_usage_totals"
+        " WHERE org = {org:String} AND namespace IN {nss:Array(String)}"
+        f" AND {column} != 0)"
+    )
+
+
 # `AS id`, not `AS memory_id`: a same-name alias shadows the column the GROUP BY reads.
 # Every recall, use and evidence event writes a total with no harm, which cannot change
-# the sum: only the totals that hold a report or a retraction are grouped. The totals are
-# read under the names the request reads (`/*key*/`), and the rows are looked up by the
-# ids those totals hold, so neither the list, its order nor the scan cap moves with a row
-# the caller is not served.
-_HARMED_SQL = """
+# the sum: only the totals that hold a report or a retraction are grouped, and only those
+# of a live row the request reads (`_read_rows`, bound through the memory_id skip index by
+# the reported names and ids), so a row it does not read is neither listed nor counted
+# toward the cap.
+_HARMED_SQL = (
+    """
     SELECT toString(memory_id) AS id, sum(harm_count) AS harm
     FROM loom.memory_usage_totals
-    WHERE org = {org:String} AND /*key*/
+    WHERE org = {org:String} AND namespace IN {nss:Array(String)}
       AND harm_count != 0
-      AND (namespace, memory_id) IN (
-          SELECT namespace, memory_id FROM loom.memory FINAL
-          WHERE org = {org:String} AND /*label*/
-            AND memory_id IN (
-                SELECT memory_id FROM loom.memory_usage_totals
-                WHERE org = {org:String} AND /*key*/ AND harm_count != 0))
+      AND (namespace, memory_id) IN """
+    + _read_rows("(namespace, memory_id) IN " + _totals_with("harm_count"))
+    + """
     GROUP BY memory_id
     HAVING harm > 0
     ORDER BY harm DESC, memory_id
     LIMIT {lim:UInt32}
 """
+    + _BY_ID_FINAL
+)
 
 # A run counts once for each key it relied on, as `memory.proposals` counts graded runs.
 # The empty key is dropped where the keys are unrolled, and the served keys are kept at the
@@ -270,68 +313,78 @@ _CITED_EVIDENCE_SQL = """
 
 # The table holds one row for a memory, an agent label and a day. A caller chooses its
 # agent label, so the days are counted over the memory alone. The sort key bounds the
-# read to the namespace, and the month partitions to the window. An id counts where the
-# request's label scope admits a live row of it, so neither the list, its order nor the
-# scan cap moves with a fact the caller is not served (`_HARMED_SQL`). The rows are looked
-# up by the ids the window's rows hold, so the set the statement builds holds those ids
-# alone, not every id of the namespace.
-_SERVED_DAYS_SQL = """
+# read to the namespace, and the month partitions to the window. The table holds no label
+# column, so an id counts only for a live row of the namespace the request reads
+# (`_read_rows`), looked up for the ids served on enough days alone, and only for one that
+# is a candidate: not pinned, with a status of `statuses`.
+_SERVED_ENOUGH = """(
+        SELECT memory_id FROM loom.memory_served_daily
+        WHERE org = {org:String} AND namespace = {ns:String} AND day > {since:Date}
+        GROUP BY memory_id
+        HAVING uniqExact(day) >= {min_days:UInt32})"""
+_SERVED_DAYS_SQL = (
+    """
     SELECT toString(memory_id) AS id, uniqExact(day) AS days
     FROM loom.memory_served_daily
     WHERE org = {org:String} AND namespace = {ns:String}
       AND day > {since:Date}
-      AND memory_id IN (
-          SELECT memory_id FROM loom.memory FINAL
-          WHERE org = {org:String} AND /*label*/ AND tombstoned_at IS NULL
-            AND memory_id IN (
-                SELECT memory_id FROM loom.memory_served_daily
-                WHERE org = {org:String} AND namespace = {ns:String} AND day > {since:Date}))
+      AND (namespace, memory_id) IN """
+    + _read_rows(
+        "namespace = {ns:String} AND pinned = 0 AND status IN {statuses:Array(String)}"
+        " AND memory_id IN " + _SERVED_ENOUGH
+    )
+    + """
     GROUP BY memory_id
     HAVING days >= {min_days:UInt32}
     ORDER BY days DESC, memory_id
     LIMIT {lim:UInt32}
 """
+    + _BY_ID_FINAL
+)
 
-# A range of the sort key (org, namespace, memory_id, agent, day) for each id, with the
-# cutoff `_SERVED_DAYS_SQL` binds.
+# The days of the rows the request read (`unpinned_ids`), each under the name it is stored
+# in, which a served day is recorded under: one id can be live under both names (a
+# person's kept version beside the shared one), and the other copy's days are not this
+# row's. A range of the sort key (org, namespace, memory_id, agent, day) for each pair,
+# with the cutoff `_SERVED_DAYS_SQL` binds.
 _SERVED_DAYS_OF_SQL = """
     SELECT toString(memory_id) AS id, uniqExact(day) AS days
     FROM loom.memory_served_daily
-    WHERE org = {org:String} AND namespace = {ns:String}
-      AND memory_id IN {ids:Array(UUID)}
+    WHERE org = {org:String} AND (namespace, memory_id) IN {pairs:Array(Tuple(String, UUID))}
       AND day > {since:Date}
     GROUP BY memory_id
     LIMIT {lim:UInt32}
 """
 
-# A `used` label counts as a harm report does (`_HARMED_SQL`). The totals hold one row a
-# memory and name, so the set of labelled memories grows with the namespace's memories and
-# not with its events, and the read of the rows stops at the first labelled one it admits.
-_USAGE_LABELLED_SQL = """
+# Whether a live row the request reads has a `used` label under the name it is stored in,
+# as `_HARMED_SQL` counts a report. The totals hold one row a memory, so the rows read are
+# bounded by the labelled names and ids through the memory_id skip index; with no label,
+# no row of `loom.memory` is read.
+_USAGE_LABELLED_SQL = (
+    """
     SELECT 1 AS labelled
     FROM loom.memory FINAL
-    WHERE org = {org:String} AND /*label*/
-      AND (namespace, memory_id) IN (
-          SELECT namespace, memory_id FROM loom.memory_usage_totals
-          WHERE org = {org:String} AND /*key*/ AND used_count != 0)
+    WHERE org = {org:String} AND /*label*/ AND tombstoned_at IS NULL
+      AND (namespace, memory_id) IN """
+    + _totals_with("used_count")
+    + """
     LIMIT 1
 """
+    + _BY_ID_FINAL
+)
 
-# A range of the sort key (org, namespace, memory_id, ts) for each name the request reads and
-# each id; the time bound keeps the read from the whole history of a pin, inside what a
-# usage retention keeps (at least 31 days). A retracted label subtracts its count. A label
-# counts as a harm report does (`_HARMED_SQL`).
+# The `used` labels of the pins the request read (`pinned_rows`), each under the name the
+# pin is stored in: a labelled memory's are recorded under the namespace's derived shadow.
+# A range of the sort key (org, namespace, memory_id, ts) for each pair; the time bound
+# keeps the read from the whole history of a pin, inside what a usage retention keeps (at
+# least 31 days). A retracted label subtracts its count.
 _USED_SQL = """
-    SELECT toString(memory_id) AS id, sum(event_count) AS used
+    SELECT namespace, toString(memory_id) AS id, sum(event_count) AS used
     FROM loom.memory_usage_events
-    WHERE org = {org:String} AND /*key*/
-      AND memory_id IN {ids:Array(UUID)}
-      AND (namespace, memory_id) IN (
-          SELECT namespace, memory_id FROM loom.memory FINAL
-          WHERE org = {org:String} AND /*label*/ AND memory_id IN {ids:Array(UUID)})
+    WHERE org = {org:String} AND (namespace, memory_id) IN {pins:Array(Tuple(String, UUID))}
       AND ts >= now() - toIntervalDay({days:UInt32})
       AND event_type = 'used'
-    GROUP BY memory_id
+    GROUP BY namespace, memory_id
     HAVING used > 0
     LIMIT {lim:UInt32}
 """
@@ -429,25 +482,14 @@ async def decisions_by_people(
     ]
 
 
-async def _held_scope(org: str, namespace: str) -> label_scope.LabelScope:
-    """The request's label scope of `namespace` with no requested version, with the
-    request's store figures held back by it (`request_work.withhold_store_parts_under`):
-    the rows a read of `loom.memory` here takes grow with rows the caller is not served.
-    A read calls it before it looks at what it was asked for, since the keys and ids a
-    section asks for can come from such rows."""
-    scope = label_scope.without_requested(await label_scope.scope(org, [namespace]))
-    await request_work.withhold_store_parts_under(org, scope)
-    return scope
-
-
 async def harmed(
     org: str, namespace: str, *, limit: int, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
     """Up to `limit` of the namespace's memory ids with a harm report left after
-    retractions, most reports first: each with its `id` and `harm` count (`_HARMED_SQL`)."""
-    params: dict[str, Any] = {"org": org, "lim": int(limit)}
-    scope = await _held_scope(org, namespace)
-    sql = label_scope.fill(_HARMED_SQL, scope, params, table="loom.memory")
+    retractions, most reports first, of the live rows the request reads: each with its `id`
+    and `harm` count."""
+    params: dict[str, Any] = {"org": org, "nss": key_names(namespace), "lim": int(limit)}
+    sql = await _filled_and_held(_HARMED_SQL, params, org=org, namespace=namespace)
     return await (ch or _default_client()).query_all(sql, params=params)
 
 
@@ -458,8 +500,7 @@ async def failed_keys(
     the most runs first: each with its `memory_key` and `fails`, the number of those runs.
     A key no live row the caller is served holds is not returned (`_FAILED_KEYS_SQL`)."""
     params: dict[str, Any] = {"org": org, "ns": namespace, "lim": int(limit)}
-    scope = await _held_scope(org, namespace)
-    sql = label_scope.fill(_FAILED_KEYS_SQL, scope, params, table="loom.memory")
+    sql = await _filled_and_held(_FAILED_KEYS_SQL, params, org=org, namespace=namespace)
     return await (ch or _default_client()).query_all(sql, params=params)
 
 
@@ -475,7 +516,9 @@ async def rows_by_key(
     """The namespace's live rows under `keys` whose status is one of `statuses`, every
     identity holding one: each with its `id` and full key. A key is held once by each
     agent, user and session that wrote it, so the read stops at `limit` rows for each
-    slice of `keys` it sends. The request's store figures are held back (`_held_scope`)."""
+    slice of `keys` it sends. The rows are those the request reads as `pinned_rows` reads
+    them: its own rows of a set it reads on those alone, and no requested version. The
+    request's store figures are held back (`_held_scope`)."""
     scope = await _held_scope(org, namespace)
     if not keys:
         return []
@@ -541,13 +584,12 @@ async def rows_tagged(
     `statuses`, the last written first: each with its `id`, version and full key. The
     request's store figures are held back (`_held_scope`)."""
     params: dict[str, Any] = {"org": org, "statuses": list(statuses), "tag": tag, "lim": int(limit)}
-    scope = await _held_scope(org, namespace)
-    sql = label_scope.fill(
+    sql = await _filled_and_held(
         f"SELECT {_ROW}, namespace, version {_LIVE} AND has(tags, {{tag:String}}) "
         "ORDER BY version DESC, memory_key LIMIT {lim:UInt32}",
-        scope,
         params,
-        table="loom.memory",
+        org=org,
+        namespace=namespace,
     )
     return await (ch or _default_client()).query_all(sql, params=params)
 
@@ -561,16 +603,19 @@ async def pinned_rows(
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """Up to `limit` of the namespace's live pinned rows whose status is one of
-    `statuses`, in key order, each with its id, live version and full key. The request's
-    store figures are held back (`_held_scope`)."""
+    `statuses`, in key order, each with its id, live version, full key and the `namespace`
+    it is stored in, the derived shadow for a labelled row. The condition is rendered for
+    `loom.memory`, so a pin of a set the request reads on its own rows alone is one when
+    the request wrote it, and no version an open publication request lets in is one: the
+    report counts the rows any reader of them reads. Their `used` labels are read by these
+    names (`used_since`). The request's store figures are held back (`_held_scope`)."""
     params: dict[str, Any] = {"org": org, "statuses": list(statuses), "lim": int(limit)}
-    scope = await _held_scope(org, namespace)
-    sql = label_scope.fill(
+    sql = await _filled_and_held(
         f"SELECT {_ROW}, namespace, version {_LIVE} AND pinned = 1 "
         "ORDER BY memory_key, memory_id, namespace, agent, user_id, session_id LIMIT {lim:UInt32}",
-        scope,
         params,
-        table="loom.memory",
+        org=org,
+        namespace=namespace,
     )
     return await (ch or _default_client()).query_all(sql, params=params)
 
@@ -609,8 +654,7 @@ async def citing_rows(
     each with its `id`, live `version`, `grounding`, `memory_type` and
     `source_resource_id`. The request's store figures are held back (`_held_scope`)."""
     params: dict[str, Any] = {"org": org, "statuses": list(statuses), "lim": int(limit)}
-    scope = await _held_scope(org, namespace)
-    sql = label_scope.fill(_CITING_ROWS_SQL, scope, params, table="loom.memory")
+    sql = await _filled_and_held(_CITING_ROWS_SQL, params, org=org, namespace=namespace)
     return await (ch or _default_client()).query_all(sql, params=params)
 
 
@@ -661,9 +705,13 @@ async def unpinned_ids(
     *,
     statuses: Sequence[str],
     ch: _CHClient | None = None,
-) -> set[str]:
-    """Those of `ids` that are live rows of the namespace, not pinned, with a status of
-    `statuses`. The request's store figures are held back (`_held_scope`)."""
+) -> set[tuple[str, str]]:
+    """The (namespace, id) of those of `ids` that are live rows of the namespace the
+    request reads, not pinned, with a status of `statuses`, as `served_days` keeps its
+    candidates: the derived shadow for a labelled row, the request's own rows of a set it
+    reads on those alone included, and no version an open publication request lets in.
+    A row's served days are read under its name (`served_days_of`). The request's store
+    figures are held back (`_held_scope`)."""
     scope = await _held_scope(org, namespace)
     if not ids:
         return set()
@@ -674,14 +722,14 @@ async def unpinned_ids(
         "lim": len(ids),
     }
     sql = label_scope.fill(
-        f"SELECT toString(memory_id) AS id {_LIVE} AND pinned = 0 "
+        f"SELECT namespace, toString(memory_id) AS id {_LIVE} AND pinned = 0 "
         "AND memory_id IN {ids:Array(UUID)} LIMIT {lim:UInt32}",
         scope,
         params,
         table="loom.memory",
     )
     rows = await query_all_sliced(ch or _default_client(), sql, params, "ids")
-    return {str(r["id"]) for r in rows}
+    return {(str(r["namespace"]), str(r["id"])) for r in rows}
 
 
 async def served_days(
@@ -690,22 +738,24 @@ async def served_days(
     *,
     window_days: int,
     min_days: int,
+    statuses: Sequence[str],
     limit: int,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """Up to `limit` of the namespace's memory ids served on at least `min_days` of the
     last `window_days` days, today among them, the id of the most days first: each with
-    its `id` and `days`. An id no live row the caller is served holds is not returned
-    (`_SERVED_DAYS_SQL`); the caller keeps the candidates among the rest."""
+    its `id` and `days`. Only the ids of live rows the request reads that are not pinned
+    and have a status of `statuses`: any other row is neither listed nor counted toward
+    the caller's bound."""
     params: dict[str, Any] = {
         "org": org,
         "ns": namespace,
         "since": _served_since(window_days),
         "min_days": int(min_days),
+        "statuses": list(statuses),
         "lim": int(limit),
     }
-    scope = await _held_scope(org, namespace)
-    sql = label_scope.fill(_SERVED_DAYS_SQL, scope, params, table="loom.memory")
+    sql = await _filled_and_held(_SERVED_DAYS_SQL, params, org=org, namespace=namespace)
     return await (ch or _default_client()).query_all(sql, params=params)
 
 
@@ -717,68 +767,60 @@ def _served_since(window_days: int) -> date:
 
 async def served_days_of(
     org: str,
-    namespace: str,
-    ids: Sequence[str],
+    rows: Sequence[tuple[str, str]],
     *,
     window_days: int,
     ch: _CHClient | None = None,
 ) -> dict[str, int]:
-    """The days of the last `window_days`, today among them, each of `ids` was served
-    on: an id served on none has no entry. The log names no label, and a granule at the
-    edge of the namespace's range of it can hold the rows of a derived shadow sorted
-    beside it, so the read takes rows whatever its caller reads and holds the request's
-    store figures back where the org may hold a labelled row
-    (`request_work.withhold_store_parts_in`), before it looks at `ids`."""
+    """The days of the last `window_days`, today among them, each of `rows`, the
+    (namespace, memory id) of a row the request read (`unpinned_ids`), was served on under
+    that name, by id: an id served on none has no entry. The log names no label, and a
+    granule at the edge of a name's range of it can hold the rows of a neighbouring name
+    sorted beside it, so the read takes rows whatever its caller reads and holds the
+    request's store figures back where the org may hold a labelled row
+    (`request_work.withhold_store_parts_in`), before it looks at `rows`."""
     await request_work.withhold_store_parts_in(org)
-    if not ids:
+    if not rows:
         return {}
-    rows = await query_all_sliced(
+    pairs = sorted(set(rows))
+    found = await query_all_sliced(
         ch or _default_client(),
         _SERVED_DAYS_OF_SQL,
-        {
-            "org": org,
-            "ns": namespace,
-            "ids": sorted(set(ids)),
-            "since": _served_since(window_days),
-            "lim": len(ids),
-        },
-        "ids",
+        {"org": org, "pairs": pairs, "since": _served_since(window_days), "lim": len(pairs)},
+        "pairs",
     )
-    return {str(r["id"]): int(r["days"]) for r in rows}
+    return {str(r["id"]): int(r["days"]) for r in found}
 
 
 async def usage_labelled(org: str, namespace: str, *, ch: _CHClient | None = None) -> bool:
-    """Whether a memory of the namespace the caller is served has a `used` label
-    (`_HARMED_SQL`): false where no caller labels what it used."""
-    params: dict[str, Any] = {"org": org}
-    scope = await _held_scope(org, namespace)
-    sql = label_scope.fill(_USAGE_LABELLED_SQL, scope, params, table="loom.memory")
+    """Whether any live memory of the namespace the request reads has a `used` label: false
+    where no caller labels what it used."""
+    params: dict[str, Any] = {"org": org, "nss": key_names(namespace)}
+    sql = await _filled_and_held(_USAGE_LABELLED_SQL, params, org=org, namespace=namespace)
     row = await (ch or _default_client()).query_one(sql, params=params)
     return row is not None
 
 
 async def used_since(
     org: str,
-    namespace: str,
-    ids: Sequence[str],
+    pins: Sequence[tuple[str, str]],
     *,
     days: int,
     ch: _CHClient | None = None,
-) -> dict[str, int]:
-    """The `used` labels each of `ids` got in the last `days` days, retractions
-    subtracted: an id with none left has no entry (`_HARMED_SQL`)."""
-    scope = await _held_scope(org, namespace)
-    if not ids:
+) -> dict[tuple[str, str], int]:
+    """The `used` labels of each of `pins`, the (namespace, memory id) of a pinned row the
+    request read (`pinned_rows`), in the last `days` days, retractions subtracted, by that
+    pair: a label counts for the pin stored under the name it was recorded under, and a
+    pin with none left has no entry. The events name no label, so the read holds the
+    request's store figures back where the org may hold a labelled row, before it looks at
+    `pins`, as `served_days_of` does."""
+    await request_work.withhold_store_parts_in(org)
+    if not pins:
         return {}
-    params: dict[str, Any] = {
-        "org": org,
-        "ids": sorted(set(ids)),
-        "days": int(days),
-        "lim": len(ids),
-    }
-    sql = label_scope.fill(_USED_SQL, scope, params, table="loom.memory")
-    rows = await query_all_sliced(ch or _default_client(), sql, params, "ids")
-    return {str(r["id"]): int(r["used"]) for r in rows}
+    pairs = sorted(set(pins))
+    params: dict[str, Any] = {"org": org, "pins": pairs, "days": int(days), "lim": len(pairs)}
+    rows = await query_all_sliced(ch or _default_client(), _USED_SQL, params, "pins")
+    return {(str(r["namespace"]), str(r["id"])): int(r["used"]) for r in rows}
 
 
 # ---- the scheduled pass ---------------------------------------------------------------

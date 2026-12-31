@@ -49,7 +49,10 @@ the content hash.
 
 An identifier is at most 512 characters; a memory's is its id, a report's at most 64
 characters, and a document's is its address whole, colons included. A per-reader copy of
-a connected source is not a reference and reads as absent.
+a connected source is not a reference and reads as absent. For a caller who is no admin
+of the namespace a report reference is read as private work, which no figure of the
+request counts, so another person's report reads as an absent one in the figures too
+([knowledge reports](knowledge-reports.md)).
 
 ## Opening and resuming
 
@@ -97,6 +100,34 @@ served with its `kind`, and a stage's with its `state`, alone: `ref` empty, `rev
 and `sha256` empty. A stage's `outputs` are served as the host gave them to every reader
 of the correction: Loom reads none of them, so one says nothing about whether a record
 exists. A token narrowed to one user's rows reaches no op of the family.
+
+Nor do the request's figures say whether a correction exists. `get`, `cancel`,
+`checkpoint` and `close` decide whether the caller administers the namespace before they
+read the correction by its id, whatever the read finds. For a caller who is no admin that
+read is private work (`ch.uncounted_in_request`): only the stored row says whether they
+opened the correction, and its rows and bytes would tell another person's correction from
+none. It counts in no `ch` or `pg` part of `Server-Timing` and in no statement figure of
+the ledger row, so another person's correction and a missing id give the same answer, the
+same statements and the same figures. An admin reads every correction, so their read
+stays counted. An opener who is no admin loses the figures of that one read; a cancel's
+read under the claim and the rest of their request stay counted. `apply` reads the
+correction only once the caller passed as an admin of the namespace
+([who accepts](#who-accepts)).
+
+A listing tells no more. `knowledge.corrections.list` and the worklist's corrections
+limit a caller who is no admin to the corrections they opened, by `opened_by`. That column
+is no part of the ClickHouse table's sort key, so on ClickHouse the statement reads every
+correction of the namespace's key range, and under the Postgres authority the read of the
+corrections that wait reads the waiting index of the whole namespace. For such a caller
+both reads are private work under either authority, the Postgres page that walks their
+own corrections included, so no plan Postgres picks shows either: they count in no `ch`
+or `pg` part of `Server-Timing` and in no statement figure of the ledger row, and the
+figures do not grow with corrections other people opened. The admin check before a list
+stays counted, and so does an admin's read, which covers every correction. Under the
+Postgres authority such a caller's page by `report_id` walks their own corrections and
+never reads the index of report ids, whose use turns on how many corrections of anyone
+name the report, so neither the page nor its cursor turns on other people's corrections
+([listing](#listing)).
 
 `revision_text` carries `revision` as a decimal string: a memory version is above 2^53,
 which a JavaScript number rounds.
@@ -360,8 +391,13 @@ the call, names the item in `item`, and stores nothing: the correction stays `op
    refusal of the write (the blacklist, a lock, a value over the row's `char_limit`, a
    text an earlier deletion refuses) refuses the plan with the write's own status and
    code. A text another key already states is 409 `already_stated` with that key, and a
-   pinned row that holds or is close to the value is 409 `PINNED_CONFLICT`. The dry run
-   writes nothing, and it is judged as
+   pinned row that holds or is close to the value is 409 `PINNED_CONFLICT`. An item on a
+   decision's or another kind's row is 422 `label_too_wide` with `cause: record` where
+   the version the author is served stands in the namespace's derived shadow, under a
+   label: the write would store the row's next version there too, apart from its typed
+   record in the namespace ([typed records](labels.md#typed-records)). One whose served
+   version stands under the namespace is judged as any row. The dry run writes nothing,
+   and it is judged as
    the write of the person who will accept the plan: in a namespace whose
    [review rule](security.md#the-review-rule) is on, a service account's plan is not
    refused for revising a fact. A `procedure`
@@ -557,7 +593,11 @@ serves `target_changed: false` and the accept goes on to the item's write. That 
 conditioned on the content hash, carries the tags, entities, confidence, `char_limit`,
 pin and validity of the row the accept reads, and answers to the row's lock as any
 `memory.set` does: a `read_only` lock set since the submission refuses a changed value,
-so the item is recorded `refused` and the plan stays `awaiting_review`.
+so the item is recorded `refused` and the plan stays `awaiting_review`. An item on a
+decision's or another kind's row whose served version stands in the derived shadow by
+then is refused as [check 6](#checks-at-submission) refuses it, judged on the version
+the reviewer is served: it is recorded `refused` with `VALIDATION_FAILED` and
+`reason: "label_too_wide"`, and nothing is stored.
 
 What the submission judged of the row is held again at the accept, and a row that fails
 it reads as moved (`target_changed`): other content, another `memory_id` at the key,
@@ -828,9 +868,10 @@ cursor: the caller's own corrections for a caller below admin; the corrections t
 `plan_states` among those two, `states` of `open` alone and `interrupted: true` each say;
 otherwise every correction of the namespace. The other filters keep some of the rows the
 walk read, so a page can hold fewer than `limit` rows, or none, with a `next_cursor` that
-goes on where the walk stopped: follow it until it is empty. The corrections opened on a
-`report_id` that at most the cap's corrections name are read whole, through the index of
-report ids.
+goes on where the walk stopped: follow it until it is empty. For an admin, the
+corrections opened on a `report_id` that at most the cap's corrections name are read
+whole, through the index of report ids; any other caller's page by `report_id` walks the
+caller's own corrections.
 
 Each row carries `correction_id`, `version`, `state`, `result`, `plan_state`,
 `plan_items`, `applied_items`, `opened_by`, `report_ids`, `attempt`, `cost_usd`,
@@ -1056,6 +1097,16 @@ review.
 A build that does not serve `decision_reason` answers a rejected plan without it; the
 dashboard then shows no reason and `loom corrections show` prints `-`.
 
+A build that counts the first read of a call addressed by a correction's id for every
+caller reports figures that tell another person's correction from a missing id; its
+answers and its writes are the same ([rolling upgrades](rolling-upgrades.md#the-rules)).
+
+A build that counts the read of the corrections behind a listing of a caller's own
+corrections reports figures that grow with corrections other people opened. Under the Postgres authority its page by
+`report_id` for a caller who opened more corrections than the scan cap can come whole
+where this build answers part of it with a `next_cursor`; a cursor either build issues
+reads back on the other ([rolling upgrades](rolling-upgrades.md#the-rules)).
+
 A build that does not know the accept has no `knowledge.corrections.apply`, so a plan is
 accepted only through a build that has it. It serves a published row as any row: the
 grade `cited` and the trace are a grade and a trace to it. It does not refuse the
@@ -1147,9 +1198,11 @@ code, one line a report (`report <id>: resolved on revision <n>`, `report <id>:
 dismissed` or `report <id>: open (<reason>)`, with `, item <name>` after the reason
 that names one),
 then the plan's state, and exits 0 only when the plan reads `applied`. `show` prints the
-same report lines after the items. The revision of a `resolved` line is the one readers
-are served of what the item published, which can be later than the item's `v<version>`
-([reports](#reports)). A plan is
-submitted as the `plan` of the close's JSON body. Each command takes `--json`
-for the operation's answer and exits 1 when the server refuses the call or no correction
-the caller can read has the id.
+same report lines after the items. The revision of a line the accept resolved is the one
+readers are served of what the item published: a version of the row, which can be later
+than the version the item's line prints. A procedure's line prints the procedure's own
+revision number instead, so its `revision <n>` and the `revision <n>` of its report's
+line are numbers of two kinds ([reports](#reports)). A plan is submitted as the `plan`
+of the close's JSON body. Each command takes `--json` for the operation's answer and
+exits 1 when the server refuses the call or no correction the caller can read has the
+id.

@@ -31,6 +31,7 @@ from server.auth.jwt import AuthInfo
 from server.auth.own_namespace import person_behind, person_owns
 from server.auth.personal_namespace import (
     OWN_PREFIXES,
+    AbsorbUnlanded,
     PersonalNamespaceBusy,
     ensure_personal_namespace,
     personal_candidates,
@@ -39,7 +40,12 @@ from server.auth.sharing import PERSONAL_ALIAS
 from server.core import label_scope, request_work
 from server.core.ch import NoRoom, get_client, pool_has_room, stops_when_cut
 from server.core.datetimes import iso_utc_ms
-from server.core.errors import KeyInUseError, OverloadedError, PrivateUnavailableError
+from server.core.errors import (
+    BackendUnavailableError,
+    KeyInUseError,
+    OverloadedError,
+    PrivateUnavailableError,
+)
 from server.core.instances import fleet_at_cached
 from server.core.naming import SENTINEL, named, org_or_sentinel, present
 from server.core.principals import is_platform
@@ -111,6 +117,10 @@ _REFUSED: Final = {
     ),
     "rollout": "This server is being updated and cannot keep a private note yet.",
     "busy": "Your own namespace is being created: try again in a second.",
+    "absorb": (
+        "An absorb from another deployment brings this organisation here and has not landed "
+        "it, so your own namespace cannot be created yet: try again once it lands."
+    ),
 }
 # The `why` a caller is told, for a reason that only has another step.
 _TOLD: Final = {"no_home": "no_reach", "no_reach_yet": "no_reach", "operator": "no_person"}
@@ -497,6 +507,10 @@ async def _home_or_new(org: str, person: str) -> str | None:
         return home
     try:
         await ensure_personal_namespace(get_client(), org, person)
+    except AbsorbUnlanded:
+        raise BackendUnavailableError(
+            refusal("absorb"), operation="org_directory", retry_after_s=60, retryable=True
+        ) from None
     except PersonalNamespaceBusy:
         raise OverloadedError(refusal("busy"), retry_after_s=1) from None
     return await home_of(org, person, fresh=True)

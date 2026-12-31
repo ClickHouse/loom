@@ -14,6 +14,7 @@ import httpx
 import pytest
 
 from server.knowledge.domain import suites
+from tests.integration import _erasure_counts as erasure_counts
 from tests.integration._resources import unique_org
 
 _DRAFT_ID = re.compile(r"^draft-[0-9a-f]{12}$")
@@ -290,7 +291,8 @@ def test_namespace_erasure_removes_drafts(url: str, mint_test_token: Any, ch_cli
         {"org": org, "scope_type": "namespace", "scope_value": ns, "requester": "ops"},
     )
     assert erased["status"] == "completed", erased
-    steps = {s["step"]: s for s in erased["steps"]}
+    erasure_counts.withheld(erased)
+    steps, _ = erasure_counts.kept(ch_client, erased["erasure_id"])
     assert steps["knowledge_suites.delete"]["rows_affected"] == 4  # one revision, three draft rows
     assert _draft_rows(ch_client, org, ns) == 0
     assert _ok(url, admin, "knowledge.suites.get", get)["found"] is False

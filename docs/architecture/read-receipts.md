@@ -2153,7 +2153,12 @@ end-user token for them carries the subject `user:<id>`, which a row stores as i
   not), an account whose verified contact email it is, a grant written under it (revoked
   included), or a `request` row of the op ledger whose subject it is with no
   `impersonated_by`, the trace an operator-minted user token leaves
-  (`aliases.held_by_loom_principal`). Under the Postgres authority the grants, the accounts
+  (`aliases.held_by_loom_principal`). The grant and the `request` row are matched by the
+  bare address: a grant written under `user:<address>` and the `request` rows of an
+  end-user token (`subject` = `user:<address>`) do not make the address a Loom principal,
+  so a person erasure deletes that end user's read records and scrubs its ledger rows,
+  while its `user:<address>` grants stay until a user erasure of the address. Under the
+  Postgres authority the grants, the accounts
   and their links are read from their Postgres heads, which hold every grant written and
   every link made or dropped since the copy, and a non-ASCII capital folds there as it does
   in ClickHouse. Until the grants' and the links' copies have passed the check cannot be

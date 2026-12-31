@@ -34,6 +34,7 @@ from server.memory.store.refusals import check_clickhouse as check_consent
 from server.memory.store.rows import build_first_version_row
 from tests.unit.ch_fake import write_attempt
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, view
+from tests.unit.principals import acting_as, principal
 
 pytestmark = [
     pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed"),
@@ -1988,30 +1989,30 @@ async def test_a_503_writes_its_audit_row_and_the_worker_none(
         return ""
 
     monkeypatch.setattr(audit, "emit", record)
-    caller = SimpleNamespace(subject="okf", org=_ID["org"], wields_platform_admin=False)
-    monkeypatch.setattr(hm, "current_auth", lambda: caller)
+    caller = principal(org=_ID["org"], subject="okf", service_account=False)
     rid = request_id_var.set("rid-1")
     try:
-        if failure == "the check record":
-            head = time.time_ns() - 10_000_000_000
-            await ch.insert("loom.memory", [_row("Tuesdays", head)])
-            with monkeypatch.context() as m:
-                m.setattr(memory_repo, "record_delete_check", _times_out)
-                with pytest.raises(BackendUnavailableError):
-                    await hm.handle_memory_delete_version(
-                        MemoryDeleteVersionInput(**_ID, memory_key=_KEY, version=head)
-                    )
-        elif failure == "the tombstone insert":
-            head, _commit_late = await _tombstone_held_back(ch, monkeypatch)
-        else:
-            head = await _owed_after_a_failed_check(ch, monkeypatch)
-        if failure == "a retry":
-            with monkeypatch.context() as m:
-                m.setattr(hm, "_key_moved_on", _times_out)
-                with pytest.raises(BackendUnavailableError):
-                    await hm.handle_memory_delete_version(
-                        MemoryDeleteVersionInput(**_ID, memory_key=_KEY, version=head)
-                    )
+        with acting_as(caller):
+            if failure == "the check record":
+                head = time.time_ns() - 10_000_000_000
+                await ch.insert("loom.memory", [_row("Tuesdays", head)])
+                with monkeypatch.context() as m:
+                    m.setattr(memory_repo, "record_delete_check", _times_out)
+                    with pytest.raises(BackendUnavailableError):
+                        await hm.handle_memory_delete_version(
+                            MemoryDeleteVersionInput(**_ID, memory_key=_KEY, version=head)
+                        )
+            elif failure == "the tombstone insert":
+                head, _commit_late = await _tombstone_held_back(ch, monkeypatch)
+            else:
+                head = await _owed_after_a_failed_check(ch, monkeypatch)
+            if failure == "a retry":
+                with monkeypatch.context() as m:
+                    m.setattr(hm, "_key_moved_on", _times_out)
+                    with pytest.raises(BackendUnavailableError):
+                        await hm.handle_memory_delete_version(
+                            MemoryDeleteVersionInput(**_ID, memory_key=_KEY, version=head)
+                        )
     finally:
         request_id_var.reset(rid)
     setup_receipts = [row for event, row in emitted if event == "memory.set"]

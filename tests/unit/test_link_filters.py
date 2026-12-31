@@ -30,6 +30,7 @@ from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.knowledge.api.models_links import LinkedTo, NotLinked
 from server.knowledge.app import (
     copy_freshness,
+    coverage_tally,
     field_masking,
     findings,
     item_links_read,
@@ -109,6 +110,12 @@ class FilterWorld(LinkWorld):
     checks: int = 0
     # How long the asks of each plan `prepare` hands over have waited.
     asked_s: float = 0.0
+    # The copies whose check fails its plan, as a check whose statement cannot read them.
+    failing_copies: set[tuple[str, str]] = field(default_factory=set)
+    # The copies past their source's recheck age that no source answers: the plan's
+    # confirmation withholds each and counts it `recheck_unavailable`, as
+    # `ReadPlan.confirm` does.
+    unanswered: set[tuple[str, str]] = field(default_factory=set)
     # The keys each copy's list stores; one not named stores `anyone`.
     stored_keys: dict[tuple[str, str], tuple[str, ...]] = field(default_factory=dict)
     # The tags of the observed sources the reader presents to (`ReadPlan.discovery_tags`).
@@ -119,7 +126,7 @@ class FilterWorld(LinkWorld):
 
     async def prepare(self, org: str, namespaces: list[str], **kw: Any) -> Any:
         plan = await super().prepare(org, namespaces, **kw)
-        admits = plan.check
+        admits, confirms = plan.check, plan.confirm
         plan.failed, plan.unread = self.plan_state == "failed", self.plan_state == "unread"
         plan._asked_s = self.asked_s
         plan.discovery_keys = lambda: ["anyone"]
@@ -131,12 +138,20 @@ class FilterWorld(LinkWorld):
             if plan.failed or plan.unread:
                 return []
             self.checks += 1
-            if self.checks == self.failing_check:
+            failing = {(c["namespace"], c["source_uri"]) for c in candidates} & self.failing_copies
+            if self.checks == self.failing_check or failing:
                 plan.failed = True
                 return []
             return list(await admits(candidates, live=live))
 
-        plan.check = check
+        async def confirm(items: list[Any]) -> list[Any]:
+            """As `ReadPlan.confirm`: a copy no source answers for is withheld, counted."""
+            got = await confirms(items)
+            held = [a for i in got if (a := _stored(i)) in self.unanswered]
+            coverage_tally.add_withheld("recheck_unavailable", held)
+            return [i for i in got if _stored(i) not in self.unanswered]
+
+        plan.check, plan.confirm = check, confirm
         return plan
 
     async def witness_candidates(
@@ -205,6 +220,11 @@ class FilterWorld(LinkWorld):
         monkeypatch.setattr(link_filters, "load_relations", self.load_relations)
         monkeypatch.setattr(link_filters, "readable_named", self.readable_named)
         monkeypatch.setattr(link_filters.store, "witness_candidates", self.witness_candidates)
+
+
+def _stored(item: Any) -> tuple[str, str]:
+    """Where an admitted copy is stored: its mirror and its address."""
+    return (item.candidate["namespace"], item.candidate["source_uri"])
 
 
 @pytest.fixture
@@ -1576,6 +1596,60 @@ async def test_a_page_whose_check_fails_refuses_nothing_though_it_kept_copies_pa
     assert await unlinked() == (("pub", "docs/07.md"),)
     assert world.confirmed == copies[:5]  # kept by the first check, before the plan failed
     assert _reads(world) == [("pub",), ("pub",), (MIRROR,)]
+
+
+# The address of a copy that asserts a link from ISSUE to NOTES, and of the copy at NOTES.
+ASSERTER = "drive/hidden"
+NOTES = "drive/notes"
+
+
+async def _kept_and_counted(
+    **linked_to: Any,
+) -> tuple[tuple[tuple[str, str], ...] | None, dict[str, int]]:
+    """What `linked_to` keeps, and what its compile counts into the search's coverage."""
+    with coverage_tally.collect() as tally:
+        kept = await linked(**linked_to)
+    return kept, dict(tally.counts())
+
+
+@pytest.mark.parametrize("owner_read", [False, True])
+async def test_no_copy_at_the_end_of_a_row_the_owner_check_drops_is_counted(
+    world: FilterWorld, owner_read: bool
+) -> None:
+    """Fails when a `linked_to` search's coverage depends on a row the reader may not read:
+    a copy the reader may not read asserts a link from the item to NOTES, and the search
+    counts nothing whether or not a copy that no source answers for stands at NOTES, and
+    asks the plan about no such copy. Where the reader reads the asserting copy, the copy
+    at NOTES is confirmed and counted."""
+    world.doc(ISSUE)
+    owner = _mirrored(world, ASSERTER, readable=owner_read)
+    world.link(owner[1], ISSUE, NOTES, ns=MIRROR)
+    assert await _kept_and_counted(address=ISSUE) == ((), {})
+
+    end = _mirrored(world, NOTES)
+    world.unanswered.add(end)
+    counted = {"recheck_unavailable": 1} if owner_read else {}
+    assert await _kept_and_counted(address=ISSUE) == ((), counted)
+    assert (end in world.confirmed) is owner_read
+
+
+async def test_a_check_that_fails_at_the_end_of_a_dropped_row_fails_no_plan(
+    world: FilterWorld,
+) -> None:
+    """Fails when the copy at the end of a row the owner check drops is checked: a check
+    that cannot read it fails the plan the search's mirror reads follow, so the search
+    would serve no mirrored copy where the same search with no copy there serves them.
+    Where the reader reads the asserting copy, the failed check fails the plan."""
+    world.doc(ISSUE)
+    owner = _mirrored(world, ASSERTER, readable=False)
+    world.link(owner[1], ISSUE, NOTES, ns=MIRROR)
+    world.failing_copies.add((MIRROR, f"{NOTES}#{SID}"))
+    assert [p.failed for p in (await search(linked_to={"address": ISSUE})).plans] == [False]
+
+    _mirrored(world, NOTES)
+    assert [p.failed for p in (await search(linked_to={"address": ISSUE})).plans] == [False]
+    world.admitted.add(owner)
+    assert [p.failed for p in (await search(linked_to={"address": ISSUE})).plans] == [True]
 
 
 async def test_a_mirror_is_read_apart_under_its_sources_tags_and_the_readers_keys(
