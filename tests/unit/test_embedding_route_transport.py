@@ -95,6 +95,11 @@ def _post(call: Call, texts: list[str]) -> tuple[list[list[float]], int]:
     return asyncio.run(transport.post(call, texts))
 
 
+def _pin_runs_out(address: str) -> None:
+    """The served route's pin of `address`, vetted with no admission, past its time."""
+    transport._vetted[("acme", "served", "embed.acme.example")] = (address, 0.0, Admission())
+
+
 def test_route_inputs_keep_a_reply_under_three_mebibytes_and_at_most_256() -> None:
     assert transport.route_inputs(3072) == 32
     assert transport.route_inputs(1536) == 64
@@ -296,6 +301,28 @@ def test_a_route_is_not_sent_to_an_address_pinned_under_another_routes_admission
     assert len(endpoint.requests) == 1
 
 
+@pytest.mark.parametrize(
+    ("changed", "why"),
+    [
+        (Admission(), "private or local"),
+        (Admission("embed.acme.example", True, ("10.1.5.0/24",)), "outside"),
+    ],
+    ids=["revoked", "narrowed"],
+)
+def test_a_changed_admission_is_vetted_again_before_the_pins_time_passes(
+    monkeypatch, changed: Admission, why: str
+) -> None:
+    """Fails when a pin outlives the admission it was vetted against: a platform admin's
+    revoked or narrowed admission would leave the route sending to the private address
+    until the pin's time ran out."""
+    endpoint = _Endpoint()
+    _install(monkeypatch, endpoint, ["10.1.2.3"])
+    _post(_call(admitted=Admission("embed.acme.example", True, ("10.1.0.0/16",))), ["a"])
+    with pytest.raises(RouteFailure, match=why):
+        _post(_call(admitted=changed), ["a"])
+    assert len(endpoint.requests) == 1
+
+
 def test_the_pinned_address_holds_until_its_time_passes(monkeypatch) -> None:
     endpoint = _Endpoint()
     _install(monkeypatch, endpoint, ["93.184.216.34"])
@@ -307,7 +334,7 @@ def test_the_pinned_address_holds_until_its_time_passes(monkeypatch) -> None:
     monkeypatch.setattr(transport.hosts, "_resolve_in_loop", moved)
     _post(_call(), ["a"])
     assert endpoint.requests[1].url.host == "93.184.216.34"
-    transport._vetted[("acme", "served", "embed.acme.example")] = ("93.184.216.34", 0.0)
+    _pin_runs_out("93.184.216.34")
     _post(_call(), ["a"])
     assert endpoint.requests[2].url.host == "93.184.216.35"
 
@@ -321,8 +348,7 @@ def test_a_host_keeps_its_pinned_address_while_it_still_resolves_to_it(monkeypat
         return ["93.184.216.35", "93.184.216.34"]  # round-robin DNS: a new order
 
     monkeypatch.setattr(transport.hosts, "_resolve_in_loop", reordered)
-    # The pin's time passed.
-    transport._vetted[("acme", "served", "embed.acme.example")] = ("93.184.216.34", 0.0)
+    _pin_runs_out("93.184.216.34")
     _post(_call(), ["a"])
     assert [r.url.host for r in endpoint.requests] == ["93.184.216.34", "93.184.216.34"]
     assert [key[3] for key in transport._clients] == ["93.184.216.34"]  # the one client

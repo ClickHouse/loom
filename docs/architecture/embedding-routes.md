@@ -164,7 +164,9 @@ An org admin's URL is tenant input (`server/clients/embedding_route.py`):
   `LOOM_EMBEDDING_ROUTE_ALLOW_LOOPBACK_HTTP`, for development and tests, and plain http
   only to a loopback address of such a host.
 - Each route pins the address vetted against its own admission for 60 seconds, then keeps
-  it while the host still resolves to it; the request names the host for TLS.
+  it while the host still resolves to it; the request names the host for TLS. A changed
+  admission is vetted again at the route's next call, so a revoked or narrowed one holds
+  once the routes' copy reads it.
 - No redirect, no compressed answer, an answer of at most the bytes its vectors need, and
   no header but the org's own key: never the deployment's key, the gateway's bearer or the
   identity headers.

@@ -299,15 +299,16 @@ def test_queries_a_route_keeps_answering_too_late_skip_it_in_this_process_alone(
 ) -> None:
     """Fails when a route that answers stored text but no search's query in its short wait
     adds that wait to each search of its org until a recheck fails it, or to several
-    searches each time the skip runs out, or when the searches' skip reaches the route's
-    breaker or its calls of stored text."""
+    searches each time the skip runs out, when the searches' skip reaches the route's
+    breaker or its calls of stored text, or when a query answered in time leaves the late
+    count, so a route that recovered is skipped after its next late query."""
     settings_override(embedding_route_breaker_failures=3, embedding_route_breaker_open_s=30)
     routes_read_now({"acme": _route(fallback=False)})
     tried: list[str] = []
 
     async def late_for_queries(call: transport.Call, texts: list[str]) -> Any:
         tried.append(texts[0])
-        if texts[0].startswith("stored"):
+        if texts[0].startswith(("stored", "in time")):
             return [list(ROUTED) for _ in texts], 3
         raise transport.RouteFailure("no answer within 1.25 s", timed_out=True)
 
@@ -326,6 +327,12 @@ def test_queries_a_route_keeps_answering_too_late_skip_it_in_this_process_alone(
     for query in ("five", "six"):
         assert _query(embedder, query, "docs") == embedder._embed_raw(query)
     assert tried[-2:] == ["stored again", "five"]
+    held.queries_skip_until = 0.0
+    assert _query(embedder, "in time", "docs") == ROUTED
+    # After an answered query, one late query goes to the route and starts no skip.
+    assert _query(embedder, "seven", "docs") == embedder._embed_raw("seven")
+    assert tried[-2:] == ["in time", "seven"]
+    assert held.queries_skip_until == 0.0
 
 
 def test_a_route_failure_in_a_jobs_lane_is_the_providers_and_a_busy_one_a_hold(

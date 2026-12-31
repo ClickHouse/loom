@@ -123,9 +123,10 @@ class _Gate:
             self.freed.set()
 
 
-# (org, role, host) -> (address, vetted until): the address each route's host was pinned
-# to. Each route has its own admission, so one route's pin never vouches for another's.
-_vetted: dict[tuple[str, str, str], tuple[str, float]] = {}
+# (org, role, host) -> (address, vetted until, admission): the address each route's host
+# was pinned to and the admission it was vetted against. A pin serves only that admission,
+# so one route's pin never vouches for another's, nor for a changed admission.
+_vetted: dict[tuple[str, str, str], tuple[str, float, Admission]] = {}
 # (org, role, host, address) -> its client, least recently used first.
 _clients: OrderedDict[tuple[str, str, str, str], _Held] = OrderedDict()
 # (org, role, loop) -> the calls a process has in flight to the route.
@@ -257,14 +258,15 @@ class _Target(NamedTuple):
 
 async def _target(call: Call) -> _Target:
     """The call's endpoint at an address vetted against the org's admission
-    (`hosts.vet_host_addresses`), looked up again at most every `_VET_S`. A host that
-    still resolves to its pinned address keeps it: round-robin DNS answers in a new order,
-    and a new address would move the route to a new client."""
+    (`hosts.vet_host_addresses`), looked up again at most every `_VET_S`, and at once when
+    the call's admission is not the pin's: a revoked or narrowed admission holds from the
+    next call. A host that still resolves to its pinned address keeps it: round-robin DNS
+    answers in a new order, and a new address would move the route to a new client."""
     parts = urlsplit(endpoint_url(call.base_url))
     host = (parts.hostname or "").lower()
     key = (call.org, call.role, host)
     pinned = _vetted.get(key)
-    if pinned is not None and pinned[1] > time.monotonic():
+    if pinned is not None and pinned[1] > time.monotonic() and pinned[2] == call.admitted:
         address = pinned[0]
     else:
         refusal, addresses = await hosts.vet_host_addresses(
@@ -274,7 +276,7 @@ async def _target(call: Call) -> _Target:
             _vetted.pop(key, None)
             raise RouteFailure(refusal)
         address = pinned[0] if pinned is not None and pinned[0] in addresses else addresses[0]
-        _vetted[key] = (address, time.monotonic() + _VET_S)
+        _vetted[key] = (address, time.monotonic() + _VET_S, call.admitted)
     if why := _plain_http_refusal(parts.scheme, host, address, call.admitted):
         raise RouteFailure(why)
     port = f":{parts.port}" if parts.port else ""
