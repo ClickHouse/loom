@@ -39,7 +39,14 @@ from server.core.errors import (
 from server.core.final_reads import keyed_by_index
 from server.core.hashing import hash_text, sha256_document_text, sha256_text
 from server.core.key_range import after_key_params, after_key_sql
-from server.core.naming import is_mirror_name, is_shadow, key_names, target_of, target_sql
+from server.core.naming import (
+    is_mirror_name,
+    is_shadow,
+    key_names,
+    shadow_name_sql,
+    target_of,
+    target_sql,
+)
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.rmt_carry import register
 from server.core.tag_sql import TagFilter, tag_where
@@ -592,33 +599,61 @@ async def head_columns(
 
 
 async def tags_of(
-    org: str,
-    namespace: str,
-    source_uris: Sequence[str],
-    *,
-    scope: label_scope.LabelScope | None = None,
-    ch: _CHClient | None = None,
+    org: str, namespace: str, source_uris: Sequence[str], *, ch: _CHClient | None = None
 ) -> dict[str, list[str]]:
     """{address: tags} of `source_uris`: every tag any stored row of the address carries,
     of any version, a deleted one included, as `held_addresses_sql` reads them, so a read
-    that holds addresses alone leaves out what a statement leaves out. With `scope`, the
-    rows that scope's condition keeps (`label_scope.namespaces_sql`), each version judged
-    by its own label columns: the namespace's own rows less those carrying a removal the
-    request does not hold, and the rows of the derived shadow sets it reads, for a reader
-    that serves the address only a row that scope admits. An address with no row is
-    absent. One statement for each list of addresses a parameter carries."""
+    that holds addresses alone leaves out what a statement leaves out. An address with no
+    row is absent. One statement for each list of addresses a parameter carries. A reader
+    that serves an address only a head its label scope admits reads `served_tags`."""
+    client = ch or _default_client()
+    out: dict[str, list[str]] = {}
+    for part in ch_params.chunks(sorted(set(source_uris))):
+        rows = await client.query_all(
+            "SELECT source_uri, groupUniqArrayArray(tags) AS tags FROM loom.documents "
+            "WHERE org = {org:String} AND namespace = {ns:String} "
+            "AND source_uri IN {uris:Array(String)} GROUP BY source_uri LIMIT {limit:UInt32}",
+            params={"org": org, "ns": namespace, "uris": part, "limit": len(part)},
+        )
+        out.update((str(r["source_uri"]), list(r["tags"] or ())) for r in rows)
+    return out
+
+
+async def served_tags(
+    org: str,
+    scope: label_scope.LabelScope,
+    source_uris: Sequence[str],
+    *,
+    ch: _CHClient | None = None,
+) -> dict[str, list[str]]:
+    """{address: tags} of `source_uris` under `scope`, a request's label scope of one
+    target (any other raises `ValueError`): every tag of every version, a deleted one
+    included, of the one name at each address whose head a read under that scope serves,
+    as `source_claims.served_document` picks it. Of the target and the derived shadows
+    the scope reads, the name whose head (`FINAL`) the condition admits, a live head
+    before a deleted one, then the newest, then the target's. The condition judges heads,
+    never a version on its own: a name whose head the scope hides gives none of its
+    versions a say, and the tags of a name the scope admits are every version's, an older
+    one the scope hides included, as `tags_of` takes them. The heads are those ClickHouse
+    holds, as the statements that leave held addresses out read them. An address with no
+    head the scope admits is absent. One statement for each list of addresses a parameter
+    carries; it reads every row of the names in its range twice, hidden ones included."""
+    if scope.targets is None or len(scope.targets) != 1:
+        raise ValueError(f"served_tags reads one target's names, not {scope.targets!r}")
     client = ch or _default_client()
     out: dict[str, list[str]] = {}
     for part in ch_params.chunks(sorted(set(source_uris))):
         params: dict[str, Any] = {"org": org, "uris": part, "limit": len(part)}
-        if scope is None:
-            params["ns"] = namespace
-            names = "namespace = {ns:String}"
-        else:
-            names = label_scope.namespaces_sql(scope, params)
+        names = label_scope.namespaces_sql(scope, params)
+        # Each name's head is judged after FINAL resolves it, and the target's wins a tie,
+        # as `served_document` picks; the outer read takes every version of that name.
         rows = await client.query_all(
             "SELECT source_uri, groupUniqArrayArray(tags) AS tags FROM loom.documents "
-            f"WHERE org = {{org:String}} AND {names} "
+            "WHERE org = {org:String} AND (namespace, source_uri) IN (SELECT argMax(namespace,"
+            f" (superseded_at IS NULL, version, NOT {shadow_name_sql()})) AS served_name,"
+            " source_uri FROM loom.documents FINAL WHERE org = {org:String}"
+            f" AND {names} AND source_uri IN {{uris:Array(String)}}"
+            " GROUP BY source_uri LIMIT {limit:UInt32}) "
             "AND source_uri IN {uris:Array(String)} GROUP BY source_uri LIMIT {limit:UInt32}",
             params=params,
         )

@@ -597,8 +597,8 @@ Loom omits the database details from `Server-Timing` if the request:
 - calls `namespace.history_coverage` under a label scope that can leave out a version of
   the namespace;
 - or, in an org that may hold a labelled row, reads memory by key, id or block, or such a
-  document, at all, calls `namespace.history_coverage`, a write's read of a key's head or versions and a change request's settling
-  included, or makes a knowledge write by address
+  document, at all, a write's read of a key's head or versions and a change request's settling
+  included, calls `namespace.history_coverage`, or makes a knowledge write by address
   ([reading labelled rows](../architecture/labels.md#reading-labelled-rows)).
 
 The ledger row of a request keeps the store figures `Server-Timing` leaves out for a

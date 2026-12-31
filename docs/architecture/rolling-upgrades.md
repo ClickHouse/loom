@@ -30277,23 +30277,30 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_identity_key_reads_store_figures.py` checks N's side; the
       mixed-version gate does not check this rule.
 
-1158. **A read of one document at an address judges a native withhold by the rows its
-      caller's label scope admits and holds the request's store figures back before its
-      first statement, and `namespace.history_coverage` holds them back at its start** (no
-      migration, no setting, no stored form, no wire field; `document_reads._serving_scope`,
-      `copy_freshness.kept` with a scope, `documents.tags_of`). On N, `knowledge.get` at the
-      present time, `knowledge.outline` and the chunks `knowledge.synthesize` reads of a
-      document take the request's label scope of the target, hold the request's store
-      figures back by it and the org, and, while a native withhold applies, read the tags
-      of the rows at the address that scope admits, under the target and the derived
-      shadow sets it reads. N-1 reads the tags of every row of the target there: a hidden
-      document that carries a withheld source's tag answers the address as missing where N
-      serves the document the caller reads, a document the caller reads in the shadow that
-      carries such a tag is served where N answers missing, and an address left out on a
-      tag keeps its figures. `namespace.history_coverage` on N holds its figures back by
-      the request's label scope of the namespace and the org; N-1 counts them, so they
-      grow with versions the condition leaves out. While both serve, a request's answer and
-      figures follow the build that served it. A rollback needs no step.
+1158. **A read of one document at an address judges a native withhold by the name whose head
+      its caller is served, and holds the request's store figures back first;
+      `namespace.history_coverage` holds them back at its start** (no migration, no
+      setting, no stored form, no wire field; `copy_freshness.kept` with a scope,
+      `documents.served_tags`, `document_reads._serving_scope`). On N, `knowledge.get`
+      today and at a past time, `knowledge.outline`, the chunks `knowledge.synthesize`
+      reads of a document, `knowledge.citations.check` and the other citation checks, a
+      proposal's document sources, a write's label of the documents it cites and a get's
+      read of an address's drafts pass the request's label scope of the target to the
+      withhold check, which holds the request's store figures back by it and the org.
+      Where that scope's condition reads a label column and a native withhold applies,
+      the check reads the tags of every version of the one name, the target or a derived
+      shadow, whose head the scope serves. N-1 reads the tags of every row of the target
+      there: a document the caller's labels hide that carries a withheld source's tag
+      answers the address as missing where N serves the shadow's document the caller
+      reads; a shadow document the caller reads that carries such a tag is served where N
+      answers missing; a newer shadow document served beside an older tagged document of
+      the target is withheld where N serves it, while the drafts of the address stay
+      withheld on both; and an address left out on a tag keeps its figures. A citation
+      check and a write's label on N-1 judge as N-1's `knowledge.get` does.
+      `namespace.history_coverage` on N holds its figures back by the request's label
+      scope of the namespace and the org; N-1 counts them, so they grow with versions the
+      condition leaves out. While both serve, a request's answer and figures follow the
+      build that served it. A rollback needs no step.
       `tests/unit/test_withheld_address_figures.py` checks N's side; the mixed-version gate
       does not check this rule.
 

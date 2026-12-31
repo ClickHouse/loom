@@ -44,6 +44,7 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.hashing import sha256_document_text
+from server.core.label_scope import LabelScope
 from server.core.pg_lease import PublicationPending, answered
 from server.core.repo_base import _CHClient
 from server.knowledge.api.models_anchors import (
@@ -892,14 +893,23 @@ class GetReads:
 
 
 async def get_reads(
-    org: str, namespace: str, source_uri: str, *, mine: bool, draft_id: str | None
+    org: str,
+    namespace: str,
+    source_uri: str,
+    *,
+    mine: bool,
+    draft_id: str | None,
+    scope: LabelScope,
 ) -> GetReads:
     """knowledge.get's reads of the document's drafts for the caller (`GetReads`), named
     as its writes stamp the drafts it authors (`document_rules.review_actor`). A
     withheld document, a copy of an assigned source nobody verified within the bound or a
     native source's past its deletion bound, and a document whose newest row the label
     condition leaves out (`documents.label_hidden`), have none of their drafts read: the
-    address answers as one that holds none. A writer check that could not be read leaves
+    address answers as one that holds none. A native source's document is withheld where
+    `knowledge.get` withholds the document it serves, judged under `scope`, the request's
+    label scope of the target, and where the namespace's own document, whose drafts these
+    are, carries the source's tag. A writer check that could not be read leaves
     out what a writer alone reads of the drafts: the other authors' drafts, the marks an
     open draft clears and what publishing the named draft does. It marks the request the
     server's where it alone withholds the draft `draft_id` names. Another author's code
@@ -908,7 +918,10 @@ async def get_reads(
     (closed), the server's too."""
     now = naive_utc_now_ms()
     actor = document_rules.review_actor()
-    withheld = await copy_freshness.hidden(org, namespace, source_uri)
+    withheld = await copy_freshness.hidden(org, namespace, source_uri, scope=scope)
+    # The drafts are the namespace's own document's: its tags withhold them too, when a
+    # newer document of the shadow is the one served.
+    withheld = withheld or await copy_freshness.hidden(org, namespace, source_uri)
     if withheld or await documents_repo.label_hidden(org, namespace, [source_uri], own_write=True):
         writer = await authz.row_reach(org, namespace, authz.Role.WRITER)
         return GetReads(actor, bool(writer), [], None, [], now)

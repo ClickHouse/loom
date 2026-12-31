@@ -1087,9 +1087,9 @@ async def handle_knowledge_outline(input: KnowledgeOutlineInput) -> KnowledgeOut
     document is the one `knowledge.get` serves at the address, under the namespace or its
     derived shadow (`source_claims.served_document`), and its sections are those of its
     chunks under the name it is stored under. Whether the namespace withholds the address
-    is judged by the rows the request's label scope admits (`_serving_scope`). The outline
-    notes no row on the run's record, so its record takes every set its label scopes admit
-    (`run_reads`), those of the document's marks included."""
+    is judged by the name whose head the request's label scope serves (`_serving_scope`).
+    The outline notes no row on the run's record, so its record takes every set its label
+    scopes admit (`run_reads`), those of the document's marks included."""
     # served: hidden_text.served
     from server.knowledge.app import source_access, source_claims, source_documents
     from server.knowledge.store import chunks as knowledge_repo
@@ -1307,7 +1307,7 @@ async def _current_answer(
     store figures are held back before any of them (`_serving_scope`)."""
     from server.knowledge.app import source_access
 
-    await _serving_scope(input.org, input.namespace)
+    scope = await _serving_scope(input.org, input.namespace)
     key = (input.namespace, input.source_uri)
     persons = keep is None or "discussion" in keep  # a discussion left out looks up no person
     # Beside the row's read: the namespace's own document is the usual answer.
@@ -1322,6 +1322,7 @@ async def _current_answer(
             input.source_uri,
             mine=input.draft == "mine",
             draft_id=input.draft_id,
+            scope=scope,
         )
     )
     # The plan is awaited first even when the own document is found: it may mark the call
@@ -2176,10 +2177,11 @@ async def _serving_scope(org: str, namespace: str) -> label_scope.LabelScope:
     figures held back by it and the org before the read's first statement
     (`request_work.withhold_store_parts_under`). The read first asks whether the namespace
     withholds the address (`copy_freshness.hidden`): under a native withhold, the tags of
-    the rows there that this scope admits decide, so a row the caller's labels hide
-    withholds nothing, though the tags read still reads it, and an address left out
-    answers before the document read holds anything back. In an org with no labelled row
-    the plain filter keeps the figures."""
+    every version of the one name whose head this scope serves decide
+    (`documents.served_tags`), so a document the caller's labels hide withholds nothing,
+    though the tags read still reads it, and an address left out answers before the
+    document read holds anything back. In an org with no labelled row the plain filter
+    keeps the figures."""
     scope = await label_scope.scope(org, [naming.target_of(namespace)])
     await request_work.withhold_store_parts_under(org, scope)
     return scope
@@ -2203,7 +2205,8 @@ async def _ordinary_get_row(input: KnowledgeGetInput) -> DocumentRow | None:
     """The namespace's own document at the address; None for an address that holds
     nothing, and for a copy of an assigned source nobody verified within the bound or a
     document of a native source withheld past its deletion bound, which is not read. The
-    withhold is judged by the rows the request's label scope admits (`_serving_scope`)."""
+    withhold is judged by the name whose head the request's label scope serves
+    (`_serving_scope`)."""
     # served: hidden_text.served
     from server.knowledge.app import source_claims
 
@@ -2235,9 +2238,11 @@ async def readable_heads(
     read each time, without their text, uncounted in the request, as a request's every
     read of a shadow through `documents._newest` is. Of the sets that carry items, the scope
     checks those the shadow's heads carry alone, and reads by id those of them the
-    shadow's loaded copy lacks (`namespace_labels.citing`). Raises `StampsUnread` when
-    what the namespace withholds could not be read (`copy_freshness.served` with
-    `strict`), `LabelStateUnavailable` when that scope could not be read whole or a
+    shadow's loaded copy lacks (`namespace_labels.citing`). What the namespace withholds
+    is judged as `knowledge.get` judges it, under the request's label scope of the target.
+    Raises `StampsUnread` when what the namespace withholds could not be read
+    (`copy_freshness.served` with `strict`), `LabelStateUnavailable` when that scope
+    could not be read whole or a
     mirror's check could not be read, so a document the caller may read is never answered
     as missing, and `LabelSetsPastBound` when the sets of heads the writer's entries admit
     are past a bound of that scope."""
@@ -2246,7 +2251,8 @@ async def readable_heads(
     from server.knowledge.app import source_access
     from server.knowledge.store import documents as documents_repo
 
-    served = await copy_freshness.served(org, namespace, source_uris, strict=True)
+    target = await label_scope.scope(org, [naming.target_of(namespace)])
+    served = await copy_freshness.served(org, namespace, source_uris, strict=True, scope=target)
     shadow = None if naming.is_reserved_name(namespace) else naming.shadow_of(namespace)
     read = await asyncio.gather(
         documents_repo.head_reach(org, namespace, served),
@@ -2763,7 +2769,8 @@ async def served_chunks(
     a hidden-text reason is led by its label for the model. Empty for a document chunked
     under another model, until `loom rechunk`, and for a copy of an assigned source nobody
     verified within the bound or a document of a native source withheld past its deletion
-    bound, judged by the rows the request's label scope admits (`_serving_scope`)."""
+    bound, judged by the name whose head the request's label scope serves
+    (`_serving_scope`)."""
     # served: hidden_text.served
     from server.knowledge.app import source_claims
     from server.knowledge.store import chunks as knowledge_repo

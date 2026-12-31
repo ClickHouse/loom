@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Literal
 
-from server.core import audit_label, naming, pg
+from server.core import audit_label, label_scope, naming, pg
 from server.core.ch import query_tag, sequential_reads
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.errors import AsOfAmbiguousError, PastTimeUnsupportedError, ValidationError
@@ -345,16 +345,19 @@ async def _head(org: str, ns: str, uri: str) -> DocumentRow | None:
     time names its title and metadata from: the one the request is served under the
     namespace or its derived shadow, as a read of today picks it
     (`source_claims.served_document`), so a document stored in the shadow alone is read
-    by a reader of its label set. None for a withheld copy, which answers as an address
-    that holds nothing, and when the label condition leaves out every head there, which
-    answers as missing at every time: an older ingestion is never served in its place.
+    by a reader of its label set. None for a withheld document, judged as a read of today
+    judges it under the request's label scope of the target (`copy_freshness.hidden`),
+    which answers as an address that holds nothing, and when the label condition leaves
+    out every head there, which answers as missing at every time: an older ingestion is
+    never served in its place.
     The heads read are named by the request's label scope, not by what the address
     holds, so under the ClickHouse authority a hidden document and an empty address send
     the same statements; under the Postgres authority a head ClickHouse does not hold yet
     can add reads (`documents.get_many_by_uris`). Each is read at the read's own
     sequential consistency rather than as an own write."""
     # served: hidden_text.served — only `_exact` serves the head's text (`_get_output`)
-    if await copy_freshness.hidden(org, ns, uri):
+    scope = await label_scope.scope(org, [naming.target_of(ns)])
+    if await copy_freshness.hidden(org, ns, uri, scope=scope):
         return None
     return await source_claims.served_document(
         org, ns, uri, include_superseded=True, own_write=False

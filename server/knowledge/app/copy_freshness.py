@@ -89,7 +89,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Final, NamedTuple
 
 from server.auth.context import org_quota_key
-from server.core import ch_params, tenant_pool
+from server.core import ch_params, request_work, tenant_pool
 from server.core.background import gather_pair_or_cancel
 from server.core.ch import (
     decision_reads,
@@ -921,27 +921,38 @@ async def kept(
     ch: Any = None,
 ) -> list[str]:
     """`uris` in order, without those `held` leaves out (`Withheld.hides_address`). The
-    tags of the addresses that are no copy address are read once for the list
-    (`documents.tags_of`, a decision statement), and only while a native withhold applies
-    in the namespace (`Withheld.needs_tags`): of every row at them, or with `scope`, the
-    request's label scope of the namespace, of the rows it admits, under the namespace and
-    the derived shadow sets it reads, for a reader that serves an address only a row that
-    scope admits (`source_claims.served_document`), so a row the caller's labels hide
-    withholds no address of theirs. A tags read that fails leaves every such address out
-    and notes `source_withhold_unread`. With `strict`, for a caller to whom a missing
-    address means a deleted document, an address left out because something was not read
-    raises `StampsUnread` instead: a copy address where the stamps were not read, any
-    other where the withhold cards, their sources' registrations or clocks rows, or the
-    tags were not."""
+    tags of the addresses that are no copy address are read once for the list, a decision
+    statement, and only while a native withhold applies in the namespace
+    (`Withheld.needs_tags`): of every row of the namespace at them (`documents.tags_of`),
+    or with `scope`, the request's label scope of the namespace whose condition reads a
+    label column (another target's raises `ValueError`), of every version of the one name
+    at each address whose head a read under that scope serves (`documents.served_tags`,
+    as `source_claims.served_document` picks it): a document the caller's labels hide
+    withholds no address of theirs, and the document they are served is judged by its own
+    tags. That read still reads the hidden rows in its range, so with `scope` the
+    request's store figures are held back by it and the org first
+    (`request_work.withhold_store_parts_under`). A tags read that fails leaves every such
+    address out and notes `source_withhold_unread`. With `strict`, for a caller to whom a
+    missing address means a deleted document, an address left out because something was
+    not read raises `StampsUnread` instead: a copy address where the stamps were not
+    read, any other where the withhold cards, their sources' registrations or clocks
+    rows, or the tags were not."""
+    if scope is not None:
+        await request_work.withhold_store_parts_under(org, scope)
     asked = list(uris)
     native = [uri for uri in asked if not is_copy_address(uri)]
     if strict and held.refuses(namespace, asked):
         raise StampsUnread("the namespace's withhold state was not read")
     tags: Mapping[str, Collection[str]] = {}
     if native and held.needs_tags(namespace):
+        if scope is not None and scope.targets != (namespace,):
+            raise ValueError(f"kept reads {namespace!r} under a scope of {scope.targets!r}")
         try:
             with query_tag("copy_withheld_tags"), decision_reads():
-                tags = await documents.tags_of(org, namespace, native, scope=scope, ch=ch)
+                if scope is not None and scope.reads_labels:
+                    tags = await documents.served_tags(org, scope, native, ch=ch)
+                else:  # no label condition: every row of the namespace there
+                    tags = await documents.tags_of(org, namespace, native, ch=ch)
         except Exception as e:  # tags that cannot be read leave the addresses out, or refuse
             if strict:
                 raise StampsUnread("the documents' tags were not read") from e
