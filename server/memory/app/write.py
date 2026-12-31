@@ -142,14 +142,15 @@ _KIND_ROW_HELD: Final = (
     "Write the key from a call that reads none of the label and is served no labelled "
     "version of the key."
 )
-# A held memory.move refused so: its label is its source's, joined with what the call
-# read for a `value` (`move._carried_label`, `rewritten_label`), so another key is the way.
+# A held memory.move whose source is stored apart (`_renamed_apart`): its label carries
+# the source's whatever the call reads (`move._carried_label`, `rewritten_label`), so a
+# call that reads none of it stores no such row at that key.
 _KIND_ROW_HELD_MOVE: Final = (
     labels.KIND_ROW_STORED + " This move restates a protected row of the new key, so it "
     "keeps that row's type whatever type it sends, and its row would be stored under a "
     "label, its own or that of the version of the key it replaces, that {what}. Nothing "
-    "was written. A move keeps its source's label whatever the call reads, so move the row "
-    "to another key."
+    "was written. The moved row is stored under a label of its own, which a move keeps "
+    "whatever the call reads, so move the row to another key."
 )
 
 
@@ -1613,16 +1614,15 @@ def _judge_kind_again(input: MemorySetInput, stored_label: Any) -> None:
     by its own. A write whose own type and tags make no kind's row, and which the held head
     makes one, is judged again here, whether its writer computed `MemorySetInput._kind_row`
     (false here) or sets none, and refused when its label stores it apart, in a text that
-    offers no other type: `_KIND_ROW_HELD`, or `_KIND_ROW_HELD_MOVE` for memory.move's new
-    row (`conflicts.renamed_key`). A writer that set the flag true, memory.move's kept
+    offers no other type: `_KIND_ROW_HELD`, or `_KIND_ROW_HELD_MOVE` for memory.move's
+    new row when the row it renames is stored apart (`MemorySetInput._renamed_apart`),
+    whose label no call's reads clear. A writer that set the flag true, memory.move's kept
     redirect among them, was judged there whatever its own type and tags. A write whose
     own type and tags already make a kind's row and whose writer sets no flag (an
     in-process copy of a stored row) is stored where its label puts it."""
-    from server.memory.app import conflicts as _cf
-
     input._kind_row = labels.is_kind_row(input.memory_type, input.tags)
     if input._kind_row and stored_label is not None and stored_label.stored_apart:
-        text = _KIND_ROW_HELD_MOVE if _cf.renamed_key() else _KIND_ROW_HELD
+        text = _KIND_ROW_HELD_MOVE if input._renamed_apart else _KIND_ROW_HELD
         what = _NAMES_APART if stored_label.names else _ITEMS_APART
         raise labels.not_carried(text.replace("{what}", what), stored_label.names, cause="record")
 

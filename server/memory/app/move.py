@@ -945,6 +945,7 @@ async def handle_memory_move(input: MemoryMoveInput) -> MemoryMoveOutput:
     set_input._states_scope = True
     # The row it renames: held to its width, and for a value to its readers.
     set_input._renamed_label = label_rules.row_label(source)
+    set_input._renamed_apart = naming.is_shadow(source.namespace)
     set_input._renamed_user = source.user_id if input.value is not None else None
     # A kind's or a decision's row, one already in the shadow too, is stored apart by no
     # move: its record is kept beside a row of its namespace. Nor is its redirect, which

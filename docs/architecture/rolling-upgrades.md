@@ -29345,8 +29345,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       text under a type of no kind and without the `decision` tag, or from a call that
       reads none of the label and is served no labelled version of the key. A held
       restatement keeps the protected row's type whatever type it sends, so the client
-      writes it from such a call, and a held `memory.move` keeps its source's label
-      whatever the call reads, so the client moves the row to another key. A row N-1
+      writes it from such a call; a held `memory.move` of a row stored apart keeps its
+      label whatever the call reads, so the client moves it to another key. A row N-1
       stored in the shadow stays: N serves, deletes and redacts it and refuses to revise
       or restore it. A `memory.consolidate` summary and `namespace.restore` store one there
       on both builds, and `memory.move` does on N-1, while N refuses the move as it refuses
