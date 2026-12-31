@@ -320,7 +320,7 @@ def test_the_unfolded_form_holds_for_each_listed_value_and_an_empty_list_stays_p
     assert not any("subquery" in line for line in plan), plan
 
 
-def test_the_folded_form_tests_one_subquery_over_the_parameters_of_the_positive_form() -> None:
+def test_spelled_in_tests_one_subquery_over_the_parameters_one_of_cuts() -> None:
     """Fails when `spelled_in` binds a list in another text than one `IN` subquery folding
     every parameter with `lowerUTF8`, or cuts a longer list differently from `one_of`."""
     assert spelled_in("c", [], "p") == (
@@ -336,7 +336,9 @@ def test_the_folded_form_tests_one_subquery_over_the_parameters_of_the_positive_
 
 
 @_binary
-def test_the_folded_form_holds_for_a_name_of_each_parameter_and_none_of_an_empty_list() -> None:
+def test_spelled_in_holds_for_a_name_of_each_parameter_in_a_lowerutf8_case_and_none_of_an_empty_list() -> (
+    None
+):
     """On the `clickhouse` binary `spelled_in` holds for a value that is a name of any of
     its parameters in a case `lowerUTF8` folds onto it, U+019B against a name bound with
     U+A7DC included, and for no other value; over an empty list it holds for none. Fails
