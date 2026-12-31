@@ -30477,7 +30477,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       this order. Review checks the order and the other such reads; the mixed-version gate
       does not check this rule.
 
-1143. **A links read reads no finding record or decision at the end of a row its owner
+1163. **A links read reads no finding record or decision at the end of a row its owner
       check drops** (no migration, no setting, no wire field; no stored row changes
       shape). N resolves the records and decisions that own a page's rows, those at the
       ends of rows an item the read may read asserts (the seed, or an owner an earlier
