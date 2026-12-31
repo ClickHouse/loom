@@ -83,6 +83,18 @@ _RULES = {
 }
 
 
+def _sync_one_more(repo: _Repo, token: str, namespace: str, markers: list[str]) -> None:
+    """Sync `markers`, the last of which no earlier sync carried, until the answer counts
+    it: `present` counts the refs a call wrote, so the lines an earlier sync carried add
+    nothing to it, and under the Postgres memory authority the lookup reads ClickHouse's
+    copy of the memory, which can lag a write by seconds."""
+    for _ in range(30):
+        if repo.sync(token, [namespace], markers)["present"] == 1:
+            return
+        time.sleep(1)
+    pytest.fail("the marker never resolved")
+
+
 def test_a_poll_under_instruction_state_lists_what_a_sync_changed(
     control_plane_url: str, mint_test_token: Any
 ) -> None:
@@ -106,7 +118,7 @@ def test_a_poll_under_instruction_state_lists_what_a_sync_changed(
         listed = _ok(control_plane_url, repo.admin, "memory.list", in_file)
         known = listed["namespace_version"]
         assert sorted(_keys(listed["entries"])) == keys[: carried - 1]
-        repo.sync_until_present(writer, [ns], markers[:carried])
+        _sync_one_more(repo, writer, ns, markers[:carried])
         polled = in_file | {"known_version": known}
         poll = _ok(control_plane_url, repo.admin, "memory.list", polled)
         unfiltered = plain | {"known_version": known}
