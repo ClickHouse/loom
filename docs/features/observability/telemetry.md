@@ -1363,6 +1363,11 @@ A level is expected to be non-zero and to drain.
 
 Under `LOOM_STORAGE_AUTHORITY=postgres`: how long a write takes to become searchable, and
 what ClickHouse is still owed (`loom.ch.inserts` counts under either authority) ([pipeline SLOs](../../operations/monitoring.md#pipeline-slos)).
+A read's wait for the revisions its caller reads in a namespace its label scope narrows
+(`pg_validation.admit_readable`), a `memory.search`'s included, records no
+`loom.pg.search_wait_ms` sample, so `LoomSearchWaitDeadline` misses its 503; in an org
+whose removals could not be read, or number more than `LOOM_LABEL_REMOVALS_MAX`, that is
+every `memory.search` wait.
 
 | Metric                                                                                    | Type      | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | ----------------------------------------------------------------------------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

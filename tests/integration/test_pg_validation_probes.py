@@ -178,7 +178,7 @@ async def test_live_versions_serve_a_document_only_while_its_head_shows_it(conn:
         _doc("copied", 25),  # built from the id's revision 10 under this key
         _doc("missing", 10),
     ]
-    assert await pg_memory.live_versions("o", served + refused) == set(served)
+    assert await pg_memory.live_versions("o", served + refused) == (set(served), set())
 
 
 async def test_chunk_heads_read_each_writers_heads_in_every_session(conn: Any) -> None:
@@ -197,11 +197,11 @@ async def test_chunk_heads_read_each_writers_heads_in_every_session(conn: Any) -
     await seal_as_boot(conn)
     ident, missing = ("n", "a", "u", "k"), ("n", "a", "u", "missing")
 
-    served = await pg_memory.chunk_heads("o", [ident, missing])
-    assert list(served) == [ident]
+    served, apart = await pg_memory.chunk_heads("o", [ident, missing])
+    assert list(served) == [ident] and apart == set()
     assert sorted(served[ident]) == [("one", "semantic"), ("two", "episodic")]
-    every = await pg_memory.chunk_heads("o", [ident, missing], servable=False)
-    assert list(every) == [ident]
+    every, apart = await pg_memory.chunk_heads("o", [ident, missing], servable=False)
+    assert list(every) == [ident] and apart == set()
     assert sorted(every[ident]) == [
         ("high", "semantic"),
         ("lapsed", "semantic"),
@@ -264,7 +264,7 @@ async def test_live_versions_probe_one_head_per_document(
     docs = [
         (f"n{i % 20}", "a", f"u{i % 100}", f"s{i % 50}", f"k{i}", "semantic", i, "") for i in _ASKED
     ]
-    assert await pg_memory.live_versions("o", docs) == set(docs)
+    assert await pg_memory.live_versions("o", docs) == (set(docs), set())
     (statement,) = sent
     reads = await _head_reads(conn, statement, plan)
     assert sum(n["Actual Rows"] * n["Actual Loops"] for n in reads) == len(docs)
@@ -276,7 +276,8 @@ async def test_chunk_heads_probe_only_the_asked_writers_heads(
 ) -> None:
     sent = await _an_org_of_heads(conn, monkeypatch)
     idents = [(f"n{i % 20}", "a", f"u{i % 100}", f"k{i}") for i in _ASKED]
-    assert len(await pg_memory.chunk_heads("o", idents)) == len(idents)
+    heads, apart = await pg_memory.chunk_heads("o", idents)
+    assert len(heads) == len(idents) and apart == set()
     (statement,) = sent
     reads = await _head_reads(conn, statement, plan)
     assert sum(n["Actual Rows"] * n["Actual Loops"] for n in reads) == len(idents)

@@ -2973,11 +2973,11 @@ async def test_a_stale_hit_is_replaced_from_the_remainder_and_left_off_the_next_
     monkeypatch.setattr(settings, "storage_authority", "postgres")
     gone = {"p2", "t1"}
 
-    async def _live(org: str, ids: list[tuple[Any, ...]]) -> set[tuple[Any, ...]]:
-        return {i for i in ids if i[4] not in gone}
+    async def _live(org: str, ids: list[tuple[Any, ...]]) -> tuple[set[Any], set[Any]]:
+        return {i for i in ids if i[4] not in gone}, set()
 
-    async def _heads(org: str, ids: list[tuple[Any, ...]]) -> dict[Any, Any]:
-        return {}
+    async def _heads(org: str, ids: list[tuple[Any, ...]]) -> tuple[dict[Any, Any], set[Any]]:
+        return {}, set()
 
     monkeypatch.setattr(pg_memory, "live_versions", _live)
     monkeypatch.setattr(pg_memory, "chunk_heads", _heads)
@@ -3018,12 +3018,13 @@ async def test_stale_named_hits_cannot_hide_a_later_match_or_its_fallback(
     rest = [*skipped, _hit("ordinary"), _hit("later")]
     checked = []
 
-    async def live(org: str, ids: list[tuple[Any, ...]]) -> set[tuple[Any, ...]]:
+    async def live(org: str, ids: list[tuple[Any, ...]]) -> tuple[set[Any], set[Any]]:
         checked.append({i[4] for i in ids})
-        return {i for i in ids if i[4] in {"ordinary", "later"} or (approved and i[4] == "guide")}
+        served = {"ordinary", "later"} | ({"guide"} if approved else set())
+        return {i for i in ids if i[4] in served}, set()
 
-    async def heads(org: str, ids: list[tuple[Any, ...]]) -> dict[Any, Any]:
-        return {}
+    async def heads(org: str, ids: list[tuple[Any, ...]]) -> tuple[dict[Any, Any], set[Any]]:
+        return {}, set()
 
     monkeypatch.setattr(pg_memory, "live_versions", live)
     monkeypatch.setattr(pg_memory, "chunk_heads", heads)
@@ -3062,12 +3063,12 @@ async def test_a_folded_chunk_is_checked_by_its_parents_key(
     monkeypatch.setattr(settings, "storage_authority", "postgres")
     asked: list[Any] = []
 
-    async def _live(org: str, ids: list[Any]) -> set[Any]:
-        return set()
+    async def _live(org: str, ids: list[Any]) -> tuple[set[Any], set[Any]]:
+        return set(), set()
 
-    async def _heads(org: str, ids: list[Any]) -> dict[Any, Any]:
+    async def _heads(org: str, ids: list[Any]) -> tuple[dict[Any, Any], set[Any]]:
         asked.extend(ids)
-        return {("n", "a", "u", "long"): [("the long value", "semantic")]}
+        return {("n", "a", "u", "long"): [("the long value", "semantic")]}, set()
 
     monkeypatch.setattr(pg_memory, "live_versions", _live)
     monkeypatch.setattr(pg_memory, "chunk_heads", _heads)
@@ -3106,12 +3107,12 @@ async def test_a_hit_made_from_a_chunk_is_judged_by_its_row_and_its_chunk(
     }
     asked: list[Any] = []
 
-    async def _live(org: str, ids: list[Any]) -> set[Any]:
+    async def _live(org: str, ids: list[Any]) -> tuple[set[Any], set[Any]]:
         asked.extend(ids)
-        return live & set(ids)
+        return live & set(ids), set()
 
-    async def _heads(org: str, ids: list[Any]) -> dict[Any, Any]:
-        return {i: [("the long value", "semantic")] for i in ids}
+    async def _heads(org: str, ids: list[Any]) -> tuple[dict[Any, Any], set[Any]]:
+        return {i: [("the long value", "semantic")] for i in ids}, set()
 
     monkeypatch.setattr(pg_memory, "live_versions", _live)
     monkeypatch.setattr(pg_memory, "chunk_heads", _heads)
@@ -3175,12 +3176,12 @@ async def test_a_hit_is_judged_by_the_content_hash_its_document_carries(
     head, lost = "a" * 64, "b" * 64
     asked: list[Any] = []
 
-    async def _live(org: str, ids: list[Any]) -> set[Any]:
+    async def _live(org: str, ids: list[Any]) -> tuple[set[Any], set[Any]]:
         asked.extend(ids)
-        return {i for i in ids if i[7] != lost}
+        return {i for i in ids if i[7] != lost}, set()
 
-    async def _heads(org: str, ids: list[Any]) -> dict[Any, Any]:
-        return {i: [("the long value", "semantic")] for i in ids}
+    async def _heads(org: str, ids: list[Any]) -> tuple[dict[Any, Any], set[Any]]:
+        return {i: [("the long value", "semantic")] for i in ids}, set()
 
     monkeypatch.setattr(pg_memory, "live_versions", _live)
     monkeypatch.setattr(pg_memory, "chunk_heads", _heads)
@@ -3285,6 +3286,26 @@ async def test_a_parked_page_reads_on_past_stale_rows_and_resumes_after_the_last
 
 
 @pytest.mark.asyncio
+async def test_a_parked_row_whose_head_the_scope_leaves_out_is_skipped_uncounted(
+    monkeypatch: pytest.MonkeyPatch,
+    current_parked_heads: None,
+) -> None:
+    """A row of a key whose head the caller's label scope leaves out answers as one with no
+    head: skipped, and counted as neither served nor stale. Fails when it is counted."""
+    from server.memory.app.search import pg_validation
+    from server.memory.app.search.output import _parked_slice
+    from server.memory.app.search.pg_validation import Verdict
+
+    async def _flags(org: str, namespace: str, hits: list[Any]) -> list[Verdict]:
+        return [Verdict.HIDDEN if h.memory_key == "hidden" else Verdict.SERVED for h in hits]
+
+    monkeypatch.setattr(pg_validation, "stale_flags", _flags)
+    payload = _parked_page([_hit("hidden"), _hit("a"), _hit("b"), _hit("c")])
+    hits, nxt, dropped = await _parked_slice(_page_input(2), payload, 0, {"n"})
+    assert [h.memory_key for h in hits] == ["a", "b"] and (nxt, dropped) == (3, 0)
+
+
+@pytest.mark.asyncio
 async def test_a_page_parked_for_a_date_filter_answers_as_expired(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -3385,11 +3406,11 @@ async def test_a_later_page_drops_a_hit_whose_document_hash_is_not_its_heads(
     # Per key: its document's version and hash, and its head's version after the loss.
     docs = {"held": (9, head, 9), "older": (9, lost, 5), "reused": (9, lost, 9)}
 
-    async def _live(org: str, ids: list[Any]) -> set[Any]:
-        return {i for i in ids if i[7] in ("", head)}
+    async def _live(org: str, ids: list[Any]) -> tuple[set[Any], set[Any]]:
+        return {i for i in ids if i[7] in ("", head)}, set()
 
-    async def _chunks(org: str, ids: list[Any]) -> dict[Any, Any]:
-        return {}
+    async def _chunks(org: str, ids: list[Any]) -> tuple[dict[Any, Any], set[Any]]:
+        return {}, set()
 
     def _heads(*, after_the_loss: bool) -> Any:
         async def read(keys: list[tuple[str, ...]]) -> dict[tuple[str, ...], dict[str, Any]]:
@@ -3846,15 +3867,18 @@ async def test_an_admission_publishes_at_most_its_help_rows_of_another_writers_b
 async def test_a_trace_leaves_out_the_candidates_the_authority_no_longer_serves(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-
+    """A candidate whose key's head the caller's label scope leaves out is left out as
+    one with no head: `stale_dropped` counts only the stale one."""
     from server.memory.app.search import pg_validation, trace
+    from server.memory.app.search.pg_validation import Verdict
     from server.memory.domain.search_types import SearchTraceHit
 
     seen: list[Any] = []
+    verdicts = {"kept": Verdict.SERVED, "gone": Verdict.STALE, "hidden": Verdict.HIDDEN}
 
-    async def _flags(org: str, namespace: str, hits: list[Any]) -> list[bool]:
+    async def _flags(org: str, namespace: str, hits: list[Any]) -> list[Verdict]:
         seen.extend(hits)
-        return [h.memory_key == "gone" for h in hits]
+        return [verdicts[h.memory_key] for h in hits]
 
     from server.settings import settings
 
@@ -3870,13 +3894,13 @@ async def test_a_trace_leaves_out_the_candidates_the_authority_no_longer_serves(
             content_sha256="c" * 64,
             identity=("a", "u", "s"),
         )
-        for k in ("kept", "gone")
+        for k in ("kept", "gone", "hidden")
     ]
-    out = await trace._served(SimpleNamespace(org="o", namespace="n"), hits)
-    assert [h.memory_key for h in out] == ["kept"]
+    out, stale = await trace._served(SimpleNamespace(org="o", namespace="n"), hits)
+    assert [h.memory_key for h in out] == ["kept"] and stale == 1
     assert [(h._row_identity, h.version, h._row_content_sha256) for h in seen] == [
         (("a", "u", "s"), 7, "c" * 64)
-    ] * 2
+    ] * 3
 
 
 @pytest.mark.asyncio
@@ -3894,12 +3918,12 @@ async def test_a_trace_leaves_out_the_document_of_a_rewrite_the_authority_lost(
     head, lost = "a" * 64, "b" * 64
     asked: list[Any] = []
 
-    async def _live(org: str, ids: list[Any]) -> set[Any]:
+    async def _live(org: str, ids: list[Any]) -> tuple[set[Any], set[Any]]:
         asked.extend(ids)
-        return {i for i in ids if i[7] != lost}
+        return {i for i in ids if i[7] != lost}, set()
 
-    async def _heads(org: str, ids: list[Any]) -> dict[Any, Any]:
-        return {}
+    async def _heads(org: str, ids: list[Any]) -> tuple[dict[Any, Any], set[Any]]:
+        return {}, set()
 
     monkeypatch.setattr(pg_memory, "live_versions", _live)
     monkeypatch.setattr(pg_memory, "chunk_heads", _heads)
@@ -3934,8 +3958,8 @@ async def test_a_trace_leaves_out_the_document_of_a_rewrite_the_authority_lost(
         top_k=10,
     )
     hits = await vector_search_trace(q, ch=_Ch())
-    out = await trace._served(SimpleNamespace(org="o", namespace="n"), hits)
-    assert [h.memory_key for h in out] == ["held"]
+    out, stale = await trace._served(SimpleNamespace(org="o", namespace="n"), hits)
+    assert [h.memory_key for h in out] == ["held"] and stale == 1
     assert {i[4]: i[6:] for i in asked} == {"held": (7, head), "rewritten": (7, lost)}
 
 
@@ -4086,6 +4110,49 @@ async def test_a_tier_does_not_count_again_a_key_the_page_dropped(
         [], SimpleNamespace(**{**vars(inp), "anchor_first": 3}), skip, work={}
     )
     assert (first, second) == (1, 0)
+
+
+@pytest.mark.asyncio
+async def test_a_tier_row_whose_head_the_scope_leaves_out_is_dropped_uncounted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a tier counts a row of a key whose head the caller's label scope leaves
+    out as stale, or serves it."""
+    from server.memory.app.search import pg_validation, tiers
+    from server.memory.app.search.pg_validation import Verdict
+
+    async def _rows(*a: object, **kw: object) -> list[Any]:
+        return [
+            SimpleNamespace(
+                memory_key=k,
+                value=k,
+                memory_type="semantic",
+                created_at="",
+                version=7,
+                agent="a",
+                user_id="u",
+                session_id="s",
+                run_id="",
+            )
+            for k in ("hidden", "kept")
+        ]
+
+    async def _flags(org: str, namespace: str, hits: list[Any]) -> list[Verdict]:
+        return [Verdict.HIDDEN if h.memory_key == "hidden" else Verdict.SERVED for h in hits]
+
+    async def _annotate(*_: object) -> None:
+        return None
+
+    monkeypatch.setattr("server.memory.store.list_by_namespace", _rows)
+    monkeypatch.setattr(tiers, "request_scope", lambda: None)
+    monkeypatch.setattr(pg_validation, "stale_flags", _flags)
+    monkeypatch.setattr("server.memory.app.code_link_reads.annotate_hits", _annotate)
+    inp = SimpleNamespace(
+        org="o", namespace="n", top_k=5, run_id="", anchor_first=0, recent_first=3
+    )
+    skip: dict[Any, int] = {}
+    out, stale = await tiers._prepend_recent([], inp, skip, work={})
+    assert [h.memory_key for h in out] == ["kept"] and stale == 0 and skip == {}
 
 
 async def _no_head(keys: Any) -> dict[Any, int]:
@@ -6891,9 +6958,11 @@ async def test_a_redaction_keeps_the_chunks_a_searchable_head_writes_on_its_key(
 
     asked: list[Any] = []
 
-    async def _heads(org: str, ids: Any, *, servable: bool = True) -> dict[Any, Any]:
+    async def _heads(
+        org: str, ids: Any, *, servable: bool = True
+    ) -> tuple[dict[Any, Any], set[Any]]:
         asked.append((org, list(ids), servable))
-        return {("n", "-", "u", "profile"): [(value, "semantic")]}
+        return {("n", "-", "u", "profile"): [(value, "semantic")]}, set()
 
     async def _count(*_: Any) -> int:
         return 60

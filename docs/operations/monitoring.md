@@ -1101,9 +1101,10 @@ they have not by `LOOM_PG_PUBLISH_LEASE_SECONDS` after its commit started; a `me
 answers at its commit instead, unless a reader with no barrier needs its row in ClickHouse
 first, as that section lists. A search scores writes not yet there from Postgres. A read at
 the barrier, a revision's conflict check, a `memory.set` or `memory.bulk_set` to a namespace
-that owes more than `LOOM_PG_ADMISSION_GAP_ROWS` of them, or a search of a namespace with
-more of them than `LOOM_PG_SEARCH_OVERLAY_ROWS`, waits for the publication of those not
-parked. On
+that owes more than `LOOM_PG_ADMISSION_GAP_ROWS` of them, or a search of a namespace its
+caller's label scope reads whole with more of them than `LOOM_PG_SEARCH_OVERLAY_ROWS`,
+waits for the publication of those not parked; a search of a namespace that scope narrows
+waits for those the caller reads. On
 self-managed replicas a search scores a sent write that no confirm has yet seen on every
 replica from Postgres too, and waits for its confirm only past that cap or when it cannot
 score it
@@ -1112,7 +1113,11 @@ waits up to `LOOM_PG_PROJECTION_WAIT_MS` (default 2000 ms) and answers 503
 `PROJECTION_BEHIND` past it; a `memory.set` or `memory.bulk_set` that must measure another
 writer's unpublished revision within its reach waits up to `LOOM_PG_ADMISSION_DEADLINE_MS`
 instead. Only the reads record `loom.pg.search_wait_ms`: a write's wait
-that runs out shows only in `loom.request.errors`.
+that runs out shows only in `loom.request.errors`. A read's wait for the revisions its
+caller reads in a namespace its label scope narrows (`pg_validation.admit_readable`), a
+search's included, records none either, so `LoomSearchWaitDeadline` misses its 503, which
+shows only in `loom.request.errors`; in an org whose removals could not be read, or number
+more than `LOOM_LABEL_REMOVALS_MAX`, that is every `memory.search` wait.
 
 | Objective                                   | Target                                                                                                            | Signal                                                                                                                               |
 | ------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |

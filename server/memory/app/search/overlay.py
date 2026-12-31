@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from server.core import pg, unconfirmed
+from server.core import unconfirmed
 from server.memory.app.pg_delivery import search_document, served_row
 from server.memory.app.retrieval import gap_leg
 from server.memory.app.search import pg_validation
@@ -43,14 +43,13 @@ async def admit(
     the caller may not read. The search waits there for the revisions the caller reads
     alone (`pg_validation.admit_readable`, as private work), on one deadline with the
     namespaces it overlays, and names a parked live head the caller reads."""
-    if not pg.enabled():
-        return {}, False
     scope = await pg_validation.caller_scope(org, namespaces)
-    apart = [n for n in namespaces if scope is not None and scope.leaves_out(n)]
-    if scope is None or not apart:
+    if scope is None:  # no Postgres authority
+        return {}, False
+    whole, apart = pg_validation.split_by_scope(namespaces, scope)
+    if not apart:
         return await _overlaid(org, namespaces, cap_s)
     deadline = pg_validation.wait_deadline(None, cap_s)
-    whole = [n for n in namespaces if n not in apart]
     overlays, sequential = await _overlaid(org, whole, cap_s, deadline) if whole else ({}, False)
     readable = await pg_validation.admit_readable(
         org, apart, owed=pg_memory.SEARCHED, scope=scope, deadline=deadline, parked="heads"

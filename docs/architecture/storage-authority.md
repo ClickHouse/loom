@@ -1916,13 +1916,14 @@ ClickHouse retrieves and ranks; Postgres says what is current
 (`server/memory/app/search/pg_validation.py`).
 
 - **Overlay.** Before any leg, a `memory.search` reads the gap of each namespace it reads
-  whole (below): the revisions through the namespace's generation whose delivery still owes a searched
-  target, and on self-managed replicas those whose clear left an unconfirmed marker
-  ([confirmed publication](#confirmed-publication)), each with the journal row a lane would
-  send for it, its key's head and the vectors its writer staged (`pg_memory.gap`). An owed
-  delivery that owes only a search document whose vectors follow its write's answer is left
-  out, since the overlay has no vector to score it by (`pg_memory._VECTORS_FOLLOW`); a
-  parked one is read, so a search reports it (`writes_parked`). The gap statement reads the
+  whole (below): the revisions through the namespace's generation whose delivery still
+  owes a searched target, and on self-managed replicas those whose clear left an
+  unconfirmed marker ([confirmed publication](#confirmed-publication)), each with the
+  journal row a lane would send for it, its key's head and the vectors its writer staged
+  (`pg_memory.gap`). An owed delivery that owes only a search document whose vectors follow
+  its write's answer is left out, since the overlay has no vector to score it by
+  (`pg_memory._VECTORS_FOLLOW`); a parked one is read, so a search reports it
+  (`writes_parked`). The gap statement reads the
   deliveries, merging two legs by `seq`, the other owed deliveries through
   `memory_deliveries_owed` and the parked ones through `memory_deliveries_parked`: the two
   predicates are disjoint and each reads its partial index, so the read needs no index of
@@ -1996,9 +1997,14 @@ ClickHouse retrieves and ranks; Postgres says what is current
   ([waiting for publication](labels.md#waiting-for-publication)): for the revisions the
   caller reads, on one deadline with the namespaces it overlays, then read sequentially; a
   parked live head the caller reads is named, and on self-managed replicas only the markers
-  of those revisions are confirmed. The caller's own write there is waited for rather than
-  overlaid. Under ClickHouse alone the search sends no Postgres statement
-  (`tests/unit/test_search_overlay.py`).
+  of those revisions are confirmed. That costs three things: every write the caller reads
+  there is waited for, whoever wrote it, rather than overlaid, so a slow publication lane
+  can answer 503 `PROJECTION_BEHIND`; a parked write the caller reads is named but no
+  longer scored from its staged vectors; and a scope whose removals could not be read, or
+  number more than `LOOM_LABEL_REMOVALS_MAX` (`summary_unread`), may leave out rows of every
+  namespace, so no search of that org is overlaid. The wait over the revisions the caller
+  reads records no `loom.pg.search_wait_ms` sample. Under ClickHouse alone the search sends
+  no Postgres statement (`tests/unit/test_search_overlay.py`).
 - **Barrier.** The other reads of a namespace's rows, `memory.search_trace` among them,
   capture, for each namespace they read, the namespace's current generation, and retrieve
   once every revision through it is published. Usually none is pending, since the lanes send
@@ -2077,12 +2083,18 @@ ClickHouse retrieves and ranks; Postgres says what is current
   makes for each of its hits: a hit whose head holds another hash, or whose head that read
   does not return, is dropped and counted in `stale_dropped`. A change of tags, confidence
   or expiry keeps the document; a hit on other content, on a deleted or expired memory, or
-  whose identity the leg did not read is dropped. A hit showing a chunk's passage (a chunk
-  made into its row's hit, judged by that row under any type, or a row lifting a chunk's
-  excerpt) is served only when a live head of the chunk's writer and the parent key, under
-  any session, still cuts its value into that chunk, as this build cuts it (a change of the
-  chunker or of `LOOM_MEMORY_SET_CHUNK_MAX_CHUNKS` drops a passage until its key is written
-  again); one whose row the leg did not name is judged by its passage alone. Both checks
+  whose identity the leg did not read is dropped. A hit whose key's head the caller's label
+  scope leaves out, whatever that head holds and whether or not it is published, answers
+  as one of a key with no head, as `memory.get` answers that key
+  (`pg_validation.Verdict.HIDDEN`): it is dropped, so the older document ClickHouse still
+  holds does not stand in for it, and it is counted nowhere. A hit showing a chunk's
+  passage (a chunk made into its row's hit, judged by that row under any type, or a row
+  lifting a chunk's excerpt) is served only when a live head of the chunk's writer and the
+  parent key, under any session, still cuts its value into that chunk, as this build cuts
+  it (a change of the chunker or of `LOOM_MEMORY_SET_CHUNK_MAX_CHUNKS` drops a passage
+  until its key is written again); one whose row the leg did not name is judged by its
+  passage alone, and one that no head the scope admits cuts answers as one of a key with
+  no head when the writer holds a head the scope leaves out. Both checks
   read the heads one asked key at a time by index (`pg_memory.live_versions`,
   `pg_memory.chunk_heads`), so their cost follows the page, not the org's number of heads.
   The recent-first and anchor-first tier rows are checked the same way and are not
@@ -2122,10 +2134,14 @@ ClickHouse retrieves and ranks; Postgres says what is current
   legs. Any other failed head read leaves out the chunk rows, the counters or the set chunks
   it was for, noted in `degraded`, as a failed ClickHouse read does.
 - **Refill.** The check reads up to one page of replacements from the ranked remainder.
-  `stale_dropped` counts the dropped hits. An ordinary replacement does not repeat the
-  assembler's per-key, session and token limits. If a match by name goes stale, the
-  replacements skip repeated excerpts, count the rows already kept toward the speaker
-  quota and the session and summary limits, and respect the chunk share. If too few
+  `stale_dropped` counts the dropped hits, but not those whose key's head the caller's
+  scope leaves out: their places are filled as a stale hit's are, and whether the check
+  reads the rest of the remainder and whether it reports a name rejected are decided as
+  without them ([waiting for publication](labels.md#waiting-for-publication)). An ordinary
+  replacement does not repeat the assembler's per-key, session and token limits. If a
+  match by name goes stale, the replacements skip repeated excerpts, count the rows
+  already kept toward the speaker quota and the session and summary limits, and respect
+  the chunk share. If too few
   current hits remain, or the speaker quota or chunk share calls for the full pool,
   the check reads the rest of the ranked candidates in one more batch. A replaced row
   (`include_superseded`) whose text its key still holds, in a row the check left, fills no

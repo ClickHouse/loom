@@ -211,6 +211,9 @@ async def test_the_kept_heads_of_a_shadow_are_one_count(fake: _PG) -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("servable", [True, False])
 async def test_chunk_heads_group_each_writers_values(fake: _PG, servable: bool) -> None:
+    """A writer with no head the read serves answers a row with no content; one holding a
+    head the request's label scope leaves out is reported apart, and only by the read
+    that takes that scope."""
     ident = {"namespace": "n", "agent": "a", "user_id": "u", "memory_key": "k"}
     fake.rows = [
         {
@@ -218,22 +221,35 @@ async def test_chunk_heads_group_each_writers_values(fake: _PG, servable: bool) 
             "content": _sealed(value='{"x": 1}'),
             "content_key": CONTENT_KEY,
             "memory_type": "semantic",
+            "hidden": False,
         },
         {
             **ident,
             "content": _sealed(value="plain text"),
             "content_key": CONTENT_KEY,
             "memory_type": None,
+            "hidden": False,
+        },
+        {
+            **ident,
+            "memory_key": "j",
+            "content": None,
+            "content_key": None,
+            "memory_type": None,
+            "hidden": servable,
         },
     ]
-    out = await pg_memory.chunk_heads("o", [("n", "a", "u", "k")], servable=servable)
-    assert out == {("n", "a", "u", "k"): [({"x": 1}, "semantic"), ("plain text", "")]}
+    writers = [("n", "a", "u", "k"), ("n", "a", "u", "j")]
+    out = await pg_memory.chunk_heads("o", writers, servable=servable)
+    apart = {("n", "a", "u", "j")} if servable else set()
+    assert out == ({("n", "a", "u", "k"): [({"x": 1}, "semantic"), ("plain text", "")]}, apart)
     sql, _ = fake.only()
     # Search serves only unexpired heads it may show; the check of a writer reads them all.
     assert ("rejected" in sql) is servable
+    assert ("AND NOT coalesce(" in sql) is servable
     # Each writer's heads by index, in a probe the planner cannot flatten into a join.
-    assert "CROSS JOIN LATERAL (" in sql and sql.endswith(" OFFSET 0) head")
-    assert await pg_memory.chunk_heads("o", []) == {}
+    assert "LEFT JOIN LATERAL (" in sql and sql.endswith(" OFFSET 0) head ON true")
+    assert await pg_memory.chunk_heads("o", []) == ({}, set())
 
 
 _DUP_ROWS = [
@@ -1259,46 +1275,54 @@ async def test_live_versions_judge_a_document_by_the_content_hash_it_carries(
     names = "namespace agent user_id session_id memory_key memory_type version content_sha256"
     mid = uuid.uuid4()
 
-    def found(doc: tuple[Any, ...], head_version: int) -> dict[str, Any]:
+    def found(doc: tuple[Any, ...], head_version: int, admitted: bool = True) -> dict[str, Any]:
         heads = {"memory_id": mid, "head_version": head_version, "head_sha": head_sha}
-        return {**dict(zip(names.split(), doc, strict=True)), **heads}
+        return {**dict(zip(names.split(), doc, strict=True)), **heads, "admitted": admitted}
 
-    answers = [[found(hashed, 8), found(above, 9), found(bare, 5)], [{"i": 1}]]
+    hidden = ("n", "a", "u", "s", "k3", "", 2, "")
+    answers = [
+        [found(hashed, 8), found(above, 9), found(bare, 5), found(hidden, 4, admitted=False)],
+        [{"i": 1}],
+    ]
 
     async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
         fake.calls.append((sql, args))
         return answers.pop(0)
 
     monkeypatch.setattr(pg, "fetch", fetch)
-    assert await pg_memory.live_versions("o", [hashed, above, bare]) == {hashed, above, bare}
+    docs = [hashed, above, bare, hidden]
+    # A head the label scope leaves out is reported apart, and reads no journal.
+    assert await pg_memory.live_versions("o", docs) == ({hashed, above, bare}, {hidden})
     (heads, heads_args), (journal, journal_args) = fake.calls
     assert heads_args == (
         "o",
-        ["n", "n", "n"],
-        ["a", "a", "a"],
-        ["u", "u", "u"],
-        ["s", "s", "s"],
-        ["k", "k1", "k2"],
-        ["semantic", "", ""],
-        [7, 9, 3],
-        [sha, "", ""],
+        ["n", "n", "n", "n"],
+        ["a", "a", "a", "a"],
+        ["u", "u", "u", "u"],
+        ["s", "s", "s", "s"],
+        ["k", "k1", "k2", "k3"],
+        ["semantic", "", "", ""],
+        [7, 9, 3, 2],
+        [sha, "", "", ""],
         ["n"],
     )
-    # A head the request's label scope leaves out shows no document.
-    assert "AND (c.namespace = ANY($10::text[])) AND" in heads
-    assert "AND (h.content_sha256 = '' OR c.content_sha256 = h.content_sha256)" in heads
+    # Whether the request's label scope admits the head is read whatever the head holds.
+    assert "coalesce((c.namespace = ANY($10::text[])), false) AS admitted" in heads
+    assert "AND (h.content_sha256 = '' OR c.content_sha256 = h.content_sha256), false)" in heads
     assert "memory_journal" not in heads
     # One head a document, by index, in a probe the planner cannot flatten into a join.
     assert "CROSS JOIN LATERAL (SELECT c.memory_id, c.version, c.content_sha256" in heads
-    assert heads.endswith(" LIMIT 1) head WHERE h.version > 0")
+    assert heads.endswith(
+        " LIMIT 1) head WHERE h.version > 0 AND (head.shows OR NOT head.admitted)"
+    )
     # Only the document below its head reads the journal, above its namespace's floor.
     assert journal_args == ("o", ["n"], ["a"], ["u"], ["s"], ["k2"], [mid], [3], [head_sha])
     assert "AND j.version <= w.version" in journal and "memory_journal_floor" in journal
     fake.calls.clear()
     answers[:] = [[found(bare, 5)], []]
-    assert await pg_memory.live_versions("o", [bare]) == set()
+    assert await pg_memory.live_versions("o", [bare]) == (set(), set())
     fake.calls.clear()
-    assert await pg_memory.live_versions("o", []) == set()
+    assert await pg_memory.live_versions("o", []) == (set(), set())
     assert fake.calls == []
 
 

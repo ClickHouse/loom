@@ -10,18 +10,21 @@ overlay does not stand for (`admit_seen`), and, in a namespace whose rows the ca
 scope may leave out, which it does not overlay, for the revisions the caller reads
 (`admit_readable`). Each memory hit is served only while the head of its own key still shows
 what its document was built from (`validate`, `stale_flags`); a page is refilled once from
-the ranked remainder and counts what it dropped (`stale_dropped`). What is checked and what
-is not: docs/architecture/storage-authority.md, "Search".
+the ranked remainder and counts what it dropped (`stale_dropped`). A hit whose key's head
+the caller's label scope leaves out answers as one of a key with no head, as a read by key
+answers it: it is dropped, and neither counted nor read further for. What is checked and
+what is not: docs/architecture/storage-authority.md, "Search".
 """
 
 from __future__ import annotations
 
 import asyncio
+import enum
 import time
 from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import asynccontextmanager, nullcontext
 from contextvars import ContextVar
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, overload
 
 from server.core import label_scope, naming, pg, unconfirmed
 from server.core.ch import op_named, sequential_reads
@@ -90,7 +93,7 @@ async def admit(
     write that decides over every row, takes."""
     if not pg.enabled():
         return False
-    whole, apart = _apart(namespaces, scope)
+    whole, apart = split_by_scope(namespaces, scope)
     if apart == [] or scope is None:
         return await _admit_whole(org, whole, cap_s, owed, parked=parked, deadline=deadline)
     deadline = wait_deadline(deadline, cap_s)
@@ -133,7 +136,19 @@ async def caller_scope(org: str, namespaces: Sequence[str]) -> LabelScope | None
     return await label_scope.unnoted_scope(org, sorted({naming.target_of(n) for n in namespaces}))
 
 
-def _apart(
+@overload
+def split_by_scope(
+    namespaces: Sequence[str], scope: LabelScope | None
+) -> tuple[Sequence[str], Sequence[str]]: ...
+
+
+@overload
+def split_by_scope(
+    namespaces: None, scope: LabelScope | None
+) -> tuple[Sequence[str] | None, Sequence[str] | None]: ...
+
+
+def split_by_scope(
     namespaces: Sequence[str] | None, scope: LabelScope | None
 ) -> tuple[Sequence[str] | None, Sequence[str] | None]:
     """`namespaces` (every namespace of the org when None) as a wait under `scope` takes
@@ -333,7 +348,7 @@ async def admit_review_rows(
     refuses over, the revisions it admits alone (`admit_readable`), on the deadline of the
     others. `check_markers` reads the markers without a replicated ClickHouse too.
     """
-    whole, apart = _apart(namespaces, scope)
+    whole, apart = split_by_scope(namespaces, scope)
     deadline = wait_deadline(None, None)
     sequential = False
     if whole or not apart:
@@ -385,7 +400,7 @@ async def unsettled(
     revisions it admits alone, read as private work (`pg_memory.unpublished`, sent once its
     probe found something; a name holding more than it reads counts as unsettled). For a
     read that withholds what a write it waited past may change."""
-    whole, apart = _apart(namespaces, scope)
+    whole, apart = split_by_scope(namespaces, scope)
     if whole:
         seen = await pg_memory.barrier(org, whole, owed, parked=parked, marked=True)
         if seen.behind or seen.parked or seen.marked:
@@ -618,11 +633,24 @@ def doc_sha256(h: Any) -> str:
     return sha if h._row_chunk is None and is_content_hash(sha) else ""
 
 
-async def stale_flags(org: str, namespace: str, hits: list[Any]) -> list[bool]:
-    """For each hit, whether the authority no longer serves it; none without the
+class Verdict(enum.IntEnum):
+    """What the authority says of a search hit (`stale_flags`). A truthy one drops it."""
+
+    SERVED = 0
+    # Its key's head no longer shows what its document was built from: counted.
+    STALE = 1
+    # Its key's head is one the caller's label scope leaves out, whatever that head holds:
+    # the hit answers as one of a key with no head, as a read by key answers it, so no older
+    # document stands in for the head and no count or further read tells it apart from a
+    # hit the legs never found.
+    HIDDEN = 2
+
+
+async def stale_flags(org: str, namespace: str, hits: list[Any]) -> list[Verdict]:
+    """For each hit, what the authority says of it (`Verdict`); each served without the
     Postgres authority."""
     if not pg.enabled() or not hits:
-        return [False] * len(hits)
+        return [Verdict.SERVED] * len(hits)
     judged = [_judged_by_authority(h) for h in hits]
     # A chunk made into its row's hit shows the chunk's type: its row is checked by any type.
     full = {
@@ -646,7 +674,7 @@ async def stale_flags(org: str, namespace: str, hits: list[Any]) -> list[bool]:
         for i, h in enumerate(hits)
         if judged[i] and h._row_chunk is not None
     }
-    live, heads = await asyncio.gather(
+    (live, hidden), (heads, apart) = await asyncio.gather(
         pg_memory.live_versions(org, list(set(full.values()))),
         pg_memory.chunk_heads(org, list(set(chunked.values()))),
     )
@@ -669,21 +697,28 @@ async def stale_flags(org: str, namespace: str, hits: list[Any]) -> list[bool]:
     out = []
     for i, h in enumerate(hits):
         if not judged[i]:
-            out.append(False)
+            out.append(Verdict.SERVED)
         elif i not in full and i not in chunked:
-            out.append(True)  # its identity was not read: fail closed
+            out.append(Verdict.STALE)  # its identity was not read: fail closed
+        elif full.get(i) in hidden:
+            out.append(Verdict.HIDDEN)
+        elif i in full and full[i] not in live:
+            out.append(Verdict.STALE)
+        elif i in chunked and tuple(h._row_chunk[2:]) not in cut.get(chunked[i], set()):
+            # A head of its writer that the scope leaves out may be the one that cuts it.
+            out.append(Verdict.HIDDEN if chunked[i] in apart else Verdict.STALE)
         else:
-            ok = i not in full or full[i] in live
-            if i in chunked:
-                _, _, index, sha = h._row_chunk
-                ok = ok and (index, sha) in cut.get(chunked[i], set())
-            out.append(not ok)
+            out.append(Verdict.SERVED)
     return out
 
 
+# A refill's dropped hits, the page's kept ones, the remainder left and the hits added.
+_Refilled = tuple[list[Any], list[Any], list[Any], list[Any]]
+
+
 def _refill(
-    ctx: SearchContext, page: list[Any], tail: list[Any], stale: list[bool], *, named: bool
-) -> tuple[list[Any], list[Any], list[Any], list[Any]]:
+    ctx: SearchContext, page: list[Any], tail: list[Any], stale: Sequence[int], *, named: bool
+) -> _Refilled:
     """Select from checked candidates before deciding if another read is needed."""
     gone_hits = [h for h, s in zip(page + tail, stale, strict=True) if s]
     gone_ids = {id(h) for h in gone_hits}
@@ -708,60 +743,84 @@ def _refill(
     return gone_hits, kept, rest, added
 
 
+def _reads_on(
+    ctx: SearchContext,
+    page: list[Any],
+    tail: list[Any],
+    refilled: _Refilled,
+    *,
+    named: bool,
+) -> bool:
+    """Whether a page that holds a name checks the rest of the ranked remainder: a page hit
+    went stale and the checked part cannot fill its place, or a speaker or a fact that
+    displaces a chunk can occur anywhere in the pool."""
+    _, kept, _, added = refilled
+    rebalance = getattr(ctx.input, "per_speaker_quota", None) or getattr(
+        ctx.input, "chunk_cap_share", None
+    )
+    return (
+        named
+        and len(tail) < len(ctx.page_tail)
+        and len(kept) < len(page)
+        and (len(kept) + len(added) < len(page) or bool(rebalance))
+    )
+
+
 async def validate(ctx: SearchContext) -> list[Any]:
     """Drop the stale memory hits from the page and refill it from the remainder,
     updating `final_hits`, `page_tail`, `candidates_total`, `candidate_notes`,
     `stale_dropped` and `stale_versions` on `ctx`. A replaced row whose text its key still
-    holds fills no place and stays in the remainder. The page as it is without the Postgres
-    authority."""
+    holds fills no place and stays in the remainder. A hidden hit (`Verdict.HIDDEN`) leaves
+    the page, its remainder and the candidates as a row no leg found, and its place is
+    filled from what was checked; whether the page checks further, what it counts and the
+    names it reports rejected are decided as without it. The page as it is without the
+    Postgres authority."""
     page: list[Any] = ctx.final_hits
     if not pg.enabled():
         return page
+    org, namespace = ctx.input.org, ctx.input.namespace
     # Rejected versions of the same named fact can fill an entire page.
     # Check the other matches and leave room for ordinary replacements.
     named = any(map(is_named_match, page))
     extra = sum(is_replaced(h) or (named and is_named_match(h)) for h in ctx.page_tail)
     tail = ctx.page_tail[: len(page) + extra]
-    checked = page + tail
-    stale = await stale_flags(ctx.input.org, ctx.input.namespace, checked)
-    lost = sum(is_named_match(h) and s for h, s in zip(page, stale[: len(page)], strict=True))
-    gone_hits, kept, rest, added = _refill(ctx, page, tail, stale, named=named)
-    # A speaker or a fact that displaces a chunk can occur anywhere in the pool.
-    rebalance = (
-        named
-        and len(kept) < len(page)
-        and (
-            getattr(ctx.input, "per_speaker_quota", None)
-            or getattr(ctx.input, "chunk_cap_share", None)
-        )
+    verdicts = await stale_flags(org, namespace, page + tail)
+    lost = sum(
+        is_named_match(h) and v == Verdict.STALE
+        for h, v in zip(page, verdicts[: len(page)], strict=True)
     )
-    if (
-        named
-        and len(tail) < len(ctx.page_tail)
-        and (len(kept) + len(added) < len(page) or rebalance)
-    ):
-        remaining = ctx.page_tail[len(tail) :]
-        stale.extend(await stale_flags(ctx.input.org, ctx.input.namespace, remaining))
-        gone_hits, kept, rest, added = _refill(ctx, page, ctx.page_tail, stale, named=named)
-    if named and len(kept) < len(page):
+
+    def refill(checked: list[Any]) -> tuple[_Refilled, _Refilled]:
+        """The page refilled from `checked`, and as it is without the hidden hits."""
+        filled = _refill(ctx, page, checked, verdicts, named=named)
+        if Verdict.HIDDEN not in verdicts:
+            return filled, filled
+        stale = [v == Verdict.STALE for v in verdicts]
+        return filled, _refill(ctx, page, checked, stale, named=named)
+
+    filled, seen = refill(tail)
+    if _reads_on(ctx, page, tail, seen, named=named):
+        verdicts.extend(await stale_flags(org, namespace, ctx.page_tail[len(tail) :]))
+        filled, seen = refill(ctx.page_tail)
+    gone_hits, kept, rest, added = filled
+    stale_hits, seen_kept, _, _ = seen
+    if named and len(seen_kept) < len(page):
         ctx.name_rejected = bool(lost)
         # A replacement that is itself a name already gets the same checks.
         ctx.named_replacements = {id(h) for h in added if not is_named_match(h)}
     kept += added
     used = {id(h) for h in kept}
-    # The remainder a next page serves: the rows neither used nor found stale.
+    # The remainder a next page serves: the rows neither used nor dropped.
     ctx.page_tail = [h for h in rest if id(h) not in used]
     ctx.final_hits = kept
-    ctx.stale_dropped += len(gone_hits)
+    ctx.stale_dropped += len(stale_hits)
     # `candidates_total` counts distinct rows: a row goes when none of its hits is left.
     gone = {hit_row_key(h) for h in gone_hits}
     gone -= {hit_row_key(h) for h in kept} | {hit_row_key(h) for h in ctx.page_tail}
     ctx.candidates_total = max(0, ctx.candidates_total - len(gone))
     ctx.candidate_notes -= gone
     ctx.stale_versions = {
-        doc_key(h, ctx.input.namespace): doc_version(h)
-        for h in gone_hits
-        if h._row_identity is not None
+        doc_key(h, namespace): doc_version(h) for h in stale_hits if h._row_identity is not None
     }
     record_page(ctx)  # the page as validated, before the tiers and the floor
     return kept

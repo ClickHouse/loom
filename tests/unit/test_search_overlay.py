@@ -19,6 +19,7 @@ import pytest
 
 import server.embedding
 from server.core import label_scope, pg, unconfirmed
+from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.app.retrieval import vector_search
 from server.memory.app.search import overlay, pg_validation
 from server.memory.domain.head_row import TYPED_HEAD_FIELDS
@@ -28,6 +29,7 @@ from server.memory.store.rows import MemoryRow, build_memory_version_row
 from server.observability import degradations, pg_pipeline
 from server.settings import settings
 from tests.unit.clickhouse_local import CLICKHOUSE, EMBEDDINGS, FieldBoundCH
+from tests.unit.clock_fake import ManualClock
 from tests.unit.memory_rows import CONTENT_KEY, sealed
 from tests.unit.test_gap_leg import _document, _Legs, _query, _vector
 
@@ -702,6 +704,7 @@ _HIDES = label_scope.LabelScope(targets=("n",), unheld={"n": (_ENTRY,)})
 
 # The table whose rows the readable wait judges.
 _MEMORY = "loom.memory"
+_MEMORY_ID = "11111111-1111-1111-1111-111111111111"
 
 
 def _hidden(key: str, version: int, **over: Any) -> dict[str, Any]:
@@ -726,6 +729,8 @@ class _Search:
         self.waited: list[tuple[str, int, list[int] | None, float | None]] = []
         self.confirmed: list[tuple[Any, ...]] = []
         self.noted: list[str] = []
+        # memory_key -> (version, hidden) of the head Postgres holds of each key of "n".
+        self.heads: dict[str, tuple[int, bool]] = {}
         monkeypatch.setattr(pg, "enabled", lambda: True)
         monkeypatch.setattr(settings, "pg_search_overlay_rows", 2)
         monkeypatch.setattr(pg, "fetch", self._fetch)
@@ -757,7 +762,9 @@ class _Search:
         self.revisions.append(("n", seq, row, False, marker))
         self.store.records.append(_marker("n", marker, seq, pg_memory.SEARCH_DOC, row, **over))
 
-    async def outcome(self, namespaces: tuple[str, ...] = ("n",)) -> tuple[Any, ...]:
+    async def outcome(
+        self, namespaces: tuple[str, ...] = ("n",), cap_s: float | None = None
+    ) -> tuple[Any, ...]:
         for namespace in namespaces:
             owing = any(
                 n == namespace and not parked and not marker
@@ -772,16 +779,35 @@ class _Search:
                 r["owing"] = owing
             if not deliveries:
                 self.store.records.insert(0, _record(namespace, None, None))
-        overlays, sequential = await overlay.admit("o", list(namespaces), None)
+        overlays, sequential = await overlay.admit("o", list(namespaces), cap_s)
         documents = {ns: [d["memory_key"] for d in o.documents] for ns, o in overlays.items()}
         statements = len(self.store.calls)
         waited = [w[:3] for w in self.waited]
         return documents, sequential, waited, self.confirmed, self.noted, statements
 
     async def _fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
-        """The store's answer, the gap statement's of the namespaces it names alone."""
+        """The store's answer, the gap statement's of the namespaces it names alone, and
+        validation's read of the heads (`pg_memory.live_versions`) from `heads`."""
+        if "memory_type, version, content_sha256)" in sql:
+            return self._heads(sql, args)
         rows = await self.store.fetch(sql, *args)
         return rows if "memory_journal" in sql else [r for r in rows if r["namespace"] in args[1]]
+
+    def _heads(self, sql: str, args: tuple[Any, ...]) -> list[dict[str, Any]]:
+        """Each document's head, every one live and of the document's type: a hidden one
+        only where the statement selects whether the label scope admits it."""
+        self.store.calls.append((sql, args))
+        judged = "AS admitted" in sql
+        names = "namespace agent user_id session_id memory_key memory_type version content_sha256"
+        found = []
+        for doc in zip(*args[1:9], strict=True):
+            head = self.heads.get(doc[4])
+            if head is None or (head[1] and not judged) or not doc[6]:
+                continue
+            row = dict(zip(names.split(), doc, strict=True))
+            row |= {"memory_id": _MEMORY_ID, "head_version": head[0], "head_sha": "a" * 64}
+            found.append(row | ({"admitted": not head[1]} if judged else {}))
+        return found
 
     async def _wait(
         self,
@@ -924,23 +950,133 @@ async def test_a_parked_head_the_caller_reads_of_a_name_its_scope_narrows_is_nam
     assert await search.outcome() == ({}, False, [], [], ["parked"], 0)
 
 
+@pytest.mark.parametrize("cap_s", [None, 0.5])
 async def test_a_name_read_whole_is_overlaid_beside_one_the_scope_narrows(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, cap_s: float | None
 ) -> None:
-    """The caller reads "m" whole and "n" through a lapsed removal. Fails when "m" is not
-    overlaid from its gap, when the gap statement reads "n", or when the two names' waits
-    do not end at one deadline."""
+    """The caller reads "m" whole and "n" through a lapsed removal; "m" holds more owed
+    deliveries than the cap, so it is waited for at its barrier. The gap statement takes a
+    second and the read of the revisions of "n" the caller reads a quarter. Fails when the
+    gap statement reads "n", when "n" is not waited for by the revision the caller reads,
+    or when the two waits do not end at the one deadline the search set before its first
+    read, no later than `cap_s` from then, which the wait of "n" moves on by the time of
+    its private read alone (`admit_readable`)."""
+    clock = ManualClock(t=100.0)
+    monkeypatch.setattr(settings, "pg_projection_wait_ms", 5_000)
+    monkeypatch.setattr(pg_validation, "time", clock)
     scope = label_scope.LabelScope(targets=("m", "n"), unheld={"n": (_ENTRY,)})
     search = _Search(monkeypatch, scope)
-    search.owe(4, _row("theirs", 4, namespace="m"), namespace="m")
+    gap, judge = pg.fetch, pg_memory.unpublished
+
+    async def slow_gap(sql: str, *args: Any) -> list[dict[str, Any]]:
+        clock.advance(1.0)
+        return await gap(sql, *args)
+
+    async def slow_judge(*args: Any, **kwargs: Any) -> pg_memory.Pending:
+        clock.advance(0.25)
+        return await judge(*args, **kwargs)
+
+    monkeypatch.setattr(pg, "fetch", slow_gap)
+    monkeypatch.setattr(pg_memory, "unpublished", slow_judge)
+    for seq in (4, 5, 6):
+        search.owe(seq, _row(f"theirs{seq}", seq, namespace="m"), namespace="m")
     _own_owed(search)
-    documents, sequential, waited, *_ = await search.outcome(("m", "n"))
-    assert documents == {"m": ["theirs"]} and sequential is True
-    assert waited == [("n", 9, [9])]
-    ((sql, args), (journal, sent)) = search.store.calls
-    assert args[1] == ["m"] and sent[1:3] == (["m"], [4])
-    (deadline,) = {w[3] for w in search.waited}
-    assert deadline is not None
+    documents, sequential, waited, *_ = await search.outcome(("m", "n"), cap_s)
+    assert documents == {} and sequential is True
+    # "m" at its generation, "n" by the one revision the caller reads.
+    assert waited == [("m", 7, None), ("n", 9, [9])]
+    # The gap statement and the parked probe after the wait read "m" alone.
+    ((_, read), (_, probe)) = search.store.calls
+    assert read[1] == ["m"] and probe[2] == ["m"]
+    m_deadline, n_deadline = (w[3] for w in search.waited)
+    assert m_deadline == 100.0 + (cap_s or 5.0)
+    assert n_deadline == m_deadline + 0.25
+
+
+def _hit(key: str, version: int, *, named: bool = False) -> _MemorySearchHit:
+    """The search document ClickHouse holds of `key`, a row of "n" by `KEY`'s writer."""
+    hit = _MemorySearchHit(
+        memory_key=key,
+        memory_type="semantic",
+        content_excerpt=key,
+        distance=0.1,
+        similarity=0.9,
+        source="fact",
+        version=version,
+        namespace="n",
+        session_id="-",
+    )
+    hit._row_identity = KEY[:3]
+    if named:
+        hit.score_components["named_match"] = 1.0
+    return hit
+
+
+async def _validated(search: _Search, keys: list[str], *, named: bool) -> tuple[Any, ...]:
+    """A search of "n" whose legs ranked `keys`: what the wait decides, then the page of
+    two validation serves from them (`k` ranked by its name when `named`), its remainder,
+    its counts and the statements validation sends."""
+    admitted = await search.outcome()
+    sent = len(search.store.calls)
+    ranked = [_hit(k, 1 if k == "k" else 3, named=named and k == "k") for k in keys]
+    # Under a chunk share, a page with a name that drops a hit reads the rest of the
+    # remainder (`pg_validation._reads_on`).
+    ctx = SimpleNamespace(
+        input=MemorySearchInput(org="o", namespace="n", query="q", top_k=2, chunk_cap_share=0.5),
+        query_shape="default",
+        final_hits=ranked[:2],
+        page_tail=ranked[2:],
+        candidates_total=len(ranked),
+        candidate_notes=set(),
+        stale_dropped=0,
+        name_rejected=False,
+        named_replacements=set(),
+        actual_work={},
+    )
+    page = await pg_validation.validate(ctx)
+    replacing = [h.memory_key for h in page if id(h) in ctx.named_replacements]
+    return (
+        admitted,
+        [h.memory_key for h in page],
+        [h.memory_key for h in ctx.page_tail],
+        ctx.candidates_total,
+        ctx.name_rejected,
+        replacing,
+        ctx.stale_dropped,
+        len(search.store.calls) - sent,
+    )
+
+
+@pytest.mark.parametrize("named", [False, True], ids=["ranked", "named"])
+@pytest.mark.parametrize("parked", [False, True], ids=["owed", "parked"])
+async def test_a_head_the_caller_does_not_read_answers_as_no_head_and_counts_nothing(
+    monkeypatch: pytest.MonkeyPatch, parked: bool, named: bool
+) -> None:
+    """Key "k" of "n" holds a revision the caller reads, which ClickHouse serves. In one
+    world a newer revision of it carries the lapsed removal the caller does not hold, its
+    delivery owed or parked; in another that revision is published, so the legs no longer
+    find "k". The caller's scope leaves the key's head out, so "k" answers as a key with
+    no head, as `memory.get` answers it: never served, and never counted stale. Fails
+    when validation counts the hit, or reads further for its place, sends a statement or
+    rejects a name in one world and not the world without the newer revision; or when what
+    it serves differs from the world where that revision is published."""
+    keys = ["k", "x", "y", "z", "w"]
+    quiet = _Search(monkeypatch)
+    quiet.heads = {key: (1 if key == "k" else 3, False) for key in keys}
+    without = await _validated(quiet, keys, named=named)
+    world = _Search(monkeypatch)
+    world.owe(2, _hidden("k", 2), parked=parked)
+    world.heads = quiet.heads | {"k": (2, True)}
+    hidden = await _validated(world, keys, named=named)
+    published = _Search(monkeypatch)
+    published.heads = world.heads
+    after = await _validated(published, keys[1:], named=named)
+    # What validation decides and sends is the world's without the newer revision.
+    assert hidden[0] == without[0] and hidden[4:] == without[4:]
+    assert hidden[6:] == (0, 1)
+    # What it serves, the page's remainder and the candidates are the published world's.
+    assert hidden == after
+    assert without[1] == ["k", "x"] and hidden[1] == ["x", "y"]
 
 
 async def test_under_clickhouse_alone_nothing_is_read(monkeypatch: pytest.MonkeyPatch) -> None:
