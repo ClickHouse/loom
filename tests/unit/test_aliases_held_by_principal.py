@@ -8,8 +8,11 @@ request row of either ledger stream whose subject it is with no `impersonated_by
 user token's own read). False for an unverified contact email, a trusted caller's
 acting-for row, a row of another kind, and an address nothing names. Every branch folds
 the column and the address with `lowerUTF8`, so a non-ASCII capital matches as the erasure
-predicates match it, one Python's `str.lower()` keeps (`NEWER_CAPITAL`) included; under the
-Postgres authority the names the heads read back are folded so in the ledger's statement.
+predicates match it, one Python's `str.lower()` keeps (`NEWER_CAPITAL`) included. Under the
+Postgres authority the names the heads read back are folded so: for the whole org in the
+ledger's statement; for an administrator of some namespaces, the grant names in the counted
+ledger statement bound to those namespaces, and the account names in a private statement of
+their own.
 
 A defect these fail on: a Loom user's receipts deleted by a person erasure because the
 check missed one kind of principal, or a non-user kept because a trusted caller's
@@ -619,8 +622,9 @@ async def test_postgres_an_administrators_check_folds_its_grant_names_read_back(
     `str.lower()` does not: an administrator of `sales` holds an address spelled with
     U+A7DC by the grant on `sales`, folded with `lowerUTF8` in the statement bound to its
     namespaces, and not by the same grant on `hr`, which it does not read. Fails when the
-    grant names read back are compared by `str.lower()` alone: the person terms fold the
-    address onto that grantee's rows, and the erasure deletes them."""
+    grant names read back are compared by `str.lower()` alone: a namespace admin's export
+    does not take the grantee for the person's Loom user, and leaves out the receipts filed
+    under that user's id."""
     assert_folds_apart()
     check = aliases.held_by_loom_principal(ORG, email, namespaces=["sales"], ch=LocalCH(*SETUP))
     assert await check is held
