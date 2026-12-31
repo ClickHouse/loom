@@ -11,15 +11,15 @@ namespace a hint names rests on: each live row in the caller's read scope that n
 with its label columns, and no removal of the records the lookup found it by.
 
 A defect these fail on: a hint pass whose lookup, reach checks or reads count in the
-request, so that its figures grow with active records at the key in a namespace the
-caller cannot reach, under either memory authority; one that fills the request's memos
-(a gate check, an item's collection) or its collection limits, so a later read of the
-request runs fewer statements, or fails on a limits read that failed in the pass; one
-that notes a shadow its scopes let in on the run's record; one that leaves off the run's
-record the label set or a removal of a row that named a hint, or that notes the removals
-of the records at the key, or a namespace it checked and did not name; one whose reached holder's check could not be
-verified and leaves the request unmarked, or whose unreachable holder's unread grant
-marks it; and one whose failed lookup answers anything but the error.
+request, so that its figures grow with active records at the key in a namespace the caller
+cannot reach, under either memory authority; one that fills the request's memos (a gate
+check, an item's collection) or its collection limits, so a later read of the request runs
+fewer statements, or fails on a limits read that failed in the pass; one that notes a
+shadow its scopes let in on the run's record; one that leaves off the run's record the
+label set or a removal of a row that named a hint, or that notes the removals of the
+records at the key, or a namespace it checked and did not name; one whose reached holder's
+check could not be verified and leaves the request unmarked, or whose unreachable holder's
+unread grant marks it; and one whose failed lookup answers anything but the error.
 """
 
 from __future__ import annotations

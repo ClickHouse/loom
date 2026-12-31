@@ -1430,25 +1430,20 @@ async def decision_rows_in_scope(
     sql, params = await _in_scope(sql, org, namespace, keys, scope)
     out: dict[str, list[ScopedRow]] = {}
     for r in await query_all_sliced(ch or _default_client(), sql, params, "keys"):
-        label = (
-            (
-                str(r["namespace"]),
-                int(r["label_set_id"] or 0),
-                tuple(str(e) for e in r["reach_removed"] or ()),
-            )
-            if labelled
-            else ()
+        row = ScopedRow(
+            str(r["user_id"]),
+            str(r["session_id"]),
+            str(r["actor"] or ""),
+            int(r["version"]),
+            bool(r["live"]),
         )
-        out.setdefault(str(r["memory_key"]), []).append(
-            ScopedRow(
-                str(r["user_id"]),
-                str(r["session_id"]),
-                str(r["actor"] or ""),
-                int(r["version"]),
-                bool(r["live"]),
-                *label,
+        if labelled:
+            row = row._replace(
+                namespace=str(r["namespace"]),
+                label_set_id=int(r["label_set_id"] or 0),
+                reach_removed=tuple(str(e) for e in r["reach_removed"] or ()),
             )
-        )
+        out.setdefault(str(r["memory_key"]), []).append(row)
     return out
 
 
