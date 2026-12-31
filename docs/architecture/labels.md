@@ -1223,13 +1223,15 @@ labelled row, and under a scope whose condition reads a label column, a `memory.
 of a file only a hidden row names carries no `ch` or `pg` part in `Server-Timing` and no
 statement figures in its ledger row, as one of a file no row names does; in an org with no
 labelled row both keep them. The read of the file's links to code beside them
-(`for_file._linked`) holds the figures back in an org that may hold a labelled row. The
-link table carries no label column and sorts by code path before memory namespace, so
-`code_links.for_paths` reads the links of every memory namespace linked to the file, a
-shadow's and those of namespaces the caller cannot reach among them: its namespace term
-prunes nothing inside the path's granules. As with the neighbouring namespace above, in an
-org with no labelled row nothing holds those figures back, and the statement's rows and
-bytes grow with the links other namespaces' rows hold to the file.
+(`for_file._linked`) counts in none of the request's figures, in any org
+(`ch.uncounted_in_request`). The link table carries no label column and sorts by code path,
+then by symbol, before memory namespace, so `code_links.for_paths` reads the links of every
+memory namespace linked to the file, a shadow's and those of namespaces the caller cannot
+reach among them: its namespace term prunes nothing inside the path's granules, and the
+statement's rows and bytes grow with the links other namespaces' rows hold to the file. So
+a `memory.for_file` reports the same figures whether or not another namespace's rows link to
+the file. An operator finds the links read in `system.query_log` under the op's name, with
+no request id.
 
 The org-wide read of an id's holders takes every namespace's heads of the id, a kept
 version's and those of a namespace the caller cannot reach too: `reads.live_heads` with no

@@ -9,16 +9,21 @@ of a namespace's rows can hold rows of a derived shadow sorted beside it, which 
 under the plain filter takes too. So each holds the request's store figures back before its
 first statement, decided by the scope it reads under and the org alone
 (`request_work.withhold_store_parts_under`), whatever it finds. The read of the file's links
-to code beside them (`_linked`), whose table carries no label column, holds them in an org
-that may hold a labelled row. Under either memory authority, `Server-Timing` and the ledger
-row's `out_ch_*` columns are then the same with and without a hidden row; in an org with
-no labelled row the answer keeps them.
+to code beside them (`_linked`) takes every link to the file, of whatever memory namespace:
+the link table carries no label column and sorts by code path before memory namespace. So
+it counts in none of the request's figures (`ch.uncounted_in_request`), in any org. Under
+either memory authority, `Server-Timing` and the ledger row's `out_ch_*` columns are then
+the same with and without a hidden row, and with and without another namespace's links to
+the file; in an org with no labelled row the answer keeps the figures of its reads of
+`loom.memory`.
 
 A defect these fail on: any of these reads that sends a statement before the request holds
 its figures back under a scope whose condition reads a label column, or under the plain
 filter in an org that may hold a labelled row; one that holds them back under the plain
-filter in an org that holds none; and a `memory.for_file` whose `Server-Timing` or ledger
-row tells a file a hidden row names from a file no row names."""
+filter in an org that holds none; a links read counted in the request's figures; and a
+`memory.for_file` whose `Server-Timing` or ledger row tells a file a hidden row names from a
+file no row names, or a file only the caller's namespaces link to from one another
+namespace's rows link to as well."""
 
 from __future__ import annotations
 
@@ -224,32 +229,68 @@ async def test_a_read_under_the_plain_filter_holds_them_where_labels_may_be(
     assert ch.held == [possible] * len(ch.held)
 
 
+class _LinkCH:
+    """The link table of a repository whose links are `links`, each to `PATH`: a statement
+    answers the links of the memory namespaces it names and notes on the request what it
+    read, as the client folds a statement's summary. The table sorts by code path before
+    memory namespace, so a read of the file takes each of its links, 1 kB a link, whatever
+    namespace the link's memory is in. Records the namespaces each statement named."""
+
+    def __init__(self, links: list[dict[str, Any]]) -> None:
+        self.links = links
+        self.asked: list[tuple[str, ...]] = []
+
+    async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
+        assert "FROM loom.memory_code_links" in sql, sql
+        assert params["path"] == [PATH], params
+        self.asked.append(tuple(params["namespace"]))
+        read = len(self.links)
+        request_work.note_ch_summary(
+            {"read_rows": read, "read_bytes": 1024 * read, "elapsed_ns": 1_000_000}
+        )
+        return [dict(a) for a in self.links if a["namespace"] in params["namespace"]]
+
+
+# A namespace the caller reads none of, whose rows link to the file.
+ELSEWHERE = "billing"
+
+
+def _links_elsewhere(n: int) -> list[dict[str, Any]]:
+    """`n` links of `ELSEWHERE`'s memories to code in the file, each its own symbol."""
+    return [
+        {"namespace": ELSEWHERE, "path": PATH, "qualified_name": f"f{i}", "memory_id": str(i)}
+        for i in range(n)
+    ]
+
+
+def _linked_repository(links: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch) -> _LinkCH:
+    """The request is about a repository whose trunk holds `links` to the file."""
+    from server.memory.store import code_links
+
+    ch = _LinkCH(links)
+    monkeypatch.setattr(mff, "_request_trunks", lambda input: ["code-x"])
+    monkeypatch.setattr(code_links, "_default_client", lambda: ch)
+    return ch
+
+
 @pytest.mark.parametrize("possible", [True, False], ids=["org may hold labels", "org holds none"])
-async def test_the_links_read_holds_them_where_labels_may_be_before_it_reads(
+async def test_the_links_read_counts_in_no_figure_of_the_request(
     possible: bool,
     scope_of: Callable[[Scope], None],
     org_labels: Callable[[bool], None],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The link table carries no label column and sorts by code path before memory
-    namespace, so a read of a file's links takes those of every memory namespace linked to
-    it, a shadow's too: the org decides, before the links are read."""
-    from server.memory.store import code_links
-
-    sent: list[bool] = []
-
-    async def for_paths(*_: Any, **__: Any) -> list[Any]:
-        sent.append(request_work.store_parts_withheld())
-        return []
-
-    monkeypatch.setattr(mff, "_request_trunks", lambda input: ["code-x"])
-    monkeypatch.setattr(code_links, "for_paths", for_paths)
+    """The read of a file's links takes those of every memory namespace linked to it: its
+    statement counts in none of the request's figures, and it holds back none of the other
+    reads' figures, in any org."""
     scope_of(_plain)
     org_labels(possible)
-    work = request_work.RequestWork()
-    with request_work.bind(work):
+    ch = _linked_repository(_links_elsewhere(3), monkeypatch)
+    with _request() as work:
         assert await mff._linked(_input(), PATH, [NS]) == {}
-    assert sent == [possible] and work.store_parts_withheld is possible
+    assert ch.asked == [(NS,)]
+    assert (work.ch_statements, work.ch_read_rows, work.ch_read_bytes) == (0, 0, 0)
+    assert not work.store_parts_withheld
 
 
 @contextmanager
@@ -319,6 +360,39 @@ async def test_an_org_with_no_labelled_row_keeps_its_figures(
     assert "store_parts_withheld" not in columns
 
 
+@pytest.mark.usefixtures("world")
+@pytest.mark.parametrize("postgres", AUTHORITIES)
+@pytest.mark.parametrize("possible", [True, False], ids=["org may hold labels", "org holds none"])
+async def test_another_namespaces_links_to_the_file_leave_the_figures_as_they_are(
+    possible: bool,
+    postgres: bool,
+    scope_of: Callable[[Scope], None],
+    org_labels: Callable[[bool], None],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two worlds that differ only in the links of a namespace the caller reads none of to
+    the file the request names: the answer, `Server-Timing` and the ledger row's columns
+    are the same. In an org with no labelled row they keep the figures of the four reads of
+    `loom.memory`, and of no read of the links."""
+    monkeypatch.setattr(pg, "enabled", lambda: postgres)
+    scope_of(_plain)
+    org_labels(possible)
+    answered, asked = {}, {}
+    for case, links in {"alone": [], "beside": _links_elsewhere(3)}.items():
+        ch = _linked_repository(links, monkeypatch)
+        answered[case] = await _answered(0, monkeypatch)
+        # the request's namespace, and the caller's other namespaces
+        asked[case] = sorted(ch.asked)
+    assert asked["alone"] == asked["beside"] == sorted([(NS,), (OTHER,)])
+    assert answered["alone"] == answered["beside"]
+    timing, columns = answered["alone"]
+    if possible:
+        assert timing == "app;dur=1" and columns.get("store_parts_withheld") == "true"
+    else:
+        assert 'ch;dur=4.0;desc="4 statements, 16 kB"' in timing, timing
+        assert columns["out_ch_statements"] == "4" and columns["out_ch_read_rows"] == "4"
+
+
 class _Recording:
     """Records each statement and answers no row."""
 
@@ -382,3 +456,44 @@ async def test_a_hidden_row_grows_the_rows_the_file_read_reads(
         answers[case] = [(r["namespace"], r["memory_key"], r["value"]) for r in answer]
     assert answers["alone"] == answers["beside a hidden row"] == [(NS, "k", "shared")]
     assert read["beside a hidden row"] > read["alone"], read
+
+
+def _links_of(namespace: str, n: int, prefix: str) -> str:
+    """`n` links of `namespace`'s memories to code in the file, each its own symbol."""
+    return (
+        "INSERT INTO loom.memory_code_links (org, code_namespace, path, qualified_name, "
+        f"namespace, memory_id, memory_key, state) SELECT '{ORG}', 'code-x', '{PATH}', "
+        f"concat('{prefix}', toString(number)), '{namespace}', generateUUIDv4(), "
+        f"concat('k', toString(number)), 'fresh' FROM numbers({n})"
+    )
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_another_namespaces_links_grow_the_rows_the_links_read_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Why the links read counts in no figure: its statement, run on clickhouse-local over
+    the production table, answers the same links and reads more rows beside another
+    namespace's links to the file. The table sorts by code path, then by symbol, before
+    memory namespace, so the namespace term prunes no granule of the file's: each of the
+    other namespace's links is read."""
+    from server.memory.store import code_links
+
+    ch = _Recording()
+    monkeypatch.setattr(mff, "_request_trunks", lambda input: ["code-x"])
+    monkeypatch.setattr(code_links, "_default_client", lambda: ch)
+    assert await mff._linked(_input(), PATH, [NS]) == {}
+    ((sql, params),) = ch.calls
+    others = 3000
+    answers, read = {}, {}
+    for case, rows in {"alone": [], "beside": [_links_of(ELSEWHERE, others, "h")]}.items():
+        with tempfile.TemporaryDirectory() as path:
+            answer, read[case] = rows_read(
+                sql,
+                params,
+                path=Path(path),
+                setup=[ddl("memory_code_links"), _links_of(NS, 5, "f"), *rows],
+            )
+        answers[case] = sorted((r["namespace"], r["qualified_name"]) for r in answer)
+    assert answers["alone"] == answers["beside"] == [(NS, f"f{i}") for i in range(5)]
+    assert read["beside"] >= read["alone"] + others, read

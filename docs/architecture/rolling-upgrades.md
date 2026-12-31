@@ -30542,13 +30542,29 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       column, and of every one in an org that may hold a labelled row, under either memory
       authority: its reads of the request's namespace and extra ones, the caller's other
       namespaces, the taken-up namespaces and the caller's private notes hold them by their
-      scope (`for_file._held_terms`), and its read of the file's links by the org. Its
-      `Server-Timing` carries no `ch` or `pg` part and its ledger row no `out_ch_*`,
-      `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms`. N-1 counts them, so
+      scope (`for_file._held_terms`). Its `Server-Timing` carries no `ch` or `pg` part and
+      its ledger row no `out_ch_*`, `out_pg_statements`, `out_pg_elapsed_ms` or
+      `out_pg_wait_ms`. N-1 counts them, so
       while both builds serve, the figures N-1 reports for such a request still grow with a
       row the caller is not served. Both builds answer the same body and write the same
       rows. A rollback needs no step. `tests/unit/test_for_file_store_figures.py` checks N's
       side; the mixed-version gate does not check this rule.
+
+1166. **The read of a file's links in a `memory.for_file` counts in no figure of its
+      request** (no migration, no setting, no stored form, no wire field;
+      `ch.uncounted_in_request`). N reads a file's links to code (`for_file._linked`), for a
+      `memory.for_file` and for a code answer that lists its files' rows through it
+      (`for_file.listing_rows`), as private work, in any org and under either memory
+      authority: the statement counts in no `ch` part of `Server-Timing`, no `out_ch_*`
+      column of the ledger row and no compute the cost summary joins by request id, and it
+      holds none of the other reads' figures back. The read takes the links of every memory
+      namespace linked to the file, so N-1, which counts it, reports for a `memory.for_file`
+      in an org with no labelled row rows and bytes that grow with the links of namespaces
+      the caller cannot read, where N reports the same figures with and without them. While
+      both builds serve, the statement count of the same request differs by the links reads
+      by the build that serves it. Both builds answer the same body and write the same rows.
+      A rollback needs no step. `tests/unit/test_for_file_store_figures.py` checks N's side;
+      the mixed-version gate does not check this rule.
 
 ## What checks them
 
