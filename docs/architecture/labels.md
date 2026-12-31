@@ -1372,14 +1372,21 @@ The other labelled tables follow the same placement:
   named versions) cap each key at 256 versions the condition admits: a key's versions are
   read down to its 256th readable one, with every hidden version above it, so a hidden
   version neither takes the place of a readable one nor fills the list. A hidden version
-  comes with its value, stored text and JSON text empty, since nothing serves it. Whether
-  a read is `cut`, whether the caller's identity holds the key, and whether a read of named
-  versions reads a key again below a full list (`app.past_time.read_versions`), are judged
-  by the readable versions read alone. The rows such a statement returns grow with the
-  hidden versions above that readable one, up to 1,048,576 rows: 256 readable versions of
-  each of 4,096 keys, the most one statement names. A statement past that is refused with the 422
-  of a request too broad, so the refusal depends on hidden versions as the ceiling on rows
-  read does. A read by key at a past time widens past the caller's own identity when that
+  comes with its value, stored text and JSON text empty, and the other columns drawn from
+  its content (entities, concepts, files, evidence, grounding, the reasons and the hashes)
+  at their defaults, since nothing serves it: it keeps the columns the rule, the erasure
+  fence and the condition read. Whether a read is `cut`, whether the caller's identity
+  holds the key, and whether a read of named versions reads a key again below a full list
+  (`app.past_time.read_versions`), are judged by the readable versions read alone. The
+  rows these reads return grow with the hidden versions above that readable one. The
+  statements of one walk share a budget of 2,097,152 rows (`past_time.RowBudget`), twice
+  the 256 readable versions of each of 4,096 keys, the most a walk with nothing to leave
+  out returns. A walk is a read by key with the identities it widens to, each read of up
+  to 4,096 keys of a list page or a search, or a read of named versions with its reads
+  again. Each statement is sent the rows the budget has left as `max_result_rows`, and a
+  walk past it is refused with the 422 of a request too broad, so the refusal depends on
+  hidden versions as the ceiling on rows read does.
+  A read by key at a past time widens past the caller's own identity when that
   identity's newest version at the bound under each of the namespace's names is one the
   condition leaves out (`past_time._holds`), as `past_time.holders_at` judges every other
   identity and as a read with no time field falls back past a hidden head of its own. `namespace.rollback`
