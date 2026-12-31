@@ -29884,7 +29884,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       rows. A rollback needs no step. `tests/unit/test_shadow_document_reads_work.py` checks
       N's side; the mixed-version gate does not check this rule.
 
-1144. **A links read asks no reach for a row its label scope drops and keeps a check's
+1145. **A links read asks no reach for a row its label scope drops and keeps a check's
       notes only for a row it keeps, and an issue's keys take the aliases of the item at
       its address only where the caller may read it** (no migration, no setting, no wire
       field; no stored row changes shape; `item_links_read.visible`,
@@ -29926,7 +29926,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_bisect_causes.py` and `tests/unit/test_code_closing.py` check N's
       side; the mixed-version gate does not check this rule.
 
-1145. **A document's replacer that a label hides from the reader is named nowhere,
+1146. **A document's replacer that a label hides from the reader is named nowhere,
       and the replacers are read as private work** (no migration, no setting,
       no wire field; no stored row changes shape; `links_read._replacers`,
       `links_read._naming`, `links_read.superseded`, `documents.label_hidden`,
