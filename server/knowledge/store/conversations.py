@@ -70,9 +70,12 @@ def _copies(params: dict[str, Any], label_sets: Collection[int] | None) -> dict[
 
 
 # A read that serves a caller takes the messages' namespace condition from the request's
-# label scope (`label_scope.terms`): the whole condition on `loom.conversations` rows, and
-# the names alone on the projection's, which hold no label column. Each bound below is its
-# constant above with the namespace so named.
+# label scope (`request_work.decided_terms`): the whole condition on `loom.conversations`
+# rows, and the names alone on the projection's, which hold no label column. It takes the
+# rows under the scope's names, its derived shadow's when the scope reads one, and applies
+# the condition to them after, so the rows and bytes it reads grow with a turn the caller
+# is not served: the request's store figures are decided by the scope first, whatever the
+# read finds. Each bound below is its constant above with the namespace so named.
 def _thread_bound(key: str) -> str:
     return f"org = {{org:String}} AND {key} AND thread_id = {{tid:String}}"
 
@@ -423,8 +426,11 @@ async def _turn_copies(
     namespace (`naming.key_names`), one per label set, which `message_home` judges, and
     whether it is the request's own (`own`): written by `writer`, or stored or saved for
     `user_id`. The request's own first, then the namespace's, at most one past
-    `_TURN_COPIES_MAX`, which says the key holds more copies than one read judges."""
+    `_TURN_COPIES_MAX`, which says the key holds more copies than one read judges. Read
+    whatever the caller is served, so in an org that may hold a labelled row the request
+    holds its store figures back (`request_work.withhold_store_parts_in`)."""
     ch = ch or _default_client()
+    await request_work.withhold_store_parts_in(org)
     with own_write_reads():
         return await ch.query_all(
             """
@@ -1077,9 +1083,8 @@ async def list_saved_messages(
 
     Under the Postgres authority the saved keys and their `saved_at` are the user's
     claims in the projection, or the thread's versions when the call names one, each
-    confirmed on its latest version. The page scans the namespace by its names, so the
-    read holds the request's store figures back by its scope
-    (`request_work.withhold_store_parts_under`)."""
+    confirmed on its latest version. The page scans the namespace by its names, so its
+    scope decides the request's store figures first (`request_work.decided_terms`)."""
     ch = ch or _default_client()
     params: dict[str, Any] = {
         "org": org,
@@ -1087,9 +1092,7 @@ async def list_saved_messages(
         "lim": int(limit),
         "listed": int(listed),
     }
-    label = await label_scope.scope(org, [namespace])
-    await request_work.withhold_store_parts_under(org, label)
-    names, key = label_scope.namespaces_sql(label, params), label_scope.key_sql(label, params)
+    names, key = await request_work.decided_terms(params, org=org, targets=[namespace])
     where = ["org = {org:String}", names, reach_sql(reach, params)]
     saved_at, joined = "c.saved_at", ""
     if pg.enabled():
@@ -1172,7 +1175,7 @@ async def saved_message_ids(
         "mids": list(msg_ids),
         "uid": user_id,
     }
-    names, key = await label_scope.terms(params, org=org, targets=[namespace])
+    names, key = await request_work.decided_terms(params, org=org, targets=[namespace])
     where = [
         "org = {org:String}",
         names,
@@ -1295,7 +1298,9 @@ async def fetch_thread(
     """Return the thread-level metadata row, or None if absent. `agent=None`
     reads it whoever owns it (a thread is one row per thread_id). Every row, with its
     title's removals: a write carries them, and the request path's read
-    (`thread_heads.fetch_thread`) blanks a title its label scope does not admit.
+    (`thread_heads.fetch_thread`) blanks a title its label scope does not admit. Read
+    whatever the caller is served, so in an org that may hold a labelled row the request
+    holds its store figures back (`request_work.withhold_store_parts_in`).
 
     `loom.conversation_threads` is ReplacingMergeTree(updated_at) so
     FINAL collapses earlier (title/metadata) versions; we read the
@@ -1308,6 +1313,7 @@ async def fetch_thread(
     if agent is not None:
         agent_clause = "AND agent = {agent:String}"
         params["agent"] = agent
+    await request_work.withhold_store_parts_in(org)
     row = await ch.query_one(
         f"""
         SELECT thread_id, title, metadata, run_id, user_id, created_at, updated_at, agent,
@@ -1479,7 +1485,7 @@ async def list_thread(
         "tid": thread_id,
         "limit": int(limit),
     }
-    names, key = await label_scope.terms(params, org=org, targets=[namespace])
+    names, key = await request_work.decided_terms(params, org=org, targets=[namespace])
     where = [
         "org = {org:String}",
         names,
@@ -1567,7 +1573,7 @@ async def count_thread_msgs(
     """
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "tid": thread_id}
-    names, key = await label_scope.terms(params, org=org, targets=[namespace])
+    names, key = await request_work.decided_terms(params, org=org, targets=[namespace])
     reach_clause = reach_sql(reach, params)
     agent_clause = ""
     if agent is not None:
@@ -1612,8 +1618,8 @@ async def recent_threads(
     `THREAD_EXCERPT_CHARS + LISTED_MARGIN_CHARS` characters (`last_content`, so the listing
     can check them for a high shape before it cuts the excerpt); off, they are empty. With
     both off, the page's threads are not read whole. The read scans the namespace by its
-    names, so it holds the request's store figures back by its scope
-    (`request_work.withhold_store_parts_under`)."""
+    names, so its scope decides the request's store figures first
+    (`request_work.decided_terms`)."""
     ch = ch or _default_client()
     params: dict[str, Any] = {
         "org": org,
@@ -1621,9 +1627,7 @@ async def recent_threads(
         "lim": limit,
         "off": offset,
     }
-    label = await label_scope.scope(org, [namespace])
-    await request_work.withhold_store_parts_under(org, label)
-    names, key = label_scope.namespaces_sql(label, params), label_scope.key_sql(label, params)
+    names, key = await request_work.decided_terms(params, org=org, targets=[namespace])
     # Both statements: a thread with no turn in reach is not listed, and the count and the
     # last turn of a listed one are read from the turns in reach.
     reach_clause = reach_sql(reach, params)
@@ -1793,7 +1797,8 @@ async def thread_titles(
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "ids": thread_ids}
     # A title carries the removals of the turns it was written from.
-    names = await label_scope.where(params, org=org, targets=[namespace])
+    scope = await request_work.decided_scope(org, [namespace])
+    names = label_scope.namespaces_sql(scope, params)
     rows = await ch.query_all(
         f"""
         SELECT thread_id, title FROM loom.conversation_threads FINAL
@@ -1821,7 +1826,7 @@ async def live_threads(
         return set()
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "tids": thread_ids, "n": len(thread_ids)}
-    names, key = await label_scope.terms(params, org=org, targets=[namespace])
+    names, key = await request_work.decided_terms(params, org=org, targets=[namespace])
     reach_clause = reach_sql(reach, params)
     rows = await ch.query_all(
         f"""
@@ -1857,7 +1862,7 @@ async def live_turns(
         "mids": msg_ids,
         "n": len(thread_ids),
     }
-    names, key = await label_scope.terms(params, org=org, targets=[namespace])
+    names, key = await request_work.decided_terms(params, org=org, targets=[namespace])
     reach_clause = reach_sql(reach, params)
     rows = await ch.query_all(
         f"""
@@ -1919,7 +1924,8 @@ async def live_messages(
           NOT (role = 'system' AND notEmpty(JSONExtractArrayRaw(metadata, 'compacted_from'))),
           msg_id ASC
         """
-    sql = await label_scope.filled(sql, params, org=org, targets=[namespace])
+    scope = await request_work.decided_scope(org, [namespace])
+    sql = label_scope.fill(sql, scope, params)
     with sequential_reads() if pg.enabled() else contextlib.nullcontext():
         return await ch.query_all(sql, params=params)
 

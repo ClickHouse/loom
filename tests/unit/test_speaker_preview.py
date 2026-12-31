@@ -1431,6 +1431,14 @@ async def test_a_resolved_member_id_matches_slack_turns(world: World) -> None:
 # ============================================================
 
 
+async def test_a_preview_lists_each_page_by_address_even_when_the_heads_arrive_reversed(
+    world: World,
+) -> None:
+    world.docs = [_ana(uri="zoom://1/b"), _ana(uri="zoom://1/a")]
+    out = await _preview(world)
+    assert [d.source_uri for d in out.namespaces[0].documents] == ["zoom://1/a", "zoom://1/b"]
+
+
 async def test_a_held_document_names_its_holds(world: World) -> None:
     world.docs = [_ana(sources=("Weekly", "Archive"))]
     world.holds = {"eng": HeldSet({"Archive": (8,)}, {"zoom://1/a": (7,)})}

@@ -74,6 +74,7 @@ from server.core import (
     content_placement,
     embed_controls,
     leases,
+    org_registry,
     pg,
     rmt_carry,
 )
@@ -315,8 +316,10 @@ def _start_renewer() -> None:
 
 async def renew_once() -> None:
     """One tick: renew every writer lease this process holds in one statement, drop the
-    ones it lost, and release the ones idle past `content_writer_idle_release_seconds`. A
-    lease taken while the statement runs is not in it, and the next tick judges it."""
+    ones it lost, and release the ones idle past `content_writer_idle_release_seconds`, and
+    those of an org a move fences (`org_registry.fenced`) once their queues are empty, which
+    the move waits for before its ClickHouse fence. A lease taken while the statement runs
+    is not in it, and the next tick judges it."""
     w = _writers
     buckets = list(w.buckets.values())
     operations = list(w.operations.values())
@@ -333,7 +336,10 @@ async def renew_once() -> None:
             lease.lost = True
     idle = time.monotonic() - settings.content_writer_idle_release_seconds
     for b in list(w.buckets.values()):
-        if b.used_at < idle and not b.queue and not b.vectors and not b.stopping and _idle(b):
+        # A fenced org's bucket goes once its queue is empty, a training of it waiting or
+        # running included, which `release` stops: the move's write pause waits for it.
+        due = org_registry.fenced(b.entry.org) or (b.used_at < idle and _idle(b))
+        if due and not b.queue and not b.vectors and not b.stopping:
             # Apart from the renewals, which a release that waits for a send must not hold.
             task = asyncio.create_task(_release_quietly(b), name=f"content-writer-idle:{b.name}")
             w.releasing.add(task)
@@ -687,9 +693,10 @@ async def change_buckets(org: str, namespace: str, count: int) -> content_direct
     released lease row for each new bucket (`set_writer_buckets`), and only then are the
     old buckets' leases released. Each bucket's next holder starts above the namespace's
     highest epoch (`_open_epoch`). The row as written; ShardRefused for a count the
-    namespace cannot take."""
+    namespace cannot take, or while a move of it is unfinished, before any lease is
+    taken (`bucket_plan`)."""
     entry = await content_directory.read_for_write(org, namespace)
-    content_directory.bucket_change(entry, count)
+    await content_directory.bucket_plan(entry, count)
 
     async def close(bucket: int, lease: leases.RowLease) -> None:
         stopped = Bucket(entry, bucket, lease)
@@ -961,7 +968,8 @@ async def _write_log(b: Bucket, kind: str, batch: int, prev_landed: bool, text: 
 def _log_row(b: Bucket, at: int, kind: str, prev_landed: bool, text: str) -> batch_logs.Log:
     """`b`'s batch log row at head version `at`."""
     now = datetime.now(UTC).replace(tzinfo=None)
-    return batch_logs.Log(b.entry.org_id, b.entry.ns_id, b.bucket, at, kind, prev_landed, text, now)
+    e = b.entry
+    return batch_logs.Log(e.org_id, e.ns_id, e.org, b.bucket, at, kind, prev_landed, text, now)
 
 
 async def _send_log(b: Bucket, row: batch_logs.Log) -> None:
@@ -1966,24 +1974,27 @@ async def _send_to_source_copies(
     b: Bucket, held: Sequence[Mapping[str, Any]], heads: Sequence[Mapping[str, Any]]
 ) -> None:
     """A legal hold's kept keys (`held_keys`) and an erasure step's heads on the source copy
-    of the namespace's flipped move too, until its drop, ahead of the namespace's own: a
-    namespace erasure under a hold and the hold rule after it run on both copies, as every
-    erasure step does (docs/architecture/content-shards.md#moving-a-namespace). Only a
-    hold's step carries `held_keys` rows, and a write that has neither reads no move. A
-    copy whose guard refuses them because its drop began is left
-    (`refuse_unless_drop_began`). Any other failure fails the batch before its rows land on
-    the namespace's shard, so the step runs again on both copies; a second kept key or
-    `erased` head on the source copy changes nothing."""
+    of the namespace's flipped move too, when the move took the bucket, until its drop,
+    ahead of the namespace's own: a namespace erasure under a hold and the hold rule after
+    it run on both copies, as every erasure step does
+    (docs/architecture/content-shards.md#moving-a-namespace). Only a hold's step carries
+    `held_keys` rows, and a write that has neither reads no move. A copy whose guard refuses
+    them because its drop began is left (`refuse_unless_drop_began`). Any other failure
+    fails the batch before its rows land on the namespace's shard, so the step runs again
+    on both copies; a second kept key or `erased` head on the source copy changes nothing."""
     if not held and not heads:
         return
     e = b.entry
-    for shard_id in await content_moves.draining(e.org, e.namespace, e.ns_id):
-        source = await content_directory.writer_client(shard_id)
+    own = e.shard_of_bucket(b.bucket)
+    for moved in await content_moves.draining(e.org, e.namespace, e.ns_id):
+        if not moved.first <= b.bucket <= moved.last or moved.shard == own:
+            continue
+        source = await content_directory.writer_client(moved.shard)
         # The `or` sends no heads to a copy that refused the kept keys.
         if await _insert_guarded(b, source, "held_keys", held, erasure=True) or (
             await _insert_guarded(b, source, "heads", heads, erasure=True)
         ):
-            await refuse_unless_drop_began(source, e, shard_id)
+            await refuse_unless_drop_began(source, e, moved.shard)
 
 
 async def refuse_unless_drop_began(

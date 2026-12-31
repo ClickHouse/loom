@@ -1909,7 +1909,8 @@ async def _count_withheld(
     """Set `copies_withheld` of every listed source whose copies are withheld to the
     live copies it holds that the caller's scope of the namespace serves: one statement
     for each 500 of them (`count_copies_by_source`), and none when no source is
-    withheld."""
+    withheld. The count serves no copy, so its scope is taken inside
+    `request_work.uncollected()` and the run's record takes none of its sets."""
     withheld = {
         s.source_id: e.sync
         for s, e in zip(found, entries, strict=True)
@@ -1917,7 +1918,8 @@ async def _count_withheld(
     }
     if not withheld:
         return
-    labels = await label_scope.scope(org, [namespace])
+    with request_work.uncollected():
+        labels = await label_scope.scope(org, [namespace])
     counts = await store.count_copies_by_source(org, namespace, list(withheld), labels=labels)
     for source_id, sync in withheld.items():
         sync.copies_withheld = counts.get(source_id, 0)
@@ -3396,11 +3398,14 @@ async def handle_knowledge_source_inspect(
 async def _fill_inspected_sync(
     src: KnowledgeSource, output: KnowledgeSourceInspectOutput, detail: dict[str, Any]
 ) -> None:
-    """Inspect's two reads of its sync block: the live copies a withheld source holds that
-    the caller's scope of the namespace serves, and the container past the health's bound
-    longest."""
+    """What inspect adds to its sync block: the live copies a withheld source holds that
+    the caller's scope of the namespace serves (one statement, `count_assigned_copies`,
+    sent for a withheld source alone) and the container past the health's bound longest,
+    worked out from `detail` with no read. The count serves no copy, so its scope is taken
+    inside `request_work.uncollected()` and the run's record takes none of its sets."""
     if output.sync.copies_withheld is not None:
-        labels = await label_scope.scope(src.org, [src.namespace])
+        with request_work.uncollected():
+            labels = await label_scope.scope(src.org, [src.namespace])
         output.sync.copies_withheld = await store.count_assigned_copies(
             src.org, src.namespace, src.source_id, labels=labels
         )
@@ -3574,11 +3579,16 @@ async def _served_documents(src: KnowledgeSource) -> list[dict[str, Any]]:
     (`store.source_documents`), less those a read leaves out for the caller: a source
     withheld past its deletion bound (`copy_freshness.served`) and a row the caller's label
     condition hides (`documents.label_hidden`). Every reader of the namespace calls
-    inspect, so it names no document a search would not serve them."""
+    inspect, so it names no document a search would not serve them. The documents read
+    takes every row under the source's tag whatever label columns it carries, so the
+    request holds its store figures back by the target's scope and the org before it
+    (`documents.judged_scope`)."""
+    scope = await documents_repo.judged_scope(src.org, src.namespace)
     docs = await store.source_documents(src.org, src.namespace, domain.source_tag(src.name))
     uris = [str(d.get("source_uri") or "") for d in docs]
     served = await copy_freshness.served(src.org, src.namespace, uris)
-    kept = set(served) - await documents_repo.label_hidden(src.org, src.namespace, served)
+    hidden = await documents_repo.label_hidden(src.org, src.namespace, served, scope=scope)
+    kept = set(served) - hidden
     return [d for d, uri in zip(docs, uris, strict=True) if uri in kept]
 
 
@@ -5545,8 +5555,8 @@ async def _update(
     boards_added, boards_removed = _boards_change(src, updated)
     return KnowledgeSourceUpdateOutput(
         name=updated.name,
-        added=change.added,
-        removed=change.removed,
+        added=source_items_view.update_team_items(updated, change.added),
+        removed=source_items_view.update_team_items(updated, change.removed),
         probe=config.probe if config is not None else covered,
         notice=config.notice if config is not None else "",
         **_registration_answer(updated, links.value),
@@ -6509,9 +6519,10 @@ async def _set_worker_rate_budget(src: KnowledgeSource, budget: dict[str, Any]) 
 
 
 def _registration_answer(src: KnowledgeSource, recording_links: bool) -> dict[str, Any]:
-    """What an update answers of the registration it leaves `src` with."""
+    """What an update answers of the registration it leaves `src` with, a tracker source's
+    team items as `source_items_view.update_team_items` answers them."""
     return {
-        "items": src.items,
+        "items": source_items_view.update_team_items(src, src.items),
         "include": _answered_include(src),
         "config": domain.answered_config(src),
         "repo": src.repo,
@@ -6524,8 +6535,10 @@ async def card_update_registration(src: KnowledgeSource) -> dict[str, Any]:
     """What a card update answers of the registration it leaves as it was: all of it for a
     shared source, whose details are the namespace's (`_source_access`), a chat source's
     channel items as list and inspect show them to the admin who sent it
-    (`source_items_view.update_view`); and only the repository of a connected, crawl or
-    worker source, whose details are its owner's, operator's or worker's."""
+    (`source_items_view.update_view`) and a tracker source's team items as
+    `source_items_view.update_team_items` answers them; and only the repository of a
+    connected, crawl or worker source, whose details are its owner's, operator's or
+    worker's."""
     if src.credential_mode != "shared" or domain.is_worker_source(src):
         return {"repo": src.repo}
     answer = _registration_answer(src, await recording_links_in_force(src))

@@ -11,6 +11,8 @@ Covered:
     preserves the timeline entry
   - history reflects the redact (value scrubbed, redacted_at populated)
   - a redact scrubs the shared copy of its text, unless the live head holds it again
+  - a redact deletes the operands stated beside its version's text, unless the live head
+    holds that text, and the aggregate counts the rest
 """
 
 from __future__ import annotations
@@ -306,6 +308,175 @@ async def test_the_shared_copy_stays_while_the_live_head_holds_the_text(
     value, keys = await _promote_then_redact(control_plane_url, mint_test_token, reverted=True)
     assert json.loads(value) == _SECRET
     assert "k" in keys
+
+
+async def _spent(ns: str) -> tuple[int, float, list[str]] | None:
+    """The aggregate over the namespace's `spent` operands: count, sum and objects."""
+    from server.core.ch import get_client
+    from server.memory.app.retrieval import fetch_derived_aggregate
+
+    got = await fetch_derived_aggregate(
+        get_client(),
+        org=ORG,
+        namespace=ns,
+        subject="user",
+        predicate="spent",
+        session_id=None,
+        session_ids=[],
+    )
+    if got is None:
+        return None
+    return int(got["count"]), float(got["sum"]), [i["object"] for i in got["items"]]
+
+
+@pytest.mark.asyncio
+async def test_a_redact_deletes_the_operands_its_version_stated(
+    control_plane_url, mint_test_token
+) -> None:
+    """Two versions of a key each state one operand. A redact of the first deletes that
+    version's operand, and the aggregate serves the second's alone. Fails when the
+    aggregate still counts the first version's operand."""
+    from loom import Agent
+
+    from server.core.ch import get_client
+
+    ns = f"redact-facts-{uuid.uuid4().hex[:6]}"
+    tok = mint_test_token(org=ORG, namespaces=[ns], roles=["admin"])
+
+    def purchase(text: str, amount: float, on: str) -> dict[str, Any]:
+        operand = {"predicate": "spent", "object": on, "category": "gear", "numeric_value": amount}
+        return {"memory_key": "purchase", "value": text, "derived": [operand]}
+
+    async def stored() -> int:
+        row = await get_client().query_one(
+            "SELECT count() AS n FROM loom.derived_facts "
+            "WHERE org = {org:String} AND namespace = {ns:String}",
+            params={"org": ORG, "ns": ns},
+        )
+        return int(row["n"])
+
+    async with Agent(
+        org=ORG, namespace=ns, agent="t", base_url=control_plane_url, api_key=tok
+    ) as a:
+        helmet = purchase("I spent 40 on a helmet.", 40, "helmet")
+        pump = purchase("The pump cost 25.", 25, "pump")
+        [first] = (await a.memory.bulk_set([helmet]))["written"]
+        [second] = (await a.memory.bulk_set([pump]))["written"]
+        assert 0 < first["version"] < second["version"]
+
+        # The operand rows are inserted without waiting for their flush, and the redact
+        # reads the version it scrubs from the key's history.
+        async def _both() -> bool:
+            if await stored() != 2 or len(await a.memory.history("purchase")) < 2:
+                return False
+            return await _spent(ns) == (2, 65.0, ["helmet", "pump"])
+
+        await eventually(_both, description="both versions stored and their operands counted")
+
+        result = await a.memory.redact(first["memory_id"], first["version"], reason="pii")
+        assert result["redacted"] is True and result["refused_head"] is False
+
+        assert await stored() == 1
+        assert await _spent(ns) == (1, 25.0, ["pump"])
+        head = await a.memory.get("purchase")
+        assert head is not None and head["value"] == "The pump cost 25."
+
+
+@pytest.mark.asyncio
+async def test_a_redact_keeps_the_operands_of_text_the_live_head_still_holds(
+    control_plane_url, mint_test_token
+) -> None:
+    """A pin copies a version's text to a new head and writes no operand. A redact of the
+    version below it scrubs that version and keeps the operand, which is the head's.
+    Fails when the purge runs whatever the head holds: the aggregate loses the operand of
+    a text the key still serves."""
+    from loom import Agent
+
+    ns = f"redact-facts-{uuid.uuid4().hex[:6]}"
+    tok = mint_test_token(org=ORG, namespaces=[ns], roles=["admin"])
+    text = "I spent 40 on a helmet."
+    operand = {"predicate": "spent", "object": "helmet", "category": "gear", "numeric_value": 40}
+
+    async with Agent(
+        org=ORG, namespace=ns, agent="t", base_url=control_plane_url, api_key=tok
+    ) as a:
+        entry = {"memory_key": "purchase", "value": text, "derived": [operand]}
+        [first] = (await a.memory.bulk_set([entry]))["written"]
+        await a.memory.pin("purchase", text)
+
+        async def _copied() -> bool:
+            if len(await a.memory.history("purchase")) < 2:
+                return False
+            return await _spent(ns) == (1, 40.0, ["helmet"])
+
+        await eventually(_copied, description="the pinned copy stored and the operand counted")
+
+        result = await a.memory.redact(first["memory_id"], first["version"], reason="pii")
+        assert result["redacted"] is True and result["refused_head"] is False
+
+        assert await _spent(ns) == (1, 40.0, ["helmet"])
+        head = await a.memory.get("purchase")
+        assert head is not None and head["value"] == text
+
+
+@pytest.mark.asyncio
+async def test_a_redact_of_the_last_copy_of_a_text_deletes_the_operands_stated_beside_it(
+    control_plane_url, mint_test_token
+) -> None:
+    """A version states an operand and a touch copies its text to a new head, which
+    states none. A redact of the first version keeps the operand, which is the head's.
+    The key then takes other text with an operand of its own, and a redact of the touched
+    version scrubs the last copy of the first text: the aggregate serves the second
+    operand alone. Fails when a redact deletes the operands of the versions it scrubs:
+    the touched version stated none, so the first version's operand stays counted with
+    its text gone from every version."""
+    from loom import Agent
+
+    ns = f"redact-facts-{uuid.uuid4().hex[:6]}"
+    tok = mint_test_token(org=ORG, namespaces=[ns], roles=["admin"])
+
+    def purchase(text: str, amount: float, on: str) -> dict[str, Any]:
+        operand = {"predicate": "spent", "object": on, "category": "gear", "numeric_value": amount}
+        return {"memory_key": "purchase", "value": text, "derived": [operand]}
+
+    async with Agent(
+        org=ORG, namespace=ns, agent="t", base_url=control_plane_url, api_key=tok
+    ) as a:
+        helmet = purchase("I spent 40 on a helmet.", 40, "helmet")
+        [first] = (await a.memory.bulk_set([helmet]))["written"]
+        await a.memory.touch("purchase", ttl_seconds=86400)
+
+        async def _copied() -> int | None:
+            versions = [int(r["version"]) for r in await a.memory.history("purchase")]
+            if len(versions) < 2 or await _spent(ns) != (1, 40.0, ["helmet"]):
+                return None
+            return max(versions)
+
+        copy = await eventually(
+            _copied, description="the touched copy stored and the operand counted"
+        )
+        assert copy > first["version"]
+
+        result = await a.memory.redact(first["memory_id"], first["version"], reason="pii")
+        assert result["redacted"] is True and result["refused_head"] is False
+        assert await _spent(ns) == (1, 40.0, ["helmet"])
+
+        [second] = (await a.memory.bulk_set([purchase("The pump cost 25.", 25, "pump")]))["written"]
+        assert second["version"] > copy
+
+        async def _both() -> bool:
+            if len(await a.memory.history("purchase")) < 3:
+                return False
+            return await _spent(ns) == (2, 65.0, ["helmet", "pump"])
+
+        await eventually(_both, description="the next text stored and both operands counted")
+
+        result = await a.memory.redact(first["memory_id"], copy, reason="pii")
+        assert result["redacted"] is True and result["refused_head"] is False
+
+        assert await _spent(ns) == (1, 25.0, ["pump"])
+        head = await a.memory.get("purchase")
+        assert head is not None and head["value"] == "The pump cost 25."
 
 
 async def _suggestions_left(org: str, ns: str, ids: list[str]) -> int:

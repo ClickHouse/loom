@@ -314,6 +314,11 @@ class RequestWork:
     # namespace an admin sets, never a row, so a row whose arguments are withheld, or a
     # mirror-marked one, keeps them (`event_args.private_vector_legs`).
     vector_legs: list[str] = field(default_factory=list)
+    # The key axis each namespace's memory search legs took (`note_key_axis`): False once
+    # any leg of it ranked without the axis. The search's `retrieval_work.key_axis` reports
+    # them, so it names what the legs did, not what the cache or the setting says by the
+    # time it answers.
+    key_axis: dict[str, bool] = field(default_factory=dict)
 
     def mark(self, name: str, *, since: float | None = None) -> float:
         now = time.perf_counter()
@@ -1379,11 +1384,40 @@ async def withhold_store_parts_under(org: str, scope: label_scope.LabelScope) ->
         await withhold_store_parts_in(org)
 
 
+async def scope_and_withhold(org: str, targets: Iterable[str]) -> label_scope.LabelScope:
+    """The request's label scope over `targets` (`label_scope.scope`), with its store
+    figures held back under that scope first (`withhold_store_parts_under`): for a read
+    that renders the scope as loaded."""
+    scope = await label_scope.scope(org, targets)
+    await withhold_store_parts_under(org, scope)
+    return scope
+
+
 def store_parts_withheld() -> bool:
     """Whether the bound bag or its HTTP request's holds its store parts back."""
     return any(
         b is not None and b.store_parts_withheld for b in (_current.get(), _http_owner.get())
     )
+
+
+async def decided_scope(org: str, targets: Iterable[str] | None) -> label_scope.LabelScope:
+    """The current request's label scope over `targets` (`label_scope.scope`), for a read
+    that takes the rows under its names and applies its condition to them after, its store
+    figures decided by that scope first, whatever the read finds
+    (`withhold_store_parts_under`)."""
+    scope = await label_scope.scope(org, targets)
+    await withhold_store_parts_under(org, scope)
+    return scope
+
+
+async def decided_terms(
+    params: dict[str, Any], *, org: str, targets: Iterable[str] | None
+) -> tuple[str, str]:
+    """The whole condition and the names alone of the current request's label scope over
+    `targets`, as `label_scope.terms` renders them, the request's store figures decided by
+    that scope first (`decided_scope`)."""
+    scope = await decided_scope(org, targets)
+    return label_scope.namespaces_sql(scope, params), label_scope.key_sql(scope, params)
 
 
 def mirror_marked() -> bool:
@@ -1501,6 +1535,21 @@ def note_accepted() -> None:
     bag = current()
     if bag is not None and bag.accepted_at is None and _step.get() is None:
         bag.accepted_at = time.perf_counter()
+
+
+def note_key_axis(namespace: str, on: bool) -> None:
+    """A memory search leg over `namespace` ranked with the key axis (`on`) or without it.
+    No bag bound: nothing happens."""
+    bag = current()
+    if bag is not None:
+        bag.key_axis[namespace] = bag.key_axis.get(namespace, True) and on
+
+
+def key_axis_taken() -> dict[str, bool]:
+    """The key axis the request's memory search legs took, by namespace (`note_key_axis`);
+    empty with no bag bound."""
+    bag = current()
+    return {} if bag is None else dict(bag.key_axis)
 
 
 def note_vector_leg(

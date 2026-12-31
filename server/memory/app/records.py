@@ -1029,6 +1029,12 @@ async def _write_in_clickhouse(
     if prior is not None and fold.kept_prior:
         removals = _joined(removals, prior.reach_removed)
     record_json = fold.record_json
+    # Read before the first statement that changes a row, as the field rows are built: a
+    # read that fails writes nothing. The supersede writes no field row, so the rows of
+    # the record it closes read the same on either side of it.
+    rows = await _carry_folded_fields(
+        input, rows, fold, record_id=record_id, version=version, now=now
+    )
     # Supersede prior active state for this logical key before inserting: every
     # write mints a fresh record_id, so without this two writes for the same
     # memory_key both stay 'active'. Close the prior validity interval
@@ -1082,9 +1088,6 @@ async def _write_in_clickhouse(
             ],
         )
     request_work.note_accepted()
-    rows = await _carry_folded_fields(
-        input, rows, fold, record_id=record_id, version=version, now=now
-    )
     with traced("records.fields"):
         await get_client().insert("loom.memory_record_fields", [r | removed for r in rows])
     if fold.conflict_rows:
@@ -1599,15 +1602,19 @@ def _restamped_fields(
 
 
 def _restamped(
-    held: record_rewrites.StoredRecord, change: RecordChange, now: datetime
+    held: record_rewrites.StoredRecord,
+    change: RecordChange,
+    record_json: Mapping[str, Any],
+    now: datetime,
 ) -> record_rewrites.Restamp:
-    """The values a rewrite of `held` writes."""
+    """The values a rewrite of `held` writes: the rewritten `record_json`
+    (`_restamped_fields`), and the status and times of `change`, or those stored."""
     status, tombstoned_at = held.status, held.row["tombstoned_at"]
     if change.status is not UNSET:
         status = change.status
         tombstoned_at = now if change.status == "tombstoned" else None
     return record_rewrites.Restamp(
-        record_json=stored_record_json(change.record_json),
+        record_json=stored_record_json(record_json),
         status=status,
         valid_to=held.row["valid_to"] if change.valid_to is UNSET else change.valid_to,
         tombstoned_at=tombstoned_at,
@@ -1673,12 +1680,6 @@ async def restamp_records(
     if swaps and len(todo) < len(changes):
         todo = {}  # a status change lands with the rest of its call or not at all
     now = naive_utc_now()
-    values = {rid: _restamped(stored[rid], c, now) for rid, c in todo.items()}
-    live = (active - set(values)) | {
-        rid for rid, v in values.items() if v.status == "active" and v.tombstoned_at is None
-    }
-    if len(live) > 1 and any(c.status == "active" for c in todo.values()):
-        raise SecondActiveRecordError(f"the key would hold {len(live)} active records")
     rewrites = {
         rid: _restamped_fields(
             c.record_json,
@@ -1690,9 +1691,13 @@ async def restamp_records(
         for rid, c in todo.items()
     }
     values = {
-        rid: v._replace(record_json=stored_record_json(rewrites[rid].record_json))
-        for rid, v in values.items()
+        rid: _restamped(stored[rid], c, rewrites[rid].record_json, now) for rid, c in todo.items()
     }
+    live = (active - set(values)) | {
+        rid for rid, v in values.items() if v.status == "active" and v.tombstoned_at is None
+    }
+    if len(live) > 1 and any(c.status == "active" for c in todo.values()):
+        raise SecondActiveRecordError(f"the key would hold {len(live)} active records")
     inputs = {
         rid: MemoryRecordWriteInput(
             org=org,

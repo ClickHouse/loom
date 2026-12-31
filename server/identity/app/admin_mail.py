@@ -36,7 +36,9 @@ async def tell_source_admins(
     emails nobody, so a mail says the source held a copy, and `withheld` (a mirror's, or
     one whose copies some admin's labels may hide) words the counts as its documents. A
     server that sends no mail, a call with no token to count the limits against, and any
-    failed read or send email nobody and raise nothing."""
+    failed read or send email nobody and raise nothing. As for a join's request
+    (`invites.tell_admins`), the request counts none of what finding whom to mail reads or
+    writes: the admins' addresses and the limits' state are theirs and other requests'."""
     if documents <= 0:
         return
     maker = invites.mail_maker(org)
@@ -49,9 +51,10 @@ async def tell_source_admins(
         return
     shape = current_budget_shape()
     try:
-        admitted = await invites.admins_to_mail(org, maker, admins, what="privacy removal mail")
+        with ch.uncounted_in_request():
+            admitted = await invites.admins_to_mail(org, maker, admins, what="privacy removal mail")
     finally:
-        # The limits note a join request's `mail` shape; the removal's own shape prices
+        # The search notes a join request's `mail` shape; the removal's own shape prices
         # this request, its admins' notice included.
         note_budget_shape(shape)
     url = mail.sources_panel_url(namespace)

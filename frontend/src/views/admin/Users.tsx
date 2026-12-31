@@ -12,7 +12,7 @@ import { useStore, useIdentity } from "../../lib/state";
 import { Credentials } from "./Credentials";
 import { ListPager, usePageSize } from "../../components/ui/ListPager";
 import { administersOrg, hasOrgAdminClaim, hasPlatformAdminClaim } from "../../lib/role";
-import { canChangeOrgAdmins } from "../../lib/namespaceUpdate";
+import { canChangeOrgAdmins, holdsOrgAdmin } from "../../lib/namespaceUpdate";
 import { adminListUsers, changeOrgAdmin, claimRelease, type AdminUserRow, type AdminUsersResult } from "../../api";
 import { addAlias, removeAlias, type PersonAlias } from "../../api/aliases";
 import { EmptyState } from "../../components/EmptyState";
@@ -71,7 +71,7 @@ const USERS_DESCRIPTIONS: Record<UsersTab, string> = {
     "See the stored credentials you answer for, within the namespaces you can read: each one's owner, holder, verified scope, age and uses.",
   bots: "See each registered bot's namespaces and roles, flags, quota, use, identity mappings and delegations, within the namespaces you can read; a platform admin sees every role a bot is registered with.",
   operators:
-    "See and change the organization's owner address, see, give and end the grants that let an operator of this Loom deployment read or write a namespace of the organization, and delete the organization.",
+    "As an org admin signed in on your own token, see and change the organization's owner address, see, give and end the grants that let an operator of this Loom deployment read or write a namespace of the organization, and delete the organization. With sign-in off, see the address and see and end the grants.",
 };
 
 /**
@@ -94,6 +94,7 @@ export function Users() {
   // admin.users requires ORG_ADMIN of the org: without it the page says so and reads nothing.
   const operator = administersOrg(whoami);
   const platformOnly = !operator && hasPlatformAdminClaim(whoami);
+  const signInOff = whoami?.authenticated === false;
   const [tab, pickTab] = usePageTab(operator ? USERS_TAB_IDS : PLATFORM_TAB_IDS, operator ? "people" : "credentials");
   const [data, setData] = useState<AdminUsersResult | null>(null);
   // Whether those accounts were read with service accounts: under the other setting they
@@ -285,16 +286,21 @@ export function Users() {
           )}
         </Tabs.TriggersList>
         <Tabs.Content value="operators">
-          {/* org.platform_grants, org.owner.set and an org admin's org.delete answer only a token of the org, and of those an org admin's own. */}
-          {whoami?.org === identity.org ? (
+          {/* org.platform_grants, grants.create of a platform grant, org.owner.set and an
+              org admin's org.delete take only an org admin's own token of the org
+              (`authz.org_reach`), which `holdsOrgAdmin` reads from whoami; org.owner.get
+              refuses a delegated or scoped token too. With sign-in off the two reads
+              answer and the changes are refused. */}
+          {holdsOrgAdmin(whoami, identity.org) || signInOff ? (
             <div className="space-y-6">
-              <OwnerAddress org={identity.org} whoami={whoami} />
-              <OperatorAccess org={identity.org} />
-              <DeleteOrg org={identity.org} />
+              <OwnerAddress org={identity.org} signInOff={signInOff} />
+              <OperatorAccess org={identity.org} signInOff={signInOff} />
+              <DeleteOrg org={identity.org} signInOff={signInOff} />
             </div>
           ) : (
             <p className="text-sm text-text-muted">
-              The org's operator grants are listed by its own org admins, on a token of {identity.org}.
+              Only an org admin of {identity.org}, signed in on their own token, sees its owner address and operator
+              grants.
             </p>
           )}
         </Tabs.Content>

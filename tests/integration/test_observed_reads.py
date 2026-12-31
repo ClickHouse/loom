@@ -8,9 +8,10 @@ or who never completed one reads nothing, and neither does a service token. A
 presenter's `not_linked` search leaves out the copy a visible link reaches. A person who
 could present and does not, in a primary sign-in session or on a token that reads as its
 creator, is told in the coverage block to connect and present, by the source's name, its
-collection and where to connect, never by an item of it; a service token and a caller who
-does not read the collection are told nothing. A bot's own token, a delegated and an
-acting-for call are the delegation suite's (`test_delegation_tokens.py`).
+collection and where to connect, never by an item of it; a service token, a caller who does
+not read the collection and an operator of another org who reads the namespace through a
+platform grant are told nothing. A bot's own token, a delegated and an acting-for call are
+the delegation suite's (`test_delegation_tokens.py`).
 
 Inspect's presenter counts of the source equal its presenter rows, and the source list
 and inspect state one rule of who reads for one source of each path.
@@ -34,14 +35,14 @@ import pytest
 import pytest_asyncio
 
 from server.auth.jwt import mint_token
-from server.core.ch import set_query_tag
+from server.core.ch import get_client, set_query_tag
 from server.knowledge.app import connections
 from server.knowledge.domain import observed
 from server.knowledge.domain import sources as domain
 from server.knowledge.store import presenters as presenter_store
 from server.settings import settings
 from tests.integration import _in_process, _observed_copy
-from tests.integration._delegation import add_grant, add_namespace
+from tests.integration._delegation import add_grant, add_namespace, stored_now
 from tests.integration._observed_copy import KIND, NAME, TITLE, ObservedCopy
 from tests.integration._resources import mirrored_sources_on, unique_org
 
@@ -176,8 +177,6 @@ async def world(
     ada, zoe, bob, carol = (f"{n}@{tag}.example.com" for n in ("ada", "zoe", "bob", "carol"))
     word = f"harbourboard{tag}"
     async with _in_process.served(monkeypatch) as client:
-        from server.core.ch import get_client
-
         ch = get_client()
         for name in (ns, other):
             await add_namespace(ch, org, name, classification="standard")
@@ -286,6 +285,36 @@ async def test_only_a_person_who_reads_the_collection_and_could_present_is_told_
     assert service["results"] == [] and _connect_notes(service) == [], service
     elsewhere = await w.search(w.session(w.carol, w.other), w.other)
     assert _connect_notes(elsewhere) == [], elsewhere
+
+
+async def test_an_operator_reading_the_namespace_through_a_platform_grant_is_told_nothing(
+    world: World,
+) -> None:
+    """Fails when an operator of another org, on its own sign-in session there and reading
+    the namespace through a platform grant, is told to connect to the source, which it could
+    present to only in its own org (`knowledge.source.presenter_set`). It shares bob's
+    handle; the same search tells bob."""
+    w = world
+    await add_grant(
+        get_client(),
+        w.org,
+        w.ns,
+        f"platform:{w.bob}",
+        "viewer",
+        expires_at=stored_now() + timedelta(days=1),
+        reason="support case",
+    )
+    operator = w.mint(
+        org=unique_org("observed-reads-ops"),
+        roles=["viewer", "platform_admin"],
+        subject=w.bob,
+        is_service_account=False,
+        session_id=f"s-{uuid.uuid4().hex[:8]}",
+        first_party=True,
+    )
+    answer = await w.search(operator)
+    assert answer["results"] == [] and _connect_notes(answer) == [], answer
+    assert [n["name"] for n in _connect_notes(await w.search(w.session(w.bob)))] == [NAME]
 
 
 async def test_inspect_counts_the_source_s_presenters_by_state(world: World) -> None:

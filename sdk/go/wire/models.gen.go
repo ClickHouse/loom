@@ -6728,6 +6728,7 @@ type ContextPackInput struct {
 	ProcedureExploreRate Optional[float64] `json:"procedure_explore_rate,omitempty"`
 	TokenBudget          *int64            `json:"token_budget,omitempty"`
 	TopK                 *int64            `json:"top_k,omitempty"`
+	OverflowPointers     *bool             `json:"overflow_pointers,omitempty"`
 	SnippetChars         Optional[int64]   `json:"snippet_chars,omitempty"`
 	ExcludeKeys          *[]string         `json:"exclude_keys,omitempty"`
 	ReadScope            *string           `json:"read_scope,omitempty"`
@@ -8002,13 +8003,14 @@ type CredentialsListOutput struct {
 
 // CrossRepoBlock is a model used by Loom operations.
 type CrossRepoBlock struct {
-	Rows      []CrossRepoRow   `json:"rows"`
-	PerMember map[string]int64 `json:"per_member"`
-	Truncated bool             `json:"truncated"`
-	Epistemic *string          `json:"epistemic,omitempty"`
-	Causes    []string         `json:"causes"`
-	Keys      *int64           `json:"keys,omitempty"`
-	Note      *string          `json:"note,omitempty"`
+	Rows          []CrossRepoRow   `json:"rows"`
+	PerMember     map[string]int64 `json:"per_member"`
+	Truncated     bool             `json:"truncated"`
+	Epistemic     *string          `json:"epistemic,omitempty"`
+	Causes        []string         `json:"causes"`
+	Keys          *int64           `json:"keys,omitempty"`
+	UnreadMembers *[]string        `json:"unread_members,omitempty"`
+	Note          *string          `json:"note,omitempty"`
 }
 
 // CrossRepoRow is a model used by Loom operations.
@@ -13819,7 +13821,6 @@ type KnowledgeInspectOutput struct {
 	CheckResults   *[]CheckTextResult      `json:"check_results,omitempty"`
 	RemovalEffects *[]RemovalEffect        `json:"removal_effects,omitempty"`
 	Cascade        Optional[CascadeCounts] `json:"cascade,omitempty"`
-	CountsWithheld Optional[bool]          `json:"counts_withheld,omitempty"`
 	Skipped        *[]string               `json:"skipped,omitempty"`
 }
 
@@ -25639,6 +25640,7 @@ type OrgEmbeddingEndpointOutput struct {
 	AdmittedHost         *string            `json:"admitted_host,omitempty"`
 	AdmittedPrivate      *bool              `json:"admitted_private,omitempty"`
 	Note                 *string            `json:"note,omitempty"`
+	Generation           *int64             `json:"generation,omitempty"`
 	UpdatedBy            *string            `json:"updated_by,omitempty"`
 	UpdatedAt            Optional[string]   `json:"updated_at,omitempty"`
 }
@@ -26148,6 +26150,7 @@ type OrgSetEmbeddingEndpointInput struct {
 	APIKey               Optional[string] `json:"api_key,omitempty"`
 	FallbackToDeployment *bool            `json:"fallback_to_deployment,omitempty"`
 	Concurrency          *int64           `json:"concurrency,omitempty"`
+	ExpectedGeneration   Optional[int64]  `json:"expected_generation,omitempty"`
 	IncludePerItem       json.RawMessage  `json:"include_per_item,omitempty"`
 }
 
@@ -31033,6 +31036,7 @@ type SkillDecideOutput struct {
 	PublishedRevision *int64             `json:"published_revision,omitempty"`
 	Operations        *[]SkillOperation  `json:"operations,omitempty"`
 	SelfPublished     *bool              `json:"self_published,omitempty"`
+	Restored          *bool              `json:"restored,omitempty"`
 	DryRun            *bool              `json:"dry_run,omitempty"`
 }
 
@@ -31071,11 +31075,12 @@ type SkillEvidence struct {
 
 // SkillEvidenceEntry is a model used by Loom operations.
 type SkillEvidenceEntry struct {
-	Position  int64  `json:"position"`
-	Kind      string `json:"kind"`
-	Namespace string `json:"namespace"`
-	ID        string `json:"id"`
-	Available bool   `json:"available"`
+	Position  int64   `json:"position"`
+	Kind      string  `json:"kind"`
+	Namespace string  `json:"namespace"`
+	ID        string  `json:"id"`
+	Available bool    `json:"available"`
+	State     *string `json:"state,omitempty"`
 }
 
 // SkillFetchSubject is a model used by Loom operations.
@@ -31229,12 +31234,14 @@ type SkillGetOutput struct {
 
 // SkillHistoryEntry is a model used by Loom operations.
 type SkillHistoryEntry struct {
-	Act           string  `json:"act"`
-	Revision      int64   `json:"revision"`
-	ContentSHA256 string  `json:"content_sha256"`
-	Actor         *string `json:"actor,omitempty"`
-	At            string  `json:"at"`
-	Note          *string `json:"note,omitempty"`
+	Act              string  `json:"act"`
+	Revision         int64   `json:"revision"`
+	ContentSHA256    string  `json:"content_sha256"`
+	Actor            *string `json:"actor,omitempty"`
+	At               string  `json:"at"`
+	Note             *string `json:"note,omitempty"`
+	Restored         *bool   `json:"restored,omitempty"`
+	ReplacedRevision *int64  `json:"replaced_revision,omitempty"`
 }
 
 // SkillListInput is the request to skill.list.
@@ -31313,12 +31320,13 @@ type SkillOrigin struct {
 
 // SkillReviewInput is the request to skill.review.
 type SkillReviewInput struct {
-	Org            string `json:"org"`
-	Namespace      string `json:"namespace"`
-	Name           string `json:"name"`
-	Revision       int64  `json:"revision"`
-	ApprovedSHA256 string `json:"approved_sha256"`
-	Action         string `json:"action"`
+	Org            string  `json:"org"`
+	Namespace      string  `json:"namespace"`
+	Name           string  `json:"name"`
+	Revision       int64   `json:"revision"`
+	ApprovedSHA256 string  `json:"approved_sha256"`
+	Action         string  `json:"action"`
+	Note           *string `json:"note,omitempty"`
 }
 
 // SkillReviewOutput is the response from skill.review.
@@ -31330,6 +31338,7 @@ type SkillReviewOutput struct {
 	Revision      int64              `json:"revision"`
 	AdminApproved bool               `json:"admin_approved"`
 	Published     bool               `json:"published"`
+	Restored      *bool              `json:"restored,omitempty"`
 }
 
 // SkillRow is a model used by Loom operations.
@@ -31394,14 +31403,16 @@ type SkillSource struct {
 
 // SkillUsage is a model used by Loom operations.
 type SkillUsage struct {
-	Namespace         string               `json:"namespace"`
-	Name              string               `json:"name"`
-	PublishedRevision *int64               `json:"published_revision,omitempty"`
-	PublishedAt       Optional[string]     `json:"published_at,omitempty"`
-	Fetches           *[]SkillFetches      `json:"fetches,omitempty"`
-	Stale             *[]string            `json:"stale,omitempty"`
-	Statement         *string              `json:"statement,omitempty"`
-	Subjects          *[]SkillFetchSubject `json:"subjects,omitempty"`
+	Namespace                         string               `json:"namespace"`
+	Name                              string               `json:"name"`
+	PublishedRevision                 *int64               `json:"published_revision,omitempty"`
+	PublishedAt                       Optional[string]     `json:"published_at,omitempty"`
+	Fetches                           *[]SkillFetches      `json:"fetches,omitempty"`
+	Stale                             *[]string            `json:"stale,omitempty"`
+	PublishedEvidenceChangedCount     *int64               `json:"published_evidence_changed_count,omitempty"`
+	PublishedEvidenceChangedPositions *[]int64             `json:"published_evidence_changed_positions,omitempty"`
+	Statement                         *string              `json:"statement,omitempty"`
+	Subjects                          *[]SkillFetchSubject `json:"subjects,omitempty"`
 }
 
 // SkillUsageInput is the request to skill.usage.

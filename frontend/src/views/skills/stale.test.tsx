@@ -45,6 +45,22 @@ describe("stale labels", () => {
     ).toBeInTheDocument();
   });
 
+  it("says in the server's sentence that a published revision's evidence changed", () => {
+    render(
+      <>
+        <StaleBadges codes={["published_evidence_changed"]} />
+        <StaleMeanings codes={["published_evidence_changed"]} />
+      </>,
+    );
+
+    expect(screen.getByText("Published evidence changed")).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "Published evidence changed: The published revision cites evidence that has changed or is gone. Revise or archive this skill.",
+      ),
+    ).toBeInTheDocument();
+  });
+
   it("shows a code it has no words for by its name", () => {
     expect(staleLabel("review_overdue")).toEqual({ label: "Review overdue" });
 

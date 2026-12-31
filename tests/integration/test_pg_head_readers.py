@@ -21,6 +21,7 @@ from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.domain.head_row import TYPED_HEAD_FIELDS
 from server.memory.store import pg_memory, restore_backlog
 from server.memory.store.reads import _GUIDANCE_COLUMNS
+from server.memory.store.rows import IdentityKey
 from tests.integration._pg_database import own_database
 from tests.integration._stored_memory import seal_as_boot
 
@@ -134,6 +135,17 @@ async def _scoped_guidance_heads() -> dict[Any, dict[str, Any]]:
         return await pg_memory.guidance_heads_in("o", [KEY, OTHER], _GUIDANCE_COLUMNS)
 
 
+# A scope of "n" whose condition renders every term a page tests: a removal the reader does
+# not hold, a readable set of the shadow and a set read on the reader's own rows alone.
+_EVERY_TERM = LabelScope(
+    targets=("n",),
+    unheld={"n": ("finance#0:default_label",)},
+    shadows={shadow_of("n"): (7,)},
+    own_only={shadow_of("n"): frozenset({8})},
+    own_actor="human:ana",
+)
+
+
 async def _backlog_heads(conn: Any) -> list[dict[str, Any]]:
     """The heads a republication after a ClickHouse restore streams on `conn`, opened as it
     opens them before its insert (`restore_backlog._stream`, `_opened`)."""
@@ -175,6 +187,7 @@ _READERS: dict[str, Callable[[Any], Awaitable[Any]]] = {
         "o", ["n"], [str(MEMORY_ID)], scope=WHOLE_NAMESPACE
     ),
     "live_heads_in": lambda c: pg_memory.live_heads_in("o", "n"),
+    "served_heads_page": lambda c: pg_memory.served_heads_page("o", "n", _EVERY_TERM),
     "live_key_heads": lambda c: pg_memory.live_key_heads(
         "o", "n", ["k", "j"], scope=WHOLE_NAMESPACE
     ),
@@ -188,6 +201,67 @@ _READERS: dict[str, Callable[[Any], Awaitable[Any]]] = {
 @pytest.mark.parametrize("reader", sorted(_READERS))
 async def test_a_reader_serves_the_same_row_from_a_slim_head(conn: Any, reader: str) -> None:
     await _same_for_slim_heads(conn, lambda: _READERS[reader](conn))
+
+
+# A head between KEY and OTHER in key order that carries the removal `_EVERY_TERM` leaves
+# out, so a page of it alone serves no head.
+HIDDEN = ("o", "n", "a", "u1", "s1", "m")
+HIDDEN_ID = uuid.UUID("00000000-0000-4000-8000-000000000003")
+# A page's served keys, sorted, and the key it ends at.
+Page = tuple[list[str], IdentityKey | None]
+
+
+@pytest.mark.parametrize(
+    ("limit", "pages"),
+    [
+        (1, [(["k"], KEY), ([], HIDDEN), (["j"], OTHER), ([], None)]),
+        (2, [(["k"], HIDDEN), (["j"], OTHER), ([], None)]),
+        (3, [(["j", "k"], OTHER), ([], None)]),
+    ],
+)
+async def test_served_pages_take_each_head_once_and_move_past_a_page_that_serves_none(
+    conn: Any, limit: int, pages: list[Page]
+) -> None:
+    """Fails when a page takes its heads in another order than the key's, when the key it
+    ends at is not its largest, so the next page repeats a head, or when a page that serves
+    no head ends the read: `pg_memory.served_heads_page`, `limit` heads a page, over KEY,
+    HIDDEN and OTHER answers each served head once, the page of HIDDEN alone answers no
+    head and HIDDEN's key, and the page after the last head answers no head and no key.
+    The walk reads the table by a scan of its rows alone, whose order is the rows' order on
+    disk, so only the page's own sort puts them in key order: an index scan of the primary
+    key would hand them over in key order whether or not the page sorts."""
+    await _head(conn, HIDDEN, HIDDEN_ID, seq=3, reach_removed=list(_EVERY_TERM.unheld["n"]))
+    await seal_as_boot(conn)
+    # The premise: HIDDEN is live, sorts between KEY and OTHER, and is the one head the
+    # condition leaves out.
+    every = await pg_memory.live_heads_in("o", "n")
+    assert [h["memory_key"] for h in every] == ["k", "m", "j"]
+    admitted = [label_scope.admits(h, _EVERY_TERM, table="loom.memory") for h in every]
+    assert admitted == [True, False, True]
+    walked: list[Page] = []
+    after: IdentityKey | None = None
+    async with conn.transaction():
+        for scan in ("enable_indexscan", "enable_indexonlyscan", "enable_bitmapscan"):
+            await conn.execute(f"SET LOCAL {scan} = off")
+        # The premise of the scan: the rows come in the order they were written, KEY and
+        # OTHER before HIDDEN, not in key order.
+        on_disk = await conn.fetch(
+            "SELECT memory_key FROM loom.memory_current WHERE org = $1 AND namespace = $2 "
+            "AND row->>'tombstoned_at' IS NULL",
+            "o",
+            "n",
+        )
+        assert [r["memory_key"] for r in on_disk] == ["k", "j", "m"]
+        # Bounded, so a cursor that never reaches None fails the comparison, not loops.
+        for _ in range(len(pages) + 1):
+            heads, after = await pg_memory.served_heads_page(
+                "o", "n", _EVERY_TERM, after=after, limit=limit
+            )
+            assert all(h["value"] == f"value of {h['memory_key']}" for h in heads), heads
+            walked.append((sorted(h["memory_key"] for h in heads), after))
+            if after is None:
+                break
+    assert walked == pages
 
 
 async def test_a_code_link_may_name_only_an_id_a_live_head_holds(conn: Any) -> None:

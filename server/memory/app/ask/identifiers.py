@@ -223,6 +223,7 @@ async def _mention_window_chunks(search_input: Any, question: str, ranked: list[
         hit._row_namespace = row_namespace(r)
         hit._row_label = row_label(r)  # what the window's note records it with
         hit._repeats_unattested_external = _repeats_unattested(r)
+        hit._unmeasured = True  # read by the date of its session: its similarity is no cosine
         out.append(hit)
     return out
 
@@ -559,6 +560,7 @@ def _injected_hits(rows: list[Any], ranked: list[Any]) -> list[Any]:
         hit._row_label = row_label(r)  # what the window's note records it with
         if chunk:
             hit._repeats_unattested_external = _repeats_unattested(r)
+        hit._unmeasured = True  # read by key, identifier or words: no cosine
         out.append(hit)
     return out
 

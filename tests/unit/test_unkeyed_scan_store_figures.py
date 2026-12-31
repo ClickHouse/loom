@@ -707,17 +707,23 @@ async def test_the_shadow_version_a_list_count_is_kept_under_holds_its_figures_b
     assert alone == await _figures(version, [*SERVED, HIDDEN["reads a set"]], monkeypatch)
 
 
-def _insert(namespace: str, label_set: int, key: str, version: int) -> str:
-    """One row of `key`, a part of its own, written at a fixed time: a session row that
-    `human:ana` wrote, which the ended count reads too."""
-    entries = "['team']" if label_set else "[]"
+def _insert(*rows: tuple[str, int, str, int]) -> str:
+    """Rows of `(namespace, label set, key, version)` in one part, so in one granule,
+    written at a fixed time: session rows that `human:ana` wrote, which the ended count
+    reads too."""
+    values = []
+    for namespace, label_set, key, version in rows:
+        entries = "['team']" if label_set else "[]"
+        values.append(
+            f"('{ORG}', '{namespace}', 'a', '-', '-', '{key}', "
+            f"toUUID('00000000-0000-0000-0000-00000000000{version}'), 'v', {version}, "
+            f"{label_set}, {entries}, 'active', ['scope:session'], 'human:ana', "
+            "'2025-01-01 00:00:00', '2025-01-01 00:00:00')"
+        )
     return (
         "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
         "memory_id, value, version, label_set_id, input_namespaces, status, tags, actor, "
-        f"created_at, updated_at) VALUES ('{ORG}', '{namespace}', 'a', '-', '-', '{key}', "
-        f"toUUID('00000000-0000-0000-0000-00000000000{version}'), 'v', {version}, "
-        f"{label_set}, {entries}, 'active', ['scope:session'], 'human:ana', "
-        "'2025-01-01 00:00:00', '2025-01-01 00:00:00')"
+        f"created_at, updated_at) VALUES {', '.join(values)}"
     )
 
 
@@ -742,16 +748,20 @@ async def test_a_hidden_row_grows_the_rows_a_scan_reads(
     name: str, scope_of: Callable[[LabelScope], None]
 ) -> None:
     """Why the figures are held back: the scan's statement, run on clickhouse-local over the
-    production table, answers alike with and without the shadow's row of another label set,
-    a part of its own, and reads one more row with it there."""
+    production table, answers alike with and without the shadow's row of another label set
+    in the granule of a row of the set it reads, and reads one more row with it there. No
+    skip index can leave that granule out: it holds a row the scan serves."""
     scope_of(READS_A_SET)
     recorded = _Statements()
     await READERS[name](recorded)
     (sql, params), *_ = recorded.calls
-    served = [_insert(NS, 0, "served", 1), _insert(SHADOW, 1, "readable", 2)]
-    hidden = _insert(SHADOW, 2, "hidden", 3)
+    served, readable = (NS, 0, "served", 1), (SHADOW, 1, "readable", 2)
+    worlds = {
+        "alone": [_insert(served), _insert(readable)],
+        "beside a hidden row": [_insert(served), _insert(readable, (SHADOW, 2, "hidden", 3))],
+    }
     read = {}
-    for case, rows in {"alone": served, "beside a hidden row": [*served, hidden]}.items():
+    for case, rows in worlds.items():
         with tempfile.TemporaryDirectory() as path:
             setup = [ddl("memory"), *rows]
             read[case] = rows_read(sql, params, path=Path(path), setup=setup)
@@ -785,8 +795,12 @@ async def test_a_merged_granule_grows_the_rows_a_plain_scan_reads(
     recorded = _Statements()
     await PLAIN_SCANS[name](recorded)
     (sql, params), *_ = recorded.calls
-    served = [_insert(NS, 0, "a", 1), _insert(NS, 0, "b", 2), _insert(SHADOW, 1, "readable", 3)]
-    hidden = _insert(SHADOW, 2, "hidden", 4)
+    served = [
+        _insert((NS, 0, "a", 1)),
+        _insert((NS, 0, "b", 2)),
+        _insert((SHADOW, 1, "readable", 3)),
+    ]
+    hidden = _insert((SHADOW, 2, "hidden", 4))
     # One merge puts every row in one part, or merges stop before the first part.
     merge = "OPTIMIZE TABLE loom.memory FINAL"
     read = {}
