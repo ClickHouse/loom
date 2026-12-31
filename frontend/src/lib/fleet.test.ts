@@ -3,6 +3,7 @@ import type { MyNamespaceEntry } from "../api";
 import { repositoryText } from "../test/opNames";
 import { rememberKinds } from "./boot";
 import { FLEET_LIMIT, fleetNamespaces, fleetView } from "./fleet";
+import { useStore } from "./state";
 
 // The fleet rule, case by case from the shared fixture every copy of the rule is tested
 // against. null in a frontend-only checkout, which has no tests tree.
@@ -44,6 +45,17 @@ describe("fleetView", () => {
     expect(fleetView(null, false, "team")).toEqual({ kind: "pending" });
   });
 
+  it("keeps a readable selection while an unrelated namespace is restricted", () => {
+    const unknown = Object.assign([], { listUnread: true, denied: new Set(["secret"]), token_roles_read: false });
+    expect(fleetView(unknown, true, "open")).toEqual({
+      kind: "ready",
+      fleet: { namespaces: ["open"], total: 1 },
+      fallback: true,
+    });
+    expect(fleetView(unknown, true, "secret")).toEqual({ kind: "empty" });
+    expect(fleetView(unknown, false, "open")).toEqual({ kind: "pending" });
+  });
+
   it("falls back to the selected memory namespace once a failed read settled", () => {
     expect(fleetView(null, true, "team")).toEqual({
       kind: "ready",
@@ -69,5 +81,24 @@ describe("fleetView", () => {
       fleet: { namespaces: ["team", "zeta"], total: 2 },
       fallback: false,
     });
+  });
+
+  it("is the same with an org admin's org list in the store", () => {
+    // `reachOrg` keeps the org's namespaces out of the person's own rows.
+    useStore.setState({
+      whoami: { authenticated: true, subject: "ann", org: "o", namespaces: [], roles: ["org_admin"], reads_org: true },
+    });
+    useStore.getState().setMyNamespaces([row("team")]);
+    const before = useStore.getState().myNamespaces;
+    useStore.getState().setOrgNamespaces([row("org-a", { role: "jwt" }), row("org-b", { role: "jwt" })]);
+    const { myNamespaces, orgNamespaces } = useStore.getState();
+    expect(orgNamespaces.map((r) => r.namespace)).toEqual(["org-a", "org-b"]);
+    expect(myNamespaces).toBe(before);
+    expect(fleetView(myNamespaces, true, "team")).toEqual({
+      kind: "ready",
+      fleet: { namespaces: ["team"], total: 1 },
+      fallback: false,
+    });
+    useStore.setState({ whoami: null, myNamespaces: null, orgNamespaces: [] });
   });
 });

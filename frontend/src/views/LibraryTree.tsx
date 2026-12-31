@@ -18,7 +18,13 @@ import {
 import { Button } from "@clickhouse/click-ui/Button";
 import { Icon } from "@clickhouse/click-ui/Icon";
 import { TextField } from "@clickhouse/click-ui/TextField";
-import { type CollectionCreated, createCollection, type CollectionEntry, type DocumentRulesOut } from "../api";
+import {
+  type CollectionCreated,
+  createCollection,
+  isAuthDisabled,
+  type CollectionEntry,
+  type DocumentRulesOut,
+} from "../api";
 import { holdsDrafts, holdsPrefixes } from "../api/documentRules";
 import { toastError } from "../components/Toast";
 import { fieldError } from "../components/ui/fieldError";
@@ -34,6 +40,7 @@ import {
   isUnder,
   MAX_TITLE,
   namespaceLabel,
+  newCollectionReaders,
   titleTooLong,
 } from "../lib/collections";
 import { LIBRARY_PLACES_LABEL } from "../lib/useTreeFocusHandoff";
@@ -371,6 +378,7 @@ export const LibraryTree = memo(function LibraryTree({
       className="library-tree"
       style={{ maxHeight: viewHeight }}
     >
+      <p className="section-label px-2">Library</p>
       <ul>
         {/* Every place's documents in one list, above the places. */}
         <li>
@@ -438,11 +446,15 @@ export const LibraryTree = memo(function LibraryTree({
         </p>
       )}
       <div className="library-tree-foot">
+        {makes && !making && (
+          <p className="px-2 text-xs text-text-muted">Group documents in a collection to manage who can read them.</p>
+        )}
         {!makes ? null : making ? (
           <NewCollectionForm
             org={org}
             parent={into?.namespace ?? ""}
             label={into ? `New collection in ${distinctTitle(into, repeated)}` : "New collection at the top level"}
+            hint={newCollectionReaders(!!into, current === null ? (namespace ?? "") : "", isAuthDisabled())}
             claimCreateVersion={claimCreateVersion}
             onClose={stopMaking}
             onCreated={onCreated}
@@ -637,6 +649,7 @@ function NewCollectionForm({
   org,
   parent,
   label,
+  hint,
   claimCreateVersion,
   onClose,
   onCreated,
@@ -644,6 +657,8 @@ function NewCollectionForm({
   org: string;
   parent: string;
   label: string;
+  /** Who can read the collection once made. */
+  hint: string;
   claimCreateVersion: ClaimCreateVersion;
   onClose: (focusBack: boolean) => void;
   onCreated: MadeCollection;
@@ -696,7 +711,11 @@ function NewCollectionForm({
           readOnly={busy}
           onChange={setTitle}
           {...fieldError("library-tree-title-error", tooLong ? `At most ${MAX_TITLE} characters.` : null)}
+          aria-describedby={tooLong ? "library-tree-title-error library-tree-title-hint" : "library-tree-title-hint"}
         />
+        <p id="library-tree-title-hint" className="m-0 mt-1 text-xs text-text-muted">
+          {hint}
+        </p>
       </div>
       <Button type="secondary" htmlType="submit" disabled={busy || !trimmed || tooLong} loading={busy}>
         Create

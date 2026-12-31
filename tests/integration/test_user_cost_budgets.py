@@ -130,9 +130,18 @@ async def test_budget_policy_status_warning_stream_and_user_erasure(
         spend("alice", 1.7)
         spend("bob", 0.1)
         alice = await post("cost.budget_status", namespace=namespace, user_id="alice")
-        assert alice["cap_source"] == "namespace_user" and alice["spent_24h_usd"] is None
-        assert alice["pct_of_cap"] is None
+        assert alice["cap_source"] == "namespace_user"
+        # The org's admin is told a user's spend; the namespace's admin is not.
+        assert (alice["spent_24h_usd"], alice["pct_of_cap"]) == (1.7, 0.85)
         assert not alice["over_cap"] and not alice["namespace_over_cap"]
+        admin = mint_test_token(org=org, namespaces=[namespace], roles=["admin"])
+        told = await client.post(
+            "/v1/cost.budget_status",
+            headers={"Authorization": f"Bearer {admin}"},
+            json={"org": org, "namespace": namespace, "user_id": "alice"},
+        )
+        assert told.status_code == 200, told.text
+        assert (told.json()["spent_24h_usd"], told.json()["pct_of_cap"]) == (None, None)
         await wait_warnings({"alice"})
         for _ in range(3):
             await post("cost.budget_status", namespace=namespace, user_id="alice")
@@ -196,7 +205,7 @@ async def test_warning_insert_start_deadline_is_enforced_by_clickhouse(ch_client
     from server.core import rmt_carry
     from server.core.ch import get_client, set_query_tag
     from server.core.errors import BackendUnavailableError
-    from server.tasks.store import budget_notifications
+    from server.tasks.store import inbox_notices
 
     ch = get_client()
     await ch.connect()
@@ -228,7 +237,7 @@ async def test_warning_insert_start_deadline_is_enforced_by_clickhouse(ch_client
     try:
         with rmt_carry.under_lease(time.monotonic() - 100):
             with pytest.raises(BackendUnavailableError):
-                await budget_notifications.insert_event(row)
+                await inbox_notices.insert_event(row)
         rows = ch_client.query(
             "SELECT count() FROM loom.task_events WHERE org = {org:String} AND task_id = {id:UUID}",
             parameters={"org": org, "id": event_id},

@@ -657,3 +657,83 @@ async def test_ten_adds_of_both_forms_under_one_name_leave_one_registration(
     listed = await sources.list_sources(org, namespace, 10)
     assert [str(r["source_id"]) for r in listed] == [stored[0].source_id]
     assert await _worker_turns(org, monkeypatch) == (["shared"] if stored[0].query_log else [])
+
+
+@pytest.mark.asyncio
+async def test_a_reseal_keeps_a_registration_opening_once_the_previous_root_is_removed(
+    history_store: Any, two_accounts: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A registration sealed under the root a rotation replaces is sealed again by
+    `loom secrets reseal`: every other field stays as stored, the account still connects
+    with the new root alone, and a second pass finds nothing left to reseal. The scan is
+    narrowed to this test's org, so no other test's registration is rewritten."""
+    import secrets
+
+    from server.core.secrets_at_rest import unseal
+    from server.knowledge.api.models_query_history import QueryHistoryAddInput
+    from server.knowledge.app.query_history_sources import handle_add, probe, reseal_registry
+    from server.knowledge.store import query_history as sources
+    from server.knowledge.store.query_history_remote import PASSWORD_PURPOSE
+    from server.settings import settings
+
+    org, namespace = unique_org("query-history-reseal"), "metrics"
+    body = two_accounts.registration("rotated", two_accounts.checker, query_log=False)
+    await handle_add(QueryHistoryAddInput(org=org, namespace=namespace, **body))
+    before = await sources.find(org, namespace, "rotated")
+    assert before is not None
+    scan = sources.sealed_keys
+
+    async def own_org(*, ch: Any = None) -> list[dict[str, Any]]:
+        return [key for key in await scan(ch=ch) if key["org"] == org]
+
+    monkeypatch.setattr(sources, "sealed_keys", own_org)
+    monkeypatch.setattr(settings, "sealing_secret_previous", settings.sealing_secret)
+    monkeypatch.setattr(settings, "sealing_secret", secrets.token_urlsafe(48))
+    assert await reseal_registry(dry_run=True, ch=history_store) == (1, [])
+    assert await sources.find(org, namespace, "rotated") == before
+    assert await reseal_registry(dry_run=False, ch=history_store) == (1, [])
+    after = await sources.find(org, namespace, "rotated")
+    assert after is not None
+    assert after == {
+        **before,
+        "password_enc": after["password_enc"],
+        "version": before["version"] + 1,
+    }
+    monkeypatch.setattr(settings, "sealing_secret_previous", "")
+    assert unseal(PASSWORD_PURPOSE, after["password_enc"]) == body["password"]
+    await probe(after)
+    assert await reseal_registry(dry_run=True, ch=history_store) == (0, [])
+
+
+@pytest.mark.asyncio
+async def test_a_registration_under_the_sealing_root_outlives_a_new_signing_root(
+    history_store: Any, two_accounts: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A registration is sealed under the sealing root when it is added: with
+    `LOOM_JWT_SECRET` replaced, the password still opens, the account still connects, and
+    the reseal finds nothing to move. The scan is narrowed to this test's org."""
+    import secrets
+
+    from server.core.secrets_at_rest import sealed_root, unseal
+    from server.knowledge.api.models_query_history import QueryHistoryAddInput
+    from server.knowledge.app.query_history_sources import handle_add, probe, reseal_registry
+    from server.knowledge.store import query_history as sources
+    from server.knowledge.store.query_history_remote import PASSWORD_PURPOSE
+    from server.settings import settings
+
+    org, namespace = unique_org("query-history-sealing"), "metrics"
+    body = two_accounts.registration("sealed", two_accounts.checker, query_log=False)
+    await handle_add(QueryHistoryAddInput(org=org, namespace=namespace, **body))
+    added = await sources.find(org, namespace, "sealed")
+    assert added is not None
+    assert sealed_root(PASSWORD_PURPOSE, added["password_enc"]) == "sealing"
+    scan = sources.sealed_keys
+
+    async def own_org(*, ch: Any = None) -> list[dict[str, Any]]:
+        return [key for key in await scan(ch=ch) if key["org"] == org]
+
+    monkeypatch.setattr(sources, "sealed_keys", own_org)
+    monkeypatch.setattr(settings, "jwt_secret", secrets.token_urlsafe(48))
+    assert await reseal_registry(dry_run=True, ch=history_store) == (0, [])
+    assert unseal(PASSWORD_PURPOSE, added["password_enc"]) == body["password"]
+    await probe(added)

@@ -12,7 +12,7 @@ afterEach(() => {
 describe("connected account API", () => {
   it("uses the own-account ops and authenticated start route with abort signals", async () => {
     setPageOwner(null);
-    setToken("personal-test-bearer");
+    await setToken("personal-test-bearer");
     const fetch = vi.fn(async (_url: string, _init?: RequestInit) => new Response("{}"));
     vi.stubGlobal("fetch", fetch);
     const controller = new AbortController();
@@ -47,7 +47,13 @@ describe("connected account API", () => {
       vi.fn(
         async () =>
           new Response(
-            JSON.stringify({ detail: { code: "AUTH_INSUFFICIENT", message: "a primary sign-in session is required" } }),
+            JSON.stringify({
+              detail: {
+                code: "AUTH_INSUFFICIENT",
+                reason: "sign_in_session_required",
+                message: "connecting an account needs your own sign-in session, from signing in to the dashboard",
+              },
+            }),
             { status: 403, headers: { "X-Request-Id": "connect-refusal" } },
           ),
       ),
@@ -56,6 +62,7 @@ describe("connected account API", () => {
       status: 403,
       code: "AUTH_INSUFFICIENT",
       requestId: "connect-refusal",
+      detail: expect.objectContaining({ reason: "sign_in_session_required" }),
     } satisfies Partial<ApiError>);
   });
 });

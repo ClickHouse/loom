@@ -7,15 +7,22 @@ these tests fail when the command line's consumer is not a member, when the SDK'
 constant is not the server's, when the namespace audit's summary counts such a read as
 use, or when a token's own `consumer` claim is replaced by the field. The summary's
 sentence is checked in `test_namespace_audit.py`.
+
+`skill.usage` answers an inspector's read under who fetched, told apart by `consumer`
+alone, and `loom skill usage` and the dashboard's Fetches tab word such a read as a
+look. Each keeps its own copy of the inspectors' names, so a test fails when a copy is
+not the server's.
 """
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 import pytest
-from loom import cli_skill
+from loom import cli_skill, cli_skill_usage
 
+from server.core.paths import REPO_ROOT
 from server.identity.api.models_namespace_catalog import NamespaceAuditInput
 from server.identity.app import namespace_audit as na
 from server.observability import consumer
@@ -27,6 +34,30 @@ def test_the_command_line_inspector_is_the_third_inspector() -> None:
     assert consumer.CLI_INSPECT_CONSUMER == cli_skill.INSPECT_CONSUMER == "loom-cli-inspect"
     assert consumer.INSPECTOR_CONSUMERS == ("loom-ui", "loom-assistant", "loom-cli-inspect")
     assert len(consumer.CLI_INSPECT_CONSUMER) <= consumer.CONSUMER_MAX_CHARS
+
+
+def _dashboard_inspectors() -> set[str]:
+    """The consumers the Fetches tab words as a look, read from its source: the
+    members of its `INSPECTOR_CONSUMERS` set, each a string."""
+    page = (REPO_ROOT / "frontend/src/views/skills/FetchesTab.tsx").read_text(encoding="utf-8")
+    listed = re.search(r"const INSPECTOR_CONSUMERS[^=]*= new Set\(\[(.*?)\]\);", page, re.S)
+    assert listed, "FetchesTab.tsx declares no INSPECTOR_CONSUMERS set"
+    members = [m.strip() for m in listed.group(1).split(",") if m.strip()]
+    assert all(re.fullmatch(r'"[^"]+"', m) for m in members), f"not all strings: {members}"
+    return {m.strip('"') for m in members}
+
+
+def test_the_command_words_the_servers_inspectors_as_looks() -> None:
+    """Fails when the consumers `loom skill usage` words as a look are not the server's
+    inspectors: a name the copy lacks prints a look as a fetch, and a name only the
+    copy holds prints a fetch as a look."""
+    assert cli_skill_usage.INSPECTOR_CONSUMERS == frozenset(consumer.INSPECTOR_CONSUMERS)
+
+
+def test_the_dashboard_words_the_servers_inspectors_as_looks() -> None:
+    """Fails when the consumers the Fetches tab words as a look are not the server's
+    inspectors, for the same two reasons."""
+    assert _dashboard_inspectors() == set(consumer.INSPECTOR_CONSUMERS)
 
 
 def test_a_tokens_consumer_claim_outranks_the_field() -> None:
@@ -83,7 +114,7 @@ async def test_inspector_consumers() -> None:
             found = await self.query_all(sql, params)
             return found[0] if found else None
 
-    audit = na.new_audit(NamespaceAuditInput(org="o", namespace="ns"), ch=_Local())
+    audit = await na.new_audit(NamespaceAuditInput(org="o", namespace="ns"), ch=_Local())
     await audit.summary_ledger()
     s = audit.summary
     assert (s.gets, s.searches, s.inspector_calls, s.ledger_calls) == (1, 1, 2, 2)

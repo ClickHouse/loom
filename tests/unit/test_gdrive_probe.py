@@ -18,6 +18,8 @@ from server.clients import gdrive
 from server.knowledge.app import source_probes
 from server.knowledge.domain.sources import items_from_config
 
+pytestmark = pytest.mark.usefixtures("draw_scope")
+
 FOLDER = "1AbCdEfGhIjKlMnOp"
 OTHER = "2QrStUvWxYzAbCdEf"
 CONFIG = {"folder_ids": [FOLDER, OTHER], "include": ["slides", "pdf"]}
@@ -63,6 +65,15 @@ def _store(request: httpx.Request) -> httpx.Response:
         {"id": "a", "name": "Older", "modifiedTime": "2026-01-01T00:00:00Z"},
     ]
     return httpx.Response(200, json={"files": files})
+
+
+def test_only_a_slack_source_probes_private_channels(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when the private-channel probe runs for another kind, which ignores the
+    kind's own probe: the call is refused before any request."""
+    seen = _install(monkeypatch, _store)
+    with pytest.raises(ValueError, match="gdrive"):
+        asyncio.run(source_probes.probe("gdrive", CONFIG, CREDENTIAL, items=ITEMS, private=True))
+    assert seen == []
 
 
 def test_the_probe_lists_the_folder_with_a_signed_assertion(
@@ -327,3 +338,32 @@ def test_a_drive_the_account_is_no_member_of_says_to_add_it(
     with pytest.raises(source_probes.SourceUnreachable) as e:
         asyncio.run(source_probes.probe("gdrive", CONFIG, CREDENTIAL, items=items))
     assert str(e.value).endswith("add the service account as a member of the drive")
+
+
+@pytest.mark.parametrize(("status", "unread"), [(200, False), (403, True), (404, False)])
+def test_a_per_item_probe_reads_the_newest_file_s_permission_list(
+    monkeypatch: pytest.MonkeyPatch, status: int, unread: bool
+) -> None:
+    """Fails when a per-item probe does not tell an account the store shows who a file is
+    shared with from one it refuses that (a viewer), takes a file gone since the listing
+    for a refusal, or reads a list of another file."""
+
+    def _shared(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/permissions"):
+            return httpx.Response(status, json={"permissions": []})
+        return _store(request)
+
+    seen = _install(monkeypatch, _shared)
+    config = {**CONFIG, source_probes.GDRIVE_PERMISSIONS: True}
+    found = asyncio.run(source_probes.probe("gdrive", config, CREDENTIAL, items=ITEMS))
+    assert found.permissions_unread is unread and found.documents == 2
+    [read] = [r for r in seen if r.url.path.endswith("/permissions")]
+    assert read.url.path == "/drive/v3/files/b/permissions"
+    assert read.url.params["pageSize"] == "1"
+
+
+def test_a_probe_reads_no_permission_list_unless_asked(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen = _install(monkeypatch, _store)
+    found = asyncio.run(source_probes.probe("gdrive", CONFIG, CREDENTIAL, items=ITEMS))
+    assert not found.permissions_unread
+    assert not any(r.url.path.endswith("/permissions") for r in seen)

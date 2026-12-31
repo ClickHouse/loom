@@ -134,7 +134,7 @@ describe("HeaderSearch", () => {
     await user.type(input, "coffee");
     const best = await screen.findByRole("group", { name: "Best matches" });
     expect(best.querySelector("svg")?.outerHTML).not.toBe(recentIcon);
-    const library = await screen.findByRole("group", { name: "Library" });
+    const library = await screen.findByRole("group", { name: "Documents" });
     expect(library).not.toHaveTextContent("#beans");
     // The outlined chip a row's TagList draws.
     expect(screen.getByText("beans").closest(".chip")).toHaveClass("chip-outline");
@@ -155,9 +155,9 @@ describe("HeaderSearch", () => {
     expect(option).not.toHaveAttribute("href");
   });
 
-  it("offers a namespace the platform admin role reached to jump to, though list_mine has no row, while whoami holds the role", async () => {
+  it("offers a namespace an org admin's reach opened to jump to, though list_mine has no row, while whoami holds the role", async () => {
     useStore.setState({
-      whoami: { authenticated: true, subject: "ada", org: "dev", roles: ["PLATFORM_ADMIN"] },
+      whoami: { authenticated: true, subject: "ada", org: "dev", roles: ["ORG_ADMIN"], reads_org: true },
       reachedNamespaces: [
         {
           namespace: "coffee-ops",
@@ -181,7 +181,7 @@ describe("HeaderSearch", () => {
     expect(screen.queryByText("coffee-ops")).not.toBeInTheDocument();
   });
 
-  it("saves a jump to a namespace only platform reach opened in this browser, never as the server default", async () => {
+  it("saves a jump to a namespace only an org admin's reach opened in this browser, never as the server default", async () => {
     const listed = [
       { namespace: "coffee-team", visibility: "private", description: "", role: "writer", status: "active" },
     ] as never[];
@@ -193,13 +193,13 @@ describe("HeaderSearch", () => {
         const url = String(input);
         if (url.includes("namespace.list_mine")) reads++;
         if (url.includes("me/set-default-namespace")) posted.push(JSON.parse(String(init?.body)).namespace);
-        // A fresh list_mine decides whether a platform admin's pick is the server default.
+        // A fresh list_mine decides whether an org admin's pick is the server default.
         return new Response(JSON.stringify({ rows: listed }), { headers: { "Content-Type": "application/json" } });
       }),
     );
     vi.mocked(sharedMine).mockResolvedValueOnce(listed);
     useStore.setState({
-      whoami: { authenticated: true, subject: "ada", org: "dev", roles: ["PLATFORM_ADMIN"] },
+      whoami: { authenticated: true, subject: "ada", org: "dev", roles: ["ORG_ADMIN"], reads_org: true },
       reachedNamespaces: [
         {
           namespace: "coffee-ops",
@@ -481,6 +481,33 @@ describe("HeaderSearch", () => {
       namespace: "team",
       exact: true,
     });
+  });
+
+  it("lists the person's own private note with its badge, and opens it in its namespace", async () => {
+    vi.mocked(searchMemory).mockResolvedValueOnce({
+      results: [],
+      private_results: [
+        {
+          ...written,
+          namespace: "home",
+          memory_key: "coffee/mine",
+          content_excerpt: "oat milk",
+          distance: 0.2,
+          rank_score: 0.8,
+          confidence: 1,
+          similarity: 0.8,
+          private: true,
+        },
+      ],
+      embedding_model: "m",
+    });
+    const user = userEvent.setup();
+    render(<HeaderSearch />);
+    await user.type(screen.getByRole("combobox", { name: "Search Loom" }), "coffee");
+    const option = await screen.findByRole("option", { name: /coffee\/mine/ });
+    expect(within(option).getByText("Private")).toBeInTheDocument();
+    await user.click(option);
+    expect(inspect).toHaveBeenCalledWith("coffee/mine", expect.objectContaining({ namespace: "home", exact: true }));
   });
 
   it("labels chunk, shared and writer-less hits as previews", async () => {

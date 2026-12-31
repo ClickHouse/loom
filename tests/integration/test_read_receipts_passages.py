@@ -4,8 +4,9 @@
 and `memory.brief` each passage of the block the model was given: one row a passage, with
 the revision the document held, filed under the namespace that holds the document and
 under the answer's own request, run and reader. A passage the answer dropped has no row,
-a passage is never a served memory, a request that reads a mirrored source writes none,
-and the record's erasure steps remove the rows.
+a passage is never a served memory, a request that reads a mirrored source writes its
+rows to the private store with no content hash, and the record's erasure steps remove
+the rows.
 
 The org is fresh and holds no mirrored source, so no request here is marked except the
 one the mirror test makes on purpose.
@@ -90,7 +91,8 @@ def _passage(hit: dict[str, Any]) -> tuple[str, int, int]:
 
 async def _memory(agent: Any, key: str, value: str, **fields: Any) -> str:
     """Store a memory and return its id once a read serves it."""
-    await _read(agent, "memory.set", memory_key=key, value=value, memory_type="semantic", **fields)
+    fact = {"memory_key": key, "value": value, "memory_type": "semantic"}
+    await _read(agent, "memory.set", **fact, wait_for_verdict=True, **fields)
 
     whose = {"user_id": fields["user_id"]} if "user_id" in fields else {}
 
@@ -99,6 +101,13 @@ async def _memory(agent: Any, key: str, value: str, **fields: Any) -> str:
         return str(got.get("memory_id") or "") if got["found"] else ""
 
     return await eventually(stored, description=f"{key} is readable")
+
+
+async def _namesake(agent: Any, uri: str) -> str:
+    """Store a memory under a document's address and return its id. It is labelled
+    `medium`, which keeps it out of a stack's recent section unless the query asks for a
+    contact detail: no answer here shows it, so a served day it holds is a passage's."""
+    return await _memory(agent, uri, UNRELATED, sensitivity="medium")
 
 
 def _served_days(ch: Any, namespace: str, memory_id: str) -> int:
@@ -123,6 +132,7 @@ async def _served_day_lands(ch: Any, agent: Any, namespace: str) -> None:
     async def served() -> int:
         out = await _read(agent, "memory.stack")
         assert key in [e["memory_key"] for e in out["entries"]]
+        assert UNRELATED not in str(out)  # nor does this read serve the case's namesake
         return _served_days(ch, namespace, sentinel)
 
     await eventually(served, description="the sentinel's served day lands")
@@ -230,7 +240,7 @@ async def test_a_pack_passage_writes_no_served_day(control_plane_url: str, ch_cl
     ns, uri, rid = _ns("pday"), _uri("leave"), _request_id("pday")
     async with Agent(org=ORG, namespace=ns, agent="w", base_url=control_plane_url) as a:
         hit = await _document(a, LEAVE, uri)
-        namesake = await _memory(a, uri, UNRELATED)
+        namesake = await _namesake(a, uri)
         out = await _read(
             a,
             "context.pack",
@@ -253,11 +263,12 @@ async def test_a_stack_knowledge_entry_writes_no_served_day(
     ns, uri, rid = _ns("sday"), _uri("leave"), _request_id("sday")
     async with Agent(org=ORG, namespace=ns, agent="w", base_url=control_plane_url) as a:
         hit = await _document(a, LEAVE, uri)
-        namesake = await _memory(a, uri, UNRELATED)
+        namesake = await _namesake(a, uri)
         out = await _read(
             a, "memory.stack", request_id=rid, include_knowledge=True, seed_query=QUESTION
         )
         assert ("knowledge", uri) in [(e["section"], e["memory_key"]) for e in out["entries"]]
+        assert UNRELATED not in str(out)
         assert _passages(await _answer_rows(ch_client, ns, rid)) == [_passage(hit)]
         await _served_day_lands(ch_client, a, ns)
     assert _served_days(ch_client, ns, namesake) == 0
@@ -318,15 +329,16 @@ async def test_the_run_lists_the_document_a_pack_served(
     ]
 
 
-async def test_a_private_mirrors_passage_gets_none(
+async def test_a_private_mirrors_passage_is_receipted_in_the_private_store(
     control_plane_url: str, ch_client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A namespace with an active mirrored source: a pack and a stack that read documents
-    there serve the mirrored passage to the reader its access list admits and write no
-    receipt at all. The handlers run here as the transport runs them for a person's
+    there serve the mirrored passage to the reader its access list admits, and their
+    receipts go to `loom.read_receipts_private` with no content hash, none to
+    `loom.read_receipts`. The handlers run here as the transport runs them for a person's
     session, on a server that requires auth, which is where a mirrored copy is served.
     The same reader's pack of a namespace with no mirrored source is the control: its
-    passage receipt lands through the same queue."""
+    passage receipt lands in the ordinary store through the same sender."""
     from server.auth.context import set_current_auth
     from server.auth.jwt import AuthInfo
     from server.core import instances, pg, request_work
@@ -347,7 +359,7 @@ async def test_a_private_mirrors_passage_gets_none(
     public = f"the reading room {uuid.uuid4().hex} opens at nine"
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
     # This process sends no heartbeat: the replica check reads the table's migration.
-    monkeypatch.setattr(instances, "live_rows", lambda: [{"schema_version": store.MIGRATION}])
+    monkeypatch.setattr(instances, "live_rows", lambda: [{"schema_version": store.MIGRATION_V2}])
     monkeypatch.setattr(settings, "read_receipts_enabled", True)
 
     async def served(op: str, input: Any, request_id: str) -> Any:
@@ -410,14 +422,23 @@ async def test_a_private_mirrors_passage_gets_none(
     assert public in control.rendered
     landed = await _answer_rows(ch_client, plain, requests["control"])
     assert [r["item_key"] for r in landed] == ["doc://plain"]
-    held_rows = list(
-        ch_client.query(
-            "SELECT namespace, item_key FROM loom.read_receipts"
-            " WHERE org = {org:String} AND request_id IN {ids:Array(String)}",
-            parameters={"org": ORG, "ids": [requests["pack"], requests["stack"]]},
-        ).result_rows
+    marked = {"org": ORG, "ids": [requests["pack"], requests["stack"]]}
+
+    def stored(table: str) -> list[tuple[Any, ...]]:
+        return sorted(
+            ch_client.query(
+                f"SELECT request_id, kind, namespace, content_sha256 FROM {table}"
+                " WHERE org = {org:String} AND request_id IN {ids:Array(String)}",
+                parameters=marked,
+            ).result_rows
+        )
+
+    # One row for each answer, the mirrored passage under the namespace it was read in,
+    # with no content hash.
+    assert stored("loom.read_receipts_private") == sorted(
+        (rid, "document", mirrored, "") for rid in marked["ids"]
     )
-    assert held_rows == []
+    assert stored("loom.read_receipts") == []
 
 
 @pytest_asyncio.fixture
@@ -568,7 +589,7 @@ async def test_two_hundred_concurrent_packs_write_one_receipt_for_each_passage_s
     }
     async with Agent(org=ORG, namespace=ns, agent="w", base_url=control_plane_url) as a:
         await _document(a, LEAVE, uri)
-        namesake = await _memory(a, uri, UNRELATED)
+        namesake = await _namesake(a, uri)
         answers = await _post_all(control_plane_url, "context.pack", prefix, [body] * packs)
         # a pack whose document leg was dropped prints no passage and is owed no row
         expected = {
@@ -577,6 +598,7 @@ async def test_two_hundred_concurrent_packs_write_one_receipt_for_each_passage_s
             if LEAVE in answer["rendered"]
         }
         assert len(expected) > packs // 2
+        assert not any(UNRELATED in answer["rendered"] for answer in answers)
 
         async def every_pack() -> dict[str, list[tuple[str, str]]]:
             held = _by_request(ch_client, [ns], prefix)
@@ -644,7 +666,7 @@ async def test_a_hit_the_block_dropped_gets_none(
     control_plane_url: str, ch_client: Any, block_bound: httpx.AsyncClient
 ) -> None:
     """Two documents match. At the default bound the block holds both passages and both
-    are receipted; with the bound lowered to one line the block drops the lower ranked,
+    are receipted; with the bound lowered to one passage the block drops the lower ranked,
     which then has no row, while the search still found both (`knowledge_hits`)."""
     from loom import Agent
 
@@ -655,7 +677,8 @@ async def test_a_hit_the_block_dropped_gets_none(
         await _memory(a, "leave_policy", LEAVE)
         ask = {"query": QUESTION, "precedents": False, "llm_cache": False}
         both = await _read(a, "memory.ask", request_id=whole, **ask)
-        # one line of the block is its label and about 190 characters of passage
+        # a passage of the block is its head, its markers and about 190 characters of
+        # text, about 310 in all
         lowered = {"name": _BLOCK_BOUND, "value": 400}
         assert (await block_bound.post("/v1/admin/settings.set", json=lowered)).status_code == 200
         await overrides_adopted()
@@ -665,7 +688,7 @@ async def test_a_hit_the_block_dropped_gets_none(
 
     kept_whole = _passages(await _answer_rows(ch_client, ns, whole))
     assert sorted(kept_whole) == sorted(_passage(hit) for hit in hits.values())
-    # the cut block holds one line: one of the two passages has a row, the other none
+    # the cut block holds one passage: one of the two has a row, the other none
     [kept_cut] = _passages(await _answer_rows(ch_client, ns, cut))
     assert kept_cut in kept_whole
 

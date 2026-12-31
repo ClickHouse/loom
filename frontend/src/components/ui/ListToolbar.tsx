@@ -32,6 +32,8 @@ export interface ListToolbarProps {
   selection?: {
     count: number;
     onClear: () => void;
+    /** Under their number: the rows of the list the actions leave out. */
+    note?: string;
     actions: ListToolbarAction[];
     /** The actions' labels need more than 680 px, as four or fewer short ones do not: they
      *  fold below 960 px, as more than four do. */
@@ -46,9 +48,9 @@ export interface ListToolbarProps {
  * scrolls. It is one fixed 48 px row (a 32 px Click UI field and 8 px around it): while
  * rows are selected, the selection and its actions take the search's place in the same
  * row, so the bar never grows over the rows beneath it. Below 680 px of toolbar space (960 px
- * for more than four actions or long labels), the actions fold into one "Actions" menu. Its bottom edge shows only once it is stuck, Click UI's 1 px
- * separator. `main` keeps a matching scroll padding (styles.css), so a row reached with
- * Tab is never hidden under it.
+ * for more than four actions or long labels), the actions fold into one "Actions" menu. Its
+ * bottom edge shows only once it is stuck, Click UI's 1 px separator. `main` keeps a matching
+ * scroll padding (styles.css), so a row reached with Tab is never hidden under it.
  */
 export function ListToolbar({ label, search = true, children, count, selection }: ListToolbarProps) {
   const sentinel = useRef<HTMLDivElement>(null);
@@ -101,8 +103,14 @@ export function ListToolbar({ label, search = true, children, count, selection }
               />
             )}
             {/* Said by the live region at the end of the bar. */}
-            <span aria-hidden="true" className="text-sm font-medium tabular whitespace-nowrap">
+            <span aria-hidden="true" className="text-sm leading-tight font-medium tabular whitespace-nowrap">
               {selection.count} selected
+              {/* On a phone it wraps, and three such lines fit the bar. */}
+              {selection.note && (
+                <span className="block text-xs leading-tight font-normal whitespace-normal text-text-muted">
+                  {selection.note}
+                </span>
+              )}
             </span>
             <Button type="empty" htmlType="button" onClick={selection.onClear} aria-label="Clear selection">
               Clear
@@ -163,7 +171,7 @@ export function ListToolbar({ label, search = true, children, count, selection }
           aria-atomic="true"
           className={selecting ? "sr-only" : "shrink-0 whitespace-nowrap text-xs text-text-muted tabular"}
         >
-          {selecting && selection ? `${selection.count} selected` : count}
+          {selecting && selection ? [`${selection.count} selected`, selection.note].filter(Boolean).join(". ") : count}
         </span>
       </Bar>
     </>

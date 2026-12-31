@@ -14,12 +14,13 @@
 // its spans cannot be read); a cleared temp directory loses it, which the
 // confirmation says.
 //
-// Imports only node: modules, tmp-state, attention and the other
+// Imports only node: modules, tmp-state, attention, end-strip and the other
 // off-the-record modules (lib/loom-client.mjs imports the send gate).
 
 import fs from "node:fs";
 import os from "node:os";
 
+import { withoutTrailing } from "./end-strip.mjs";
 import {
   MAX_SPANS,
   durablePath,
@@ -71,9 +72,7 @@ export const WORK_NAME_RE = /^[a-z0-9](?:[a-z0-9._-]{0,58}[a-z0-9])?$/;
  *  Null unless it matches WORK_NAME_RE, and for `new` and `close`, which are
  *  `loom: work` forms. */
 export function normalizeWorkName(raw) {
-  const name = String(raw ?? "")
-    .replace(/[.,;:!?]+$/, "")
-    .toLowerCase();
+  const name = withoutTrailing(String(raw ?? ""), /[.,;:!?]/).toLowerCase();
   return WORK_NAME_RE.test(name) && name !== "new" && name !== "close" ? name : null;
 }
 
@@ -211,6 +210,13 @@ export function sessionView(sessionId, { env = process.env, tmp = os.tmpdir() } 
 export function lineageOf(sessionId, { env = process.env } = {}) {
   const got = sessionId ? readDurable(durablePath("sessions", sessionId, { env })) : { state: "missing" };
   return (got.state === "ok" && got.value.lineage) || String(sessionId ?? "").toLowerCase();
+}
+
+/** The session a fork was made from, as its record names it; "" for none and for
+ *  a record that cannot be read. */
+export function sessionParent(sessionId, { env = process.env } = {}) {
+  const got = sessionId ? readDurable(durablePath("sessions", sessionId, { env })) : { state: "missing" };
+  return (got.state === "ok" && typeof got.value.parent === "string" && got.value.parent) || "";
 }
 
 /** The session id a transcript row names (Claude Code's `sessionId`, Codex's

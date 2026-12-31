@@ -44,7 +44,7 @@ from collections.abc import Awaitable, Callable, Collection, Sequence
 from datetime import timedelta
 from typing import Any, NamedTuple
 
-from server.core import jobs, org_registry, pg
+from server.core import governance_journal, jobs, org_registry, pg
 from server.core.ch import sequential_reads
 from server.core.ch_names import split_table
 from server.core.datetimes import UNIX_EPOCH, as_aware_utc, to_naive_utc
@@ -96,7 +96,8 @@ _LAST_DAY = TTL_DAYS - 1  # not a setting: follows the table's TTL
 _DROP_PER_PASS = 500  # not a setting: the rest are dropped on the next passes
 _SWEEP_PER_PASS = 1000  # not a setting: the rest are deleted on the next passes
 
-# Who queued a row: N-1 stores the enqueuer only in the payload; new rows use the column.
+# Who queued a row: the column, else the payload's stamp, the only one a row queued
+# before migration 073 added the column holds.
 _ENQUEUER = "if(enqueued_by != '', enqueued_by, JSONExtractString(payload, 'enqueued_by'))"
 
 # Columns of the queue table, in insert order. A new column belongs here AND in
@@ -704,6 +705,7 @@ async def drop_waiting(
     switched off, whichever is later. Each gets a memory_drops record (reason
     `model_calls_off`), written before the request is marked `failed`: a
     record that cannot be written leaves the request pending. Returns how many."""
+    from server.core import pg_model_calls
     from server.core.ch import get_client
     from server.memory.app.drops import write_drops
 
@@ -712,7 +714,8 @@ async def drop_waiting(
     ch = ch or get_client()
     why = f"{DROPPED_LABEL}model calls switched off, waited over {older_than_days} days"
     if pg.enabled():
-        long_off = await _switched_off_since(ch, orgs, older_than_days)
+        # The orgs switched off for longer than the wait, from the switch's Postgres table.
+        long_off = sorted(orgs & set(await pg_model_calls.long_off(int(older_than_days))))
         if not long_off:
             return 0
         return await _drop_jobs(
@@ -852,17 +855,6 @@ async def drop_expiring(
     return len(rows)
 
 
-async def _switched_off_since(ch: Any, orgs: frozenset[str], days: int) -> list[str]:
-    """The orgs among `orgs` switched off more than `days` days ago."""
-    rows = await ch.query_all(
-        "SELECT org FROM loom.org_model_calls FINAL WHERE enabled = 0 "
-        "AND updated_at < now64(3) - toIntervalDay({days:UInt32}) "
-        "AND has({orgs:Array(String)}, org)",
-        params={"orgs": sorted(orgs), "days": int(days)},
-    )
-    return sorted(str(r["org"]) for r in rows)
-
-
 async def _drop_jobs(
     ch: Any,
     *,
@@ -980,6 +972,52 @@ async def pending_count(
         params=params,
     )
     return int((row or {}).get("n") or 0)
+
+
+async def session_waiting(
+    org: str,
+    namespace: str,
+    agent: str,
+    user_id: str,
+    session_id: str,
+    *,
+    enqueued_by: str,
+    ch: Any | None = None,
+) -> bool:
+    """Whether `enqueued_by` queued a batch of this identity's session not yet extracted
+    (pending, running or held): the queue extracts a session's windows oldest first, so a
+    later window extracted in its request would land before them. Another principal's
+    batches are left out, as the status reads leave them out (`list_own_status`), so the
+    answer does not say whether any exist."""
+    from server.core.ch import get_client
+
+    if pg.enabled():
+        return await pg_jobs.session_open(
+            org, namespace, agent, user_id, session_id, enqueued_by=enqueued_by
+        )
+    # The column, not `_ENQUEUER`, so no window's payload is read: this build and the one
+    # before it, the builds a rolling upgrade runs side by side, stamp the column on every
+    # row they queue; only a row queued before migration 073 lacks it.
+    row = await (ch or get_client()).query_one(
+        f"""
+        SELECT 1 AS waiting
+        FROM {TABLE} FINAL
+        WHERE org = {{org:String}} AND namespace = {{ns:String}} AND agent = {{agent:String}}
+          AND user_id = {{uid:String}} AND session_id = {{sid:String}}
+          AND status IN {{waiting:Array(String)}} AND enqueued_by = {{by:String}}
+        LIMIT 1
+        """,
+        params={
+            "org": org,
+            "ns": namespace,
+            "agent": agent,
+            "uid": user_id,
+            "sid": session_id,
+            "waiting": list(WAITING),
+            "by": enqueued_by,
+        },
+    )
+    return row is not None
 
 
 def named_agent(agent: str | None) -> str | None:
@@ -1424,9 +1462,10 @@ async def carried_payloads(ch: Any, keys: list[tuple[str, ...]]) -> dict[tuple[s
 async def clear_queue(ch: Any) -> None:
     """Submit the delete of every request, not waited for: under the Postgres authority no
     path reads the table once the first boot copied the open ones."""
-    await ch.execute(
-        "ALTER TABLE loom.memory_extraction_queue DELETE WHERE 1 SETTINGS mutations_sync = 0"
-    )
+    with governance_journal.not_journalled("store.settled"):
+        await ch.execute(
+            "ALTER TABLE loom.memory_extraction_queue DELETE WHERE 1 SETTINGS mutations_sync = 0"
+        )
 
 
 def carried_job(row: dict[str, Any], payload: str) -> jobs.Carried | None:
@@ -1545,10 +1584,11 @@ def queued_rule_agent(row: dict[str, Any]) -> str:
 
 async def replay_row(row: dict[str, Any]) -> int:
     """Run one queued request through the inline handler under the enqueuer's
-    principal and read scope; returns memories written. Rows it writes under a run
+    principal and read scope; returns memories written, those committed but not yet
+    published among them (`handler.replay_extraction`). Rows it writes under a run
     that was closed with `demote` or `expire` before the replay began take that mode."""
     from server.identity.domain.read_scope import read_filters_bound
-    from server.memory.app.extract.handler import handle_memory_set_from_messages
+    from server.memory.app.extract.handler import replay_extraction
     from server.memory.domain import provenance as _prov
     from server.memory.domain.trust import subject_of
     from server.tasks.app import run as run_ledger
@@ -1576,12 +1616,12 @@ async def replay_row(row: dict[str, Any]) -> int:
         # Read before the handler runs: a close that lands while it runs has revised
         # the rows written before it, and a read after it would revise them again.
         retain = await run_ledger.closed_retain(*run)
-        out = await handle_memory_set_from_messages(
-            request, rule_agent=queued_rule_agent(row), replayed=True
-        )
+        out = await replay_extraction(request, rule_agent=queued_rule_agent(row), replayed=True)
         if retain:
             # A result with no id inserted no row: it restates one stored before this
             # replay ran, which an earlier attempt of the same request may have written.
             late = [r.memory_id for r in out.written if r.memory_id]
-            await run_ledger.retain_late_rows(*run, retain, late)
+            await run_ledger.retain_late_rows(
+                *run, retain, late, source_operation="worker.extraction_queue"
+            )
     return len(out.written)

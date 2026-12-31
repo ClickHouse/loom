@@ -17,11 +17,12 @@ import pytest
 
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
+from server.core.ascii_case import ascii_lower
 from server.core.errors import AuthInsufficientError
 from server.identity.domain.read_scope import (
-    NARROW_REFUSED_OPS,
     WHOLE_NAMESPACE,
     bind_request_read_filters,
+    honours_read_scope,
 )
 from server.knowledge.api.models_worker_setup import WorkerLinkInput, WorkerUnlinkInput
 from server.knowledge.app import mcp_worker_setup_link as link_module
@@ -32,7 +33,6 @@ from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource, Wo
 from server.knowledge.store import pg_mcp_worker_readers as readers
 from server.knowledge.store.pg_mcp_worker_approvals import LIVE, SNAPSHOT, WorkerApproval
 from server.knowledge.store.pg_mcp_worker_enrollment import AccountState, WriteOrigin
-from server.knowledge.store.pg_mcp_worker_readers import ascii_lower
 from server.knowledge.store.pg_worker_row_lock import WorkerRowBusy
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
@@ -679,7 +679,7 @@ def test_the_ops_are_experimental_viewer_ops_refused_to_narrow_tokens() -> None:
     unlink = OPERATIONS_BY_NAME["knowledge.source.worker_unlink"]
     for op in (link, unlink):
         assert (op.required_role, op.audit, op.maturity) == (Role.VIEWER, True, "experimental")
-        assert op.name in NARROW_REFUSED_OPS
+        assert not honours_read_scope(op.name)
     assert (link.idempotent, unlink.idempotent) == (False, True)
     body = SimpleNamespace(user_id="-", session_id="-")
     try:

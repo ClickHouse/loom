@@ -8,9 +8,19 @@ import { excludeFromSource, setSourceRules, type SetRulesResult } from "../api/k
 import { toast, toastErrorLine } from "../components/Toast";
 import { ApiError, writeWarning } from "./errors";
 import { humanizeError } from "./errorWords";
-import { EXCLUSION_REFUSALS, excludedToast, letInToast, NOTHING_CHANGED, NOTHING_EXCLUDED } from "./knowledgeSources";
+import {
+  EXCLUSION_REFUSALS,
+  excludedToast,
+  isRequesterInvalid,
+  letInToast,
+  NOTHING_CHANGED,
+  NOTHING_EXCLUDED,
+  REMOVAL_WORDS,
+  type RemovalAsk,
+} from "./knowledgeSources";
 import { holdErrorCopy, openHoldAction } from "./legalHolds";
-import { isOpAbsentNotMissing } from "./opAbsent";
+import { notApplied } from "./notApplied";
+import { isOpAbsent } from "./opAbsent";
 import { documentRule, rulesErrorLine } from "./sourceRules";
 
 /** Excluding a document, or letting an excluded one back in. */
@@ -21,12 +31,13 @@ export type ExclusionAction = "exclude" | "let-in";
 function refusalCause(err: unknown, source: string, action: ExclusionAction): string {
   const code = err instanceof ApiError ? err.code : "";
   const reason = err instanceof ApiError && code === "VALIDATION_FAILED" ? err.detail.reason : undefined;
-  // A path the server does not serve answers 404 with no code of its own; a 404 that
-  // carries one is the server's answer about the source or the namespace.
-  if (isOpAbsentNotMissing(err) && code !== "SOURCE_NOT_FOUND") return EXCLUSION_REFUSALS.behind[action];
+  // A 404 that carries a code of its own is the server's answer about the source or the
+  // namespace, never an op it does not serve.
+  if (isOpAbsent(err)) return EXCLUSION_REFUSALS.behind[action];
   if (action === "exclude" && (code === "SOURCE_NOT_FOUND" || reason === "not_a_copy"))
     return EXCLUSION_REFUSALS.notACopy(source);
   if (action === "exclude" && reason === "list_full") return EXCLUSION_REFUSALS.listFull;
+  if (isRequesterInvalid(err)) return REMOVAL_WORDS.requesterInvalid;
   if (code === "SOURCE_MANAGED_BY_REGISTRANT") return EXCLUSION_REFUSALS.registrant(source);
   return humanizeError(err);
 }
@@ -49,14 +60,17 @@ export async function sendExclusion(
   source: string,
   doc: { source_uri: string; title: string },
   action: ExclusionAction,
+  asked: RemovalAsk | null = null,
 ): Promise<boolean> {
   try {
-    await excludeFromSource(
+    const out = await excludeFromSource(
       id,
       source,
       action === "exclude" ? { add: [doc.source_uri] } : { remove: [doc.source_uri] },
+      asked,
     );
-    toast(action === "exclude" ? excludedToast(doc.title) : letInToast(source, doc.title), "ok");
+    const unrecorded = notApplied(out, ["reason", "requester"]).length > 0;
+    toast(action === "exclude" ? excludedToast(doc.title, unrecorded) : letInToast(source, doc.title), "ok");
     return true;
   } catch (e) {
     // An excluded copy is deleted: one under legal hold refuses the call, which writes nothing.
@@ -78,7 +92,7 @@ export interface DocumentRuleProbe {
  *  kind that takes no rule yet (`kind_not_ready`), a server without the op, and a caller
  *  the server finds is no admin (`knowledge.source.exclude` is a writer's op). */
 function takesNoRule(e: unknown): boolean {
-  if (isOpAbsentNotMissing(e)) return true;
+  if (isOpAbsent(e)) return true;
   if (!(e instanceof ApiError)) return false;
   const reason = e.detail.reason;
   return (

@@ -4,7 +4,7 @@ no-delete), until a time or for a TTL."""
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import (
     BaseModel,
@@ -12,6 +12,7 @@ from pydantic import (
 )
 
 from server.memory.api.models_common import _Identity
+from server.operations.base import LEDGER_WITHHELD
 
 
 class MemoryLockInput(_Identity):
@@ -29,13 +30,14 @@ class MemoryLockInput(_Identity):
 
     """
 
-    # The key to lock, under this exact identity (a miss answers `locked: false`).
+    # Key to lock under this identity; under agent `*`, the caller's user's served row of
+    # it, in the named session or any (a miss answers `locked: false`).
     memory_key: str
     # `read_only` refuses a changed value, a changed expiry and deletion; `no_delete`
     # lets the value change but refuses tombstone, redact, clear, consolidation and reject.
     mode: Literal["read_only", "no_delete"] = "read_only"
     # Why the row is locked (1..512 chars); a refused write's 423 quotes it.
-    reason: str = Field(..., min_length=1, max_length=512)
+    reason: Annotated[str, LEDGER_WITHHELD] = Field(..., min_length=1, max_length=512)
     # When the lock lapses (must be in the future); None and no `ttl_seconds` =
     # open-ended.
     until: datetime | None = None
@@ -71,7 +73,8 @@ class MemoryUnlockInput(_Identity):
     before retrying.
     """
 
-    # The key to unlock, under this exact identity.
+    # Key to unlock under this identity; under agent `*`, the caller's user's served row of
+    # it, in the named session or any.
     memory_key: str
     # Actor reported when the server runs without auth; under auth the token
     # subject is reported instead.

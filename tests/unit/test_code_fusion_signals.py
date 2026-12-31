@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+import logging
+from collections import deque
+
+import pytest
+
 from server.code.app.search.priors import (
     _COHERENCE_FRAC,
     _INTENT_HEAD_LEXEMES,
@@ -9,10 +14,14 @@ from server.code.app.search.priors import (
     _STEM_BOOST_CAP,
     _apply_fusion_signals,
     asks_for_docs,
+    asks_for_implementation,
     asks_for_tests,
+    preview_caller_boost_allowed,
 )
 from server.code.domain.units import CodeUnit
+from server.core.diagnostics import public_log
 from server.settings import settings
+from tests.unit.not_public import NOT_PUBLIC, NotPublic, not_public, unfiltered_lines
 
 # Plain words of one lexeme each: the text of a question of a chosen length.
 _WORDS = [c + v for c in "bdfghjklmn" for v in ("ala", "ele", "ili", "olo", "ulu", "ara")]
@@ -142,7 +151,30 @@ def test_test_intent_query_is_not_penalized() -> None:
 def test_ci_intent_spares_ci_workflow_paths() -> None:
     hook = _u("ci/jobs/scripts/workflow_hooks/filter_job.py", 0.030)
     out = _apply_fusion_signals([hook], "how does CI skip jobs for changed files")
-    assert out[0].score >= 0.030  # never demoted (ci/ isn't noise-dir anyway)
+    assert out[0].score >= 0.030  # the question names CI, so the workflow is not demoted
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "[CI crash] Parser aborts when opening an empty archive",
+        "Uploads retry locally but stop in CI. Which delay does the client use?",
+    ],
+)
+def test_a_report_can_name_ci_as_the_setting(query: str) -> None:
+    test = _u("tests/transport.py", 0.031)
+    impl = _u("src/transport.py", 0.030)
+    assert asks_for_implementation(query)
+    assert not preview_caller_boost_allowed(query, None)
+    assert _apply_fusion_signals([test, impl], query)[0].path == impl.path
+
+
+def test_ci_in_the_title_of_a_long_report_keeps_the_head_rule(monkeypatch) -> None:
+    monkeypatch.setattr(settings, "code_search_query_max_tokens", 4)
+    query = "[CI crash] Client stops during a large upload"
+    assert asks_for_tests(query)
+    assert not asks_for_implementation(query)
+    assert not preview_caller_boost_allowed(query, None)
 
 
 def test_implementation_query_still_demotes_tests() -> None:
@@ -277,6 +309,50 @@ def test_a_glob_the_scope_parser_refuses_is_left_out(monkeypatch) -> None:
     assert not is_generated_file("api/http.py")
 
 
+@pytest.mark.parametrize("kind", NOT_PUBLIC)
+def test_a_refused_glob_met_where_diagnostics_are_not_public_is_logged_later(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, kind: NotPublic
+) -> None:
+    """A code search under private work, or later in a marked request, that first compiles
+    a value holding a glob the scope parser refuses writes no line: the next ordinary
+    search logs it, once."""
+    from server.code.app.search import priors
+
+    value = f"gen/**,build/{{{kind}"
+    monkeypatch.setattr(settings, "code_search_generated_globs", value)
+    monkeypatch.setattr(priors, "_GLOBS_SAID", deque(maxlen=4))
+    caplog.handler.addFilter(public_log)  # as the server's logging config installs it
+    lines = unfiltered_lines(monkeypatch, priors.logger)  # what caplog's filter would hide
+    with caplog.at_level(logging.WARNING, logger=priors.logger.name):
+        with not_public(kind):
+            assert priors.is_generated_file("gen/a.go")
+        assert lines == []
+        assert priors.is_generated_file("gen/a.go")
+        assert not priors.is_generated_file("api/http.py")
+    assert [r.getMessage() for r in caplog.records] == [
+        f"code_search_generated_globs: 'build/{{{kind}' left out: unbalanced braces in glob "
+        f"'build/{{{kind}'"
+    ]
+
+
+def test_a_refused_glob_is_logged_once_per_value(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A value met again after another is not logged again: each of the last four logged
+    values is logged once, as the compile cache keeps four."""
+    from server.code.app.search import priors
+
+    monkeypatch.setattr(priors, "_GLOBS_SAID", deque(maxlen=4))
+    with caplog.at_level(logging.WARNING, logger=priors.logger.name):
+        for value in ("once/{a", "once/{b", "once/{a"):
+            monkeypatch.setattr(settings, "code_search_generated_globs", value)
+            assert not priors.is_generated_file("api/http.py")
+    assert [r.getMessage().split(" left out")[0] for r in caplog.records] == [
+        "code_search_generated_globs: 'once/{a'",
+        "code_search_generated_globs: 'once/{b'",
+    ]
+
+
 def test_a_brace_alternative_in_a_generated_glob_keeps_its_comma(monkeypatch) -> None:
     from server.code.app.search.priors import is_generated_file
 
@@ -345,3 +421,44 @@ def test_generated_penalty_reads_code_search_generated_penalty(monkeypatch) -> N
     monkeypatch.setattr(settings, "code_search_generated_penalty", 0.4)
     assert _generated_penalty(eligible=True) == 0.4
     assert _generated_penalty(eligible=False) == 1.0
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "_site/readme/index.html",
+        "manual/_site/cache.htm",
+        "docs/_build/html/index.html",
+        "help/_build/dirhtml/cache/index.html",
+    ],
+)
+def test_published_html_does_not_outrank_the_source_it_describes(path: str) -> None:
+    from server.code.app.search.preview import preview_source_path
+    from server.code.app.search.priors import is_prose_path
+
+    assert is_prose_path(path)
+    assert not preview_source_path(path)
+    notes = _u(path, 0.031)
+    impl = _u("lib/snapshots.py", 0.030)
+    out = _apply_fusion_signals([notes, impl], "updates change a frozen value", prose_penalty=0.25)
+    assert out[0].path == impl.path
+    out = _apply_fusion_signals([notes, impl], "where is the documentation", prose_penalty=0.25)
+    assert out[0].path == notes.path
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "templates/index.html",
+        "site/cache.html",
+        "customer_site/cache.htm",
+        "src/_site/index.ts",
+        "docs/_build/templates/index.html",
+        "src/_build/html/cache.js",
+        "templates/cache.html.py",
+    ],
+)
+def test_a_template_or_program_is_not_a_published_html_document(path: str) -> None:
+    from server.code.app.search.priors import is_prose_path
+
+    assert not is_prose_path(path)

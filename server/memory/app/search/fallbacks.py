@@ -6,15 +6,18 @@ time: the handler imports this module."""
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from typing import Any
 
+from server.core import cut_deadline
 from server.core.errors import VectorInputTooLargeError
+from server.llm import endpoint_posture
 from server.memory.app.search.context import SearchContext
 from server.memory.app.search.evidence import keep_one_hint
 from server.memory.app.search.scoring import drop_rerank_trail
 from server.memory.app.search.verdict import gate_order
+from server.memory.domain.context_block import seat_promoted
+from server.memory.domain.provenance import copied_of
 from server.memory.domain.search_types import hit_row_key, hit_sort_key
 from server.observability import degradations
 
@@ -94,11 +97,14 @@ async def _maybe_iterative_retry(ctx: SearchContext) -> None:
 
     ctx.actual_work["llm_iterative_judge_calls"] = 1
     ctx.search_budget.note_llm_call(1)
-    excerpts = [h.content_excerpt for h in final_hits[:6]]
-    answered, suggested = await judge_results_iteratively(
-        input.query,
-        excerpts,
-    )
+    shown = final_hits[:6]
+    # Judged by every namespace the excerpts come from, in the searched org, not the
+    # request's alone: a hit names its namespace only on a search across namespaces.
+    with endpoint_posture.carrying((input.org, h.namespace or input.namespace) for h in shown):
+        answered, suggested = await judge_results_iteratively(
+            input.query,
+            [h.content_excerpt for h in shown],
+        )
     if (
         not answered
         and suggested
@@ -109,25 +115,38 @@ async def _maybe_iterative_retry(ctx: SearchContext) -> None:
             vector_queries=len(ctx.namespaces),
         )
     ):
+        # The log names the composed query's length, not its text: its excerpts may hold
+        # a rolling copy's words, which no trace row stores either.
         log.info(
-            "memory.search: iterative judge said retrieval didn't answer; retrying with %r",
-            suggested,
+            "memory.search: iterative judge said retrieval didn't answer; retrying with a "
+            "query of %d characters",
+            len(suggested),
         )
         try:
+            # The model wrote the query from the excerpts it was shown and the parent's
+            # query: a composed query of their class, copied when any of them is, whose
+            # text no trace row or query node stores, since no read tells whether a memory
+            # holds a rolling copy's words (`telemetry._query_kept`).
+            drawn = [str(getattr(h, "source_class", "") or "") for h in shown]
+            if input._query_class:
+                drawn.append(input._query_class)
             retry_input = input.model_copy(
                 update={
                     "query": suggested,
                     "_pass_depth": 1,
                     "_merged_into_parent": True,
+                    "_query_class": copied_of(*drawn) or "derived",
+                    "_query_storable": False,
                 },
             )
-            # Recursion bounded by the budget's remaining wall time
-            # so an in-flight retry can't blow past the cascade cap.
-            retry_out = await asyncio.wait_for(
-                handle_memory_search(retry_input),
-                timeout=ctx.search_budget.remaining_wall_s(),
+            # Recursion bounded by the budget's remaining wall time so an in-flight retry
+            # can't blow past the cascade cap, the cut declared to its reranker's wait.
+            retry_out = await cut_deadline.wait_for(
+                handle_memory_search(retry_input), ctx.search_budget.remaining_wall_s()
             )
             final_hits = merge_retry_rows(final_hits, retry_out.results, input.namespace)
+            if ctx.type_scope is not None and retry_out.type_check is not None:
+                ctx.type_scope.add_pass(retry_out.type_check)
             if getattr(input, "quality_filter", False):
                 # Each pass kept its own hint, and the first pass's may be parked for the
                 # next page: one stored hint is left across the window and the tail.
@@ -135,7 +154,7 @@ async def _maybe_iterative_retry(ctx: SearchContext) -> None:
                     final_hits, ctx.page_tail, input.namespace, ctx.actual_work
                 )
             final_hits.sort(key=hit_sort_key)
-            ctx.final_hits = final_hits[: input.top_k]
+            ctx.final_hits = seat_promoted(final_hits, input.top_k)[: input.top_k]
         except VectorInputTooLargeError:
             raise
         except Exception as e:  # noqa: BLE001 — the first pass's hits answer without the retry's

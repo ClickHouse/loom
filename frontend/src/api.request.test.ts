@@ -7,12 +7,14 @@ import {
   onSignInRejected,
   post,
   setToken,
+  storedToken,
   setPageOwner,
   signOut,
   signedOut,
   subscribeInflight,
   whoami,
 } from "./api";
+import { version } from "../package.json";
 import { ApiError } from "./lib/errors";
 
 // The GET reads ride the same request path as post(): a failure is an ApiError with the
@@ -45,7 +47,7 @@ it("requests mirror freshness in the projected repository list", async () => {
   await listCodeRepos("acme");
   const [url, init] = fetchMock.mock.calls[0];
   expect(url).toBe("/v1/code.repos");
-  expect(JSON.parse(String(init?.body)).fields).toContain("fetch_overdue");
+  expect(JSON.parse(String(init?.body)).fields).toEqual(expect.arrayContaining(["fetch_overdue", "repo_key"]));
 });
 
 describe("getMySharingSummary", () => {
@@ -123,6 +125,83 @@ describe("a call's idempotency key", () => {
   });
 });
 
+describe("a call that may outlive the page", () => {
+  it("reaches fetch with keepalive, and a call without it sends none", async () => {
+    const fetchMock = stubFetch(200, "{}");
+    await post("/v1/namespace.register_ontology", { org: "o" }, undefined, { keepalive: true });
+    await post("/v1/namespace.register_ontology", { org: "o" });
+    expect(fetchMock.mock.calls.map(([, init]) => init?.keepalive)).toEqual([true, undefined]);
+  });
+});
+
+describe("a call the server's request pool refused", () => {
+  const refusal = (criticality: string) =>
+    new Response(
+      JSON.stringify({
+        detail: {
+          code: "SERVER_BUSY",
+          message: `this server is shedding ${criticality} requests to keep room for interactive ones; retry shortly`,
+          reason: "requests",
+          retry_after_s: 2,
+          criticality,
+        },
+      }),
+      { status: 429 },
+    );
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("goes once more after the server's wait and answers what that call answers", async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi
+      .fn(async (_url: string, _init?: RequestInit) => new Response('{"total_tombstoned":2}'))
+      .mockResolvedValueOnce(refusal("batch"));
+    vi.stubGlobal("fetch", fetchMock);
+    const answer = post("/v1/knowledge.bulk_delete", { org: "o", source_uris: ["a"] });
+    await vi.advanceTimersByTimeAsync(1999);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(answer).resolves.toEqual({ total_tombstoned: 2 });
+    const [first, again] = fetchMock.mock.calls;
+    expect([again[0], again[1]?.body]).toEqual([first[0], first[1]?.body]);
+  });
+
+  it("is refused for good the second time", async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn(async () => refusal("batch"));
+    vi.stubGlobal("fetch", fetchMock);
+    const err = rejection(post("/v1/memory.reindex", { org: "o" }));
+    await vi.advanceTimersByTimeAsync(2000);
+    expect((await err).detail.criticality).toBe("batch");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("is not sent again once its caller stops waiting", async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn(async () => refusal("batch"));
+    vi.stubGlobal("fetch", fetchMock);
+    const ctrl = new AbortController();
+    const stopped = post("/v1/memory.import_curated", { org: "o" }, ctrl.signal).catch((e: unknown) => e);
+    await vi.advanceTimersByTimeAsync(1000);
+    ctrl.abort();
+    expect(await stopped).toBe(ctrl.signal.reason);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves a refusal of another pool to its caller", async () => {
+    const fetchMock = stubFetch(
+      429,
+      '{"detail":{"code":"SERVER_BUSY","message":"this server is at its limit of in-flight body bytes; retry shortly","reason":"body_bytes","retry_after_s":1}}',
+    );
+    const err = await rejection(post("/v1/memory.set", { org: "o" }));
+    expect(err.detail.reason).toBe("body_bytes");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});
+
 /** A token whose claims name `sub` in org o (boot.ts reads them; the signature is not). */
 function jwtFor(sub: string, iat = 1): string {
   const part = (o: object) => btoa(JSON.stringify(o)).replace(/=+$/, "");
@@ -142,7 +221,7 @@ it("whoami leaves authorization to the proxy even with an explicit token", async
 
 it("whoami uses the stored token only when the caller omits the token", async () => {
   const fetchMock = stubFetch(200, '{"authenticated":false}');
-  setToken(ALICE_1);
+  await setToken(ALICE_1);
   try {
     await whoami("");
     await whoami(null);
@@ -162,10 +241,28 @@ describe("a refused sign-in token", () => {
     setPageOwner(null);
   });
 
+  it("sends the token it checked even if another tab changes storage during the owner check", async () => {
+    await setToken(ALICE_1);
+    setPageOwner({
+      authenticated: true,
+      org: "o",
+      get subject() {
+        // A tab still using the separate token key signs in while this call checks its owner.
+        localStorage.setItem("loom_token_v1", ALICE_2);
+        return "alice";
+      },
+    });
+    const fetchMock = stubFetch(401, "{}");
+    const err = await rejection(post("/v1/memory.list", { org: "o" }));
+    expect(new Headers(fetchMock.mock.calls[0][1]?.headers).get("Authorization")).toBe(`Bearer ${ALICE_1}`);
+    expect(err.code).toBe("SIGNED_IN_ELSEWHERE");
+    expect(storedToken()).toBe(ALICE_2);
+  });
+
   it("ends the session on a 401 for the stored token, and still rejects the call", async () => {
     const ended = vi.fn(() => clearToken());
     onSignInRejected(ended);
-    setToken("tok-a");
+    await setToken("tok-a");
     stubFetch(401, '{"detail":{"code":"AUTH_INVALID","message":"token expired: Signature has expired"}}');
     const err = await rejection(post("/v1/collection.list", { org: "o" }));
     expect(err.status).toBe(401);
@@ -176,7 +273,7 @@ describe("a refused sign-in token", () => {
   it("ends it once for 401s that were in flight together", async () => {
     const ended = vi.fn(() => clearToken());
     onSignInRejected(ended);
-    setToken("tok-a");
+    await setToken("tok-a");
     stubFetch(401, "{}");
     const errors = await Promise.all([1, 2, 3].map(() => rejection(post("/v1/memory.list", { org: "o" }))));
     expect(ended).toHaveBeenCalledTimes(1);
@@ -187,18 +284,18 @@ describe("a refused sign-in token", () => {
   it("leaves a 403, and a token stored while the request was in flight, alone", async () => {
     const ended = vi.fn();
     onSignInRejected(ended);
-    setToken(ALICE_1);
+    await setToken(ALICE_1);
     stubFetch(403, '{"detail":{"code":"FORBIDDEN","message":"no grant"}}');
     await rejection(post("/v1/collection.list", { org: "o" }));
     const fetchMock = vi.fn(async () => {
-      setToken(ALICE_2); // a fresh sign-in finished meanwhile
+      await setToken(ALICE_2); // a fresh sign-in finished meanwhile
       return new Response("{}", { status: 401 });
     });
     vi.stubGlobal("fetch", fetchMock);
     const err = await rejection(post("/v1/collection.list", { org: "o" }));
     // Not "sign in again": the person already did, elsewhere; Retry sends it.
     expect(err.code).toBe("SIGNED_IN_ELSEWHERE");
-    expect(localStorage.getItem("loom_token_v1")).toBe(ALICE_2);
+    expect(storedToken()).toBe(ALICE_2);
     expect(ended).not.toHaveBeenCalled();
   });
 
@@ -206,9 +303,9 @@ describe("a refused sign-in token", () => {
     const ended = vi.fn(() => clearToken());
     onSignInRejected(ended);
     setPageOwner({ authenticated: true, subject: "alice", org: "o" });
-    setToken(ALICE_1);
+    await setToken(ALICE_1);
     const fetchMock = vi.fn(async () => {
-      setToken(jwtFor("bob")); // someone else signed in while this call was out
+      await setToken(jwtFor("bob")); // someone else signed in while this call was out
       return new Response("{}", { status: 401 });
     });
     vi.stubGlobal("fetch", fetchMock);
@@ -221,13 +318,13 @@ describe("a refused sign-in token", () => {
   it("never sends a call under a token that names someone other than the page's person", async () => {
     setPageOwner({ authenticated: true, subject: "alice", org: "o" });
     try {
-      setToken(jwtFor("bob")); // another tab signed bob in; this tab has not heard yet
+      await setToken(jwtFor("bob")); // another tab signed bob in; this tab has not heard yet
       const fetchMock = vi.fn(async () => new Response("{}"));
       vi.stubGlobal("fetch", fetchMock);
       const err = await rejection(post("/v1/memory.set", { org: "o" }));
       expect(fetchMock).not.toHaveBeenCalled();
       expect(err.sessionEnded).toBe(true);
-      setToken(ALICE_2);
+      await setToken(ALICE_2);
       await post("/v1/memory.set", { org: "o" });
       expect(fetchMock).toHaveBeenCalledTimes(1);
     } finally {
@@ -238,7 +335,7 @@ describe("a refused sign-in token", () => {
   it("sends a call under a token whose claims it cannot read: the server decides on it", async () => {
     setPageOwner({ authenticated: true, subject: "alice", org: "o" });
     try {
-      setToken("not-a-jwt");
+      await setToken("not-a-jwt");
       const fetchMock = vi.fn(async () => new Response("{}"));
       vi.stubGlobal("fetch", fetchMock);
       await post("/v1/memory.list", { org: "o" });
@@ -251,8 +348,11 @@ describe("a refused sign-in token", () => {
   it("does nothing for a request sent without a stored token", async () => {
     const ended = vi.fn();
     onSignInRejected(ended);
-    stubFetch(401, "{}");
-    await rejection(post("/v1/memory.list", { org: "o" }));
+    const fetchMock = stubFetch(401, '{"detail":{"code":"AUTH_REQUIRED"}}');
+    const err = await rejection(post("/v1/memory.list", { org: "o" }));
+    expect(err).toMatchObject({ status: 401, code: "AUTH_REQUIRED" });
+    expect(err.sessionEnded).toBeFalsy();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(ended).not.toHaveBeenCalled();
   });
 });
@@ -260,16 +360,16 @@ describe("a refused sign-in token", () => {
 describe("signing out", () => {
   afterEach(() => localStorage.clear());
 
-  it("leaves another person's token alone, revoking and marking nothing", () => {
+  it("leaves another person's token alone, revoking and marking nothing", async () => {
     const part = (o: object) => btoa(JSON.stringify(o)).replace(/=+$/, "");
     const bob = `${part({ alg: "HS256" })}.${part({ sub: "bob", org: "o", sid: "s1" })}.sig`;
     const fetchMock = vi.fn(async () => new Response("{}"));
     vi.stubGlobal("fetch", fetchMock);
     setPageOwner({ authenticated: true, subject: "alice", org: "o" });
     try {
-      setToken(bob);
+      await setToken(bob);
       expect(signOut()).toBe(false);
-      expect(localStorage.getItem("loom_token_v1")).toBe(bob);
+      expect(storedToken()).toBe(bob);
       expect(signedOut()).toBe(false);
       expect(fetchMock).not.toHaveBeenCalled();
     } finally {
@@ -278,12 +378,12 @@ describe("signing out", () => {
     }
   });
 
-  it("marks the browser signed out until the next sign-in", () => {
-    setToken("tok-a");
+  it("marks the browser signed out until the next sign-in", async () => {
+    await setToken("tok-a");
     signOut();
-    expect(localStorage.getItem("loom_token_v1")).toBeNull();
+    expect(storedToken()).toBeNull();
     expect(signedOut()).toBe(true);
-    setToken("tok-b");
+    await setToken("tok-b");
     expect(signedOut()).toBe(false);
   });
 });
@@ -302,7 +402,7 @@ describe("with auth off", () => {
     api.onSignInRejected(() => api.clearToken());
     // As App does: auth-off boot's stand-in identity is the page's person.
     api.setPageOwner({ authenticated: true, subject: "you", org: "dev" });
-    api.setToken(jwtFor("alice"));
+    await api.setToken(jwtFor("alice"));
     const sentWith: string[] = [];
     vi.stubGlobal(
       "fetch",
@@ -315,5 +415,32 @@ describe("with auth off", () => {
     const answers = await Promise.all([1, 2, 3].map(() => api.post("/v1/memory.list", { org: "o" })));
     expect(answers).toEqual([{ ok: true }, { ok: true }, { ok: true }]);
     expect(sentWith.filter((a) => a === "")).toHaveLength(3);
+  });
+});
+
+describe("a person's per-item reads", () => {
+  it("ask for all the person's access admits on a census read, keep the body's own choice, and leave the snapshot alone", async () => {
+    const fetchMock = stubFetch(200, "{}");
+    await post("/v1/memory.list", { org: "o" });
+    await post("/v1/memory.list", { org: "o", include_per_item: false });
+    await post("/v1/namespace.snapshot", { org: "o" });
+    await post("/v1/namespace.get", { org: "o" });
+    const bodies = fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init?.body)));
+    expect(bodies).toEqual([
+      { consumer: "loom-ui", include_per_item: true, org: "o" },
+      { consumer: "loom-ui", include_per_item: false, org: "o" },
+      { consumer: "loom-ui", org: "o" },
+      { consumer: "loom-ui", org: "o" },
+    ]);
+  });
+});
+
+describe("the dashboard's build", () => {
+  it("names the dashboard and the server version it carries on every request, a read and a post alike", async () => {
+    const fetchMock = stubFetch(200, "{}");
+    await post("/v1/memory.get", { org: "o" });
+    await getMySharingSummary();
+    const builds = fetchMock.mock.calls.map(([, init]) => new Headers(init?.headers).get("X-Loom-SDK"));
+    expect(builds).toEqual([`loom-dashboard/${version}`, `loom-dashboard/${version}`]);
   });
 });

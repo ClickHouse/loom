@@ -622,6 +622,7 @@ class _CountingConnection:
             return [
                 {
                     "cell": None,
+                    "state": None,
                     "current_fp": None,
                     "next_fp": None,
                     "keys_fp": "",

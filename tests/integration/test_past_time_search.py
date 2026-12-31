@@ -17,6 +17,7 @@ from typing import Any
 import httpx
 import pytest
 
+from server.core.label_scope import LabelScope
 from tests.integration._resources import minted_identity
 from tests.integration.test_past_time_get import (
     AGENT,
@@ -47,6 +48,8 @@ PAST_HIT_FIELDS = {
     "withheld",
 }
 OPS = ("memory.search", "memory.ask", "search.query")
+# Keys only the coverage of a search at another time holds.
+PAST_COVERAGE_KEYS = {"clock", "known_as_of", "as_of", "kinds", "todays", "precision"}
 NOT_SEARCHED = "this search does not read this kind at a past time"
 
 
@@ -90,13 +93,21 @@ def _hits(op: str, out: dict[str, Any]) -> list[dict[str, Any]]:
     return list(out["memory"]["results"] if op == "search.query" else out["results"])
 
 
+def _memory_gaps(out: dict) -> list[dict]:
+    """The answer's gaps but those of documents: the namespace holds none, so a read that
+    covers them says their history starts after the time asked."""
+    return [g for g in out["coverage"]["gaps"] if g["kind"] != "documents"]
+
+
 def _keys(out: dict[str, Any]) -> list[str]:
     return [h["memory_key"] for h in out["results"]]
 
 
 async def _set(client: httpx.AsyncClient, me: dict[str, str], key: str, text: str) -> int:
     body = {"org": me["org"], "namespace": me["namespace"], "agent": AGENT}
-    r = await _post(client, "memory.set", {**body, "memory_key": key, "value": text})
+    # Waits for its search document, which the search that follows reads.
+    body |= {"memory_key": key, "value": text, "wait_for_verdict": True}
+    r = await _post(client, "memory.set", body)
     assert r.status_code == 200, r.text
     return int(r.json()["version"])
 
@@ -521,7 +532,7 @@ async def test_user_dash_reads_every_users_keys_as_todays_search_does(client, me
         ("somebody", "u1", "the Osaka warehouse closes at six on Fridays"),
     ):
         body = {**scope, "memory_key": key, "value": text} | ({"user_id": user} if user else {})
-        r = await _post(client, "memory.set", body)
+        r = await _post(client, "memory.set", body | {"wait_for_verdict": True})
         assert r.status_code == 200, r.text
         written[key] = int(r.json()["version"])
     k = _just_after(max(written.values()))
@@ -577,6 +588,24 @@ async def test_unified_search_reads_the_addressed_namespace_only(
     assert out["coverage"]["namespace"] == me["namespace"]
 
 
+async def test_unified_search_in_lexical_mode_serves_the_memory_its_words_found_then(
+    client, me, ch_client
+) -> None:
+    """search.query at another time in `lexical` mode ranks no vector: each memory hit is
+    found by its words at similarity 0, which the precision floor does not judge, so the
+    hit is served."""
+    now = _now()
+    _put(ch_client, me, "k", "the Osaka office opens at nine", now - _h(3))
+    r = await _call(
+        client, me, "search.query", "Osaka office", known_as_of=now - _h(2), search_mode="lexical"
+    )
+    assert r.status_code == 200, r.text
+    hits = r.json()["memory"]["results"]
+    assert [(h["memory_key"], h["matched_on"], h["similarity"]) for h in hits] == [
+        ("k", "words", 0.0)
+    ]
+
+
 @pytest.mark.parametrize(
     ("field", "value"),
     [
@@ -612,21 +641,34 @@ async def test_search_trace_refuses_time_fields(client, me, field: str) -> None:
     assert r.json()["detail"]["code"] == "PAST_TIME_UNSUPPORTED"
 
 
-async def test_unified_search_runs_memory_only_and_names_the_rest(client, me, ch_client) -> None:
-    """search.query with a time field returns memory hits and shared copies alone and
-    names every other kind it returns today at level `none`."""
+@pytest.mark.parametrize("field", ["known_as_of", "as_of"])
+async def test_unified_search_reads_memory_and_documents_then_and_names_the_rest(
+    client, me, ch_client, field: str
+) -> None:
+    """search.query with a time field returns memory hits and shared copies, and at a
+    record time the namespace's documents then; it names every other kind it returns
+    today at level `none`, and documents too under `as_of`, which they hold no time
+    for."""
     now = _now()
     _put(ch_client, me, "k", "the Osaka office opens at nine", now - _h(3))
-    r = await _call(client, me, "search.query", "Osaka office", known_as_of=now - _h(2))
+    r = await _call(client, me, "search.query", "Osaka office", **{field: now - _h(2)})
     assert r.status_code == 200, r.text
     out = r.json()
     assert [h["memory_key"] for h in out["memory"]["results"]] == ["k"]
-    assert "coverage" not in out["memory"]
+    assert "coverage" not in out["memory"] and "coverage" not in out["knowledge"]
     kinds = {k["kind"]: (k["level"], k["reason"]) for k in out["coverage"]["kinds"]}
-    assert kinds.pop("memory") == ("exact", None)
-    assert kinds.pop("shared") == ("exact", None)
-    left_out = ("documents", "conversations", "tracker")
+    memory, shared = kinds.pop("memory"), kinds.pop("shared")
+    left_out = ["conversations", "tracker"]
+    if field == "known_as_of":
+        assert memory == shared == ("exact", None)
+        assert kinds.pop("documents")[0] != "none"
+    else:
+        left_out.append("documents")
     assert kinds == {kind: ("none", NOT_SEARCHED) for kind in left_out}
+    legs = {leg["leg"]: leg for leg in out["coverage"]["legs"]}
+    assert legs["knowledge"]["state"] == ("searched" if field == "known_as_of" else "skipped")
+    for name in ("profile", "conversations"):
+        assert (legs[name]["state"], legs[name]["reason"]) == ("skipped", "not_at_record_time")
     for section in ("knowledge", "conversations", "tracker"):
         assert out.get(section, {}).get("results", []) == [], section
 
@@ -724,14 +766,16 @@ async def test_todays_named_and_complete_unaffected(client, me, ch_client) -> No
 
 
 async def test_search_without_time_field_shape_unchanged(client, me) -> None:
-    """A search with no time field answers as it did: no `coverage`, and no hit field
-    of a search at another time."""
+    """A search with no time field answers for the present: a coverage block with no
+    key of the past-time block, and no hit field of a search at another time."""
     await _set(client, me, "k", "the Osaka office opens at nine")
     for op in OPS:
         r = await _call(client, me, op, "Osaka office opens at nine", namespace_scope="this")
         assert r.status_code == 200, r.text
         out = r.json()
-        assert "coverage" not in out, op
+        assert not PAST_COVERAGE_KEYS & set(out.get("coverage") or {}), op
+        if op != "memory.ask":
+            assert out["coverage"]["summary"], op
         hits = _hits(op, out)
         assert hits, op
         assert not PAST_HIT_FIELDS & set(hits[0]), op
@@ -764,7 +808,6 @@ async def test_vector_leg_keeps_its_distance_read(ch_client) -> None:
     full vectors of the shortlist alone. Fails when the semi-join on the set searched,
     or another change to the statement, makes the plan read every vector."""
     from server.core.vectors import patch_parts
-    from server.core.vectors.quantized_setting import set_quantized_codes_supported
     from server.memory.app.retrieval import vector_search
     from server.memory.store import past_time_search as store
 
@@ -774,43 +817,38 @@ async def test_vector_leg_keeps_its_distance_read(ch_client) -> None:
                 return [{"patch_parts": 0}]
             return await super().query_all(sql, params)
 
-    # A server that does not know the setting has no codes-first read in either leg.
-    known = bool(
-        ch_client.query(
-            "SELECT count() FROM system.settings WHERE name = 'vector_search_use_quantized_codes'"
-        ).result_rows[0][0]
-    )
     patch_parts.reset()
-    set_quantized_codes_supported(known)
     try:
         ch = _NoPatchParts()
         q = _q(execution_planes=["fact"])
         await vector_search(q, ch=ch)
         today = next(
-            (sql, params)
-            for sql, params in ch.query_all_calls
-            if "FROM loom.memory_embeddings AS e FINAL" in sql
+            (sql, params) for sql, params in ch.query_all_calls if "{internal_limit:UInt32}" in sql
         )
         sql, params = store.vector_leg(
-            _as_of(), q.org, q.namespace, q.embedding_model, q.query_vec, 60
+            _as_of(),
+            q.org,
+            q.namespace,
+            q.embedding_model,
+            q.query_vec,
+            60,
+            label=LabelScope(targets=(q.namespace,)),
         )
         then = (sql + await store.codes_settings(60, ch), params)
     finally:
-        set_quantized_codes_supported(None)
         patch_parts.reset()
     present = _distance_read(ch_client, *today)
     assert _distance_read(ch_client, *then) == present
-    if known:
-        assert present == [
-            "JoinLazyColumnsStep",
-            "Limit (quantized shortlist limit)",
-            "Sorting (quantized shortlist sort)",
-            "LazilyReadFromMergeTree",
-            "full vectors read for the shortlist alone",
-        ]
-        # A statement that loses it: with a second sort key the plan sorts every vector.
-        lost = then[0].replace("ORDER BY value_distance ASC", "ORDER BY value_distance ASC, 1")
-        assert lost != then[0] and _distance_read(ch_client, lost, then[1]) == []
+    assert present == [
+        "JoinLazyColumnsStep",
+        "Limit (quantized shortlist limit)",
+        "Sorting (quantized shortlist sort)",
+        "LazilyReadFromMergeTree",
+        "full vectors read for the shortlist alone",
+    ]
+    # A statement that loses it: with a second sort key the plan sorts every vector.
+    lost = then[0].replace("ORDER BY value_distance ASC", "ORDER BY value_distance ASC, 1")
+    assert lost != then[0] and _distance_read(ch_client, lost, then[1]) == []
 
 
 # ---------------------------------------------------------------- guards
@@ -888,7 +926,7 @@ async def test_search_during_running_erasure_drops_scope(
             keys = [h["memory_key"] for h in _hits(op, out)]
             assert keys == (["other"] if scope_type == "user_id" else []), (op, keys)
             assert "being erased" not in str(out), op
-            assert out["coverage"]["gaps"] == [], op
+            assert _memory_gaps(out) == [], op
     finally:
         _ledger_version(ch_client, me, erasure_id, scope_type, value, "completed", 2)
 
@@ -926,7 +964,7 @@ async def test_search_user_erasure_then_search_before_it(
             out = r.json()
             assert "theirs" not in [h["memory_key"] for h in _hits(op, out)], (op, mode)
             assert all("alice" not in h["content_excerpt"] for h in _hits(op, out)), (op, mode)
-            assert out["coverage"]["gaps"] == [], (op, mode)
+            assert _memory_gaps(out) == [], (op, mode)
     own = await _search(client, me, "Osaka office note", user_id=user, known_as_of=k)
     never = await _search(
         client, me, "Osaka office note", user_id=f"never-{uuid.uuid4().hex[:6]}", known_as_of=k
@@ -1051,7 +1089,6 @@ async def test_search_settle_window_lists_pending(client, me, ch_client) -> None
     assert recent["coverage"]["complete"] is False
 
 
-@pytest.mark.lite_zero_server_uuid
 async def test_two_servers_same_hits(client, me, ch_client) -> None:
     """Two server processes on one store return the same hits for one settled record
     time: a search at another time keeps nothing in a process."""

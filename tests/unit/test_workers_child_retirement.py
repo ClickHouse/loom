@@ -224,7 +224,7 @@ async def test_naturally_exited_owned_child_is_retired_within_restart_delay(monk
     class StopLoop(Exception):
         pass
 
-    async def record_with_elapsed_proof(_, *, ch=None):
+    async def record_with_elapsed_proof(_, *, ch=None, last_beat=None):
         clock[0] += 0.4
 
     async def stop_after_restart_delay(delay):

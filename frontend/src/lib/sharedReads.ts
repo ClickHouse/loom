@@ -11,36 +11,31 @@
 // forgotten at once so the next asker retries. Writers call
 // `invalidateShared` after they change what a read returns.
 import {
-  codeIndexStatus,
-  countReview,
   listCodeRepos,
   listMine,
-  type CodeIndexStatus,
   type CodeRepoSummary,
   type Identity,
-  type MyNamespaceEntry,
-  getTaxonomy,
+  type MineRows,
   getBudgetStatus,
   type BudgetStatus,
-  type ReviewCounts,
   boundedSignal,
   authHeader,
   ownsToken,
   storedToken,
 } from "../api";
-import { countSkillDrafts } from "../api/skillDrafts";
+import { readReviewWork, type ReviewWork } from "../api/reviewWork";
 import { readUpstreamProbe, type UpstreamProbe } from "../api/upstreamProbe";
 import { isRecord } from "./guards";
 
-const cache = new Map<string, { at: number; p: Promise<unknown> }>();
+const cache = new Map<string, { at: number; p: Promise<unknown>; current?: () => boolean; memberships?: MineRows }>();
 
-export function shared<T>(key: string, ttlMs: number, fetcher: () => Promise<T>): Promise<T> {
+export function shared<T>(key: string, ttlMs: number, fetcher: () => Promise<T>, current?: () => boolean): Promise<T> {
   const hit = cache.get(key);
   const now = Date.now();
   // Cast: one cache holds every caller's type; the key identifies the fetcher that stored it.
-  if (hit && now - hit.at < ttlMs) return hit.p as Promise<T>;
+  if (hit && now - hit.at < ttlMs && (!hit.current || hit.current())) return hit.p as Promise<T>;
   const p = fetcher();
-  cache.set(key, { at: now, p });
+  cache.set(key, { at: now, p, current });
   p.catch(() => {
     if (cache.get(key)?.p === p) cache.delete(key);
   });
@@ -49,34 +44,95 @@ export function shared<T>(key: string, ttlMs: number, fetcher: () => Promise<T>)
 
 /** Forget cached reads whose key starts with `prefix` (all when omitted). */
 export function invalidateShared(prefix = ""): void {
-  for (const k of Array.from(cache.keys())) if (k.startsWith(prefix)) cache.delete(k);
+  for (const k of cache.keys()) if (k.startsWith(prefix)) cache.delete(k);
 }
 
-/** The caller's memberships: the store's copy when present, else one
- *  list_mine per org per 30 s shared by every asker. */
-export function sharedMine(org: string): Promise<MyNamespaceEntry[]> {
-  return shared(`mine:${org}`, 30_000, () => listMine(org));
+/** Forgets the one answer held under `key`. */
+export function forgetShared(key: string): void {
+  cache.delete(key);
+}
+
+/** Keep callers waiting for this list and reads of other organizations. */
+export function invalidateOtherMemberships(org: string | undefined, rows: MineRows | null): void {
+  const key = `mine:${org}`;
+  if (cache.get(key)?.memberships !== rows) cache.delete(key);
+}
+
+/** A retry replaces an incomplete answer, but still joins a pending refresh. */
+export function forgetUnreadRoles(org: string): void {
+  const key = `mine:${org}`;
+  const rows = cache.get(key)?.memberships;
+  if (rows && !rows.token_roles_read) forgetShared(key);
+}
+
+let checkingIdentity: (() => boolean) | undefined;
+// A session can be replaced even while the first page has no identity.
+export let membershipSession = 0;
+
+/** A new sign-in may keep the page, but its membership list needs its own claims. */
+export function pauseMemberships(whileChecking: () => boolean): void {
+  membershipSession++;
+  invalidateShared();
+  checkingIdentity = whileChecking;
+}
+
+export const storageBlocked = new Error("Storage blocked.");
+// Another panel can lose access and evict a pending request before its reply.
+export let membershipStorageFailures = 0;
+
+// A proxy session has no stored token. A blocked session read cannot confirm
+// whose permissions are cached, even if storage works again before the reply.
+export function membershipToken(): string | null | undefined {
+  try {
+    return storedToken();
+  } catch {
+    membershipStorageFailures++;
+    invalidateShared("mine:");
+  }
+}
+
+/** One list_mine per org per 30 s shared by every asker. */
+export function sharedMine(org: string): Promise<MineRows> {
+  if (checkingIdentity?.()) return Promise.reject(new Error("Signing in."));
+  checkingIdentity = undefined;
+  // A second token for the same person may carry narrower roles. Check both an
+  // answer already held and one that all the page's panels are still waiting for.
+  const sent = membershipToken();
+  if (sent === undefined) return Promise.reject(storageBlocked);
+  const failures = membershipStorageFailures;
+  const current = () => membershipToken() === sent && ownsToken(sent);
+  const request: Promise<MineRows> = shared(
+    `mine:${org}`,
+    30_000,
+    async () => {
+      try {
+        const rows = await listMine(org);
+        const hit = membershipEntry(org, request);
+        if (!hit) throw new Error("Stale list.");
+        hit.memberships = rows;
+        return rows;
+      } catch (error) {
+        throw failures === membershipStorageFailures && membershipToken() !== undefined ? error : storageBlocked;
+      }
+    },
+    current,
+  );
+  return request;
+}
+
+/** An invalidated request must not refill the page's memberships. */
+export function currentMine(org: string, request: Promise<MineRows>): boolean {
+  return !!membershipEntry(org, request);
+}
+
+function membershipEntry(org: string, request: Promise<MineRows>) {
+  const hit = cache.get(`mine:${org}`);
+  return hit?.p === request && hit.current?.() ? hit : undefined;
 }
 
 /** The org's repositories (name, branch, classification, standing). */
 export function sharedCodeRepos(org: string): Promise<CodeRepoSummary[]> {
   return shared(`repos:${org}`, 120_000, () => listCodeRepos(org));
-}
-
-/** One repository's index status, shared between the Health and Access tabs. */
-export function sharedIndexStatus(id: Pick<Identity, "org" | "namespace">): Promise<CodeIndexStatus> {
-  return shared(`index_status:${id.org}/${id.namespace}`, 60_000, () => codeIndexStatus(id));
-}
-
-/** The namespace's tag vocabulary for autocomplete, once per namespace per
- * five minutes: the taxonomy's tag list, which the server remembers per namespace version
- *  — not a memory.list of 500 rows (previews and all, ~1 MB) read to collect their tags.
- *  */
-export function sharedTagVocabulary(id: Identity): Promise<string[]> {
-  return shared(`tags:${id.org}/${id.namespace}`, 300_000, async () => {
-    const t = await getTaxonomy(id, { top_n_tags: 500, top_n_entities: 1, top_n_communities: 0 });
-    return (t.tags || []).map((e) => e.value).sort();
-  });
 }
 
 /** `/v1/health` once per minute for every asker — the problems banner and
@@ -91,8 +147,9 @@ export function sharedHealth(): Promise<Record<string, unknown> | null> {
     const headers = ownsToken(storedToken()) ? authHeader() : {};
     const r = await fetch("/v1/health", { headers, signal: boundedSignal() });
     // `ok` is absent on some hand-rolled responses (tests); only an explicit
-    // failure status is a miss.
-    if (typeof r.ok === "boolean" && !r.ok) return null;
+    // failure status is a miss. A 503 says only that ClickHouse does not answer: its body
+    // carries every other field.
+    if (typeof r.ok === "boolean" && !r.ok && r.status !== 503) return null;
     const body: unknown = await r.json();
     return isRecord(body) ? body : null;
   });
@@ -102,38 +159,54 @@ export function sharedHealth(): Promise<Record<string, unknown> | null> {
  *  badge polls it every 30 s and the Usage page reads it on load — one answer to one
  *  question. */
 export function sharedBudgetStatus(id: Pick<Identity, "org" | "namespace">): Promise<BudgetStatus> {
-  return shared(`budget:${id.org}/${id.namespace}`, 25_000, () =>
-    getBudgetStatus({ org: id.org, namespace: id.namespace }),
+  return shared(`budget:${id.org}/${id.namespace}`, 25_000, () => getBudgetStatus(id));
+}
+
+// The Review queue counts read since the last decision, by name; null before any. The next
+// read of any other asks `fresh`, so one that fails, or one of another namespace, leaves it
+// asked.
+let readSinceDecision: Set<string> | null = null;
+
+/** Forgets the Review queue's counts after a decision (`reviewDecided`): the next asker
+ *  counts again, with sequential consistency, and the others share that answer. */
+export function invalidateReviewWork(): void {
+  invalidateShared("review_work:");
+  readSinceDecision = new Set();
+}
+
+/** Tests: forget the counts, and the decision that leaves the next read fresh. */
+export function resetReviewWork(): void {
+  invalidateShared("review_work:");
+  readSinceDecision = null;
+}
+
+/** What waits in the namespace's Review queue, by kind (`readReviewWork`), once per 25 s
+ *  for every asker: the sidebar's badge and the Review queue's tabs read the same answer.
+ *  A static import: an on-demand chunk that 404s after a redeploy would reload the page
+ *  from the sidebar's timer (staleChunk.ts), with nobody clicking. */
+export function sharedReviewWork(id: Pick<Identity, "org" | "namespace">): Promise<ReviewWork> {
+  const scope = `${id.org}/${id.namespace}`;
+  return shared(`review_work:${scope}`, 25_000, () =>
+    readAfterDecision(scope, (fresh) => readReviewWork(id, { fresh })),
   );
 }
 
-/** How many skill drafts wait in the namespace (null when the server answers no count),
- *  once per 25 s for every asker: the sidebar's Review queue badge and the Review queue
- *  page's first tab ask for the same number. `fresh` drops the answer held, for the read
- *  after a decision. A static import: an on-demand chunk that 404s after a redeploy
- *  would reload the page from the sidebar's timer (staleChunk.ts), with nobody clicking. */
-export function sharedSkillDraftCount(id: Pick<Identity, "org" | "namespace">, fresh = false): Promise<number | null> {
-  const key = `skill_drafts:${id.org}/${id.namespace}`;
-  if (fresh) invalidateShared(key);
-  return shared(key, 25_000, () => countSkillDrafts({ org: id.org, namespace: id.namespace }));
-}
-
-/** The namespace's Review queue counts (`countReview`), once per 25 s for every asker: the
- *  Review queue page and the sidebar's badge ask for them on the same load. `fresh` counts
- *  now instead of answering from the replica's cache, and drops the answer held; an asker
- *  that does not ask fresh takes the newest answer held, fresh or not. */
-export function sharedReviewCount(id: Pick<Identity, "org" | "namespace">, fresh = false): Promise<ReviewCounts> {
-  const key = `review_count:${id.org}/${id.namespace}`;
-  if (fresh) cache.delete(key);
-  return shared(key, 25_000, () => countReview({ org: id.org, namespace: id.namespace }, { fresh }));
+/** Reads the Review queue count `name` with `read`, asking `fresh` (sequential consistency)
+ *  when it is the first read of `name` since the last decision. A decision made while it
+ *  runs leaves the next read fresh. */
+export async function readAfterDecision<T>(name: string, read: (fresh: boolean) => Promise<T>): Promise<T> {
+  const since = readSinceDecision;
+  const out = await read(!!since && !since.has(name));
+  since?.add(name);
+  return out;
 }
 
 // Whether each namespace may hold an edge that raises upstream notes, as the last probe
 // answered: where it holds none, no surface reads what rests on a memory.
 const upstreamEdges = new Map<string, boolean | null>();
 
-/** The namespace's upstream counts (`readUpstreamProbe`), once per 25 s for every asker: the
- *  sidebar's Review queue dot and the Review queue's Upstream changes tab ask the same. */
+/** The namespace's upstream counts (`readUpstreamProbe`), once per 25 s for every asker. The
+ *  sidebar reads it for whether the namespace holds a watched edge (`knownUpstreamEdges`). */
 export function sharedUpstreamProbe(id: Pick<Identity, "org" | "namespace">): Promise<UpstreamProbe> {
   const scope = `${id.org}/${id.namespace}`;
   return shared(`upstream_probe:${scope}`, 25_000, async () => {

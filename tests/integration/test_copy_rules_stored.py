@@ -15,6 +15,7 @@ Skips without LOOM_BASE_URL (tests/integration/conftest.py).
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import sys
 import time
@@ -33,6 +34,7 @@ sys.path.insert(0, str(ROOT / "sdk" / "python"))
 
 from tests.integration._resources import (  # noqa: E402
     decides_as_single_user,
+    past_pending_publication_sync,
     past_rate_limit,
     unique_org,
 )
@@ -84,7 +86,11 @@ def grant_owner(base: str, org: str, subject: str, source: str, destination: str
     admin = person(org, ["*"], "boss", "org_admin")
     for namespace, role in ((source, "viewer"), (destination, "writer")):
         scope = {"org": org, "namespace": namespace}
-        ok(base, admin, "namespace.register", {**scope, "owner_email": "boss"})
+        registered = {**scope, "owner_email": "boss"}
+        r = past_pending_publication_sync(
+            functools.partial(post, base, admin, "namespace.register", registered)
+        )
+        assert r.status_code == 200, f"namespace.register: {r.status_code} {r.text[:300]}"
         ok(base, admin, "grants.create", {**scope, "subject": subject, "role": role})
 
 
@@ -166,8 +172,10 @@ def test_a_rule_round_trips_through_http_and_loom_call(
     }
     assert row["version"] > 0 and row["created_at"] == row["updated_at"]
 
-    # A viewer of the destination lists it, source and owner included; the CLI agrees.
-    assert ok(control_plane_url, reader, "memory.copy_rule.list", scope)["rules"] == [first]
+    # A viewer of the destination who does not read the source lists it with the source
+    # unnamed; the CLI, called as the owner, lists it whole.
+    unnamed = {**first, "from_namespace": ""}
+    assert ok(control_plane_url, reader, "memory.copy_rule.list", scope)["rules"] == [unnamed]
     monkeypatch.setenv("LOOM_API_KEY", alice)
     assert loom_call("memory.copy_rule.list", "rule_id=runbooks")["rules"] == [first]
     assert loom_call("memory.copy_rule.list", "rule_id=absent")["rules"] == []
@@ -247,7 +255,12 @@ def test_a_rule_needs_a_person_who_reads_its_source(
     robot = mint_test_token(org=org, namespaces=[team, source], roles=["writer"], subject="sa:bot")
     owner = mint_test_token(org=org, namespaces=[private], roles=["writer"], subject="sa:owner")
     fact = {"agent": "w", "memory_key": "k", "value": "the private namespace holds a row"}
-    ok(control_plane_url, owner, "memory.set", {"org": org, "namespace": private, **fact})
+    ok(
+        control_plane_url,
+        owner,
+        "memory.set",
+        {"labels": [], "org": org, "namespace": private, **fact},
+    )
 
     def code(r: httpx.Response) -> tuple[int, str]:
         return r.status_code, r.json()["detail"]["code"]
@@ -472,12 +485,14 @@ def test_a_consent_on_an_unchanged_rule_is_stored_and_listed_live(
     # The consent's time is the save's.
     assert row["schedule_consented_at"] == row["updated_at"] > before["updated_at"]
     assert row["version"] > before["version"]
-    # A viewer of the destination lists it with its schedule, due at the consent.
+    # A viewer of the destination lists it with its schedule, due at the consent, and the
+    # source unnamed, since it does not read the source.
     reader = mint_test_token(
         org=rule.org, namespaces=[rule.team], roles=["viewer"], subject="sa:reader"
     )
     listed = {**saved["rule"], "next_due": schedule["consented_at"]}
-    assert rule.listed(reader) == listed == rule.listed()
+    assert listed == rule.listed()
+    assert rule.listed(reader) == {**listed, "from_namespace": ""}
 
 
 def test_the_same_consent_sent_twice_writes_one_row_and_keeps_consented_at(
@@ -713,9 +728,9 @@ def test_a_consent_by_an_owner_whose_access_is_a_token_claim_is_refused_with_the
     message = rule.refused(r, 403, "AUTH_INSUFFICIENT")
     assert r.json()["detail"]["reason"] == "owner_lost_access"
     assert message == (
-        "a scheduled run reads with its owner's grants: alice needs a viewer grant on "
-        f"{rule.org}/{rule.source} and a writer grant on {rule.org}/{rule.team}; access "
-        "from a token's claims or a role is not enough"
+        "a scheduled run reads with the grants of its owner: 'alice' needs a viewer grant on "
+        f"'{rule.org}/{rule.source}' and a writer grant on '{rule.org}/{rule.team}'; access "
+        "from the claims of a token or a role is not enough"
     )
     assert rule.stored() == stored and rule.listed()["schedule"] is None
 
@@ -1065,3 +1080,45 @@ async def test_the_store_replaces_a_rules_run_row_and_reads_it_back(
         assert sorted(both, key=lambda r: r["rule_id"]) == [other, second]
     finally:
         await ch.disconnect()
+
+
+def test_project_route_is_served_to_the_contributor_until_paused(control_plane_url: str) -> None:
+    base = control_plane_url
+    needs_sign_in(base)
+    org = unique_org("project-share")
+    member = "member"
+    team, source = "team", "personal-member"
+    owner = person(org, [team, source], member, "admin")
+    scope = {"org": org, "namespace": team}
+    for name in [team, source]:
+        create = {"org": org, "namespace": name, "owner_email": member}
+        registered = past_pending_publication_sync(
+            functools.partial(post, base, owner, "namespace.register", create)
+        )
+        assert registered.status_code == 200, registered.text
+    rule_id = "project-" + uuid.uuid4().hex
+    body = {
+        **scope,
+        "rule_id": rule_id,
+        "from_namespace": source,
+        "conditions": {
+            "memory_type": "semantic",
+            "key_prefix": f"lessons/{rule_id}/",
+            "tags_all": ["share-with-team", "project-lesson", "auto-publish", "project-team:team"],
+            "tags_any": ["decision", "gotcha", "investigation", "limit", "runbook"],
+        },
+    }
+    saved = ok(base, owner, "memory.copy_rule.set", body)["rule"]
+    preview = ok(base, owner, "memory.copy_rule.run", {**scope, "rule_id": rule_id, "limit": 1})
+    assert (
+        preview["dry_run"] and preview["matched"] == 0 and preview["revision"] == saved["revision"]
+    )
+    ok(
+        base,
+        owner,
+        "memory.copy_rule.set",
+        {**body, "enabled": True, "schedule_revision": saved["revision"], "schedule_hours": 1},
+    )
+    assert ok(base, owner, "memory.copy_rule.list", scope)["project_rule_id"] == rule_id
+    ok(base, owner, "memory.copy_rule.set", {**body, "enabled": False})
+    assert ok(base, owner, "memory.copy_rule.list", scope)["project_rule_id"] == ""

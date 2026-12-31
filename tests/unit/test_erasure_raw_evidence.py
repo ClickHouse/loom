@@ -67,7 +67,10 @@ def test_user_scope_deletes_evidence_and_queue_by_user_id() -> None:
 
 def test_the_census_counts_each_raw_table_by_the_scope_its_step_deletes() -> None:
     """Fails when a raw table's census row counts every user's rows or reads a step name
-    as its predicate: `Substrate`'s fields are all strings, so a shifted field type-checks."""
+    as its predicate: `Substrate`'s fields are all strings, so a shifted field type-checks.
+    The user scope counts a user's rows in every namespace, a derived shadow's too, where a
+    capture that per-item reads attribute stores its turns under the user its facts are
+    kept for; the session scope counts the session's turns there as well."""
     by_table = {s.table: s for s in erasure_census._CENSUS}
     for table in ("loom.memory_evidence", "loom.memory_extraction_queue"):
         assert table in memory_steps._RAW_EVIDENCE_TABLES
@@ -75,9 +78,12 @@ def test_the_census_counts_each_raw_table_by_the_scope_its_step_deletes() -> Non
         sub = by_table[table]
         assert sub.predicate("namespace") == "namespace = {ns:String}", table
         assert sub.predicate("user_id") == "user_id = {uid:String}", table
-        assert sub.predicate("session") == (
-            "namespace = {ns:String} AND session_id = {sid:String}"
-        ), table
+        where = (
+            "namespace IN ({ns:String}, concat({ns:String}, '~derived'))"
+            if table == "loom.memory_evidence"
+            else "namespace = {ns:String}"
+        )
+        assert sub.predicate("session") == f"{where} AND session_id = {{sid:String}}", table
         assert {sub.ns_step, sub.user_step, sub.session_step} == {"raw_evidence.delete"}, table
 
 
@@ -102,7 +108,7 @@ def test_memory_chunks_user_scope_walks_parent_keys() -> None:
     sql, params = ch.execute_calls[0]
     assert sql.lstrip().startswith("DELETE FROM loom.memory_chunks") and "SELECT" not in sql
     assert params["uid"] == "alice"
-    assert params["keys"] == [("ns-a", "user_employer")]
+    assert params["target_keys"] == [("ns-a", "user_employer")]
 
 
 def test_memory_chunks_user_scope_is_namespace_qualified() -> None:
@@ -124,9 +130,12 @@ def test_memory_chunks_user_scope_is_namespace_qualified() -> None:
     assert chunks.user_pred.startswith(f"({erasure_predicates.USER_CHUNKS} OR ")
     # and a summary's chunks, by its identity
     assert "(namespace, agent, user_id, parent_memory_key) IN (SELECT" in chunks.user_pred
+    # Both sides under their targets: a labelled row is stored in its target's shadow.
+    target = "replaceRegexpOne(namespace, '~derived$', '')"
     assert erasure_predicates.USER_CHUNKS == (
         "(user_id = {uid:String} OR (user_id = '-' AND "
-        f"(namespace, parent_memory_key) IN {erasure_predicates.USER_KEYS_SUBQ}))"
+        f"({target}, parent_memory_key) IN (SELECT {target}, memory_key FROM loom.memory "
+        "WHERE org = {org:String} AND user_id = {uid:String})))"
     )
 
 
@@ -153,7 +162,12 @@ def test_both_sagas_run_the_raw_steps_after_the_memory_tombstone(
         names.append(step_name)
         return None
 
+    async def _no_pin(*a: Any, **kw: Any) -> None:
+        return None
+
     monkeypatch.setattr(erasure, "_do_step", _fake_step)
+    monkeypatch.setattr(erasure, "pin_person_hashes", _no_pin)  # no directory to read
+    monkeypatch.setattr("server.core.namespace_write_marks.bump", _no_pin)  # no write mark
     monkeypatch.setattr("server.erasure.app.backends.all_backends", lambda: [])
     if scope == "user_id":
         asyncio.run(erasure._saga_user_id("o", "alice", completed=set(), row={}))

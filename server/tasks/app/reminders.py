@@ -5,37 +5,46 @@ inbox, so the poster rules of the inbox (policies, daily caps, `accept_disclosur
 not apply. Its brief names accounts, so every write is made inside the fence the org's
 task erasure takes: an erasure in flight wins over the post, and a cancel never writes a
 row an erasure removed.
+
+Under the Postgres authority a post is one commit of the task row and its created
+event's outbox row, so no post is left to finish, and a cancel is a version-guarded
+UPDATE: a write that landed since its read leaves the reminder as it is.
 """
 
 from __future__ import annotations
 
 import json
 import uuid
+from collections.abc import Callable
 from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, cast
 
-from server.core import lease_writes
+from server.core import lease_writes, pg
 from server.core.datetimes import utc_now as _now
 from server.core.errors import PreconditionFailedError
 from server.knowledge.app import gaps
 from server.observability.budget_notifications import writer_lease_name
-from server.tasks.app.budget_notifications import inbox_owned_by
+from server.tasks.app import per_item
 from server.tasks.app.common import (
+    TaskMoved,
+    _create_pg,
     _drop_lease,
     _loads,
     _log_transition,
     _naive,
     _next_row,
     _record,
+    _wake,
 )
+from server.tasks.app.inbox_notices import inbox_owned_by
 from server.tasks.app.transitions import _backfill_created_event, _one_create_per_key
 from server.tasks.domain.reminders import REMINDER_AGENT, REMINDER_KIND, REMINDER_SUBJECT
 from server.tasks.domain.states import TERMINAL
 from server.tasks.store import reminders as store
 from server.tasks.store import repo as repo
-from server.tasks.store.rows import TaskRow
+from server.tasks.store.rows import NONE_LEFT_OUT, TaskRow
 
 # How many open reminders of one inbox a pass reads: a week posts one and cancels the
 # one before it, so more than a few is a pile a later pass works off.
@@ -57,6 +66,8 @@ async def open_reminders(org: str, namespace: str, inbox: str) -> list[TaskRow]:
         kinds=[REMINDER_KIND],
         from_subject=REMINDER_SUBJECT,
         limit=_OPEN_READ,
+        # The server's own reminders: no line, and no text served to a reader.
+        left_out=NONE_LEFT_OUT,
     )
     # `list_tasks` reads an empty owner as no filter.
     return [row for row in rows if not row.get("owner")]
@@ -85,6 +96,7 @@ async def last_reminder(org: str, namespace: str, inbox: str) -> LastReminder | 
         from_subject=REMINDER_SUBJECT,
         limit=1,
         newest_first=True,
+        left_out=NONE_LEFT_OUT,
     )
     if not rows:
         return None
@@ -132,6 +144,8 @@ async def post_weekly(
         if await week_reminder(org, inbox, key) is not None:
             return False
         task = _new_reminder(org, namespace, inbox, key=key, title=title, brief=brief)
+        if pg.enabled():
+            return await _post_pg(task, mark_uncertain, read_at_s=read_at_s, accounts=accounts)
         task_id = str(task["task_id"])
         start = cast(TaskRow, {**task, "status": ""})
         row, seq = await _next_row(start, actor=REMINDER_SUBJECT, status="blocked")
@@ -171,6 +185,32 @@ async def post_weekly(
                 await _drop_lease(row)
                 posted = False
         return posted
+
+
+async def _post_pg(
+    task: TaskRow, mark_uncertain: Callable[[bool], None], *, read_at_s: int, accounts: set[str]
+) -> bool:
+    """The post under the Postgres authority: the row and its created event in one commit,
+    so a cut post wrote nothing or all of it. False when the week's key holds another
+    pass's row, or when an erasure began since the first answer and the post is taken
+    back."""
+    org, namespace, inbox = task["org"], task["namespace"], task["inbox"]
+    mark_uncertain(True)
+    row = await _create_pg(
+        task,
+        actor=REMINDER_SUBJECT,
+        agent=REMINDER_AGENT,
+        patch={"kind": REMINDER_KIND, "blocked_on": "human"},
+        source_class="derived",
+    )
+    mark_uncertain(False)
+    if row is None:
+        return False
+    if await gaps.erasure_since(org, namespace, read_at_s, accounts):
+        await store.remove_posted(org, inbox, str(row["task_id"]))
+        return False
+    _wake(row)
+    return True
 
 
 def _new_reminder(
@@ -220,9 +260,14 @@ async def finish_post(task: TaskRow) -> bool:
     reconcile writes a lease row for a `todo` or `triage` task only, so a `blocked`
     reminder gets its row here; one that ended meanwhile takes none. False when the
     reminder has its created event, which a post writes last, or when nothing is
-    written: the fence is not available, or the task, read again inside it, is gone."""
+    written: the fence is not available, or the task, read again inside it, is gone.
+    Under the Postgres authority a post's commit holds its created event: False."""
+    if pg.enabled():
+        return False
     org, task_id = str(task["org"]), str(task["task_id"])
-    events = await repo.task_history(org, task_id, consistent=True)
+    events = await repo.task_history(
+        org, task_id, inbox=str(task["inbox"]), consistent=True, keep=per_item.every_event
+    )
     if any(e["event"] == "created" for e in events):
         return False
     async with AsyncExitStack() as stack:
@@ -258,16 +303,22 @@ async def cancel_reminder(task: TaskRow, reason: str) -> bool:
         # The lease goes before the status row, so a claim racing this one finds none.
         await _drop_lease(current)
         mark_uncertain(True)
-        await _record(
-            current,
-            event="cancelled",
-            actor=REMINDER_SUBJECT,
-            agent=REMINDER_AGENT,
-            reason=reason,
-            source_class="derived",
-            status="cancelled",
-            owner="",
-            lease_until=None,
-        )
+        try:
+            await _record(
+                current,
+                event="cancelled",
+                actor=REMINDER_SUBJECT,
+                agent=REMINDER_AGENT,
+                reason=reason,
+                source_class="derived",
+                status="cancelled",
+                owner="",
+                lease_until=None,
+            )
+        except TaskMoved:
+            # Under the Postgres authority: a write landed since the read, and none of
+            # this one did.
+            mark_uncertain(False)
+            return False
         mark_uncertain(False)
         return True

@@ -11,6 +11,7 @@ from unittest.mock import patch
 from server.code.app import search as cs
 from server.code.app.search import rerank as cs_rerank
 from server.llm.client import LLMResult
+from server.memory.app import rerank as memory_rerank
 from server.settings import settings
 
 _UNIT = dict(
@@ -57,9 +58,11 @@ class _Embedder:
 def _run(query: str, default: str, kinds: str = "responsibility", **kw: Any):
     calls: list[tuple[str, int]] = []
 
-    async def fake_rerank(endpoint, query, units, *, top=50, excerpt_chars=300):
+    async def fake_rerank(
+        endpoint, query, units, *, org, top=50, excerpt_chars=300, left_s=None, budget_cut=None
+    ):
         calls.append((endpoint, top))
-        return list(reversed(units)), True
+        return list(reversed(units)), min(len(units), top)
 
     with (
         patch.multiple(
@@ -77,6 +80,40 @@ def _run(query: str, default: str, kinds: str = "responsibility", **kw: Any):
             cs.search(_Repo(), "o", "n", query=query, top_k=5, embedder=_Embedder(), **kw)
         )
     return calls, res
+
+
+def test_the_reranker_gets_the_org_the_search_addresses() -> None:
+    """The org code.search is called for reaches the rerank service, through the ranking, the
+    rerank stage and its call: builtin:local takes its turn at the process's one inference
+    under it."""
+    orgs: list[str] = []
+
+    async def fake_rerank(*, candidates, org, **_kw):
+        orgs.append(org)
+        return memory_rerank.RerankOutcome(list(reversed(candidates)), "applied")
+
+    with (
+        patch.multiple(
+            settings,
+            code_fusion_signals=False,
+            code_search_card_leg=False,
+            code_search_concept_expand_model="",
+            code_search_rerank_default="",
+        ),
+        patch.object(memory_rerank, "rerank_outcome", fake_rerank),
+    ):
+        asyncio.run(
+            cs.search(
+                _Repo(),
+                "acme",
+                "n",
+                query="how does the server sort data that does not fit in memory",
+                top_k=5,
+                embedder=_Embedder(),
+                rerank_endpoint="builtin:cohere",
+            )
+        )
+    assert orgs == ["acme"]
 
 
 def test_default_rerank_applies_to_the_named_kind_and_reports_itself() -> None:
@@ -138,9 +175,11 @@ def test_the_functions_first_table_ranks_a_report_unless_a_reranker_reads_it() -
     )
     read: list[list[str]] = []
 
-    async def fake_rerank(endpoint, query, units, *, top=50, excerpt_chars=300):
+    async def fake_rerank(
+        endpoint, query, units, *, org, top=50, excerpt_chars=300, left_s=None, budget_cut=None
+    ):
         read.append([u.unit_id for u in units])
-        return units, True
+        return units, min(len(units), top)
 
     def search(**kw: Any) -> Any:
         with (
@@ -233,13 +272,17 @@ def _stage(outcome: bool, extra: str) -> Any:
     from server.code.app.search.state import CodeSearchResult
     from server.code.domain.units import CodeUnit
 
-    async def fake_rerank(endpoint, query, units, *, top=50, excerpt_chars=300):
-        return units, outcome
+    async def fake_rerank(
+        endpoint, query, units, *, org, top=50, excerpt_chars=300, left_s=None, budget_cut=None
+    ):
+        return units, min(len(units), top) if outcome else 0
 
     result = CodeSearchResult(score_explanation_extra=extra)
     unit = CodeUnit(unit_id="u", path="a.py", symbol="f", kind="function", score=1.0)
     with patch.object(cs_rerank, "_rerank_units", fake_rerank):
-        asyncio.run(cs_rerank._rerank_stage(("builtin:x", 50, 300, None), "q", [unit], {}, result))
+        asyncio.run(
+            cs_rerank._rerank_stage(("builtin:x", 50, 300, None), "q", [unit], {}, result, org="o")
+        )
     return result.score_explanation_extra
 
 
@@ -250,8 +293,10 @@ def test_the_stage_names_the_units_the_reranker_ordered() -> None:
     units = [CodeUnit(unit_id=f"u{i}", path=f"{i}.py", score=1.0 - i / 10) for i in range(3)]
 
     def stage(outcome: bool) -> Any:
-        async def swap_head(endpoint, query, units, *, top=50, excerpt_chars=300):
-            return [*reversed(units[:top]), *units[top:]], outcome
+        async def swap_head(
+            endpoint, query, units, *, org, top=50, excerpt_chars=300, left_s=None, budget_cut=None
+        ):
+            return [*reversed(units[:top]), *units[top:]], min(len(units), top) if outcome else 0
 
         with (
             patch.multiple(
@@ -263,7 +308,9 @@ def test_the_stage_names_the_units_the_reranker_ordered() -> None:
             patch.object(cs_rerank, "_rerank_units", swap_head),
         ):
             plan = cs_rerank._rerank_plan("", units, {}, prose=True)
-            return asyncio.run(cs_rerank._rerank_stage(plan, "q", units, {}, CodeSearchResult()))
+            return asyncio.run(
+                cs_rerank._rerank_stage(plan, "q", units, {}, CodeSearchResult(), org="o")
+            )
 
     # the default reads two units: those are the ones it ordered, the third it never saw
     ranked, reranked = stage(True)

@@ -60,8 +60,8 @@ for the implementation and review roles and their scoped credentials.
 
 Pick a past issue whose resolution changed after review. Give the review agent the
 issue and commit, then ask it to recover the final decision, its author and the
-definition it applies to. Check whether it can spot an outdated lesson after the
-definition changes. Repeat the read with a credential from an unrelated project.
+definition it applies to. Check whether it can spot a lesson that is no longer true
+after the definition changes. Repeat the read with a credential from an unrelated project.
 Use the [measured memory comparison](self-hosted-memory-setups.md) to see how these
 checks differ across repository files, a file-backed MCP server, and Loom.
 

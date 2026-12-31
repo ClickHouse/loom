@@ -55,12 +55,103 @@ def _cmd_lite(args: argparse.Namespace) -> int:
 
     from server.cli import lite
 
+    if sum((args.restore_cleanup, args.move, args.export)) > 1:
+        print(
+            "loom lite: --restore-cleanup, --move and --export are separate runs", file=sys.stderr
+        )
+        return 2
+    misplaced = _lite_misplaced(args)
+    if misplaced:
+        print(f"loom lite: {misplaced}", file=sys.stderr)
+        return 2
     if args.restore_cleanup:
         return lite.restore_cleanup(args)
-    if args.apply:
-        print("loom lite: --apply goes with --restore-cleanup", file=sys.stderr)
-        return 2
+    if args.move:
+        return lite.move(args)
+    if args.export:
+        return lite.export(args)
     return lite.run(args)
+
+
+def _cmd_lite_service(args: argparse.Namespace) -> int:
+    from server.cli import lite, lite_service
+
+    args.port = lite.port_of(args)
+    return lite_service.run(args)
+
+
+def _lite_location(parser: argparse.ArgumentParser, *, port_note: str = "") -> None:
+    parser.add_argument(
+        "--port", type=int, help=f"Loopback port to serve on (default: 7777){port_note}"
+    )
+    parser.add_argument("--path", help="Data directory (default: LOOM_CHDB_PATH, ~/.loom/lite)")
+
+
+def _add_lite_service(parser: argparse.ArgumentParser) -> None:
+    service = parser.add_subparsers().add_parser(
+        "service", help="Run Lite at login for this user on Windows, macOS or Linux."
+    )
+    service.set_defaults(func=_cmd_lite_service)
+    commands = service.add_subparsers(dest="subcommand", required=True)
+    # Keep the location parsed before `service install` unless explicitly overridden.
+    install = commands.add_parser(
+        "install", help="Install and start the user service.", argument_default=argparse.SUPPRESS
+    )
+    _lite_location(install)
+    commands.add_parser("status", help="Show the service, its data directory and server health.")
+    commands.add_parser("start", help="Start the installed service.")
+    commands.add_parser("stop", help="Stop the service until the next login or start.")
+    commands.add_parser("restart", help="Restart the service to read loom.env again.")
+    commands.add_parser("uninstall", help="Stop and remove the service, keeping the data.")
+    logs = commands.add_parser("logs", help="Show recent service logs.")
+    logs.add_argument("--follow", action="store_true", help="Keep printing new log lines.")
+
+
+def _lite_misplaced(args: argparse.Namespace) -> str:
+    """A `loom lite` flag given without the mode it goes with."""
+    if args.ephemeral and (args.path or args.restore_cleanup or args.move or args.export):
+        # An ephemeral start makes the directory it removes: it never removes a named one.
+        return "--ephemeral goes without --path, --restore-cleanup, --move and --export"
+    if args.apply and not (args.restore_cleanup or args.move):
+        return "--apply goes with --restore-cleanup or --move"
+    if (
+        args.to_clickhouse
+        or args.to_postgres
+        or args.forget_deleted_orgs
+        or args.release_source
+        or args.abandon
+    ) and not args.move:
+        return (
+            "--to-clickhouse, --to-postgres, --forget-deleted-orgs, --release-source and "
+            "--abandon go with --move"
+        )
+    if args.release_source and (
+        args.to_clickhouse
+        or args.to_postgres
+        or args.forget_deleted_orgs
+        or args.apply
+        or args.abandon
+    ):
+        # A release writes one row in the directory: there is no target, plan or switch.
+        return (
+            "--release-source goes without --to-clickhouse, --to-postgres, "
+            "--forget-deleted-orgs, --abandon and --apply"
+        )
+    if args.abandon and (args.to_clickhouse or args.to_postgres or args.forget_deleted_orgs):
+        # It forgets the moves the directory records, whatever their target.
+        return "--abandon goes without --to-clickhouse, --to-postgres and --forget-deleted-orgs"
+    if (args.out or args.orgs or args.namespaces) and not args.export:
+        return "--out, --org and --namespace go with --export"
+    if (args.open or args.ready_file or args.stop_on_stdin_close or args.local_llm) and (
+        args.restore_cleanup or args.move or args.export
+    ):
+        # These runs serve nothing: no dashboard opens, no ready file is written, and
+        # nothing reads a model preset.
+        return (
+            "--open, --ready-file, --stop-on-stdin-close and --local-llm go with a start "
+            "that serves"
+        )
+    return ""
 
 
 # `loom migrate` mirrors server/core/schema/migrate.py's flags explicitly:
@@ -151,6 +242,8 @@ def _cmd_migrate(args: argparse.Namespace) -> int:
 
 def _add_serve_and_migrate_parsers(sub: Any) -> None:
     """The `serve`, `lite` and `migrate` subcommands."""
+    from server.cli.local_llm_preset import CHOICES
+
     p_serve = sub.add_parser("serve", help="Boot the control plane (uvicorn).")
     p_serve.add_argument(
         "--host", default=None, help="Address to bind (default: LOOM_BIND_HOST, 127.0.0.1)"
@@ -173,14 +266,27 @@ def _add_serve_and_migrate_parsers(sub: Any) -> None:
         "lite",
         help="Run Loom Lite: the server on embedded chDB, for one user on this machine.",
     )
-    p_lite.add_argument(
-        "--port", type=int, default=7777, help="Loopback port to serve on (default: 7777)"
-    )
-    p_lite.add_argument(
-        "--path", default=None, help="Data directory (default: LOOM_CHDB_PATH, ~/.loom/lite)"
-    )
+    _lite_location(p_lite, port_note=". 0 takes a free port, for a start in the foreground")
     p_lite.add_argument(
         "--open", action="store_true", help="Open the dashboard in a browser once it is up"
+    )
+    p_lite.add_argument(
+        "--ephemeral",
+        action="store_true",
+        help="Serve a new temporary directory, removed when Lite stops, on a free port "
+        "unless --port names one: for a test or a run that keeps nothing",
+    )
+    p_lite.add_argument(
+        "--ready-file",
+        metavar="FILE",
+        help='Once Lite serves, write {"pid", "server_pid", "port", "url", "path"} to FILE, '
+        "and remove it when Lite stops. A FILE an earlier start left is removed first",
+    )
+    p_lite.add_argument(
+        "--stop-on-stdin-close",
+        action="store_true",
+        help="Stop Lite when its standard input closes, for a caller that holds a pipe to "
+        "it: Lite then stops when the caller closes the pipe or exits",
     )
     p_lite.add_argument(
         "--restore-cleanup",
@@ -191,9 +297,83 @@ def _add_serve_and_migrate_parsers(sub: Any) -> None:
         "apply either way; serves nothing",
     )
     p_lite.add_argument(
-        "--apply", action="store_true", help="With --restore-cleanup: apply the cleanup"
+        "--move",
+        action="store_true",
+        help="With Lite stopped: move its data directory onto a ClickHouse server "
+        "(--to-clickhouse), with the Postgres memory authority beside it or not "
+        "(--to-postgres), every row with it: `loom deployment move` under Lite's settings "
+        "and key. A dry run unless --apply; serves nothing",
+    )
+    p_lite.add_argument(
+        "--to-clickhouse",
+        metavar="URL",
+        help="With --move: the target ClickHouse, https://user@host:8443[/database]; its "
+        "password from the URL or LOOM_MOVE_CH_PASSWORD",
+    )
+    p_lite.add_argument(
+        "--to-postgres",
+        metavar="DSN",
+        help="With --move: the target Postgres, or set LOOM_MOVE_PG_DSN to keep the "
+        "password out of the process list",
+    )
+    p_lite.add_argument(
+        "--forget-deleted-orgs",
+        action="store_true",
+        help="With --move to Postgres (--to-postgres or LOOM_MOVE_PG_DSN): move although this "
+        "data directory deleted orgs, whose refusal the Postgres authority does not keep: an "
+        "unexpired token of one serves again, so revoke those first (loom revoke-token)",
+    )
+    p_lite.add_argument(
+        "--release-source",
+        action="store_true",
+        help="With --move, after a move: let this data directory serve again (the target "
+        "thrown away, say): `loom deployment move --release-source` under Lite's settings. "
+        "Written at once: it takes no --apply; serves nothing",
+    )
+    p_lite.add_argument(
+        "--abandon",
+        action="store_true",
+        help="With --move: forget a move of this data directory that stopped part way, "
+        "whose target is gone or wrong: `loom deployment move --abandon` under Lite's "
+        "settings. A dry run unless --apply; serves nothing",
+    )
+    p_lite.add_argument(
+        "--apply",
+        action="store_true",
+        help="With --restore-cleanup: apply the cleanup; with --move: move, or abandon",
+    )
+    p_lite.add_argument(
+        "--export",
+        action="store_true",
+        help="With Lite stopped: write its orgs into a bundle directory (--out) for `loom "
+        "instance merge --from-bundle` or `loom instance import` on another Loom Lite, "
+        "under Lite's settings and key; serves nothing. To reach a server, use --move",
+    )
+    p_lite.add_argument("--out", metavar="DIR", help="With --export: a new or empty directory")
+    p_lite.add_argument(
+        "--org",
+        dest="orgs",
+        action="append",
+        default=None,
+        help="With --export: an org to export (repeat; default: Lite's own)",
+    )
+    p_lite.add_argument(
+        "--namespace",
+        dest="namespaces",
+        action="append",
+        default=None,
+        help="With --export: only this namespace (repeat; default: every one)",
+    )
+    p_lite.add_argument(
+        "--local-llm",
+        choices=CHOICES,
+        help="Run Loom's model jobs on the Ollama of this machine: ollama writes the "
+        "local-LLM preset into the data directory's loom.env over any LLM it chooses; off "
+        "never offers it (without the option: LOOM_LOCAL_MODELS, whose ollama writes only "
+        "on a new directory's first start with no LLM chosen)",
     )
     p_lite.set_defaults(func=_cmd_lite)
+    _add_lite_service(p_lite)
 
     p_migrate = sub.add_parser(
         "migrate",

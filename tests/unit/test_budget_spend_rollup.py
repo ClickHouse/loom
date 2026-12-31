@@ -38,6 +38,7 @@ def test_every_mark_read_is_a_key_prefix_read() -> None:
     texts = {
         "view": _code(_MIGRATION.read_text()),
         "spend": budget.spend_sql(with_users=True),
+        "spend under Postgres": budget._SPEND_SQL,
         "probe": otel_probes._SPEND_MISSED_SQL,
     }
     for name, sql in texts.items():
@@ -46,19 +47,20 @@ def test_every_mark_read_is_a_key_prefix_read() -> None:
         assert flat.count("scope = 'w'") == flat.count(
             "WHERE org = '' AND namespace = '' AND scope = 'w'"
         ), name
-    spend = _flat(budget.spend_sql(with_users=True))
-    assert (
-        "FROM loom.agent_spend_hourly WHERE (org, namespace) IN "
-        "{pairs:Array(Tuple(String, String))}" in spend
-    )
+    for spend in (_flat(budget.spend_sql(with_users=True)), _flat(budget._SPEND_SQL)):
+        assert (
+            "FROM loom.agent_spend_hourly WHERE (org, namespace) IN "
+            "{pairs:Array(Tuple(String, String))}" in spend
+        )
 
 
 def test_both_sides_of_the_spend_read_start_at_the_hour_a_day_ago() -> None:
     """The rollup keeps two days of hours, so its side and the ledger's tail are each
-    bounded to the day's window, from the start of the hour a day ago."""
-    spend = _flat(budget.spend_sql(with_users=True))
-    assert "toStartOfHour(now() - INTERVAL 1 DAY) AS since" in spend
-    assert "AND hour >= since" in spend and "AND ts >= since" in spend
+    bounded to the day's window, from the start of the hour a day ago, in both modes'
+    statements."""
+    for spend in (_flat(budget.spend_sql(with_users=True)), _flat(budget._SPEND_SQL)):
+        assert "toStartOfHour(now() - INTERVAL 1 DAY) AS since" in spend
+        assert "AND hour >= since" in spend and "AND ts >= since" in spend
 
 
 def test_a_user_is_held_to_their_cap_across_operations() -> None:
@@ -167,7 +169,10 @@ class _ScrubCH:
 
 def test_the_scrub_waits_for_the_running_refresh_then_deletes_the_users_rows() -> None:
     ch = _ScrubCH()
-    assert asyncio.run(steps_memory.scrub_events_by_user("o", "alice", ch=ch)) == 3
+    assert (
+        asyncio.run(steps_memory.scrub_events_by_user("o", "alice", ["alice"], ["alice"], ch=ch))
+        == 3
+    )
     *scrubs, wait, delete = ch.executed
     assert [m.split()[2] for m in scrubs] == ["loom.agent_events", "loom.agent_events_private"]
     assert wait == "SYSTEM WAIT VIEW loom.agent_spend_hourly_refresh"
@@ -182,11 +187,14 @@ def test_the_scrub_waits_for_the_running_refresh_then_deletes_the_users_rows() -
 def test_a_failed_latest_refresh_ends_the_wait_and_other_errors_fail_the_step() -> None:
     """REFRESH_FAILED says no refresh is running, so the delete goes ahead."""
     ch = _ScrubCH(wait_code=steps_memory._REFRESH_FAILED)
-    assert asyncio.run(steps_memory.scrub_events_by_user("o", "alice", ch=ch)) == 3
+    assert (
+        asyncio.run(steps_memory.scrub_events_by_user("o", "alice", ["alice"], ["alice"], ch=ch))
+        == 3
+    )
     assert ch.executed[-1].startswith("ALTER TABLE loom.agent_spend_hourly DELETE")
     ch = _ScrubCH(wait_code=241)  # MEMORY_LIMIT_EXCEEDED
     with pytest.raises(DatabaseError, match="Code: 241"):
-        asyncio.run(steps_memory.scrub_events_by_user("o", "alice", ch=ch))
+        asyncio.run(steps_memory.scrub_events_by_user("o", "alice", ["alice"], ["alice"], ch=ch))
     assert not ch.executed[-1].startswith("ALTER TABLE loom.agent_spend_hourly")
 
 
@@ -199,7 +207,9 @@ def test_a_revoked_refresh_grant_fails_the_step_and_names_the_grant() -> None:
 
     ch = _ScrubCH(wait_code=497)
     with pytest.raises(steps_memory.RefreshGrantMissing) as e:
-        asyncio.run(steps_memory.scrub_events_by_user("org-7f3", "alice", ch=ch))
+        asyncio.run(
+            steps_memory.scrub_events_by_user("org-7f3", "alice", ["alice"], ["alice"], ch=ch)
+        )
     assert isinstance(e.value.__cause__, DatabaseError)
     assert not ch.executed[-1].startswith("ALTER TABLE loom.agent_spend_hourly")
     line = str(e.value)

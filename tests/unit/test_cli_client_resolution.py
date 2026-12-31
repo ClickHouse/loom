@@ -30,7 +30,7 @@ import httpx
 import pytest
 
 from server.cli import _client
-from tests.unit.cli_notes import DEGRADED_NOTE, IGNORED_NOTE, NOTED, NOTES, in_calls
+from tests.unit.cli_notes import DEGRADED_NOTE, IGNORED_NOTE, NOTED, NOTES, UNAPPLIED, in_calls
 from tests.unit.login_session import (
     TOKEN_SOURCES,
     bearer_server,
@@ -428,6 +428,29 @@ def test_a_server_that_cannot_be_parsed_matches_no_session(home: Path) -> None:
     assert refused.value.code == 2
 
 
+@pytest.mark.parametrize("raised", [httpx.InvalidURL, ValueError])
+def test_a_server_the_sdk_raises_for_matches_no_session(
+    home: Path, monkeypatch: pytest.MonkeyPatch, raised: type[Exception]
+) -> None:
+    """Fails when an installed SDK whose `same_server` raises for a server address ends
+    the command with that error: such a server is no session's, so the saved token is
+    taken, and `--profile` beside it is refused with exit 2."""
+    from loom import credentials
+
+    def same_server(a: str, b: str) -> bool:
+        raise raised("not an address")
+
+    # `stored_login` reads the same name, so both guards of the client module are met.
+    monkeypatch.setattr(credentials, "same_server", same_server)
+    sign_in(home, default=(SESSION, "T1"), staging=(SESSION, "S1"))
+    _saved(home, token="file.tok")
+    args = _ns(server_url="http://[::1")
+    assert _client.connect(args)[0] == "file.tok" and _client._session is None
+    with pytest.raises(SystemExit) as refused:
+        _client.connect(_ns(server_url="http://[::1", profile="staging"))
+    assert refused.value.code == 2
+
+
 def test_an_agent_takes_no_session(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     sign_in(home, default=(SESSION, "T1"))
     _saved(home, config={"url": "https://cfg.example", "token": "cfg.tok"})
@@ -605,6 +628,25 @@ def test_a_session_that_cannot_give_a_token_exits_one_and_takes_no_other_token(
         _client.connect(_ns())
     assert ended.value.code == 1
     assert capsys.readouterr().err == why + "\n"
+    assert _client._session is None
+
+
+@pytest.mark.parametrize("flags", [{}, {"profile": "default"}], ids=["no flag", "--profile"])
+def test_a_session_stored_under_an_address_no_request_goes_to_ends_the_command(
+    home: Path, capsys: pytest.CaptureFixture[str], flags: dict[str, str]
+) -> None:
+    """Fails when a command whose session is stored under an address that holds a
+    `user:password@` goes on with that session's token or with a saved one, or ends
+    other than with exit 1 and the line that names the sign-in to run."""
+    sign_in(home, default=("https://ci:made-up@session.example", "T1"))
+    _saved(home, config={"token": "cfg.tok"}, token="file.tok")
+    with pytest.raises(SystemExit) as ended:
+        _client.connect(_ns(**flags))
+    assert ended.value.code == 1
+    assert capsys.readouterr().err == (
+        "the session for profile 'default' is stored under an address the client does not "
+        f"send to; run `loom login --server {SESSION} --profile default`\n"
+    )
     assert _client._session is None
 
 
@@ -1149,6 +1191,7 @@ def test_every_client_command_declares_the_three_flags() -> None:
 _CLIENT_COMMAND_MODULES = (
     "knowledge_source.py",
     "knowledge_source_inspect.py",
+    "knowledge_source_locate.py",
     "knowledge_source_push.py",
     "knowledge_schema_checks.py",
     "knowledge_query_history.py",
@@ -1184,13 +1227,18 @@ _NO_NOTES = {
     "fixed set of ops, not a transfer",
     "doctor.py": "hands the call to the client checks, which grade each probe: a fixed set "
     "of probes, not a transfer",
+    "instance_merge.py": "a transfer from a source that runs this build's release, checked "
+    "before the first op (`_same_release`): no field it is sent goes unapplied, and the "
+    "bundle it answers is checked against its plan",
     "up.py": "prints an example and sends nothing",
 }
 # In a module that prints the notes, the one function that puts an op on the wire.
 _SENDERS = {
     "_client.py": {"post_op"},
-    "knowledge_source.py": {"_call"},
+    "knowledge_source.py": {"_send"},
+    "knowledge_source_archive.py": {"_Run.send"},
     "knowledge_schema_checks.py": {"_Calls._post"},
+    "knowledge_vector_search.py": {"_report_page"},
     "shell.py": {"_search_post"},
 }
 # The functions whose own body counts an answer's notes into the run's tally
@@ -1200,6 +1248,8 @@ _COUNTING = {
     "import_native_memory.py": {"OpCaller.send"},
     "okf.py": {"_Client.post"},
     "import_recall.py": {"_make_http_writer._http_writer"},
+    "code_ship.py": {"HttpServing.call"},
+    "evaluate.py": {"Run.call"},
 }
 # The commands that end with the run's tally: each entry function under `@run_notes()`.
 _RUNS = {
@@ -1209,6 +1259,8 @@ _RUNS = {
     "import_recall.py": {"_cmd_import_recall"},
     "import_brain.py": {"_cmd_import_brain"},
     "maintenance.py": {"_cmd_reextract"},
+    "code_ship.py": {"_cmd_ship"},
+    "evaluate.py": {"_cmd_evaluate_memory"},
 }
 # `/v1/<group>.<op>` with nothing of a path after it: `/v1/health`, `/v1/admin/...`,
 # `/v1/auth/...` and `/cells/v1/...` are routes, not ops.
@@ -1376,6 +1428,41 @@ def test_notes_are_the_sdk_packages_lines() -> None:
     assert _client.notes(NOTED) == NOTES.splitlines()
 
 
+def test_the_not_applied_line_is_the_sdk_packages(capsys: pytest.CaptureFixture[str]) -> None:
+    """Fails when the server package words a field it sent and the server did not apply
+    otherwise than the SDK's commands do, reports a field it did not send, exits other than
+    1, or tells the person to resend a write the server stored."""
+    from loom import cli_output
+
+    assert _client.NOT_APPLIED_LINE == cli_output.NOT_APPLIED_LINE
+    assert _client.THEN_RETRY == cli_output.THEN_RETRY
+    for fields in ([], ["retention"], ["retention", "recording_links"]):
+        assert _client.not_applied_line(fields) == cli_output.not_applied_line(fields)
+        assert _client.stored_without(fields) == cli_output.stored_without(fields)
+        assert _client.stored_without(fields, "the source") == cli_output.stored_without(
+            fields, "the source"
+        )
+    for answer in [*_NOTED_ANSWERS, UNAPPLIED]:
+        sent = ["retention", "zz_field", "nam", "seven"]
+        assert _client.unapplied(answer, sent) == cli_output.unapplied(answer, sent), answer
+    assert _client.unapplied({"ignored_args": ["b", "a"]}, ["a", "b", "c"]) == ["a", "b"]
+
+    stored = _client.stored_without(["retention"], "the source")
+    for refuse in (_client.refuse_unapplied, cli_output.refuse_unapplied):
+        assert refuse(UNAPPLIED, ["retention"]) == 1
+        assert capsys.readouterr() == (
+            "",
+            "not applied by this server: retention; try again after the upgrade\n",
+        )
+        assert refuse(UNAPPLIED, ["retention"], then=stored) == 1
+        assert capsys.readouterr().err == (
+            "not applied by this server: retention; the server stored the source without it\n"
+        )
+        assert refuse(UNAPPLIED, ["members_notified"]) is None
+        assert refuse(None, ["retention"]) is None
+        assert capsys.readouterr() == ("", "")
+
+
 # ---- a refusal's line -------------------------------------------------------------------
 # An op answers a refused body with an object: its code, a fixed message, the errors it
 # lists and the count of those it left out. A route that is not an op answers the list.
@@ -1492,6 +1579,25 @@ def test_any_other_detail_reads_as_its_own_line(status: int, detail: Any, line: 
     assert _client.detail_line(status, reason, detail) == line
 
 
+@pytest.mark.parametrize(
+    ("raw", "detail"),
+    [
+        (b'{"detail": {"code": "X", "reason": "y"}}', {"code": "X", "reason": "y"}),
+        (b"", {}),
+        (b"<html>bad gateway</html>", {}),
+        (b"\xff", {}),
+        (b"null", {}),
+        (b"[]", {}),
+        (b'{"detail": "upstream said no"}', {}),
+        (b'{"detail": [{"loc": ["body"], "msg": "Field required"}]}', {}),
+    ],
+)
+def test_a_refusals_detail_is_its_error_object_or_empty(raw: bytes, detail: Any) -> None:
+    """Fails when a body that is not Loom's error envelope (a proxy's page, a body that is
+    not JSON, a plain or listed `detail`) raises or reads as an error object."""
+    assert _client.refusal_detail(raw) == detail
+
+
 def test_a_refusals_words_are_cut_and_escaped_and_its_count_is_kept() -> None:
     """Fails when the count is lost to the 200-character cut, or when a character of the
     server's text that is not printable reaches the terminal as it is."""
@@ -1509,6 +1615,58 @@ def test_a_refusals_words_are_cut_and_escaped_and_its_count_is_kept() -> None:
         f"HTTP 422 VALIDATION_FAILED: {shown}"
     )
     assert _client.detail_line(422, "", hostile) == f"HTTP 422 validation_error: {shown}"
+
+
+_KEY_NOTE = " (at a key whose name is not shown)"
+_NAME_NOTE = " (at a name that is not shown)"
+
+
+@pytest.mark.parametrize(
+    ("loc", "msg", "said"),
+    [
+        # A key the refusal lists whole, past the field's 100 characters of the line.
+        (["filter", "k" * 2044], _WRONG, f"filter{_NAME_NOTE}: {_WRONG}"),
+        (["filter", "k" * 93], _WRONG, f"filter.{'k' * 93}: {_WRONG}"),
+        (["filter", "k" * 94], _WRONG, f"filter{_NAME_NOTE}: {_WRONG}"),
+        # The share bounds the field up to its last name: an index after it can pass it.
+        (["filter", "k" * 93, 0], _WRONG, f"filter.{'k' * 93}.0: {_WRONG}"),
+        # Counted as the line writes it: each escape takes four characters.
+        (["filter", "\x1b" * 23], _WRONG, f"filter.{'\\x1b' * 23}: {_WRONG}"),
+        (["filter", "\x1b" * 24], _WRONG, f"filter{_NAME_NOTE}: {_WRONG}"),
+        # A server that ended the field itself: its note follows the field.
+        (["filter"], _WRONG + _KEY_NOTE, f"filter{_KEY_NOTE}: {_WRONG}"),
+        # A long message is cut after the note, never through it.
+        (["filter"], "x" * 300 + _KEY_NOTE, f"filter{_KEY_NOTE}: {'x' * 300}"[:200]),
+        (["filter", "k" * 2044], "x" * 300, f"filter{_NAME_NOTE}: {'x' * 300}"[:200]),
+        # White space in a key is the caller's text: kept, and escaped where it is not printable.
+        (["filter", "tag "], _WRONG, f"filter.tag : {_WRONG}"),
+        (["filter", "tag\n"], _WRONG, f"filter.tag\\n: {_WRONG}"),
+    ],
+    ids=[
+        "listed",
+        "at-the-share",
+        "past-the-share",
+        "index-past-the-share",
+        "escaped-at",
+        "escaped-past",
+        "noted",
+        "noted-long",
+        "past-the-share-long",
+        "trailing-space",
+        "line-break",
+    ],
+)
+def test_a_refusals_line_names_a_key_whole_or_not_at_all_and_keeps_the_reason(
+    loc: list[Any], msg: str, said: str
+) -> None:
+    """Fails when the line of a refusal cuts a segment of its field, loses the reason to
+    a long key, or loses the note to a long reason: a name that would take the field past
+    its 100 characters ends it at its parent, while an index after the last name may take
+    it past, and the note follows the field."""
+    detail = {**_INVALID, "errors": [{"loc": loc, "msg": msg}], "errors_more": 2}
+    assert _client.detail_line(422, "", detail) == (
+        f"HTTP 422 VALIDATION_FAILED: {said}; and 2 more not listed"
+    )
 
 
 def test_every_surface_counts_the_errors_left_out_in_the_same_words() -> None:

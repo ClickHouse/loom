@@ -6,6 +6,7 @@ CH-free: the flush lands in a stub client."""
 from __future__ import annotations
 
 import asyncio
+import logging
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -149,6 +150,37 @@ def test_timer_coalesces_touches_within_the_interval(settings_override) -> None:
 
     asyncio.run(run())
     assert len(ch.inserts) == 1 and len(ch.inserts[0][1]) == 2
+
+
+def test_the_timers_flush_counts_under_dash_whichever_request_armed_it(
+    settings_override, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The flush sends the marks of every write since the last in one insert, so it
+    counts under the `-` tenant key with no quota key, though its timer runs in the
+    context of the request that armed it. Fails when the flush keeps that request's keys:
+    every org's marks would then count against that one org."""
+    from server.core import tenant_pool
+    from server.core.ch import quota_key_var, set_quota_key
+
+    settings_override(namespace_write_marks_flush_interval_s=0.05)
+    seen: list[tuple[str, str]] = []
+
+    class _Keyed(_CH):
+        async def insert(self, table, rows, settings=None, **kw):
+            seen.append((tenant_pool.current_key(), quota_key_var.get()))
+            await super().insert(table, rows, settings, **kw)
+
+    ch = _Keyed()
+    monkeypatch.setattr(m, "_default_client", lambda: ch)
+
+    async def run() -> None:
+        tenant_pool.set_key("o")
+        set_quota_key("o:alice")
+        m.touch("o", "a", "memory")
+        await asyncio.sleep(0.2)
+
+    asyncio.run(run())
+    assert seen == [("-", "")] and len(ch.inserts) == 1
 
 
 def test_last_writes_folds_this_process_pending_marks_in() -> None:
@@ -460,6 +492,31 @@ def test_a_bump_sets_the_namespaces_key() -> None:
     asyncio.run(m.bump("o", "a", "memory", ch=ch))
     assert ch.inserts == [m.TABLE]
     assert ch.statements[-1][1] == {"key": "o\x1fa"}
+
+
+def test_a_bump_whose_insert_fails_logs_one_warning_and_still_sets_the_namespaces_key(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when `bump` raises what its mark's insert raised, logs it other than as one
+    warning, or does not go on to set the namespace's key on ClickHouse alone."""
+
+    class _Lost(Exception):
+        pass
+
+    class _Broken(_KeyCH):
+        async def insert(self, table, rows, settings=None, **kw):
+            raise _Lost("boom")
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    ch = _Broken()
+    with caplog.at_level(logging.WARNING, logger=m.log.name):
+        assert asyncio.run(m.bump("org-a", "a", "erasure", ch=ch)) is None
+    (record,) = [r for r in caplog.records if r.name == m.log.name]
+    assert record.levelno == logging.WARNING
+    assert "org-a/a/erasure" in record.getMessage() and "boom" in record.getMessage()
+    [(sql, params, tag)] = ch.statements
+    assert sql == m._KEY_INSERT and params == {"key": "org-a\x1fa"}
+    assert tag == m.KEY_QUERY_TAG
 
 
 def test_under_postgres_a_write_sets_no_key_and_its_answer_waits_for_none(monkeypatch) -> None:

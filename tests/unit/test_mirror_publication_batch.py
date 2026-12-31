@@ -96,7 +96,7 @@ async def test_a_later_early_return_does_not_inherit_the_previous_entry_mark(bag
             request_work.begin()
             assert request_work.mark_mirrored()
             return frame(1, {"content": "CHECKED-CONTENT"})
-        # A ping/invalid shape can return before the tool's begin_call runs.
+        # An entry answered before its dispatch begins a bag still starts with one of its own.
         seen.append(request_work.mirror_marked())
         return {"jsonrpc": "2.0", "id": 2, "result": {}}
 

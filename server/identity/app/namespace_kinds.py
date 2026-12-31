@@ -16,7 +16,19 @@ cache mirrors `namespace_classification.restricted_set`: `_TTL_S` seconds per or
 The same read says which namespaces `namespace.delete` soft-deleted. A call that
 addresses one still reaches it (its admin reviews it before bringing it back), but no
 fan-out sweeps it and no call that names no namespace lands in it, so a deleted
-namespace's memories stop reaching an agent's recall. Unreadable, nothing is deleted.
+namespace's memories stop reaching an agent's recall. Unreadable, nothing is deleted,
+but for the readers that ask `deleted` with `fail_closed`: an op addressed by a memory
+id, which a deleted namespace holds none of, answers as for a missing id; the worklist's
+`publication_declined` kind, which lists what such an op finds, is not listed; a reach
+over the org's namespaces (`org_ontology`) refuses; and the restricted gate's sign-in
+check (`IdentityDirectory.is_deleted`) refuses a sign-in whose grant is below admin.
+
+Under the Postgres authority an org's snapshot is read from the registry's Postgres head,
+patched by name from its notices and lives, under a verified listener, up to
+`jwt_revocation_max_stale_seconds` (`server.core.registry_snapshots`): a lost notice of a
+delete leaves other processes fanning out over the deleted namespace for up to that long,
+where `_TTL_S` bounds it otherwise. Such a call reaches only what it reached before the
+delete.
 """
 
 from __future__ import annotations
@@ -26,8 +38,10 @@ import time
 from collections.abc import Iterable
 from typing import NamedTuple
 
+from server.core import pg, pg_registry
 from server.core.errors import BackendUnavailableError
 from server.core.logging_config import log_value
+from server.core.registry_snapshots import OrgSnapshots, listened_lifetime
 
 log = logging.getLogger(__name__)
 
@@ -46,14 +60,25 @@ _cache: dict[str, tuple[float, Directory]] = {}
 def reset_cache() -> None:
     """Tests only."""
     _cache.clear()
+    _listened.clear()
 
 
 def forget(org: str, namespace: str = "") -> None:
-    """Expire `org`'s snapshot in this process, after a write that soft-deleted `namespace`:
-    the next read sees the row on any replica (`own_write_reads`), and a read already under
-    way caches nothing (`_read`). A failed read still serves the expired snapshot, which
-    counts `namespace` deleted. Other processes see it within `_TTL_S`, as every process
-    sees a row brought back, which only hides it longer."""
+    """Expire `org`'s snapshot in this process, after a write that soft-deleted `namespace`
+    or, with none named, brought a row back: the next read sees the row on any replica
+    (`own_write_reads`), and a read already under way caches nothing (`_read`). A fan-out
+    whose read fails is still served the expired snapshot, which counts `namespace`
+    deleted. Other processes see the write within `_TTL_S`; until then a row brought
+    back stays out of their fan-outs and, for an op addressed by a memory id alone, out
+    of the holders of its ids, so such an op acts on the id's other holder. Under
+    Postgres the name is read again at the next use, and other processes hear the
+    write's notice."""
+    if pg.enabled():
+        listened = _listened.kept(org)
+        if listened is not None and namespace:
+            listened.rows[namespace] = (listened.rows.get(namespace, ("", True))[0], False)
+        _listened.heard(org, namespace or None)
+        return
     hit = _cache.get(org)
     kept = hit[1] if hit else Directory(configured_kinds(org))
     _cache[org] = (0.0, kept._replace(deleted=kept.deleted | {namespace}) if namespace else kept)
@@ -80,18 +105,63 @@ async def kind_map(org: str, *, fail_closed: bool = False) -> dict[str, str]:
     return (await _read(org, fail_closed=fail_closed)).kinds
 
 
-async def deleted(org: str) -> frozenset[str]:
+async def deleted(org: str, *, fail_closed: bool = False) -> frozenset[str]:
     """The namespaces soft-deleted in `org`, from `kind_map`'s cached read; none when the
-    directory is unreadable."""
-    return (await _read(org)).deleted
+    directory is unreadable, or, with `fail_closed` (a reader whose answer must not rest
+    on a guess of which namespaces are deleted: the readers the module docstring names),
+    BackendUnavailableError."""
+    return (await _read(org, fail_closed=fail_closed)).deleted
+
+
+async def _head_kinds(org: str, names: list[str] | None = None) -> dict[str, tuple[str, bool]]:
+    """Each row of `org` (of `names` alone when given) from the Postgres head: namespace ->
+    (kind, active)."""
+    if names is None:
+        rows = await pg_registry.select(("namespace", "kind", "active"), "org = $1", org)
+    else:
+        rows = await pg_registry.select(
+            ("namespace", "kind", "active"), "org = $1 AND namespace = ANY($2::text[])", org, names
+        )
+    return {str(r["namespace"]): (str(r["kind"] or ""), bool(r["active"])) for r in rows}
+
+
+_listened: OrgSnapshots[tuple[str, bool]] = OrgSnapshots(
+    _head_kinds, _head_kinds, listened_lifetime
+)
+
+
+def _directory(org: str, rows: dict[str, tuple[str, bool]]) -> Directory:
+    kinds = configured_kinds(org)
+    kinds.update((ns, kind) for ns, (kind, _) in rows.items())
+    kinds.pop("", None)
+    return Directory(kinds, frozenset(ns for ns, (_, active) in rows.items() if not active))
+
+
+async def _read_listened(org: str, fail_closed: bool) -> Directory:
+    try:
+        snapshot = await _listened.snapshot(org)
+    except Exception as e:  # fail open (no kinds, no narrowing) unless the caller fails closed
+        if fail_closed:
+            raise _unreadable() from e
+        hit = _listened.kept(org)
+        log.warning(
+            "namespace kind lookup failed for org %s; %s: %s",
+            log_value(org),
+            "serving the last snapshot" if hit is not None else "no narrowing",
+            log_value(e),
+        )
+        return _directory(org, hit.rows if hit is not None else {})
+    return _directory(org, snapshot.rows)
 
 
 async def _read(org: str, *, fail_closed: bool = False) -> Directory:
+    if pg.enabled():
+        return await _read_listened(org, fail_closed)
     now = time.monotonic()
     hit = _cache.get(org)
     if hit is not None and hit[0] > now:
         return hit[1]
-    from server.core.ch import get_client, own_write_reads
+    from server.core.ch import decision_reads, get_client, own_write_reads, uncounted_in_request
 
     client = get_client()
     if getattr(client, "_client", "absent") is None:
@@ -100,7 +170,10 @@ async def _read(org: str, *, fail_closed: bool = False) -> Directory:
             raise _unreadable()
         return Directory(configured_kinds(org))
     try:
-        with own_write_reads():  # a read after `forget` sees the delete on every replica
+        # Sequential: a read after `forget` sees the write on every replica. A decision
+        # read: a short answer keeps a soft-deleted holder of a memory id. Every namespace
+        # of the org: the request's private work.
+        with uncounted_in_request(), own_write_reads(), decision_reads():
             rows = await client.query_all(
                 """
                 SELECT namespace, kind, active

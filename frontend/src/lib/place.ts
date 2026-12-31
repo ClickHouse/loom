@@ -19,7 +19,16 @@ export interface InspectedOwner {
   session_id: string;
 }
 
+/** The original named beside a duplicate when the reader opened the copy. */
+export interface ListedOriginal {
+  memoryId: string;
+  memoryKey: string;
+  agent: string;
+}
+
 export interface InspectedScope {
+  memoryId?: string;
+  listedOriginal?: ListedOriginal;
   namespace?: string;
   exact: boolean;
 }
@@ -34,6 +43,8 @@ export interface Place {
   /** The user and session it was read under; null for the caller's own. */
   inspectedOwner: InspectedOwner | null;
   inspectedScope?: InspectedScope | null;
+  /** The page whose steps it was opened from. */
+  inspectedFrom?: "session";
 }
 
 /** How long a restore waits for the page to draw what it restores (a lazy chunk, a list
@@ -63,7 +74,13 @@ function mainElement(): HTMLElement | null {
  *  Back should focus when the focused one is not it (a popover link that opened the jump,
  *  where Back should land on the chip that opened the popover). */
 export function rememberPlace(
-  inspected: { key: string | null; agent: string; owner?: InspectedOwner | null; scope?: InspectedScope | null },
+  inspected: {
+    key: string | null;
+    agent: string;
+    owner?: InspectedOwner | null;
+    scope?: InspectedScope | null;
+    from?: Place["inspectedFrom"];
+  },
   focusKey?: string | null,
 ): void {
   if (typeof window === "undefined") return;
@@ -76,6 +93,7 @@ export function rememberPlace(
     inspectedAgent: inspected.agent,
     inspectedOwner: inspected.owner ?? null,
     inspectedScope: inspected.scope ?? null,
+    inspectedFrom: inspected.from,
   };
   patchEntry({ loomPlace: place });
 }
@@ -93,6 +111,7 @@ export function readPlace(state: unknown): Place | null {
     inspectedAgent: text(r.inspectedAgent) ?? "",
     inspectedOwner: owner(r.inspectedOwner),
     inspectedScope: inspectionScope(r.inspectedScope),
+    inspectedFrom: r.inspectedFrom === "session" ? "session" : undefined,
   };
 }
 
@@ -100,7 +119,13 @@ const text = (v: unknown) => (typeof v === "string" ? v : undefined);
 
 function inspectionScope(v: unknown): InspectedScope | null {
   const o = (v ?? {}) as Partial<InspectedScope>;
-  return typeof o.exact === "boolean" ? { namespace: text(o.namespace), exact: o.exact } : null;
+  if (typeof o.exact !== "boolean") return null;
+  const scope: InspectedScope = { namespace: text(o.namespace), exact: o.exact, memoryId: text(o.memoryId) };
+  const { memoryId, memoryKey, agent } = o.listedOriginal ?? {};
+  if (typeof memoryId === "string" && typeof memoryKey === "string" && typeof agent === "string") {
+    scope.listedOriginal = { memoryId, memoryKey, agent };
+  }
+  return scope;
 }
 
 function owner(v: unknown): InspectedOwner | null {
@@ -116,10 +141,12 @@ function owner(v: unknown): InspectedOwner | null {
 export function readInspect(key: string): Pick<Place, "inspectedAgent" | "inspectedOwner" | "inspectedScope"> {
   const r = (stateRecord().loomInspect ?? {}) as Record<string, unknown>;
   const mine = r.key === key;
+  const scope = mine ? inspectionScope(r.scope) : null;
+  const agent = mine ? text(r.agent) : undefined;
   return {
-    inspectedAgent: (mine && text(r.agent)) || "*",
+    inspectedAgent: scope?.exact ? (agent ?? "*") : agent || "*",
     inspectedOwner: mine ? owner(r.owner) : null,
-    inspectedScope: mine ? inspectionScope(r.scope) : null,
+    inspectedScope: scope,
   };
 }
 
@@ -236,6 +263,7 @@ function focusHeading(h1: HTMLElement): void {
  *  out. Where the focus is held, the element is only scrolled into view. */
 export function arriveAt(note?: string | null, focusKey?: string | null): void {
   cancelPending?.();
+  const initialFocus = document.activeElement;
   const toHeading = (h1: HTMLElement) => {
     if (!focusHeldByDialog()) focusHeading(h1);
     announce(note || h1.textContent || "");
@@ -247,8 +275,13 @@ export function arriveAt(note?: string | null, focusKey?: string | null): void {
       if (focusKey) {
         const target = keyedTarget(focusKey);
         if (target) {
-          target.scrollIntoView({ block: "nearest" });
-          if (!focusHeldByDialog()) target.focus({ preventScroll: true });
+          // A toggle can already have focus. Let a user who tabbed into its panel stay there.
+          const current = document.activeElement;
+          const movedOn = initialFocus === target && current !== target && current !== document.body;
+          if (!movedOn) {
+            target.scrollIntoView({ block: "nearest" });
+            if (!focusHeldByDialog()) target.focus({ preventScroll: true });
+          }
           announce(note || h1.textContent || "");
           return true;
         }

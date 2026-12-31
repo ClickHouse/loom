@@ -10,6 +10,7 @@ read ClickHouse's copy of memory (the backfill, the extractor's read of rows wit
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import time
 import uuid
@@ -18,6 +19,7 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from server.memory.domain.lineage import EXTRACTOR_AGENT, Quote
+from tests.integration._stores import drain
 
 if TYPE_CHECKING:
     from server.knowledge.domain.discussion import Participant
@@ -102,13 +104,16 @@ async def add_meeting(
     start: datetime = MEETING_START,
     title: str = MEETING_TITLE,
     said: Sequence[tuple[str, str]] = (),
+    meeting: str = "",
 ) -> str:
     """Write the meeting's transcript as a recording source's sync pass writes it, with
     its turn map, recording link, `topic` and the `participants` its store listed, held
     at `start` under `title`; its address. `said`: (speaker, words) of each turn from
-    12:34 on, four seconds each; Ben's outcome and Ana's reply when empty. The source is
-    registered with its `recording_links` switch on, which a pass that stores the link
-    needs, and which reads need to serve it (`discussion_hits.links_allowed`)."""
+    12:34 on, four seconds each; Ben's outcome and Ana's reply when empty. `meeting`: the
+    id of a meeting written before, whose recording a later pass, at a later `start`,
+    writes again as a new revision; a new meeting when empty. The source is registered
+    with its `recording_links` switch on, which a pass that stores the link needs, and
+    which reads need to serve it (`discussion_hits.links_allowed`)."""
     from server.knowledge.app import discussion_writes
     from server.knowledge.app.source_sync_recording import listing_meta
     from server.knowledge.domain.discussion import DiscussionItem
@@ -118,11 +123,12 @@ async def add_meeting(
     from server.knowledge.store import source_controls, sources
     from server.memory.domain.provenance import pipeline_actor
 
-    meeting = uuid.uuid4().hex[:10]
+    meeting = meeting or uuid.uuid4().hex[:10]
     f = {
         "id": f"rec-{meeting}",
         "name": title,
         "modifiedTime": start.isoformat().replace("+00:00", "Z"),
+        "start": start.isoformat().replace("+00:00", "Z"),
         "uri": f"https://api.zoom.us/v2/meetings/{meeting}/recordings",
         "meeting_id": meeting,
     }
@@ -249,18 +255,26 @@ async def projected(org: str, namespace: str) -> None:
     await pg_admission.wait_searchable(org, namespace, current, deadline=deadline)
 
 
-async def extract(org: str, namespace: str, uri: str) -> ExtractReport:
-    """Mine the document as the source sync worker does; the run's report, with no error
-    or refusal."""
+async def extract(
+    org: str, namespace: str, uri: str, *, compare_again: Sequence[str] = ()
+) -> ExtractReport:
+    """Mine the document as the source sync worker does, comparing the decisions
+    `compare_again` names with the link scopes again, as the decision mining worker does
+    for a row asked to; the run's report, with no error or refusal. The work the writes left
+    to run has ended: a test that then blocks this loop on a call to the server would leave
+    it paused, in a Postgres transaction whose locks that call waits for."""
     from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
     from server.memory.app.decision_extract import extract_document
     from server.memory.domain.provenance import pipeline_actor
 
     await projected(org, namespace)
     with pipeline_actor(SYNC_WORKER_ACTOR):
-        report = await extract_document(org, namespace, uri, dry_run=False)
+        report = await extract_document(
+            org, namespace, uri, dry_run=False, compare_again=compare_again
+        )
     assert report.error == "" and not report.refused, report
     assert not report.edges_unwritten and not report.edges_moved, report
+    await drain()
     return report
 
 
@@ -289,12 +303,18 @@ async def record_as_extractor(
     outcome: str,
     *,
     valid_at: datetime | None = None,
+    collection: str = "",
+    item: str = "",
 ) -> str:
     """A decision written under the extractor's identity with no edge, as a build without
-    lineage writes one, taking effect at `valid_at` (now when None); its key."""
+    lineage writes one, taking effect at `valid_at` (now when None); its key. With
+    `collection` and `item`, a per-item decision of `namespace`, the mirror of
+    `collection`, mined from its document at `item`, whose list names no origin: the
+    extractor's scope for it and its governing item (`origin_item`)."""
     from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
     from server.memory.api.models_decision import DecisionRecordInput
     from server.memory.app.decision import handle_decision_record
+    from server.memory.domain.decision_scope import item_scope
     from server.memory.domain.provenance import pipeline_actor
 
     with pipeline_actor(SYNC_WORKER_ACTOR):
@@ -311,7 +331,9 @@ async def record_as_extractor(
                 source_class="derived",
                 source_resource_id=citation,
                 valid_at=valid_at,
-            )
+            ),
+            scope=item_scope(collection, namespace, "", item) if item else None,
+            origin_item=item,
         )
     return str(out.memory_key)
 
@@ -325,9 +347,12 @@ async def record_mined(
     section: str,
     quote: str | Quote,
     doc_metadata: Mapping[str, Any] | None = None,
+    *,
+    doc_revision: int = 1,
 ) -> None:
-    """The edge the extractor writes for the extractor's row of `key`, mined from `uri`
-    (whose metadata gives its origin) with one quote: its words alone, or located."""
+    """The edge the extractor writes for the extractor's row of `key`, mined from `uri` at
+    `doc_revision` (whose metadata gives its origin) with one quote: its words alone, or
+    located."""
     from server.memory.app import decision_lineage
     from server.memory.store import memory_rows_by_identity_keys
 
@@ -339,7 +364,7 @@ async def record_mined(
         doc_namespace=doc_namespace,
         source_uri=uri,
         section=section,
-        doc_revision=1,
+        doc_revision=doc_revision,
         doc_metadata=doc_metadata or {},
         quotes=[
             quote if isinstance(quote, Quote) else Quote(quote, None, "", None, None, None, "")
@@ -372,6 +397,58 @@ async def rows(org: str, namespace: str) -> dict[str, dict[str, Any]]:
         {"org": org, "ns": namespace, "agent": EXTRACTOR_AGENT},
     )
     return {str(r["memory_key"]): dict(r) for r in got}
+
+
+# The tables a decision's names reach, each with its name column: the alias map (either
+# side of a row), its blocking keys and the degree rows.
+ALIAS_TABLES = {
+    "loom.entity_canonical_map": ("mention_text", "canonical_text"),
+    "loom.entity_name_keys": ("name",),
+    "loom.entity_degree": ("entity",),
+}
+
+
+async def alias_names(org: str, namespace: str) -> dict[str, set[str]]:
+    """table -> every name each table of ALIAS_TABLES holds in the namespace, every
+    version."""
+    from server.core.ch import get_client
+
+    out: dict[str, set[str]] = {}
+    for table, columns in ALIAS_TABLES.items():
+        found: set[str] = set()
+        for column in columns:
+            got = await get_client().query_all(
+                f"SELECT DISTINCT toString({column}) AS name FROM {table}"
+                " WHERE org = {org:String} AND namespace = {ns:String}"
+                " SETTINGS select_sequential_consistency = 1",
+                {"org": org, "ns": namespace},
+            )
+            found |= {str(r["name"]) for r in got}
+        out[table] = found
+    return out
+
+
+async def reached(org: str, namespace: str, name: str) -> None:
+    """Return once every table of ALIAS_TABLES holds `name`: a write's projection lands
+    after its row."""
+    deadline = time.monotonic() + 60
+    while True:
+        held = await alias_names(org, namespace)
+        if all(name in names for names in held.values()):
+            return
+        assert time.monotonic() < deadline, f"{name} never reached {held}"
+        await asyncio.sleep(0.5)
+
+
+async def projected_names(org: str, namespace: str, key: str, name: str) -> set[str]:
+    """The names the extractor's rows of `key` hold (`decision_purge.names_held`), once
+    every table of ALIAS_TABLES holds `name`, one of them."""
+    from server.memory.store import decision_purge
+
+    memory_id = str((await rows(org, namespace))[key]["memory_id"])
+    await reached(org, namespace, name)
+    found = await decision_purge.names_held(org, namespace, [key], {key: {memory_id}})
+    return set(found)
 
 
 async def edges(org: str, **where: str) -> list[dict[str, Any]]:
@@ -429,11 +506,13 @@ async def older_build_write(org: str, namespace: str, uri: str, *, deleted: bool
     await documents.insert_one(row, admission=admitting(row), over=doc.version)
 
 
-async def privacy_remove(org: str, namespace: str, uri: str, *, held: bool = False) -> None:
-    """A retention pass removes the document for privacy; `held`: a legal hold covers it,
-    so its record is `deferred` and the document stays."""
+async def privacy_remove(
+    org: str, namespace: str, uri: str, *, held: bool = False, cause: str = "retention"
+) -> None:
+    """A retention pass removes the document for privacy, for `cause`; `held`: a legal
+    hold covers it, so its record is `deferred` and the document stays."""
     from server.knowledge.app import document_removals
-    from server.knowledge.domain.removals import NoHolds
+    from server.knowledge.domain.removals import Decided, NoHolds
 
     class _Held:
         def covers(self, source_names: Any, source_uri: str) -> tuple[int, ...]:
@@ -443,11 +522,12 @@ async def privacy_remove(org: str, namespace: str, uri: str, *, held: bool = Fal
         org,
         namespace,
         [uri],
-        cause="retention",
+        cause=cause,
         source=None,
         pass_id=f"p_{uuid.uuid4().hex[:8]}",
         actor="worker:knowledge-retention",
         held=_Held() if held else NoHolds(),
+        decided=Decided("retention"),
     )
 
 

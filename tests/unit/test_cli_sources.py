@@ -5,6 +5,7 @@ do not go together, and `show`'s lines for an admin and a viewer."""
 
 from __future__ import annotations
 
+import argparse
 import json
 from pathlib import Path
 from typing import Any
@@ -148,6 +149,118 @@ def test_at_a_terminal_it_previews_asks_and_sends_the_confirm(
     assert "--cancel-pending pc_31" in out
 
 
+def test_at_a_terminal_a_change_that_only_shortens_threads_shows_them_and_asks(
+    wired: Wire, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Cutting older messages takes the confirm and the pending hour, as deleting does: the
+    # terminal shows the threads, asks, and says when they go and how to stop it.
+    would = _would(documents=0) | {"shortened": 3}
+    server = wired(
+        ScriptedServer(
+            knowledge_source_set_retention=[
+                _answer(would_delete=would),
+                _answer(
+                    changed=True,
+                    pending_change={
+                        "id": "pc_32",
+                        "cause": "retention",
+                        "documents": 0,
+                        "by_type": {},
+                        "deletes_at": "2026-12-13T15:05:00Z",
+                    },
+                ),
+            ],
+            knowledge_source_inspect=[_inspect(kind="slack")],
+        )
+    )
+    shown = terminal(monkeypatch, NAME)
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    code, out, _ = _run(capsys, "retention", "--retention-days", "30")
+    assert code == 0 and len(shown) == 1
+    preview, applied = _sent(server)
+    assert preview["dry_run"] is True
+    assert applied == {"name": NAME, "retention_days": 30, "confirm": NAME, "preview_sha256": HASH}
+    lines = out.splitlines()
+    assert lines[:3] == [
+        "Retention of board-calls: 30 days after the conversation (now: none).",
+        "  3 threads lose older messages, from every earlier version too, 1 hour after you "
+        "confirm.",
+        "Retention change pc_32: older messages of chat threads past retention will be "
+        "deleted at 2026-12-13 15:05 UTC.",
+    ]
+    assert lines[3] == "  3 threads lose older messages, from every earlier version too."
+    assert "--cancel-pending pc_32" in lines[4]
+
+
+def _thread_cut(**over: Any) -> dict[str, Any]:
+    """A pending retention change of a chat source that deletes no document: it cuts
+    older messages from threads."""
+    change = {"id": "pc_32", "cause": "retention", "documents": 0, "by_type": {}}
+    return change | {"deletes_at": "2026-12-13T15:05:00Z"} | over
+
+
+def test_the_confirm_by_flags_of_a_change_that_only_shortens_threads_names_the_cut(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # The command a dry run prints: an answer of "0 documents will be deleted" would tell
+    # the admin nothing goes while a cut that cannot be undone waits.
+    wired(
+        ScriptedServer(
+            knowledge_source_set_retention=[_answer(changed=True, pending_change=_thread_cut())],
+            knowledge_source_inspect=[_inspect(kind="slack")],
+        )
+    )
+    code, out, _ = _run(
+        capsys, "retention", "--retention-days", "30", "--confirm", NAME, "--preview-sha256", HASH
+    )
+    assert code == 0
+    assert out.splitlines()[0] == (
+        "Retention change pc_32: older messages of chat threads past retention will be "
+        "deleted at 2026-12-13 15:05 UTC."
+    )
+    assert "0 documents" not in out
+
+
+def test_a_dry_run_that_only_shortens_held_threads_says_so_and_prints_the_confirm(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    would = _would(documents=0) | {"shortened": 0, "shortened_on_hold": 2}
+    wired(
+        ScriptedServer(
+            knowledge_source_set_retention=[_answer(would_delete=would)],
+            knowledge_source_inspect=[_inspect(kind="slack")],
+        )
+    )
+    code, out, _ = _run(capsys, "retention", "--retention-days", "30", "--dry-run")
+    assert code == 0
+    assert "  2 threads on legal hold lose older messages when the hold is released." in out
+    (apply,) = [line.strip() for line in out.splitlines() if line.strip().startswith("loom ")]
+    assert _retention_body(apply)["preview_sha256"] == HASH
+
+
+def test_a_dry_run_that_only_shortens_threads_prints_the_confirm_command(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    would = _would(documents=0) | {"shortened": 1}
+    wired(
+        ScriptedServer(
+            knowledge_source_set_retention=[_answer(would_delete=would)],
+            knowledge_source_inspect=[_inspect(kind="slack")],
+        )
+    )
+    code, out, _ = _run(capsys, "retention", "--retention-days", "30", "--dry-run")
+    assert code == 0
+    assert "  1 thread loses older messages, from every earlier version too, 1 hour after" in out
+    assert "Would delete" not in out
+    (apply,) = [line.strip() for line in out.splitlines() if line.strip().startswith("loom ")]
+    assert _retention_body(apply) == {
+        "name": NAME,
+        "retention_days": 30,
+        "confirm": NAME,
+        "preview_sha256": HASH,
+    }
+
+
 def test_a_mismatched_name_at_the_terminal_sends_nothing(
     wired: Wire, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -197,6 +310,11 @@ def test_cancel_pending_prints_what_it_restored(
         ("--cancel-pending", "pc_31", "--retention-days", "30"),
         ("--cancel-pending", "pc_31", "--dry-run"),
         ("--retention-days", "0"),
+        ("--cancel-pending", "pc_31", "--backfill-days", "5"),
+        ("--cancel-pending", "pc_31", "--backfill-all"),
+        ("--check-store", "--backfill-all"),
+        ("--backfill-days", "-1"),
+        ("--backfill-days", "36501"),
     ],
 )
 def test_flags_that_do_not_go_together_exit_2_with_no_request(
@@ -205,6 +323,77 @@ def test_flags_that_do_not_go_together_exit_2_with_no_request(
     server = wired(ScriptedServer())
     code, _, err = _run(capsys, "retention", *flags)
     assert code == 2 and err and not server.bodies
+
+
+def _window_sent(server: ScriptedServer) -> list[dict[str, Any]]:
+    keep = {"name", "retention_days", "dry_run", "backfill_days", "backfill_all"}
+    return [{k: v for k, v in b.items() if k in keep} for b in server.sent(SET)]
+
+
+def test_a_window_is_sent_and_said_as_the_first_run_reads(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `--backfill-days` or `--backfill-all` is not sent as its field, or the
+    answer does not say how far back the first run reads."""
+    server = wired(
+        ScriptedServer(
+            knowledge_source_set_retention=[
+                _answer(changed=True, backfill_days=730),
+                _answer(changed=True, backfill_days=None),
+            ],
+            knowledge_source_inspect=[_inspect(kind="mcp"), _inspect(kind="mcp")],
+        )
+    )
+    code, out, _ = _run(capsys, "retention", "--backfill-days", "730")
+    assert code == 0 and "First run reads back 730 days." in out
+    code, out, _ = _run(capsys, "retention", "--backfill-all")
+    assert code == 0 and "First run reads every item." in out
+    assert _window_sent(server) == [
+        {"name": NAME, "backfill_days": 730},
+        {"name": NAME, "backfill_all": True},
+    ]
+
+
+def test_a_dry_runs_window_is_previewed_and_its_apply_command_reads_back(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    wired(
+        ScriptedServer(
+            knowledge_source_set_retention=[_answer(would_delete=_would(), backfill_days=None)],
+            knowledge_source_inspect=[_inspect(kind="mcp")],
+        )
+    )
+    args = ("--retention-days", "30", "--backfill-days", "0", "--dry-run")
+    code, out, _ = _run(capsys, "retention", *args)
+    assert code == 0
+    assert "First run reads only items from after the source was added (now: every item)." in out
+    (apply,) = [line.strip() for line in out.splitlines() if line.strip().startswith("loom ")]
+    assert _retention_body(apply) == {
+        "name": NAME,
+        "retention_days": 30,
+        "backfill_days": 0,
+        "confirm": NAME,
+        "preview_sha256": HASH,
+    }
+
+
+def test_both_window_flags_are_refused_by_the_parser(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = wired(ScriptedServer())
+    with pytest.raises(SystemExit) as e:
+        _run(capsys, "retention", "--backfill-days", "30", "--backfill-all")
+    assert e.value.code == 2 and not server.bodies
+
+
+def test_the_retention_help_names_the_window() -> None:
+    """Fails when the help says nothing of what the window reads or that it deletes
+    nothing."""
+    retention = parsed("loom sources retention --namespace eng --name tickets --backfill-all")
+    assert retention.backfill_all is True and retention.backfill_days is None
+    text = " ".join(cli_sources._RETENTION_HELP.split())
+    assert "--backfill-days and --backfill-all set how far back its first run reads" in text
+    assert "the window deletes nothing stored" in text
 
 
 def test_retention_days_with_no_retention_is_refused_by_the_parser(
@@ -289,6 +478,44 @@ def test_a_server_without_the_op_changes_nothing(
     assert "nothing was changed" in err
 
 
+@pytest.mark.parametrize(
+    ("flag", "field"),
+    [
+        ("--follow-store", "follow_store"),
+        ("--check-store", "start_store_check"),
+        ("--backfill-all", "backfill_all"),
+    ],
+)
+def test_a_retention_field_the_server_did_not_apply_ends_with_1(
+    wired: Wire, capsys: pytest.CaptureFixture[str], flag: str, field: str
+) -> None:
+    """Fails when a setting a server a release behind names in `ignored_args` reads as made
+    ("... nothing was changed.", "The server did not start a Zoom check.") or exits 0: the
+    op has no `APPLIED_FIELDS` entry, so the transport raises nothing for it."""
+    wired(ScriptedServer(knowledge_source_set_retention=[_answer(ignored_args=[field])]))
+    code, out, err = _run(capsys, "retention", flag)
+    assert code == 1 and out == ""
+    assert err.strip() == (
+        f"loom sources: not applied by this server: {field}; try again after the upgrade"
+    )
+
+
+def test_a_preview_without_the_setting_asks_for_no_name(
+    wired: Wire, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The preview at a terminal counted what goes without the setting: nothing to confirm.
+    ignored = _answer(would_delete=_would(), ignored_args=["follow_store"])
+    server = wired(ScriptedServer(knowledge_source_set_retention=[ignored]))
+    shown = terminal(monkeypatch)
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    code, out, err = _run(capsys, "retention", "--follow-store")
+    assert code == 1 and out == "" and shown == []
+    assert [b.get("dry_run") for b in _sent(server)] == [True]
+    assert err.strip() == (
+        "loom sources: not applied by this server: follow_store; try again after the upgrade"
+    )
+
+
 # ---- show ----
 
 
@@ -328,6 +555,41 @@ def test_show_prints_an_admins_view_with_a_cancel_command_that_reads_back(
     assert lines[6].startswith("Deferred by legal holds: 2 (")
 
 
+@pytest.mark.parametrize(
+    ("served", "line"),
+    [
+        ({"secret_policy": ""}, "Secrets: as the deployment's default policy says."),
+        ({"secret_policy": "hold"}, "Secrets: held apart behind a placeholder."),
+        (
+            {"secret_policy": "refuse", "secret_allow_pattern_count": 2},
+            "Secrets: the document is not stored; 2 allow patterns.",
+        ),
+    ],
+)
+def test_show_prints_the_secret_policy_when_served(
+    wired: Wire, capsys: pytest.CaptureFixture[str], served: dict[str, Any], line: str
+) -> None:
+    wired(ScriptedServer(knowledge_source_inspect=[_inspect(**served)]))
+    code, out, _ = _run(capsys, "show")
+    assert code == 0 and line in out.splitlines()
+    wired(ScriptedServer(knowledge_source_inspect=[_inspect()]))
+    _, out, _ = _run(capsys, "show")
+    assert "Secrets:" not in out
+
+
+def test_show_names_a_pending_change_that_cuts_threads_as_the_cut(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    view = _inspect(kind="slack", retention_days=30, pending_changes=[_thread_cut()])
+    wired(ScriptedServer(knowledge_source_inspect=[view]))
+    code, out, _ = _run(capsys, "show")
+    assert code == 0
+    assert (
+        "Pending pc_32 (retention): older messages of chat threads past retention will be "
+        "deleted at 2026-12-13 15:05 UTC." in out.splitlines()
+    )
+
+
 def test_show_prints_the_follow_lines_after_retention_and_links_after_pending(
     wired: Wire, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -343,6 +605,29 @@ def test_show_prints_the_follow_lines_after_retention_and_links_after_pending(
     assert lines[7] == "Recording links: on."
 
 
+# Fails when the deletions Zoom made that Loom holds go unsaid, or the commands out of
+# the hold are missing; a source that does not follow prints none.
+def test_show_prints_the_held_store_deletions_and_the_way_out(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    view = _admin_view() | {"follow_store": True, "sync": {"store_deleted_held": 4}}
+    wired(ScriptedServer(knowledge_source_inspect=[view]))
+    code, out, _ = _run(capsys, "show")
+    lines = out.splitlines()
+    at = lines.index("Delete transcripts Zoom has deleted: on.")
+    assert code == 0
+    assert lines[at + 1] == (
+        "  Loom holds 4 copies of meetings Zoom deleted or trashed, more than it removes on its "
+        "own: none was removed."
+    )
+    assert "--name board-calls --no-follow-store" in lines[at + 2]
+    assert "--name board-calls --check-store" in lines[at + 3]
+    assert "--name board-calls --follow-store --dry-run" in lines[at + 4]
+    wired(ScriptedServer(knowledge_source_inspect=[view | {"follow_store": False}]))
+    _, out, _ = _run(capsys, "show")
+    assert "Loom holds" not in out
+
+
 @pytest.mark.parametrize(
     ("kind", "scope", "clause"),
     [
@@ -354,6 +639,7 @@ def test_show_prints_the_follow_lines_after_retention_and_links_after_pending(
         ),
         ("gdrive", "all", "30 days after each document's last change"),
         ("notion", "all", "30 days after each document's last change"),
+        ("github", "all", "30 days after the issue's last change"),
     ],
 )
 def test_the_retention_clause_counts_from_the_kinds_item_time(
@@ -410,6 +696,35 @@ def test_show_with_no_retention_or_an_unreadable_one(
 
 
 @pytest.mark.parametrize(
+    ("window", "line"),
+    [
+        (730, "First run reads back 730 days."),
+        (0, "First run reads only items from after the source was added."),
+        (None, "First run reads every item."),
+    ],
+)
+def test_show_prints_an_assigned_sources_first_run_window(
+    wired: Wire, capsys: pytest.CaptureFixture[str], window: int | None, line: str
+) -> None:
+    """Fails when `show` leaves out an assigned source's window, or prints one where its
+    retention could not be read or the source takes none."""
+    view = {"kind": "mcp", "retention_days": 0, "retention_scope": "all", "backfill_days": window}
+    wired(
+        ScriptedServer(
+            knowledge_source_inspect=[
+                _inspect(**view),
+                _inspect(**view, retention_unreadable=True),
+                _inspect(kind="mcp", backfill_days=window),
+            ]
+        )
+    )
+    out = _run(capsys, "show")[1]
+    assert line in out and "No retention: kept until its worker reports them gone." in out
+    assert "First run" not in _run(capsys, "show")[1]
+    assert "First run" not in _run(capsys, "show")[1]
+
+
+@pytest.mark.parametrize(
     ("kind", "label"),
     [
         ("recording", "No retention: kept until someone deletes them in Loom"),
@@ -417,7 +732,9 @@ def test_show_with_no_retention_or_an_unreadable_one(
         ("slack", "No retention: kept while Slack has them"),
         ("notion", "No retention: kept while Notion has them"),
         ("linear", "No retention: kept while Linear has them"),
-        ("mcp", "No retention"),
+        ("github", "No retention: kept while GitHub has them"),
+        ("mcp", "No retention: kept until its worker reports them gone"),
+        ("wiki", "No retention"),
     ],
 )
 def test_the_no_retention_label_says_what_keeps_the_documents(kind: str, label: str) -> None:
@@ -610,13 +927,19 @@ def test_links_flags_that_do_not_go_together_exit_2(
 def test_a_server_without_recording_links_changes_nothing(
     wired: Wire, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    unsupported = (
-        "Not changed: the server that answered does not support recording links yet. Try again."
-    )
+    # An answer that names the fields it ignored: the line both CLIs print, naming the
+    # setting and not the confirm that guards it, and exit 1.
     ignored = _updated(ignored_args=["recording_links", "confirm"])
     wired(ScriptedServer(knowledge_source_update=[ignored]))
     code, out, err = _links(capsys, "--on", "--confirm", WEEKLY)
-    assert code == 2 and out == "" and err.strip() == unsupported
+    assert code == 1 and out == ""
+    assert err.strip() == (
+        "loom sources: not applied by this server: recording_links; try again after the upgrade"
+    )
+    # A replica that refuses the update for the source's kind keeps its own words.
+    unsupported = (
+        "Not changed: the server that answered does not support recording links yet. Try again."
+    )
     wired(ScriptedServer(knowledge_source_update=[_refused(422, "BAD_KIND")]))
     code, _, err = _links(capsys, "--off")
     assert code == 2 and err.strip() == unsupported
@@ -817,6 +1140,147 @@ def test_rules_add_sends_one_typed_rule(
         assert "https://drive.google.com/file/d/1AbC/view" in apply
 
 
+@pytest.mark.parametrize(
+    ("flags", "rule", "label"),
+    [
+        (
+            ["--author", "U0123ABCD"],
+            {"kind": "author", "value": {"author_id": "U0123ABCD"}},
+            "Written by U0123ABCD",
+        ),
+        (
+            ["--non-human"],
+            {"kind": "author", "value": {"non_human": "true"}},
+            "Written by a bot or integration",
+        ),
+        (
+            ["--label", "security"],
+            {"kind": "label", "value": {"label": "security"}},
+            "Labelled 'security'",
+        ),
+        (
+            ["--container", "C0123ABCD"],
+            {"kind": "container", "value": {"container_id": "C0123ABCD"}},
+            "In C0123ABCD",
+        ),
+        (
+            ["--path-prefix", "/eng/runbooks"],
+            {"kind": "path_prefix", "value": {"path": "/eng/runbooks"}},
+            "Under /eng/runbooks",
+        ),
+        (
+            ["--min-length", "500"],
+            {"kind": "min_length", "value": {"chars": "500"}},
+            "Shorter than 500 characters",
+        ),
+    ],
+    ids=["author", "non_human", "label", "container", "path_prefix", "min_length"],
+)
+def test_rules_add_sends_a_field_rule_and_prints_a_command_that_reads_back(
+    wired: Wire,
+    capsys: pytest.CaptureFixture[str],
+    flags: list[str],
+    rule: dict[str, Any],
+    label: str,
+) -> None:
+    preview = {"index": 0, "kind": rule["kind"], "matches": 2, "sample": []}
+    server = wired(
+        ScriptedServer(
+            knowledge_source_inspect=[_inspect(kind="slack")],
+            knowledge_source_set_rules=[_rules_answer(previews=[preview], would_delete=_would(2))],
+        )
+    )
+    code, out, _ = _run(capsys, "rules", "add", *flags, "--dry-run")
+    assert code == 0 and server.sent(RULES)[0]["add"] == [rule]
+    assert f"Exclusion rule for board-calls: {label}" in out
+    (apply,) = [ln.strip() for ln in out.splitlines() if ln.strip().startswith("loom ")]
+    assert _rule_body(apply) == {
+        "name": NAME,
+        "add": [rule],
+        "confirm": NAME,
+        "preview_sha256": HASH,
+    }
+
+
+def test_the_author_flag_names_the_participant_flags_that_match_a_person_anywhere() -> None:
+    helps = _rules_add_helps()
+    assert (
+        "--slack-user-id (chat)" in helps["--author"] and "--email (meetings)" in helps["--author"]
+    )
+    assert "--speaker-name" not in helps["--author"]
+    assert (
+        helps["--min-length"] == "items shorter than N characters, checked once Loom has read them"
+    )
+    # The participant flags keep their help.
+    assert helps["--slack-user-id"] == "threads this Slack user wrote in"
+    assert helps["--email"] == "meetings an attendee with this email joined"
+
+
+def _rules_add_helps() -> dict[str, str]:
+    """Each option of `loom sources rules add` with its help."""
+    from loom.cli import build_parser
+
+    parser = build_parser()
+    for word in ("sources", "rules", "add"):
+        subs = [a for a in parser._actions if isinstance(a, argparse._SubParsersAction)]
+        parser = subs[0].choices[word]
+    return {o: str(a.help or "") for a in parser._actions for o in a.option_strings}
+
+
+@pytest.mark.parametrize(
+    ("reason", "words"),
+    [
+        (
+            "no_author",
+            "2 stored threads have no author Loom can read, so this rule can't match them; they stay in Loom.",
+        ),
+        (
+            "no_labels",
+            "2 stored threads have no labels Loom recorded, so this rule can't match them; they stay in Loom.",
+        ),
+        (
+            "no_container",
+            "2 stored threads have no container Loom recorded, so this rule can't match them; they stay in Loom.",
+        ),
+        (
+            "no_path",
+            "2 stored threads have no path Loom recorded, so this rule can't match them; they stay in Loom.",
+        ),
+        ("no_chars", "2 stored threads have no length Loom can read; they stay in Loom."),
+    ],
+)
+def test_each_field_rule_s_unchecked_reason_reads_as_a_sentence(
+    wired: Wire, capsys: pytest.CaptureFixture[str], reason: str, words: str
+) -> None:
+    preview = {"index": 0, "matches": 0, "unchecked": {"count": 2, "reason": reason}}
+    wired(
+        ScriptedServer(
+            knowledge_source_inspect=[_inspect(kind="slack")],
+            knowledge_source_set_rules=[_rules_answer(previews=[preview])],
+        )
+    )
+    code, out, _ = _run(capsys, "rules", "add", "--container", "C0123ABCD", "--dry-run")
+    assert code == 0 and f"  Not checked: {words}" in out
+
+
+def test_an_added_length_rule_says_loom_never_stores_what_it_matches(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    preview = {"index": 0, "rule_id": "r_3", "kind": "min_length", "matches": 0}
+    wired(
+        ScriptedServer(
+            knowledge_source_inspect=[_inspect()],
+            knowledge_source_set_rules=[_rules_answer(previews=[preview], changed=True)],
+        )
+    )
+    code, out, _ = _run(capsys, "rules", "add", "--min-length", "200", "--preview-sha256", HASH)
+    assert code == 0
+    assert (
+        "Added rule r_3: Shorter than 200 characters. It matches no stored transcript; Loom never "
+        "stores one it matches." in out
+    )
+
+
 def test_an_unknown_document_prints_the_servers_message(
     wired: Wire, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -931,6 +1395,14 @@ def test_rules_remove_at_a_terminal_asks_and_a_mismatch_sends_nothing(
 def test_what_a_removal_brings_back_agrees_with_its_count(n: int, exact: bool, line: str) -> None:
     answer = {"returns_now": n, "returns_now_exact": exact}
     assert cli_source_rules.returns_line(answer, "gdrive") == line
+
+
+def test_a_recording_removal_names_the_days_its_source_lists_back() -> None:
+    answer = {"returns_now": 2, "returns_now_exact": True}
+    assert "that Zoom still lists (last 90 days)" in cli_source_rules.returns_line(
+        answer, "recording", backfill_days=90
+    )
+    assert "(last 30 days)" in cli_source_rules.returns_line(answer, "recording")
 
 
 def test_rules_cancel_sends_cancel_pending_alone(
@@ -1202,8 +1674,7 @@ def test_an_older_server_or_a_refusal_changes_nothing(
     code, out, err = _optout(capsys, "--reaction", "no_entry_sign", "--confirm", BOARD)
     assert code == 1 and out == ""
     assert err.strip() == (
-        "The server that answered did not apply optout_reaction: a Loom process runs an older "
-        "build; retry once the rollout is done."
+        "loom sources: not applied by this server: optout_reaction; try again after the upgrade"
     )
     scope = _refused(422, "BAD_CONFIG", reason="scope_missing")
     scope[1]["detail"]["message"] = "optout_reaction: the token lacks reactions:read"

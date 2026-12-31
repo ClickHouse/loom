@@ -9,8 +9,16 @@ never edits its target. The reporter is the person the token stands for (`token_
 never a body field, so a user erasure finds their reports. Every get checks that the
 caller can read the target now; a report whose target the caller cannot read hides the
 words written about it. A removal request (kind `remove`) is filed and finished in
-`server.knowledge.app.removal_requests`. Rules live in `server.knowledge.domain.reports`,
-statements in `server.knowledge.store.reports` (docs/architecture/knowledge-reports.md).
+`server.knowledge.app.removal_requests`. A person's `wrong` label on an assistant answer
+files review drafts about the items the answer cited (`file_answer_drafts`), under the
+server's own actor with the labeler as reporter. Rules live in
+`server.knowledge.domain.reports`, statements in `server.knowledge.store.reports`
+(docs/architecture/knowledge-reports.md).
+
+ClickHouse-only writes a report's next version under its claim, one writer at a time.
+Under the Postgres authority a report is a Postgres head written with no claim: a filing
+inserts it, and every change replaces it at the version it read, so a change that finds the
+head moved reads it again and decides again (`turn`, `write_version`, `rereading`).
 """
 
 from __future__ import annotations
@@ -19,20 +27,25 @@ import hashlib
 import json
 import logging
 import time
-from typing import TYPE_CHECKING, Any, NamedTuple
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from contextlib import asynccontextmanager
+from typing import TYPE_CHECKING, Any, NamedTuple, NoReturn
 
+from server.assistant.domain.feedback import CitedItem, answer_problem
 from server.auth import machines
-from server.core import ch
+from server.core import ch, label_scope, pg
 from server.core.datetimes import naive_utc_now
 from server.core.errors import (
     AuthInsufficientError,
     BackendUnavailableError,
+    ErasureRunningError,
     NotFoundError,
     OverloadedError,
     PreconditionFailedError,
     ValidationError,
 )
 from server.core.repo_base import _CHClient
+from server.identity.app import policy_gate
 from server.knowledge.api.models_reports import (
     KnowledgeReport,
     KnowledgeReportDetail,
@@ -48,11 +61,15 @@ from server.knowledge.api.models_reports import (
     KnowledgeReportsUpdateInput,
     KnowledgeReportsUpdateOutput,
     KnowledgeReportTarget,
+    RemovalItemWire,
     ResolutionActionWire,
 )
-from server.knowledge.app import record_writes, report_refs
+from server.knowledge.app import document_state, record_writes, report_refs
 from server.knowledge.domain import reports as rules
+from server.knowledge.store import pg_reports
 from server.knowledge.store import reports as reports_store
+from server.memory.domain.provenance import ANSWER_FEEDBACK_ACTOR
+from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.observability import degradations
 
 if TYPE_CHECKING:
@@ -180,7 +197,8 @@ async def _target_now(
             ),
             exact=exact,
         )
-        # Agent "*" reads the key across users: a report keeps its user, as `same_user` does.
+        # Agent "*" with no user reads the key across users: a report keeps its user, as
+        # `same_user` does.
         if found is None or found.user_id != row["user_id"]:
             return None
         return _Target(
@@ -205,14 +223,25 @@ async def _target_now(
 
 
 def _changed(row: dict[str, Any], now: _Target | None) -> bool:
+    """Whether a report's target is no longer what was reported: gone, or holding
+    another revision or hash. A memory row whose hash the report holds has changed when
+    it holds another hash, or when it was stored again since the report and its status
+    is outside `SERVED_STATUSES`. A copy of a served row with the text it had (an entity
+    pass, a touch, a pin) moves its version alone: readers are served the reported
+    text. A row superseded, rejected or marked a duplicate keeps its text and its hash,
+    and readers are not served it. A row that was not served when it was reported has
+    not changed while it is at the version the report holds."""
     if not row["target_kind"]:
         return False
     if now is None:
         return True
+    held = row["target_sha256"]
+    if row["target_kind"] == "memory" and held:
+        served = now.row is not None and now.row.status in SERVED_STATUSES
+        stored_again = int(row["target_version"]) != now.version
+        return bool(held != now.sha256) or (stored_again and not served)
     # A legacy document is at revision 0 with no hash until its first numbered revision.
-    return int(row["target_version"]) != now.version or bool(
-        row["target_sha256"] and row["target_sha256"] != now.sha256
-    )
+    return int(row["target_version"]) != now.version or bool(held and held != now.sha256)
 
 
 async def _known_documents(
@@ -250,9 +279,37 @@ def _is_reporter(row: dict[str, Any], person: str) -> bool:
     return not person or row["reporter"] == person
 
 
-def _summary(row: dict[str, Any], *, known: bool = True) -> KnowledgeReport:
+def _removal_document(row: dict[str, Any], known: bool) -> str:
+    """The namespace's own document a removal request is about, when the response serves
+    its address (`known`); '' for a decision, a mirrored copy or another report."""
+    own = row["kind"] == "remove" and row["target_kind"] == "document" and not row["target_copy"]
+    return row["target_key"] if known and own else ""
+
+
+async def _removal_items(
+    org: str, namespace: str, items: Sequence[tuple[dict[str, Any], str]]
+) -> list[RemovalItemWire]:
+    """What each removal request's document (a row and the address `_removal_document` or
+    a decision's citation gives it, '' for none) is, `meeting`, `chat` or `page`: as the
+    action that took it out recorded it, which still names it once it is purged, else as
+    the namespace's newest stored row at the address says, deleted or not
+    (`rules.removal_item`), all such addresses in one read. '' for a purged document no
+    action recorded."""
+    recorded = [rules.recorded_item(row["resolution_action"], at) for row, at in items]
+    unread = {at for (_, at), kind in zip(items, recorded, strict=True) if at and not kind}
+    heads = await document_state.head_facts(org, namespace, unread) if unread else {}
+    return [
+        kind or (rules.removal_item(heads[at].metadata) if at in heads else "")
+        for (_, at), kind in zip(items, recorded, strict=True)
+    ]
+
+
+def _summary(
+    row: dict[str, Any], *, known: bool = True, removal_item: RemovalItemWire = ""
+) -> KnowledgeReport:
     """A report's row; `known` False leaves out its document's address and revision, which
-    a caller who may not know of the document does not read (`known_documents`)."""
+    a caller who may not know of the document does not read (`known_documents`).
+    `removal_item`: what a removal request's document is (`_removal_items`)."""
     return KnowledgeReport(
         report_id=row["report_id"],
         version=int(row["version"]),
@@ -267,6 +324,7 @@ def _summary(row: dict[str, Any], *, known: bool = True) -> KnowledgeReport:
         updated_at=row["updated_at"],
         remove_what=row["remove_what"],
         resolution_action=served_action(row["resolution_action"]),
+        removal_item=removal_item,
     )
 
 
@@ -386,16 +444,103 @@ def claim_name(org: str, namespace: str, report_id: str) -> str:
     return f"knowledge-report:{org}:{namespace}:{report_id}"
 
 
-async def write_version(row: dict[str, Any], writer: str, started_s: int, people: set[str]) -> None:
-    """Insert a report version stamped with its writer inside the write fence both report
-    erasers take. `people`: everyone the version names (`people_named`) and its writer."""
-    await record_writes.fenced_insert(
-        record_writes.stamped(row, writer),
+class HeadMoved(Exception):
+    """Under the Postgres authority, a report write found the head another write left: a
+    first version met a report already filed, or a later one a head changed since it was
+    read. Nothing was written."""
+
+
+@asynccontextmanager
+async def turn(org: str, namespace: str, report_id: str) -> AsyncIterator[bool]:
+    """One change of a report, from its read to its write, yielding whether it may go
+    on: ClickHouse-only holds the report's claim, False when another change kept it past
+    the wait. Under the Postgres authority nothing is held: the write is conditional on the
+    version read (`write_version`)."""
+    if pg.enabled():
+        yield True
+        return
+    async with record_writes.claim(claim_name(org, namespace, report_id)) as held:
+        yield held
+
+
+async def rereading[T](change: Callable[[], Awaitable[T]], kept_moving: Callable[[], T]) -> T:
+    """`change`, a report's read, its decision and its write, run again while the write
+    finds the head moved (HeadMoved), until CLAIM_WAIT_S, the wait a claim is given, has
+    passed: then the answer is `kept_moving()`, the caller's answer for a claim not taken.
+    ClickHouse-only runs it once, since its write never finds the head moved."""
+    deadline = time.monotonic() + record_writes.CLAIM_WAIT_S
+    while True:
+        try:
+            return await change()
+        except HeadMoved:
+            if time.monotonic() >= deadline:
+                break
+    return kept_moving()
+
+
+def _removes_note(read: Mapping[str, Any], row: Mapping[str, Any]) -> bool:
+    return bool(row["problem"] == rules.NOTE_REMOVED != read["problem"])
+
+
+async def write_version(
+    row: dict[str, Any],
+    writer: str,
+    started_s: int,
+    people: set[str],
+    *,
+    read: Mapping[str, Any] | None,
+    actor: str = "",
+) -> None:
+    """Write a report version stamped with its writer. `people`: everyone the version
+    names (`people_named`) and its writer; `read`: the head the version was built from,
+    None for a report's first version. `actor` stamps a server process in place of the
+    token's principal, with `source_class` `derived`, for a version the server files on
+    a person's behalf (`writer`).
+
+    ClickHouse-only inserts it inside the write fence both report erasers take, under the
+    claim its caller holds. Under the Postgres authority the version is the report's head,
+    committed under the org's report lock (`record_writes.committed`): a first version as
+    an insert, a later one over the head while it is still at `read`'s version; either
+    raises HeadMoved, writing nothing, when another write got there first. A version that
+    replaces the note of a report the first boot copied rewrites the note in its frozen
+    ClickHouse versions first, so a failed rewrite leaves the head to retry from."""
+    stamped = record_writes.stamped(row, writer)
+    if actor:
+        stamped |= {"actor": actor, "source_class": "derived"}
+    if not pg.enabled():
+        await record_writes.fenced_insert(
+            stamped,
+            started_s,
+            people,
+            lease=rules.writer_lease_name(row["org"]),
+            insert=reports_store.insert_version,
+        )
+        return
+    pg_reports.refuse_unstorable(stamped)
+    org, namespace, report_id = row["org"], row["namespace"], row["report_id"]
+    if (
+        read is not None
+        and _removes_note(read, row)
+        and await pg_reports.copied(org, namespace, report_id)
+    ):
+        await reports_store.rewrite_frozen_note(org, namespace, report_id)
+
+    async def write(conn: Any) -> bool:
+        if read is None:
+            return await pg_reports.insert_new(conn, stamped) is not None
+        return await pg_reports.update_at_version(conn, stamped, int(read["version"]))
+
+    wrote = await record_writes.committed(
+        org,
+        namespace,
         started_s,
         people,
-        lease=rules.writer_lease_name(row["org"]),
-        insert=reports_store.insert_version,
+        lock_key=pg.REPORTS_LOCK_KEY,
+        busy=pg_reports.ReportsBusy,
+        write=write,
     )
+    if not wrote:
+        raise HeadMoved
 
 
 def blank_version(org: str, namespace: str, reporter: str) -> dict[str, Any]:
@@ -436,6 +581,7 @@ def blank_version(org: str, namespace: str, reporter: str) -> dict[str, Any]:
         "written_by": "",
         "created_at": now,
         "updated_at": now,
+        **label_scope.head_defaults(),
     }
 
 
@@ -479,6 +625,11 @@ def _check_read(input: KnowledgeReportsSubmitInput, target: _Target) -> None:
 
 def busy() -> OverloadedError:
     return OverloadedError("another change to this report is running; retry", retry_after_s=1)
+
+
+def refuse_busy() -> NoReturn:
+    """A request's answer when other changes kept the report from it (`rereading`)."""
+    raise busy()
 
 
 async def _recorded_hits(
@@ -669,17 +820,121 @@ async def handle_knowledge_reports_submit(
     row["target_sha256"] = input.target_sha256 or target.sha256
     await _check_cited(row, _cited(evidence, input.run_id))
     row["search"] = rules.search_text(search, await _recorded_hits(row, search))
-    async with record_writes.claim(claim_name(input.org, input.namespace, report_id)) as held:
+    state, version = await file_once(row, started_s)
+    return KnowledgeReportsSubmitOutput(report_id=report_id, state=state, version=version)
+
+
+async def file_once(
+    row: dict[str, Any], started_s: int, *, actor: str = ""
+) -> tuple[rules.ReportState, int]:
+    """Write version 1 of `row` unless its report exists: the report's state and version.
+    ClickHouse-only looks for the report and writes it under the report's claim, so one
+    replica files it; under the Postgres authority no claim is held, and a filing of the
+    same report meets this one as the insert's conflict. Raises `busy()` when the claim
+    is held, or when the report met was erased since. `actor` goes to `write_version`."""
+    org, namespace, report_id = row["org"], row["namespace"], row["report_id"]
+
+    async def write() -> None:
+        people = {row["reporter"], row["user_id"]}
+        await write_version(row, row["reporter"], started_s, people, read=None, actor=actor)
+
+    if pg.enabled():
+        try:
+            await write()
+        except HeadMoved:
+            existing = await reports_store.latest(org, namespace, report_id)
+            if existing is None:  # filed and erased since
+                raise busy() from None
+            return existing["state"], int(existing["version"])
+        return "open", 1
+    async with record_writes.claim(claim_name(org, namespace, report_id)) as held:
         if not held:
             raise busy()
-        existing = await reports_store.latest(input.org, input.namespace, report_id)
+        existing = await reports_store.latest(org, namespace, report_id)
         if existing is not None:
-            return KnowledgeReportsSubmitOutput(
-                report_id=report_id, state=existing["state"], version=int(existing["version"])
-            )
-        people = {row["reporter"], row["user_id"]}
-        await write_version(row, row["reporter"], started_s, people)
-    return KnowledgeReportsSubmitOutput(report_id=report_id, state="open", version=1)
+            return existing["state"], int(existing["version"])
+        await write()
+    return "open", 1
+
+
+async def file_answer_drafts(
+    org: str, run_id: str, targets: Sequence[CitedItem], *, labeler: str
+) -> int:
+    """The review drafts a person's `wrong` label on an answer's run opens: one open
+    `incorrect` report per target, in the target's namespace, filed under
+    `ANSWER_FEEDBACK_ACTOR` with the labeler as its reporter. A target is skipped when its
+    namespace takes no drafts (`_takes_drafts`), or when a read of it now no longer holds
+    the cited version (and the cited copy, when the answer read one). A memory target is
+    read as a namespace-wide `memory.get` reads it, so a person's own row never takes a
+    draft from someone else's label. The problem text names the run, so a repeat of the
+    label files nothing new. Returns how many targets hold a draft this call filed or
+    found; a target skipped counts none, even when an earlier call filed its draft. A
+    target whose checks, read or filing meet an erasure, an overload or an unavailable
+    backend is skipped and logged by the error's class: the label is stored already, and
+    the other targets still take theirs."""
+    held = 0
+    started_s = int(time.time())
+    # Each namespace is decided once: the gate asks a namespace once a call, so a later
+    # target there would pass a rule that denied the first.
+    takes: dict[str, bool] = {}
+    for target in targets:
+        try:
+            if target.namespace not in takes:
+                takes[target.namespace] = await _takes_drafts(org, target.namespace)
+            if takes[target.namespace] and await _file_answer_draft(
+                org, run_id, target, labeler, started_s
+            ):
+                held += 1
+        except (ErasureRunningError, OverloadedError, BackendUnavailableError) as e:
+            log.info("answer draft skipped: %s", type(e).__name__)
+    return held
+
+
+async def _takes_drafts(org: str, namespace: str) -> bool:
+    """Whether a person's `wrong` files review drafts in `namespace`: the labeler reads it
+    now, and its history rules admit the label's call there judged as a write, since the
+    drafts are written there, so a rule set that cannot be evaluated refuses them as it
+    refuses a report filed there. A denial is logged by its class."""
+    from server.auth.authz import row_in_scope
+    from server.operations.base import Role
+
+    if not await row_in_scope(org, namespace, Role.VIEWER, hides_answer=False):
+        return False
+    try:
+        await policy_gate.gate_namespace("assistant.feedback.submit", org, namespace, as_write=True)
+    except policy_gate.PolicyForbiddenError as e:
+        log.info("answer draft skipped: %s", type(e).__name__)
+        return False
+    return True
+
+
+async def _file_answer_draft(
+    org: str, run_id: str, target: CitedItem, labeler: str, started_s: int
+) -> bool:
+    """`file_answer_drafts` for one target in a namespace that takes drafts: whether its
+    draft exists now."""
+    row = {
+        **blank_version(org, target.namespace, labeler),
+        "kind": "incorrect",
+        "target_kind": target.kind,
+        "target_key": target.item_key,
+        "problem": rules.check_problem(answer_problem(run_id, target)),
+        "run_id": run_id,
+    }
+    now = await _target_now(row, exact=False)
+    if (
+        now is None
+        or now.version != target.version
+        or (target.doc_id and now.doc_id != target.doc_id)
+    ):
+        return False
+    row["target_copy"] = now.copy
+    if now.identity is not None:
+        row["agent"], row["user_id"], row["session_id"] = now.identity
+    row["target_version"], row["target_sha256"] = now.version, now.sha256
+    row["report_id"] = _report_id(row)
+    await file_once(row, started_s, actor=ANSWER_FEEDBACK_ACTOR)
+    return True
 
 
 class ReportRead(NamedTuple):
@@ -710,7 +965,7 @@ async def report_for_reader(org: str, namespace: str, report_id: str) -> ReportR
         if not await record_writes.maintainer(org, namespace):
             raise
         person = None
-    row = await reports_store.latest(org, namespace, report_id)
+    row = await report_refs.served_report(org, namespace, report_id)
     if row is None:
         return None
     mine = person is not None and _is_reporter(row, person)
@@ -816,10 +1071,13 @@ async def handle_knowledge_reports_get(
             admin = await record_writes.maintainer(input.org, input.namespace)
         if admin:
             requester_email, cited_document = await removal_requests.admin_fields(row)
+    # A decision's item is the document it cites, which only the namespace's admins read.
+    document = _removal_document(row, known) or cited_document
+    [removal_item] = await _removal_items(input.org, input.namespace, [(row, document)])
     # Words about the target may quote it: the reporter reads their own, and anyone reads
     # the rest only while they read what was reported.
     detail = KnowledgeReportDetail(
-        **_summary(row, known=known).model_dump(),
+        **_summary(row, known=known, removal_item=removal_item).model_dump(),
         target_changed=changed,
         problem=row["problem"] if mine or quotable else "",
         suggested_correction=row["suggested_correction"] if mine or quotable else "",
@@ -891,7 +1149,7 @@ async def handle_knowledge_reports_list(
         filed = await reports_store.copies_at(input.org, input.namespace, input.target_key)
         copies = await _known_copies(input.org, input.namespace, input.target_key, filed)
     read = reports_store.fold_by_target if input.group_by else reports_store.list_reports
-    rows = await read(
+    page = await read(
         input.org,
         input.namespace,
         states=list(input.states),
@@ -905,10 +1163,11 @@ async def handle_knowledge_reports_list(
         limit=input.limit + 1,
         copies=copies,
     )
-    # One row more than the page says whether more match. It leaves before the copies are
-    # checked, so it keeps no proof with the response.
-    truncated = len(rows) > input.limit
-    rows = rows[: input.limit]
+    # One row more than the page says whether more match, and so does a read that stopped at
+    # its scan cap. The row leaves before the copies are checked, so it keeps no proof with
+    # the response.
+    truncated = len(page.rows) > input.limit or page.capped
+    rows = page.rows[: input.limit]
     # Checked again for the page's own copies, with proofs: a copy the page leaves out never
     # holds the response, and a filtered page drops a copy the caller stopped knowing.
     known = await _known_documents(input.org, input.namespace, rows)
@@ -918,8 +1177,14 @@ async def handle_knowledge_reports_list(
         return KnowledgeReportsListOutput(
             targets=[_folded(r, known=_addressed(r, known)) for r in rows], truncated=truncated
         )
+    items = [(r, _removal_document(r, _addressed(r, known))) for r in rows]
+    kinds = await _removal_items(input.org, input.namespace, items)
     return KnowledgeReportsListOutput(
-        reports=[_summary(r, known=_addressed(r, known)) for r in rows], truncated=truncated
+        reports=[
+            _summary(r, known=_addressed(r, known), removal_item=kind)
+            for r, kind in zip(rows, kinds, strict=True)
+        ],
+        truncated=truncated,
     )
 
 
@@ -933,6 +1198,17 @@ async def handle_knowledge_reports_update(
     reads `taken` until it does. The rules that depend on the report (`check_reference`)
     run under its claim once it is read, so a missing report is not found whatever the
     request names."""
+    stored = await updated_report(input)
+    return KnowledgeReportsUpdateOutput(
+        report_id=stored["report_id"], state=stored["state"], version=stored["version"]
+    )
+
+
+async def updated_report(input: KnowledgeReportsUpdateInput) -> dict[str, Any]:
+    """The report version `knowledge.reports.update` stored for `input`, every column of
+    it, for a caller in process that needs one the op does not answer: an accepted
+    correction plan keeps the revision its resolve put the report on
+    (`corrections_apply._resolve`)."""
     await record_writes.require_rollout(every_replica_stores_reports, "knowledge reports")
     started_s = int(time.time())
     if input.action is None and not input.related:
@@ -958,38 +1234,42 @@ async def handle_knowledge_reports_update(
         await require_fleet(rules.REMOVAL_REQUEST_MIGRATION)
     person = await record_writes.person(input.org)
     maintainer = person or "-"
-    async with record_writes.claim(claim_name(input.org, input.namespace, input.report_id)) as held:
-        if not held:
-            raise busy()
-        row = await reports_store.latest(input.org, input.namespace, input.report_id)
-        if row is None:
-            raise NotFoundError(f"report {input.report_id!r} was not found")
-        if input.expected_version is not None and int(row["version"]) != input.expected_version:
-            raise PreconditionFailedError(
-                f"report {input.report_id!r} is at version {row['version']},"
-                f" not {input.expected_version}"
-            )
-        try:
-            next_row = await _built_version(row, input, maintainer)
-        except rules.ReportRefused as e:
-            raise _refusal(e) from e
-        if input.related:
-            next_row["related"] = await _linked(
-                input.org,
-                input.namespace,
-                row["report_id"],
-                list(row["related"]),
-                input.related,
-                person,
-            )
-        next_row["version"] = int(row["version"]) + 1
-        next_row["updated_at"] = naive_utc_now()
-        await write_version(next_row, maintainer, started_s, {*people_named(row), maintainer})
+
+    async def change() -> tuple[dict[str, Any], dict[str, Any]]:
+        async with turn(input.org, input.namespace, input.report_id) as held:
+            if not held:
+                raise busy()
+            row = await reports_store.latest(input.org, input.namespace, input.report_id)
+            if row is None:
+                raise NotFoundError(f"report {input.report_id!r} was not found")
+            if input.expected_version is not None and int(row["version"]) != input.expected_version:
+                raise PreconditionFailedError(
+                    f"report {input.report_id!r} is at version {row['version']},"
+                    f" not {input.expected_version}"
+                )
+            try:
+                next_row = await _built_version(row, input, maintainer)
+            except rules.ReportRefused as e:
+                raise _refusal(e) from e
+            if input.related:
+                next_row["related"] = await _linked(
+                    input.org,
+                    input.namespace,
+                    row["report_id"],
+                    list(row["related"]),
+                    input.related,
+                    person,
+                )
+            next_row["version"] = int(row["version"]) + 1
+            next_row["updated_at"] = naive_utc_now()
+            people = {*people_named(row), maintainer}
+            await write_version(next_row, maintainer, started_s, people, read=row)
+        return row, next_row
+
+    row, next_row = await rereading(change, refuse_busy)
     if ra is not None and next_row["state"] == "taken":
         next_row = await _settled(input.org, input.namespace, row["report_id"], ra) or next_row
-    return KnowledgeReportsUpdateOutput(
-        report_id=row["report_id"], state=next_row["state"], version=next_row["version"]
-    )
+    return next_row
 
 
 async def _settled(
@@ -1078,28 +1358,35 @@ async def handle_knowledge_reports_evidence(
     started_s = int(time.time())
     # Resolved before the read, so a refusal never says whether the report exists.
     person = await record_writes.person(input.org)
-    # Checked before the claim as well: a busy report answers another caller 404, not 503.
-    await _own_report(input, person)
-    async with record_writes.claim(claim_name(input.org, input.namespace, input.report_id)) as held:
-        if not held:
-            raise busy()
-        row = await _own_report(input, person)
-        try:
-            if row["kind"] == "remove":
-                raise rules.removal_takes_no_evidence()
-            evidence = rules.check_evidence(list(row["evidence"]) + input.evidence)
-            state = rules.after_evidence(row["state"], row["assignee"])
-        except rules.ReportRefused as e:
-            raise _refusal(e) from e
-        await _check_cited(row, [ref for ref in evidence if ref not in row["evidence"]])
-        next_row = {
-            **row,
-            "evidence": evidence,
-            "state": state,
-            "version": int(row["version"]) + 1,
-            "updated_at": naive_utc_now(),
-        }
-        await write_version(next_row, row["reporter"], started_s, people_named(row))
+    if not pg.enabled():
+        # Checked before the claim as well: a busy report answers another caller 404, not
+        # 503. Under the Postgres authority no claim is waited for.
+        await _own_report(input, person)
+
+    async def change() -> dict[str, Any]:
+        async with turn(input.org, input.namespace, input.report_id) as held:
+            if not held:
+                raise busy()
+            row = await _own_report(input, person)
+            try:
+                if row["kind"] == "remove":
+                    raise rules.removal_takes_no_evidence()
+                evidence = rules.check_evidence(list(row["evidence"]) + input.evidence)
+                state = rules.after_evidence(row["state"], row["assignee"])
+            except rules.ReportRefused as e:
+                raise _refusal(e) from e
+            await _check_cited(row, [ref for ref in evidence if ref not in row["evidence"]])
+            next_row = {
+                **row,
+                "evidence": evidence,
+                "state": state,
+                "version": int(row["version"]) + 1,
+                "updated_at": naive_utc_now(),
+            }
+            await write_version(next_row, row["reporter"], started_s, people_named(row), read=row)
+        return next_row
+
+    next_row = await rereading(change, refuse_busy)
     return KnowledgeReportsEvidenceOutput(
-        report_id=row["report_id"], state=state, version=next_row["version"]
+        report_id=next_row["report_id"], state=next_row["state"], version=next_row["version"]
     )

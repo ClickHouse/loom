@@ -9,6 +9,8 @@ COPY --from=ghcr.io/astral-sh/uv:0.12.2@sha256:069a51314a7bb6031777a9273205fe1b0
 WORKDIR /build
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
+    libjpeg62-turbo-dev \
+    zlib1g-dev \
     && rm -rf /var/lib/apt/lists/*
 COPY pyproject.toml uv.lock README.md hatch_build.py ./
 COPY server ./server
@@ -24,7 +26,8 @@ COPY sdk ./sdk
 # so a plain "." install boots green and then crashes on first ingest.
 # [local-embedder] (fastembed plus onnxruntime) ships in the image: the
 # released stack embeds with it, and the runtime stage carries its default
-# model's pinned files, so a stack started with no network still embeds.
+# model's and the default local reranker's pinned files, so a stack started with
+# no network still embeds and reranks with builtin:local.
 # Dependencies come from uv.lock exactly (--locked: the build fails when the
 # lock no longer matches pyproject.toml; hashes checked) into a venv the
 # runtime stage copies at the same path.
@@ -32,11 +35,13 @@ ENV UV_PROJECT_ENVIRONMENT=/opt/venv UV_PYTHON_DOWNLOADS=never UV_COMPILE_BYTECO
 RUN uv sync --locked --no-editable --no-cache \
     --extra aws --extra code --extra lemma --extra local-embedder
 
-# The default local embedding model, at its pinned revision and checked by sha256
-# (server/embedding/local_models.py), in a stage keyed on the venv and server/ alone,
-# so a frontend or docs change does not fetch it again.
+# The default local embedding model and the default local reranker (builtin:local), at
+# their pinned revisions and checked by sha256 (server/embedding/local_models.py), in a
+# stage keyed on the venv and server/ alone, so a frontend or docs change does not fetch
+# them again.
 FROM py-builder AS local-models
-RUN LOOM_LOCAL_EMBEDDING_MODEL_DIR=/models /opt/venv/bin/python -m server.embedding.local_models fetch bge-small
+RUN LOOM_LOCAL_EMBEDDING_MODEL_DIR=/models /opt/venv/bin/python -m server.embedding.local_models fetch bge-small \
+    && LOOM_LOCAL_EMBEDDING_MODEL_DIR=/models /opt/venv/bin/python -m server.embedding.local_models fetch-reranker jina-v1-tiny
 
 FROM node:22-alpine@sha256:0a7108bf6c7bf5de370ffb1a3ed6be93d405b43ff159f681a8d18c0e2bc2e402 AS frontend-builder
 WORKDIR /frontend
@@ -179,6 +184,7 @@ RUN echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] http://apt.llvm.org/trixi
     clang-22 \
     cmake \
     git \
+    libjpeg62-turbo \
     lld-22 \
     llvm-22 \
     ninja-build \
@@ -217,6 +223,14 @@ COPY schemas ./schemas
 # harness missing, whatever toolchain the image carries.
 COPY scripts/scip_harness ./scripts/scip_harness
 COPY scripts/serve.sh ./scripts/serve.sh
+# The operator tools the server's messages name, so a deployment with only the image has
+# them: the table rebuild an upgrade's refusal names (it reads its target from
+# schemas/migrations), the vector codec rebuild the migration runner's notes on plain
+# vector tables name, with vector_codes_recall.py, which it imports, and the partition
+# materializer the health checks name.
+COPY scripts/__init__.py ./scripts/__init__.py
+COPY scripts/ops/__init__.py scripts/ops/table_rebuild.py scripts/ops/materialize_partitions.py \
+     scripts/ops/vector_codec_rebuild.py scripts/ops/vector_codes_recall.py ./scripts/ops/
 # code.calibrate reads its probe corpus from bench/fixtures
 # (server.core.paths.CODE_CALIBRATION_PROBES): without this COPY the op 422s
 # in-container ("probe corpus missing").
@@ -226,9 +240,9 @@ COPY skills/loom ./skills/loom
 # help.search and help.get read the documentation from here (its Markdown; the
 # screenshots under docs/images/ stay out of the build context, .dockerignore).
 COPY docs ./docs
-# Dev tooling — loom_init.py, loom_ingest.py, verify_audit_chain.py, backup
-# and restore. Migrations run in the server's startup lifespan; these ship for
-# `docker exec` operational tasks (token mint, knowledge ingest, audit verification).
+# Dev tooling — loom_init.py, loom_ingest.py, backup and restore. Migrations run in
+# the server's startup lifespan; these ship for `docker exec` operational tasks
+# (token mint, knowledge ingest).
 COPY dev ./dev
 # Built React/Vite dashboard. Served at / (index.html) and /assets/*.
 # If this layer is missing, dashboard pages return 503 — admin endpoints

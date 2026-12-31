@@ -15,8 +15,12 @@ from server.insights.app import mentor as m
 from server.insights.app import mentor_brief as brief
 from server.insights.app import mentor_rules
 from server.settings import settings
+from tests.unit.mentor_seed import seed_profile
+from tests.unit.test_mentor import gate_lists
 
 CODE = "code_index_unused"
+# The `code.*` calls made in the caller's readable code namespaces: none here.
+M_CODE_CALLS = "startsWith(operation, 'code.')"
 M_USAGE = "GROUP BY operation ORDER BY n DESC LIMIT 400"
 M_SESS = "uniqExact(session_id) AS sessions"
 M_SHOWN = "min(ts) AS first_ts"
@@ -62,6 +66,8 @@ def _wire(monkeypatch: pytest.MonkeyPatch, *, shown: int, followed: tuple[str, .
     op afterwards."""
     ch = _CH(
         {
+            # First: the code-call read ends as the usage read does.
+            M_CODE_CALLS: [],
             M_USAGE: [{"operation": "memory.set", "n": 1159}],
             M_SESS: [{"sessions": 43}],
             M_SHOWN: [
@@ -82,6 +88,7 @@ def _wire(monkeypatch: pytest.MonkeyPatch, *, shown: int, followed: tuple[str, .
         "configured_repos",
         lambda: [SimpleNamespace(org="o", namespace="code-0", repo="acme/r0", org_readable=True)],
     )
+    gate_lists(monkeypatch)
     monkeypatch.setattr(_sources, "endpoints", dict)
     return ch
 
@@ -89,10 +96,10 @@ def _wire(monkeypatch: pytest.MonkeyPatch, *, shown: int, followed: tuple[str, .
 def _profile() -> mentor_rules.MentorProfile:
     """The computed profile; the cache then holds a copy with `CODE` as its only hint, so
     what reaches the agent is this hint or nothing."""
-    p = asyncio.run(m.mentor_profile("o", "ns", "a"))
+    p = asyncio.run(m.mentor_profile("o", "ns", "a", auth=None))
     assert p is not None and p.hint(CODE) is not None
     only = dataclasses.replace(p, hints=(p.hint(CODE),))
-    m._cache_put(("o", "ns", "a"), 10**12, only)
+    seed_profile(("o", "ns", "a"), 10**12, only)
     return p
 
 
@@ -109,8 +116,8 @@ def _call_hint() -> tuple[str, str] | None:
 
 
 def _pack_and_line() -> tuple[str, str]:
-    p = m.cached_profile("o", "ns", "a")
-    return m.pack_section(p)[0], m.top_hint_line("o", "ns", "a")
+    p = m.cached_profile("o", "ns", "a", auth=None)
+    return m.pack_section(p)[0], m.top_hint_line("o", "ns", "a", auth=None)
 
 
 def test_a_hint_shown_in_five_sessions_and_followed_in_none_is_muted_where_it_is_delivered(

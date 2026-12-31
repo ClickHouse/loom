@@ -12,6 +12,7 @@ import re
 import signal
 import sys
 import time
+import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
@@ -164,6 +165,7 @@ async def _scip_full_locked(args: argparse.Namespace, org: str, ns: str, cfg: An
     from server.code.app.index import disk_reserve, scip_full, tier_health
     from server.code.app.index.compiler_tier import SANDBOX_REQUIRED_SKIP, unsandboxed_skip
     from server.code.app.index.entry_lock import EntryLockLost
+    from server.code.app.index.local_paths import PATH_ENTRY_SKIPS
     from server.code.store.index import CodeRepo
     from server.settings import settings
 
@@ -184,7 +186,8 @@ async def _scip_full_locked(args: argparse.Namespace, org: str, ns: str, cfg: An
     # same sandbox and gate as the delta worker's.
     if skip := unsandboxed_skip(cfg, "scip-full", runs_repo_code=True):
         print(f"skip {ns}: {skip}", file=sys.stderr)
-        _note(skipped="unsandboxed", reason=skip)
+        # An entry added by path is stopped by its own rule, with the sandbox too.
+        _note(skipped="path_entry" if skip in PATH_ENTRY_SKIPS else "unsandboxed", reason=skip)
         return 1 if skip == SANDBOX_REQUIRED_SKIP else 0
 
     print(f"scip-clang full index at {git_head[:12]} (about an hour on a large tree)…")
@@ -451,7 +454,7 @@ async def _forget_tier(args: argparse.Namespace) -> int:
     }
     # Before declaring the org: a mistyped --org is no entry, and a `recording` cell
     # records nothing for it.
-    if not configured and (args.org or args.namespace):
+    if not configured and (args.org is not None or args.namespace is not None):
         print("forget-tier: no configured entry matches --org and --namespace", file=sys.stderr)
         return 2
     if args.org:
@@ -561,12 +564,24 @@ async def _scip_delta(args: argparse.Namespace) -> int:
 
 
 async def _scip_retry(args: argparse.Namespace) -> int:
-    from server.code.store.index import CodeRepo
+    from server.code.store.index import CodeRepo, pg_scip_jobs
+    from server.core import pg
     from server.core.ch import get_client
 
     org, ns = _identity(args)
     # The batch is read before the org is declared (on the client `code_run` connected):
     # a mistyped --org has none, and a `recording` cell records nothing for it.
+    if pg.enabled():
+        # The batch is the namespace's `code_scip` job: one statement makes it due again.
+        if not _is_uuid(args.batch_id) or not await pg_scip_jobs.status(org, ns, args.batch_id):
+            print(f"batch not found: {args.batch_id}", file=sys.stderr)
+            return 2
+        await connect_code_plane(get_client(), args)  # declares the org it now writes
+        if not await pg_scip_jobs.retry(org, ns, args.batch_id):
+            print(f"batch not found: {args.batch_id}", file=sys.stderr)
+            return 2
+        print(f"batch {args.batch_id} reset to pending")
+        return 0
     repo = CodeRepo()
     batch = await repo.get_scip_batch(org, ns, args.batch_id)
     if batch is None:
@@ -586,3 +601,11 @@ async def _scip_retry(args: argparse.Namespace) -> int:
     )
     print(f"batch {args.batch_id} reset to pending")
     return 0
+
+
+def _is_uuid(text: str) -> bool:
+    try:
+        uuid.UUID(text)
+    except ValueError:
+        return False
+    return True

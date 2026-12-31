@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -62,7 +63,7 @@ class _Replicas:
         await asyncio.sleep(self.delay)  # the round trip, in which other searches run
         assert "clusterAllReplicas({cluster:String}" in sql and "skip_unavailable_shards" in sql
         assert "select_sequential_consistency = 0" in sql and "FINAL" not in sql
-        assert "empty_result_for_aggregation_by_empty_set = 0" in sql
+        assert "empty_result_for_aggregation_by_empty_set = '0'" in sql
         if self.fails:
             raise self.fails
         out = [{"t": "", "h": "", "p": 0, "seen": [(self.listed, 0)]}]
@@ -304,24 +305,54 @@ async def test_a_help_or_one_server_sends_no_confirm(
     assert replicas.statements == 0 and lane["confirms"] == []
 
 
-async def test_a_document_held_is_marked_by_its_model_and_one_not_built_is_not(
+async def test_a_held_document_is_confirmed_with_the_send_and_one_not_built_is_not_marked(
     replicas: _Replicas, lane: dict[str, Any]
 ) -> None:
-    """A document ClickHouse already held was read on one replica: marked, under the model
-    of the copy it holds. One whose key's head moved on was never sent: no marker. With
-    nothing sent there is no confirm, and no confirm time is recorded."""
-    held, moved = _row("held", 3), _row("moved", 4)
+    """A document ClickHouse already held, such as one a `memory.set` stored after its
+    answer, was read on one replica. A lane's confirm looks for it in a search document's
+    scope and under the model of the copy found: it clears it with no marker once every
+    replica shows it, and with one when the confirm's budget ends first; a help sends no
+    confirm and marks it. One whose key's head moved on was never sent: no marker."""
+    held = {k: v for k, v in _row("held", 3).items() if k not in ("scope", "embedding_model")}
+    document = {**held, "scope": "private", "embedding_model": "older-model"}
+    moved = _row("moved", 4)
     lane["held"] = {pg_publish.document_key(held): "older-model"}
     lane["moved"] = {2}
     claims = [_claim(held, 1, pg_memory.SEARCH_DOC), _claim(moved, 2, pg_memory.SEARCH_DOC)]
-    for confirm in (False, True):
+    replicas.land(0, "memory_embeddings", document)
+    for confirm, shown_on_both in ((False, False), (True, False), (True, True)):
+        if shown_on_both:
+            replicas.land(1, "memory_embeddings", document)
         lane["cleared"].clear()
         assert await pg_delivery._publish(claims, confirm=confirm) == 2
+        held_confirmed = pg_memory.SEARCH_DOC if shown_on_both else 0
         assert lane["cleared"] == [
-            pg_memory.Clear(("o", "n", 1), pg_memory.SEARCH_DOC, 7, 0, "older-model"),
+            pg_memory.Clear(("o", "n", 1), pg_memory.SEARCH_DOC, 7, held_confirmed, "older-model"),
             pg_memory.Clear(("o", "n", 2), pg_memory.SEARCH_DOC, 7, pg_memory.SEARCH_DOC, ""),
         ]
-    assert lane["confirms"] == [] and replicas.statements == 0
+    assert lane["confirms"] == ["marked", "confirmed"]
+
+
+async def test_a_document_held_at_a_newer_copys_version_is_confirmed_with_the_send(
+    replicas: _Replicas, lane: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The document a `memory.set` stored after its answer at the version of a pin copied
+    over its row: a lane's confirm looks for it at the claim's version, and every replica
+    showing the copy's, a newer one, clears it with no marker."""
+    row = {k: v for k, v in _row("pinned", 3).items() if k not in ("scope", "embedding_model")}
+    copy = {**row, "version": 4}
+
+    async def heads(claims: list[Any], deadline: float) -> list[Any]:
+        return [replace(c, row=copy) for c in claims]
+
+    monkeypatch.setattr(pg_delivery, "_still_heads", heads)
+    lane["held"] = {pg_publish.document_key(copy): "m"}
+    for r in (0, 1):
+        replicas.land(r, "memory_embeddings", {**copy, "scope": "private", "embedding_model": "m"})
+    assert await pg_delivery._publish([_claim(row, 1, pg_memory.SEARCH_DOC)], confirm=True) == 1
+    done = pg_memory.SEARCH_DOC
+    assert lane["cleared"] == [pg_memory.Clear(("o", "n", 1), done, 7, done, "m")]
+    assert lane["confirms"] == ["confirmed"]
 
 
 # Settling markers: a lane's sweep
@@ -364,7 +395,7 @@ async def test_the_sweep_deletes_what_every_replica_shows_or_agrees_on_past_the_
         deleted.extend(s.id for s in gone)
 
     monkeypatch.setattr(unconfirmed, "oldest", oldest)
-    monkeypatch.setattr(unconfirmed, "delete", delete)
+    monkeypatch.setattr(pg_memory, "delete_markers", delete)
     monkeypatch.setattr(pg, "insert_bound_s", lambda: 80.0)
     monkeypatch.setattr(pg_pipeline, "set_unconfirmed", lambda *reading: readings.append(reading))
     assert await visibility.sweep(LISTING, 1, 2) == 4
@@ -389,7 +420,7 @@ async def test_a_direct_writes_marker_is_swept_once_the_confirm_sees_its_rows(
         deleted.extend(s.id for s in gone)
 
     monkeypatch.setattr(unconfirmed, "oldest", oldest)
-    monkeypatch.setattr(unconfirmed, "delete", delete)
+    monkeypatch.setattr(pg_memory, "delete_markers", delete)
     replicas.land(0, "memory_chunks", chunk)
     await visibility.sweep(LISTING)
     assert deleted == []
@@ -457,7 +488,7 @@ def barrier(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_memory, "barrier", read)
     monkeypatch.setattr(unconfirmed, "captured", captured)
-    monkeypatch.setattr(unconfirmed, "delete", delete)
+    monkeypatch.setattr(pg_memory, "delete_markers", delete)
     monkeypatch.setattr(settings, "pg_projection_wait_ms", 30)
     return seen
 
@@ -687,7 +718,7 @@ async def test_boot_refuses_the_postgres_authority_on_replicas_no_cluster_lists(
     monkeypatch.setattr(pg_profile, "deployment_id", deployment)
     monkeypatch.setattr(boot, "SKIPPED_PG_MIGRATIONS", ())
     monkeypatch.setattr(cell, "_deployment_id", cell.deployment_id())
-    monkeypatch.setattr(cell, "_code_orgs", None)
+    monkeypatch.setattr(cell, "_operator_orgs", None)
     tables = _Tables("ReplicatedReplacingMergeTree", hosts, replicas=2, database="Replicated")
     with pytest.raises(unconfirmed.ListingMissing, match=why) as refused:
         await boot.require_storage_authority(tables)

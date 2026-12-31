@@ -1,0 +1,6 @@
+-- No statement: this file raises the build's schema version past the first build whose
+-- catalogue index holds a line of each live source's registration and of each of its
+-- approved operations (`CATALOG_LINES_MIGRATION` in server/live/domain/cards.py). The
+-- live provider gives an index refresh no line until every live replica runs this version
+-- (`machines.fleet_state`): an older build has no live provider, and its refresh turns
+-- each line of the namespace its build did not produce into a tombstone.

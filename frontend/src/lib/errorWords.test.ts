@@ -1,9 +1,30 @@
 import { describe, expect, it } from "vitest";
 import { ApiError, errorRequestId } from "./errors";
-import { CONDITIONAL_SENTENCES, ERROR_CODE_PREFIXES, errorLine, humanizeError } from "./errorWords";
+import {
+  CONDITIONAL_SENTENCES,
+  ERROR_CODE_PREFIXES,
+  errorLine,
+  INGEST_RETRY_SENTENCES,
+  humanizeError,
+  isRolloutIncomplete,
+  refusalLine,
+  ROLLOUT_LINE,
+  SIGN_IN_SESSION_LINES,
+  topKLimit,
+} from "./errorWords";
 
 // What the dashboard says for a failure (lib/errorWords.ts): one line that says what
 // happened and what to do, and names no cause it is not sure of.
+
+/** The server's answer to a call refused until every live server runs its release. */
+const rollout = (o: Partial<ConstructorParameters<typeof ApiError>[0]> = {}) =>
+  new ApiError({
+    status: 503,
+    code: "OVERLOADED",
+    message: "Not every replica runs this version yet. Finish the rollout, then retry.",
+    detail: { reason: "rollout_incomplete", retry_after_s: 30, retryable: true, category: "capacity" },
+    ...o,
+  });
 
 describe("humanizeError", () => {
   const api = (o: ConstructorParameters<typeof ApiError>[0]) => humanizeError(new ApiError(o));
@@ -484,6 +505,34 @@ describe("humanizeError", () => {
       ).toBe("Your role doesn't allow this — admin needed on t.");
     });
 
+    // Fails if a call refused until every server runs the release reads as a busy server, or
+    // keeps the server's words and a second "try again" after the line's own.
+    it("words a refusal that waits for every server to run the release as an upgrade", () => {
+      const waiting = rollout();
+      expect(humanizeError(waiting)).toBe(ROLLOUT_LINE);
+      expect(humanizeError(waiting, { bare: true })).toBe(ROLLOUT_LINE);
+      expect(humanizeError(waiting, { read: true })).toBe(ROLLOUT_LINE);
+      expect(ROLLOUT_LINE).toBe("Loom is finishing an upgrade on its servers; try again in a minute.");
+    });
+
+    it("keeps the busy line and its retry tail for load, whatever other reason it names", () => {
+      const busy = (detail: Record<string, unknown>) =>
+        api({ status: 503, code: "OVERLOADED", message: "the write pool is full", detail });
+      const load = { category: "capacity", retryable: true, retry_after_s: 30 };
+      expect(busy(load)).toBe("Loom is busy right now: the write pool is full. Try again in 30 s.");
+      expect(busy({ ...load, reason: "rules_unread" })).toBe(
+        "Loom is busy right now: the write pool is full. Try again in 30 s.",
+      );
+    });
+
+    it("tells the upgrade's refusal by its code and its reason together", () => {
+      expect(isRolloutIncomplete(rollout())).toBe(true);
+      expect(isRolloutIncomplete(rollout({ code: "BACKEND_UNAVAILABLE" }))).toBe(false);
+      expect(isRolloutIncomplete(rollout({ detail: { reason: "holds_not_ready" } }))).toBe(false);
+      expect(isRolloutIncomplete(new Error("OVERLOADED: rollout_incomplete"))).toBe(false);
+      expect(isRolloutIncomplete(null)).toBe(false);
+    });
+
     it("keeps the retry tail when the server's words only contain the letters of 'again'", () => {
       expect(
         api({
@@ -504,11 +553,60 @@ describe("humanizeError", () => {
     it("says a refusal about the token as the token's, and a role refusal as the role's", () => {
       const refused = (reason?: string) =>
         new ApiError({ status: 403, code: "AUTH_INSUFFICIENT", message: "m", detail: reason ? { reason } : {} });
-      for (const reason of ["org_wide", "narrowed", "token_expires_soon"])
+      for (const reason of ["org_wide", "narrowed", "token_expires_soon", "sign_in_required"])
         expect(humanizeError(refused(reason)), reason).toBe("This token can't do this: m.");
       expect(humanizeError(refused("narrowed"), { bare: true })).toBe("This token can't do this — m.");
       expect(humanizeError(refused("x"))).toBe("Your role doesn't allow this: m.");
       expect(humanizeError(refused())).toBe("Your role doesn't allow this: m.");
+    });
+
+    // Fails if a connected account refused for a token that is no sign-in session (one opened
+    // from a link, a minted one) reads as a missing role, names single sign-on as the only way
+    // in, or says to sign out where that cannot help.
+    describe("a connected account refused for how the person signed in", () => {
+      const refused = (code = "AUTH_INSUFFICIENT") =>
+        new ApiError({
+          status: 403,
+          code,
+          message: "connected accounts need your own sign-in session",
+          detail: { reason: "sign_in_session_required", category: "auth", retryable: false },
+        });
+      const withFlags = (flags: { sso?: boolean; proxy?: boolean }, check: () => void) => {
+        window.__LOOM_SSO = flags.sso;
+        window.__LOOM_PROXY_AUTH = flags.proxy;
+        try {
+          check();
+        } finally {
+          delete window.__LOOM_SSO;
+          delete window.__LOOM_PROXY_AUTH;
+        }
+      };
+
+      it("says to sign out and sign in again, with a password or single sign-on alike", () => {
+        for (const sso of [true, false])
+          withFlags({ sso }, () => {
+            for (const opts of [{}, { bare: true }, { read: true }])
+              expect(humanizeError(refused(), opts)).toBe(SIGN_IN_SESSION_LINES.signIn);
+          });
+        expect(SIGN_IN_SESSION_LINES.signIn).toBe(
+          "Connected accounts need your own sign-in session, which this page's token is not. Sign out, then sign in again.",
+        );
+        expect(Object.values(SIGN_IN_SESSION_LINES).join(" ")).not.toMatch(/single sign-on|admin/i);
+      });
+
+      it("says the proxy's sign-in cannot hold them behind a proxy that supplies the token", () =>
+        withFlags({ sso: true, proxy: true }, () => {
+          expect(humanizeError(refused())).toBe(SIGN_IN_SESSION_LINES.proxy);
+          expect(SIGN_IN_SESSION_LINES.proxy).toBe(
+            "Connected accounts need your own sign-in session, which the sign-in this page's proxy supplies cannot hold.",
+          );
+          expect(SIGN_IN_SESSION_LINES.proxy).not.toMatch(/sign out|set up/i);
+        }));
+
+      it("is this refusal only under AUTH_INSUFFICIENT", () =>
+        withFlags({ sso: true }, () => {
+          expect(humanizeError(refused("POLICY_FORBIDDEN"))).not.toBe(SIGN_IN_SESSION_LINES.signIn);
+        }));
     });
 
     it("leaves a read's retry advice to the server's words when they already give it", () => {
@@ -525,8 +623,31 @@ describe("humanizeError", () => {
       ).toBe("A service Loom relies on failed: the columns of t cannot be read yet; retry.");
     });
 
+    // Fails when a refused ingest retry reads as a generic conflict, or a reason another op
+    // sends under the same code borrows an ingest sentence.
+    it("words a refused ingest retry by its reason, the server's words after it", () => {
+      const refused = (reason: string, message: string) =>
+        api({ status: 409, code: "PRECONDITION_FAILED", message, detail: { reason } });
+      expect(refused("original_gone", "the uploaded original is no longer stored")).toBe(
+        "The uploaded file has expired: the uploaded original is no longer stored.",
+      );
+      expect(refused("superseded", "a later write of this document landed")).toBe(
+        "A newer version of this document is live: a later write of this document landed.",
+      );
+      expect(refused("cancel_requested", "the job was cancelled")).toBe(
+        "This upload was stopped: the job was cancelled.",
+      );
+      expect(refused("preview_changed", "the preview no longer holds")).not.toMatch(
+        /^(The uploaded|A newer|This upload)/,
+      );
+    });
+
     it("leaves retry advice to the tail: no code sentence says to try again", () => {
-      for (const [code, sentence] of Object.entries({ ...ERROR_CODE_PREFIXES, ...CONDITIONAL_SENTENCES })) {
+      for (const [code, sentence] of Object.entries({
+        ...ERROR_CODE_PREFIXES,
+        ...CONDITIONAL_SENTENCES,
+        ...INGEST_RETRY_SENTENCES,
+      })) {
         expect(sentence, code).not.toMatch(/retry|again|resend/i);
       }
     });
@@ -583,5 +704,52 @@ describe("errorLine", () => {
     expect(errorLine(new TypeError("Failed to fetch"), { read: true })).toBe("Lost connection to Loom.");
     // Without `read` the line keeps the warning that a write may have landed.
     expect(errorLine(new TypeError("Failed to fetch"))).toMatch(/may still have committed/);
+  });
+
+  it("keeps the full message in a standalone alert and includes the request id once", () => {
+    const err = new ApiError({ status: 404, code: "SOURCE_NOT_FOUND", message: "no source s1", requestId: "req-9" });
+    expect(errorLine(err)).toBe("no source s1. Request id req-9.");
+    expect(errorLine(err, { bare: false })).toBe("Not found: no source s1. Request id req-9.");
+    const reported = new ApiError({ status: 500, code: "INTERNAL_ERROR", requestId: "req-9" });
+    const line = errorLine(reported, { bare: false });
+    expect(line).toBe(humanizeError(reported));
+    expect(line.match(/req-9/g)).toEqual(["req-9"]);
+  });
+
+  it("closes the upgrade's line before the request id, with nothing between them", () => {
+    expect(errorLine(rollout({ requestId: "req-r" }))).toBe(`${ROLLOUT_LINE} Request id req-r.`);
+  });
+});
+
+describe("refusalLine", () => {
+  // Fails if a dialog's refused change shows the server's words for the upgrade's refusal,
+  // or a lead-in and a retry tail for a refusal the server worded.
+  it("says the server's words alone, and the upgrade's line for the upgrade's refusal", () => {
+    const busy = new ApiError({
+      status: 503,
+      code: "OVERLOADED",
+      message: "Another change of these rules is running",
+      detail: { retryable: true, retry_after_s: 5 },
+    });
+    expect(refusalLine(busy)).toBe("Another change of these rules is running.");
+    expect(refusalLine(rollout())).toBe(ROLLOUT_LINE);
+    const unworded = new ApiError({ status: 403, code: "AUTH_INSUFFICIENT" });
+    expect(refusalLine(unworded)).toBe(humanizeError(unworded));
+    expect(refusalLine(new TypeError("Failed to fetch"))).toMatch(/may still have committed/);
+  });
+});
+
+describe("topKLimit", () => {
+  // Fails if a refusal of another field or reason, or one without a usable limit, reads as
+  // the most hits a search takes.
+  it("reads the limit of a top_k refused past its setting, and nothing else", () => {
+    const past = (detail: Record<string, unknown>) =>
+      new ApiError({ status: 422, code: "VALIDATION_FAILED", message: "top_k: 60 sent, at most 50.", detail });
+    const refused = { reason: "limit_exceeded", field: "top_k", setting: "search_top_k_max", limit: 50, sent: 60 };
+    expect(topKLimit(past(refused))).toBe(50);
+    expect(topKLimit(past({ ...refused, field: "sources", setting: "search_sources_max" }))).toBeNull();
+    expect(topKLimit(past({ ...refused, reason: "unknown_source" }))).toBeNull();
+    expect(topKLimit(past({ ...refused, limit: "50" }))).toBeNull();
+    expect(topKLimit(new TypeError("Failed to fetch"))).toBeNull();
   });
 });

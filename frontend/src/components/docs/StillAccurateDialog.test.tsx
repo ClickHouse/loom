@@ -61,7 +61,7 @@ describe("StillAccurateDialog", () => {
   it("lists every open part with its state and change, with no axe violation", async () => {
     const dialog = open();
     expect(dialog).toHaveTextContent(
-      "Records that this section still holds after the change. It records no stewardship review.",
+      "Records that this section still holds after the change. This does not count as a scheduled review.",
     );
     expect(within(dialog).getByText("parse_config · Changed · body change")).toBeInTheDocument();
     expect(within(dialog).getByText("load · Moved")).toBeInTheDocument();
@@ -122,14 +122,15 @@ describe("StillAccurateDialog", () => {
     expect(onConfirmed).not.toHaveBeenCalled();
   });
 
-  it("says a server that ignores the confirm changed nothing", async () => {
+  it("says a server that ignores the confirm did not apply it", async () => {
     vi.mocked(confirmSections).mockResolvedValue({ outcome: "updated", ignored_args: ["confirm", "note"] });
     const onConfirmed = vi.fn();
     const dialog = open({ onConfirmed });
     await confirmWith(dialog, "Same behaviour");
-    expect(within(dialog).getByRole("alert")).toHaveTextContent(
-      "This server does not support confirm; nothing was changed.",
+    expect(within(dialog).getByRole("status")).toHaveTextContent(
+      "Not applied by this server: Still accurate. Try again after the upgrade.",
     );
+    expect(within(dialog).queryByRole("alert")).toBeNull();
     expect(onConfirmed).not.toHaveBeenCalled();
   });
 
@@ -197,7 +198,7 @@ describe("StillAccurateDialog", () => {
       vi.mocked(confirmSections).mockResolvedValue({ outcome: "updated", confirm_results: [] });
       const dialog = openOn(decisionMark([decisionPart(), hiddenPart(1)]));
       expect(dialog).toHaveTextContent(
-        "Records that this document still holds after these decision changes. It records no stewardship review.",
+        "Records that this document still holds after these decision changes. This does not count as a scheduled review.",
       );
       expect(dialog).toHaveTextContent("This confirms these parts of the mark:");
       const [line] = within(dialog).getAllByRole("listitem");

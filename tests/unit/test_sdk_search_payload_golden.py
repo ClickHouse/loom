@@ -60,6 +60,7 @@ _ONE_AT_A_TIME: list[tuple[str, Any]] = [
     ("reinforcement_weight", 0.0),
     ("reinforcement_half_life_days", 7.0),
     ("as_of", datetime(2026, 9, 15, 12, 30)),
+    ("entity_type", "account"),
     ("include_tags", True),
     ("include_usage", True),
     ("include_duplicates", True),
@@ -67,6 +68,7 @@ _ONE_AT_A_TIME: list[tuple[str, Any]] = [
     ("exclude_keys", []),
     ("explain", False),
     ("explain", True),
+    ("coverage", "full"),
     ("as_of_basis", "knowledge_time"),  # a server field through **extra
 ]
 _COMBOS: list[dict[str, Any]] = [

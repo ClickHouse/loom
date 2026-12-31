@@ -15,10 +15,13 @@ from fastapi.testclient import TestClient
 
 import server.auth.authz as authz
 import server.identity.app.namespace_classification as nc
+from server.auth import sharing
 from server.auth.jwt import mint_token
+from server.core import grant_cache
+from server.core.naming import MINT_NAMESPACES_MAX, NO_NAMESPACE_NAMED
+from server.core.principals import actor_for
 from server.identity.app import me_callers, token_grants
-from server.memory.domain.trust import actor_for
-from server.operations.base import Role
+from server.operations.base import Role, grant_rank
 from server.settings import settings
 from tests.unit.claims_fake import MemoryClaims
 
@@ -59,6 +62,27 @@ def client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
         return grants.get((org, ns, subject))
 
     monkeypatch.setattr(authz, "grant_role_for", _grant)
+
+    # A collection's grants are read through the grant cache under the org's collection
+    # tree (`sharing.granted_role`): each `col-` name granted here is a root collection.
+    # The cache holds only those, so a test clears it after each collection grant it
+    # adds; the mint reads the other grants through `_grant`, and caps no claim at them.
+    async def _grant_rows(org, subject):
+        mine = {
+            ns: r
+            for (o, ns, s), r in grants.items()
+            if (o, s) == (org, subject) and sharing.is_collection(ns)
+        }
+        return grant_cache.GrantMap(
+            ranks={ns: grant_rank(r.name.lower()) for ns, r in mine.items()}
+        )
+
+    async def _tree(org):
+        named = {ns for (o, ns, _s) in grants if o == org and sharing.is_collection(ns)}
+        return sharing.Tree(parent=dict.fromkeys(named, ""))
+
+    monkeypatch.setattr(grant_cache, "_read", _grant_rows)
+    monkeypatch.setattr(sharing, "tree", _tree)
 
     async def _role_on(org, ns, subject):
         role = grants.get((org, ns, subject))
@@ -169,14 +193,13 @@ def test_a_restricted_namespace_beside_star_is_granted_at_the_callers_own_role(c
 
 def test_other_org_is_refused_and_a_platform_admin_mints_only_in_its_own(client) -> None:
     assert _mint(client, _bearer(["org_admin"], org="acme"), ["clickgap-public"]).status_code == 403
-    # a platform admin passes the gate for any org, but a child never changes org
-    assert (
-        _mint(client, _bearer(["platform_admin"], org="acme"), ["clickgap-public"]).status_code
-        == 403
-    )
-    assert _mint(client, _bearer(["platform_admin"], org="*"), ["clickgap-public"]).status_code == (
-        200
-    )
+    # a platform admin passes the gate for any org, but a child never changes org, and a
+    # token of `*` claims no org's namespaces, so it mints in none
+    for org in ("acme", "*"):
+        assert (
+            _mint(client, _bearer(["platform_admin"], org=org), ["clickgap-public"]).status_code
+            == 403
+        )
 
 
 def test_a_namespace_admin_cannot_reach_token_mint(client) -> None:
@@ -418,7 +441,7 @@ def test_a_scoped_mint_reads_each_namespaces_own_role_and_ranks_no_flat_role(
             "org": ORG,
             "namespaces": ["team-b", "clickgap-public", "team-b", "team-c"],
             "ns_roles": {"team-c": "admin"},
-            "roles": ["viewer", "writer", "admin"] * 10,
+            "roles": ["viewer", "writer", "admin"],
         },
     )
     assert r.status_code == 200, r.text
@@ -454,6 +477,123 @@ def test_a_flat_request_with_no_roles_asks_for_viewer(
     r = _mint(client, _bearer(["org_admin"]), ["clickgap-public"], roles=[])
     assert r.status_code == 200, r.text
     assert r.json()["roles"] == claims["roles"] == ["viewer"]
+
+
+def _grant_reads(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Each namespace whose grant the mint reads, recorded by a stand-in that answers
+    the fixture's grants."""
+    real, reads = authz.grant_role_for, []
+
+    async def _read(org, ns, subject):
+        reads.append(ns)
+        return await real(org, ns, subject)
+
+    monkeypatch.setattr(authz, "grant_role_for", _read)
+    return reads
+
+
+def _refused_body(client, body: dict) -> list[dict]:
+    """The failed checks of a mint body that is refused."""
+    r = client.post(
+        "/v1/admin/token.mint",
+        headers=_bearer(["org_admin"]),
+        json={"name": "ci-bot", "org": ORG, **body},
+    )
+    assert r.status_code == 422, r.text
+    return r.json()["detail"]
+
+
+@pytest.mark.parametrize(
+    "named",
+    [
+        {"namespaces": ["clickgap-public", ""]},
+        {"namespaces": [" clickgap-public "]},
+        {"namespaces": ["clickgap-public", "-"]},
+        {"ns_roles": {"": "admin"}},
+    ],
+    ids=["empty", "padded", "sentinel", "empty-key"],
+)
+def test_an_entry_that_names_no_namespace_is_refused_before_any_grant_read(
+    client, monkeypatch: pytest.MonkeyPatch, named: dict
+) -> None:
+    """Fails when `token.mint` reads a grant for an entry of `namespaces` or a key of
+    `ns_roles` that is empty, padded with white space or `-`, or repeats the entry in
+    its refusal: the body is refused with the list of failed checks."""
+    reads = _grant_reads(monkeypatch)
+    [error] = _refused_body(client, named)
+    assert (error["type"], error["loc"]) == ("value_error", ["body"])
+    assert error["msg"] == f"Value error, {NO_NAMESPACE_NAMED}"
+    assert reads == [] and client.saved == [] and client.audit_rows == []
+    # The name is not taken: the namespace as written mints under it, on one grant read.
+    r = _mint(client, _bearer(["org_admin"]), ["clickgap-public"], name="ci-bot")
+    assert r.status_code == 200, r.text
+    assert reads == ["clickgap-public"]
+
+
+_TEAMS = [f"team-{index:03d}" for index in range(MINT_NAMESPACES_MAX + 100)]
+_OVER = MINT_NAMESPACES_MAX + 1
+
+
+@pytest.mark.parametrize(
+    ("body", "place"),
+    [
+        ({"namespaces": _TEAMS[:_OVER]}, ["body", "namespaces"]),
+        ({"ns_roles": dict.fromkeys(_TEAMS[:_OVER], "viewer")}, ["body", "ns_roles"]),
+        # Each within its own maximum, and no name in both.
+        (
+            {"namespaces": _TEAMS[:300], "ns_roles": dict.fromkeys(_TEAMS[300:], "viewer")},
+            ["body"],
+        ),
+        (
+            {"namespaces": _TEAMS[:1], "roles": ["viewer", "writer", "admin", "viewer"]},
+            ["body", "roles"],
+        ),
+    ],
+    ids=["namespaces", "ns_roles", "both-together", "roles"],
+)
+def test_a_mint_past_a_maximum_is_refused_before_any_grant_read(
+    client, monkeypatch: pytest.MonkeyPatch, body: dict, place: list
+) -> None:
+    """Fails when `token.mint` reads a grant, signs or saves for more names than
+    `MINT_NAMESPACES_MAX` in `namespaces`, in `ns_roles` or in the two together, or for
+    more `roles` entries than there are grant roles: each answers one `too_long`."""
+    client.grants.update({(ORG, ns, "ops@x"): Role.ADMIN for ns in _TEAMS})
+    reads = _grant_reads(monkeypatch)
+    [error] = _refused_body(client, body)
+    assert (error["type"], error["loc"]) == ("too_long", place)
+    if place == ["body"]:
+        assert error["msg"] == (
+            f"namespaces and ns_roles should name at most {MINT_NAMESPACES_MAX} namespaces "
+            f"together, not {len(_TEAMS)}"
+        )
+    assert reads == [] and client.saved == [] and client.audit_rows == []
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"namespaces": _TEAMS[:MINT_NAMESPACES_MAX]},
+        {"ns_roles": dict.fromkeys(_TEAMS[:MINT_NAMESPACES_MAX], "viewer")},
+        # 200 names of the list are keys of the map as well: 500 names together.
+        {"namespaces": _TEAMS[:300], "ns_roles": dict.fromkeys(_TEAMS[100:500], "viewer")},
+    ],
+    ids=["namespaces", "ns_roles", "both-together"],
+)
+def test_a_mint_at_the_maximum_reads_one_grant_a_name(
+    client, monkeypatch: pytest.MonkeyPatch, body: dict
+) -> None:
+    """Fails when `token.mint` refuses `MINT_NAMESPACES_MAX` names, or counts a name
+    that `namespaces` and `ns_roles` both hold twice toward the maximum."""
+    client.grants.update({(ORG, ns, "ops@x"): Role.ADMIN for ns in _TEAMS})
+    reads = _grant_reads(monkeypatch)
+    r = client.post(
+        "/v1/admin/token.mint",
+        headers=_bearer(["org_admin"]),
+        json={"name": "ci-bot", "org": ORG, **body},
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["namespaces"] == _TEAMS[:MINT_NAMESPACES_MAX]
+    assert sorted(reads) == _TEAMS[:MINT_NAMESPACES_MAX]
 
 
 # Each `roles` list with the entry that is a grant role only after trimming or case folding.
@@ -715,6 +855,7 @@ def test_saves_to_is_a_writable_memory_namespace_of_the_list_and_answered(client
     # A list token that writes only a collection records no target.
     shared = f"{COLLECTION_PREFIX}shared"
     client.grants[(ORG, shared, "ops@x")] = Role.WRITER
+    grant_cache.invalidate(ORG)  # as a grant write does: a collection's grants are cached
     r = _mint(client, headers, [shared])
     assert r.status_code == 200, r.json()
     assert r.json()["saves_to"] == ""
@@ -735,6 +876,7 @@ def test_saves_to_is_a_writable_memory_namespace_of_the_list_and_answered(client
     # Nor is a collection: it is shared reading, never a token's home, so the mint refuses it.
     col = f"{COLLECTION_PREFIX}team"
     client.grants[(ORG, col, "ops@x")] = Role.WRITER
+    grant_cache.invalidate(ORG)
     saved = len(client.saved)
     r = _mint(client, headers, [col, "*"])
     assert r.status_code == 422 and "collection" in r.json()["detail"]["message"]

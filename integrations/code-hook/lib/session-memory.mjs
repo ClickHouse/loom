@@ -442,7 +442,9 @@ export function captureTags(scope, payload, { line = hookLine(payload), token = 
  *  capture review's fields (`captureFields` in lib/capture-review.mjs), sent
  *  as they are. `opts.declaration` (`captureDeclaration`) asks the server to
  *  count the user's corrections, and only with it go `opts.servedKeys`, the
- *  keys the session was served. */
+ *  keys the session was served. `opts.derivedFromRun` is the run the window
+ *  cites (runCitation, lib/run-citation.mjs) and names as its run; with "" it
+ *  cites none and names the session's own. */
 export function sessionMemoryBody(scope, payload, turns, opts = {}) {
   const maxTurns = opts.maxTurns || MAX_TURNS;
   const maxTotal = opts.maxTotalChars || MAX_TOTAL_CHARS;
@@ -481,7 +483,10 @@ export function sessionMemoryBody(scope, payload, turns, opts = {}) {
     namespace: scope.namespace,
     agent: scope.agent,
     session_id: sessionId,
-    run_id: sessionRunId(sessionId),
+    // The run the hooks' reads went under (readRunId): the server finds by it the
+    // heads a user correction can name, also after a /clear.
+    run_id: opts.derivedFromRun || sessionRunId(sessionId),
+    ...(opts.derivedFromRun ? { derived_from_run: opts.derivedFromRun } : {}),
     messages,
     ...(context.length ? { last_messages: context } : {}),
     extra_tags: captureTags(scope, payload, { line: opts.line, token }),

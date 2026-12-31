@@ -50,7 +50,6 @@ def _signup_or_skip(url: str, namespace: str) -> dict:
         "namespace": namespace,
         "email": f"{namespace}@self-service.local",
         "password": "test-pass-12345",
-        "ttl_days": 1,
     }
     r = _post(url, "/v1/auth/self-signup", body)
     if r.status_code == 404:
@@ -74,7 +73,6 @@ async def test_self_signup_refuses_collision(control_plane_url) -> None:
             "namespace": name,
             "email": f"first-{name}@x.test",
             "password": "test-pass-12345",
-            "ttl_days": 1,
         },
     )
     if first.status_code == 404:
@@ -88,7 +86,6 @@ async def test_self_signup_refuses_collision(control_plane_url) -> None:
             "namespace": name,
             "email": f"second-{name}@x.test",
             "password": "test-pass-12345",
-            "ttl_days": 1,
         },
     )
     assert second.status_code == 409, second.text
@@ -222,8 +219,9 @@ async def test_join_private_namespace_lands_pending(control_plane_url) -> None:
     body = r.json()
     assert body["joined"] is False, body
     assert body["status"] == "pending", body
-    # No active grant → no read access until an admin approves.
-    assert body["requested_role"] == "writer", body
+    # No active grant → no read access until an admin approves. A join that names no
+    # role asks for viewer.
+    assert body["requested_role"] == "viewer", body
 
 
 @pytest.mark.asyncio

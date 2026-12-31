@@ -17,15 +17,15 @@ namespace, or a delegated token's reach). With no default, the readable list is
 exactly the named claims the gate lets it read. Both sides run against the same
 fakes.
 
-Platform reach decides no default: a token with no creator gets the default the
-same token gets with `platform_admin` lowered to `writer`, and the readable list that
-token's gate gives. Three checks lower no role. The gate without platform reach admits
-nothing the whole gate refuses. A platform admin's default, and each name it is listed,
-is one a claim covers or a grant or share of the person reaches, from the world alone,
-and a write default whenever one of the candidates is surely theirs to write. With
-`LOOM_CELL` set and the org held nowhere, no default places it unless the token is one
-that places its own org. The assistant toolset reads the first claim
-`readable_named_claims` gives (with the role lowered), else the default, but for the
+An org admin's own reach decides no default: a token with no creator gets the default the
+same token gets with `org_admin` lowered to `writer`, and the readable list that token's
+gate gives; `platform_admin` counts at no tenant check, so it changes neither. Three checks
+lower no role. The gate without own reach admits nothing the whole gate refuses. An org
+admin's default, and each name it is listed, is one a claim covers or a grant or share of
+the person reaches, from the world alone, and a write default whenever one of the candidates
+is surely theirs to write. With `LOOM_CELL` set and the org held nowhere, no default places
+it unless the token is one that places its own org. The assistant toolset reads the first
+claim `readable_named_claims` gives (with the role lowered), else the default, but for the
 personal namespace being given to a delegated token whose creator is its own subject."""
 
 from __future__ import annotations
@@ -35,6 +35,7 @@ import dataclasses
 import random
 from dataclasses import dataclass, field
 from typing import Any
+from unittest import mock
 
 import pytest
 
@@ -43,7 +44,7 @@ from server.auth.directory import ClassificationUnavailable
 from server.auth.gateway import is_end_user
 from server.auth.jwt import AuthInfo
 from server.auth.personal_namespace import derive_personal_slug, personal_candidates
-from server.core.principals import personal_name
+from server.core.principals import personal_name, subject_in
 from server.identity.app.directory import IdentityDirectory
 from server.operations.base import Role
 
@@ -107,6 +108,8 @@ class World:
 WORLD = World()
 # The orgs the cell's placement was asked for, this case.
 PLACED: list[str] = []
+# The subjects of each grant read the search fan-out sent, this case.
+GRANT_READS: list[list[str]] = []
 
 
 def _same(a: str, b: str) -> bool:
@@ -165,6 +168,9 @@ def _fakes(monkeypatch: pytest.MonkeyPatch) -> None:
             raise ClassificationUnavailable("down")
         return WORLD.restricted
 
+    async def _restricted_in_head(org: str, namespace: str | None) -> frozenset[str]:
+        return await _restricted_set(org)  # the same rows, read from the registry head
+
     async def _kinds(org: str) -> dict[str, str]:
         return dict(WORLD.kinds)
 
@@ -194,6 +200,7 @@ def _fakes(monkeypatch: pytest.MonkeyPatch) -> None:
         return _in_use_by_grant(namespace)
 
     async def _granted(org: str, subjects: list[str]) -> set[str]:
+        GRANT_READS.append(subjects)
         return {str(r["namespace"]) for r in _ranked_rows(subjects)}
 
     def _code_entry(org: str, namespace: str) -> _CodeEntry | None:
@@ -215,6 +222,7 @@ def _fakes(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(service_accounts, "inheriting_creator", _inheriting)
     monkeypatch.setattr(delegation, "creator_account_active", _active)
     monkeypatch.setattr(nc, "restricted_set", _restricted_set)
+    monkeypatch.setattr(nc, "_restricted_in_head", _restricted_in_head)
     monkeypatch.setattr(nk, "kind_map", _kinds)
     monkeypatch.setattr(aliases, "subject_aliases", _aliases)
     monkeypatch.setattr(caller_defaults, "saved_default", _saved)
@@ -328,9 +336,9 @@ def _owner_first(names: list[str], subject: str) -> list[str]:
 
 
 def _claims(token: AuthInfo) -> list[str]:
-    """The namespaces of ORG the token's claim names: a claim names its own org's (every
-    org's for an org-wide token), so a token of another org names none of ORG's."""
-    if token.org not in ("*", ORG):
+    """The namespaces of ORG the token's claim names: a claim names its own org's only
+    (`claims_org`), so a token of another org or of `*` names none of ORG's."""
+    if not token.claims_org(ORG):
         return []
     return list(dict.fromkeys(ns for ns in token.namespaces if ns != "*"))
 
@@ -357,7 +365,7 @@ def _candidates(token: AuthInfo) -> tuple[list[str], list[str]]:
     minted = token.namespaces[0] if token.creator and star_home else ""
     early = [minted, saved, *_owner_first(named, home)]
     late = _owner_first(ranked, home) + fallback
-    # A delegated token lands only within its reach as the call starts (`delegated_reach`):
+    # A delegated token lands only among its candidates (`delegated_candidates`):
     # its claims, and under `*` its creator's live grants.
     within = set(fallback) if token.creator else None
 
@@ -393,10 +401,10 @@ async def _expected_default(token: AuthInfo, early: list[str], late: list[str]) 
     )
 
 
-def _without_platform_admin(token: AuthInfo) -> AuthInfo:
-    if not token.has_role(Role.PLATFORM_ADMIN):
+def _without_reach(token: AuthInfo) -> AuthInfo:
+    if not authz.org_reach(token, ORG):
         return token
-    roles = (Role.WRITER if r is Role.PLATFORM_ADMIN else r for r in token.roles)
+    roles = (Role.WRITER if r is Role.ORG_ADMIN else r for r in token.roles)
     return dataclasses.replace(token, roles=tuple(dict.fromkeys(roles)))
 
 
@@ -435,7 +443,7 @@ def _claim_covers(token: AuthInfo, namespace: str, rank: int) -> bool:
 
 def _may_own(token: AuthInfo, namespace: str, rank: int) -> bool:
     """Whether the person's own claims and grants may reach `namespace` at `rank`,
-    restrictions aside, so never less than the gate admits without platform reach."""
+    restrictions aside, so never less than the gate admits without own reach."""
     if _own_rank(token, namespace) >= rank or _claim_covers(token, namespace, rank):
         return True
     return rank == 1 and namespace in CODE and CODE[namespace][1]  # org-readable code
@@ -456,8 +464,8 @@ def _surely_writes(token: AuthInfo, namespace: str) -> bool:
 async def _reach_violation(
     token: AuthInfo, default: str, readable: list[str], candidates: list[str]
 ) -> str:
-    """For a platform admin's token with no creator, what of its default and readable
-    list the person's own claims and grants do not reach."""
+    """For an org admin's token with no creator and own reach, what of its default and
+    readable list the person's own claims and grants do not reach."""
     if default and not _may_own(token, default, 1):
         return f"default {default!r} is no claim's or grant of the person's"
     if any(_surely_writes(token, ns) for ns in candidates) and not _may_own(token, default, 2):
@@ -467,20 +475,20 @@ async def _reach_violation(
 
 
 async def _widening_violation(token: AuthInfo) -> str:
-    """A name and role the gate admits without platform reach but refuses with it."""
+    """A name and role the gate admits without own reach but refuses with it."""
     from server.core.errors import BackendUnavailableError
 
     gate = authz.CachedGate(token, ORG, provisioned=_provisioned(token))
     for ns in NAMESPACES:
         for role in (Role.VIEWER, Role.WRITER, Role.ADMIN):
-            if not await gate.admits_without_platform_reach(ns, role):
+            if not await gate.admits_without_reach(ns, role):
                 continue
             try:
                 whole = await gate.admits(ns, role)
             except BackendUnavailableError:
-                continue  # the registry platform reach reads cannot answer: nothing to compare
+                continue  # the registry own reach reads cannot answer: nothing to compare
             if not whole:
-                return f"{ns} at {role.name} is admitted without platform reach only"
+                return f"{ns} at {role.name} is admitted without own reach only"
     return ""
 
 
@@ -499,24 +507,38 @@ async def _cell_violation(token: AuthInfo) -> str:
 
 
 async def _resolve_violation(token: AuthInfo) -> str:
-    """What `resolve_my_namespaces` (the search fan-out) lists that the gate
-    refuses, or, for a flat token, leaves out of its claims and live grants."""
+    """What `resolve_my_namespaces` (the search fan-out) lists that the gate refuses, or,
+    for a flat token, leaves out of its claims and live grants. A ClickHouse-only deployment
+    reads the grants on each request and the Postgres mode takes them from the grant maps:
+    both list the same, and the Postgres mode sends no grant read."""
     from server.auth import context
+    from server.core import pg
 
-    context.set_current_auth(token)
-    try:
-        listed = await context.resolve_my_namespaces(ORG)
-    finally:
-        context.set_current_auth(None)
+    lists = []
+    for postgres in (False, True):
+        GRANT_READS.clear()
+        context.set_current_auth(token)
+        try:
+            with mock.patch.object(pg, "enabled", return_value=postgres):
+                lists.append(await context.resolve_my_namespaces(ORG))
+        finally:
+            context.set_current_auth(None)
+        if postgres and GRANT_READS:
+            return f"the Postgres mode read grants of {GRANT_READS}"
+    listed, mapped = lists
+    if mapped != listed:
+        return f"resolve lists {mapped} under Postgres, {listed} under ClickHouse-only"
     refused = [ns for ns in listed if not await _admits(token, Role.VIEWER, ns)]
     if refused:
         return f"resolve lists {refused}, which the gate refuses"
     if token.creator or token.ns_roles:
         return ""
-    subjects = [token.subject, *([PERSON] if token.subject == BOT and WORLD.inherits else [])]
+    # In another org a platform admin holds the grants of its `platform:` spelling
+    # (`subject_in`), which no grant of this world names.
+    subject = subject_in(token, ORG)
+    subjects = [subject, *([PERSON] if subject == BOT and WORLD.inherits else [])]
     reach = [*_claims(token), *(str(r["namespace"]) for r in _ranked_rows(subjects))]
-    # The search fan-out lists a personal collection for its owner alone; the gate also
-    # admits a platform admin to one by name (`sharing.check`).
+    # The search fan-out lists a personal collection for its owner alone.
     reach = [ns for ns in reach if ns != MINE or token.subject == END_USER]
     missed = [
         ns
@@ -528,7 +550,7 @@ async def _resolve_violation(token: AuthInfo) -> str:
 
 async def _assistant_violation(token: AuthInfo, own: AuthInfo, default: str) -> str:
     """Whether the assistant toolset reads the first claim the whole gate lets the token
-    read (`readable_named_claims`), for a platform admin with the role lowered, else the
+    read (`readable_named_claims`), for an org admin with the role lowered, else the
     default. One more claim may come first: the personal namespace `gates.authorize`
     gives before the gate runs, to a delegated token whose creator is its own subject
     (the gate reads the creator's grants, and the default counts the one being given)."""
@@ -564,22 +586,21 @@ async def _violation(token: AuthInfo) -> str:
     problem = await _resolve_violation(token)
     if problem:
         return problem
-    platform_admin = not token.creator and token.has_role(Role.PLATFORM_ADMIN)
-    if platform_admin and (problem := await _widening_violation(token)):
+    # An org admin's token whose authority reaches past its claim.
+    reaches = not token.creator and _without_reach(token) is not token
+    if reaches and (problem := await _widening_violation(token)):
         return problem
     early, late = _candidates(token)
     default, readable = await default_and_readable(token, ORG)
-    own = token if token.creator else _without_platform_admin(token)
+    own = token if token.creator else _without_reach(token)
     if own is not token:
         lowered = await default_and_readable(own, ORG)
         if (default, readable) != lowered:
-            return f"{(default, readable)}, with platform_admin lowered to writer {lowered}"
+            return f"{(default, readable)}, with own reach lowered to writer {lowered}"
     if problem := await _assistant_violation(token, own, default):
         return problem
     _provision(token)
-    if platform_admin and (
-        problem := await _reach_violation(token, default, readable, early + late)
-    ):
+    if reaches and (problem := await _reach_violation(token, default, readable, early + late)):
         return problem
     expected = await _expected_default(own, early, late)
     if default != expected:

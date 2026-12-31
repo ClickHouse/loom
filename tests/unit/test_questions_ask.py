@@ -39,7 +39,7 @@ from server.core.errors import (
 from server.memory.api.models_decision import DecisionPrecedentsInput, DecisionRow
 from server.memory.app import blacklist_guard
 from server.memory.app.blacklist_guard import BlacklistPattern
-from server.memory.app.decisions import decision_key
+from server.memory.domain.decision_scope import decision_key
 from server.observability import degradations
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.tasks.api.models_question import QuestionAskInput, QuestionOption
@@ -150,7 +150,7 @@ def world(fake: FakeRepo, monkeypatch: pytest.MonkeyPatch) -> World:  # noqa: F8
     monkeypatch.setattr(questions, "record_question_event", lambda e, via="": w.events.append(e))
     monkeypatch.setattr(blacklist_guard, "_ensure_loaded", AsyncMock())
     monkeypatch.setattr(blacklist_guard, "note_hit", AsyncMock())
-    monkeypatch.setattr(blacklist_guard, "_cache", [])
+    monkeypatch.setattr(blacklist_guard, "_cache", {})
     degradations.begin()
     blacklist_guard.begin_request_budget()
     return w
@@ -365,6 +365,62 @@ async def test_a_searched_precedent_says_where_it_came_from(world: World) -> Non
     assert "origin" not in polled.model_dump(mode="json")["precedents"][0]
 
 
+async def test_a_copied_precedent_that_settles_a_question_fences_its_answer(
+    world: World,
+) -> None:
+    """A question a copied precedent settles serves that decision's outcome and decision
+    maker as its answer's label and answerer: the answer names the class, at the ask and
+    at a poll that reads the version again, so the MCP fence wraps them as it does the
+    precedent, and the next step does not call it a person's decision to act on."""
+    from server.memory.domain.prompt_fence import fence_untrusted
+
+    copied = _precedent(source_class="imported")
+    world.precedents = [copied]
+    settled = await ask()
+    assert settled.status == "settled_by_precedent"
+    assert settled.answer is not None and settled.answer.source_class == "imported"
+    assert "copied from outside Loom" in settled.next and "A person" not in settled.next
+    fenced, _ = fence_untrusted(settled.model_dump(mode="json"), "0123abcd")
+    for field in ("label", "answered_by"):
+        assert fenced["answer"][field].startswith(f"<<data {field} 0123abcd>>")
+    world.versions[copied.record_id] = copied
+    polled = await ask(question_id=settled.question_id, to=settled.inbox)
+    assert polled.answer is not None and polled.answer.source_class == "imported"
+    world.versions[copied.record_id] = _precedent()
+    polled = await ask(question_id=settled.question_id, to=settled.inbox)
+    assert polled.answer is not None and polled.answer.source_class == ""
+
+
+async def test_a_copied_precedent_names_its_class_so_its_text_is_fenced(world: World) -> None:
+    """A precedent copied from outside Loom serves its class on question.ask as on
+    decision.precedents, so the MCP fence wraps its scenario, outcome and decision maker;
+    a precedent written in Loom names none and its text is served as it is. A precedent
+    serves no basis for its decision maker, who can be a source's words (a mined
+    decision's), so the fence wraps the maker of either."""
+    from server.memory.domain.prompt_fence import fence_untrusted
+
+    world.precedents = [
+        _precedent(outcome="Build from source", source_class="imported"),
+        _precedent(memory_key="decision:other", outcome="Build from source", similarity=0.6),
+    ]
+    asked = await ask()
+    assert [(p.memory_key, p.source_class) for p in asked.precedents] == [
+        (_precedent().memory_key, "imported"),
+        ("decision:other", ""),
+    ]
+    answer = asked.model_dump(mode="json")
+    fenced, count = fence_untrusted(answer, "0123abcd")
+    copied, written = fenced["precedents"]
+    for field in ("scenario", "outcome", "decision_maker"):
+        assert copied[field].startswith(f"<<data {field} 0123abcd>>")
+    maker = answer["precedents"][1]["decision_maker"]
+    assert maker
+    assert written == answer["precedents"][1] | {
+        "decision_maker": f"<<data decision_maker 0123abcd>>\n{maker}\n<</data 0123abcd>>"
+    }
+    assert count == 4
+
+
 async def test_the_same_question_with_other_options_keeps_its_score(world: World) -> None:
     # Recorded under this question's key, but choosing an option this ask does not offer.
     world.precedents = [_precedent(outcome="Build from source")]
@@ -439,7 +495,7 @@ async def test_a_replay_by_key_answers_the_first_question_without_a_second(world
     assert again.question_id == first.question_id
     assert len(_questions(world.fake)) == 1
     # A blacklist added since does not refuse the replay: nothing new is stored.
-    blacklist_guard._cache.append(_pattern("runner image"))
+    blacklist_guard._cache = blacklist_guard._by_org([_pattern("runner image")])
     replay = await ask(idempotency_key="k1")
     assert replay.question_id == first.question_id
 
@@ -501,7 +557,7 @@ async def test_a_credential_is_masked_before_it_is_stored_or_searched(world: Wor
 
 
 async def test_a_blacklisted_text_is_refused_before_any_search(world: World) -> None:
-    blacklist_guard._cache.append(_pattern("forbidden plan"))
+    blacklist_guard._cache = blacklist_guard._by_org([_pattern("forbidden plan")])
     with pytest.raises(HTTPException) as refused:
         await ask(options=[OPTIONS[0], QuestionOption(id="b", label="x", why="forbidden plan")])
     assert refused.value.status_code == 422 and refused.value.detail["code"] == "BLACKLISTED"
@@ -531,7 +587,7 @@ async def test_a_to_question_is_checked_against_the_owners_blacklist_then_search
         return await real(org, inbox)
 
     world.fake.fetch_inbox_row = counted  # type: ignore[method-assign]
-    blacklist_guard._cache.append(_pattern("ops secret", namespace="ops"))
+    blacklist_guard._cache = blacklist_guard._by_org([_pattern("ops secret", namespace="ops")])
     with pytest.raises(HTTPException) as refused:
         await ask(to="questions-ops", question="Share the ops secret?")
     assert refused.value.detail["code"] == "BLACKLISTED" and world.searched == []
@@ -564,7 +620,9 @@ async def test_a_runs_questions_and_decisions_elsewhere_are_read_only_where_the_
     }
     away = await ask(to="questions-ops", question="Which runner image does the release use?")
 
-    async def for_run(org: str, namespace: str, run_id: str, *, limit: int) -> list[Any]:
+    async def for_run(
+        org: str, namespace: str, run_id: str, *, limit: int, left: Any = None
+    ) -> list[Any]:
         return [t for t in world.fake.tasks.values() if t["kind"] == "question"]
 
     reach: dict[str, bool | None] = {}
@@ -620,8 +678,9 @@ async def test_an_owner_whose_grant_cannot_be_read_is_not_searched_and_is_named(
 async def test_a_default_inbox_question_is_charged_one_check_of_its_text(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    blacklist_guard._cache.append(_pattern("zz+q", kind="regex"))
-    program = blacklist_guard._cache[0].compiled.programsize
+    pattern = _pattern("zz+q", kind="regex")
+    blacklist_guard._cache = blacklist_guard._by_org([pattern])
+    program = pattern.compiled.programsize
     joined = "\n".join(questions._cleaned(_ask_input()).all())
     one = len(joined.encode()) * program
     monkeypatch.setattr(blacklist_guard, "REGEX_WORK_BUDGET", one)

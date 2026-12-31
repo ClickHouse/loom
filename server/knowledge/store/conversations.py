@@ -7,25 +7,30 @@ or page through recent threads.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
-from collections.abc import AsyncIterator, Collection
+import math
+from collections.abc import AsyncIterator, Collection, Mapping
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
-from typing import Any, NotRequired, TypedDict, cast
+from typing import Any, NamedTuple, NotRequired, TypedDict, cast
 
 from pydantic import BaseModel, ConfigDict
 
-from server.core import org_registry
-from server.core.ch import own_write_reads, sequential_reads
+from server.core import label_scope, naming, org_registry, pg, pg_registry, request_work
+from server.core.ch import mutate_org, own_write_reads, sequential_reads
 from server.core.ch_errors import WIDTH_MISMATCH_CODE, error_code
 from server.core.ch_params import chunks
 from server.core.ch_writes import batched_insert_settings, committed_insert_settings
-from server.core.datetimes import naive_utc_now
+from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.errors import OverloadedError
+from server.core.key_range import after_key_params, after_key_sql, upto_key_params, upto_key_sql
 from server.core.repo_base import _CHClient, _default_client
 from server.core.vectors import codes_state
+from server.core.vectors.index import class_index
 from server.identity.domain.read_scope import ReadFilters, scope_where
+from server.knowledge.domain import turn_liveness, turn_saves
 from server.knowledge.domain.conversations import (
     EMBEDDED_EXCERPT_CHARS,
     LISTED_MARGIN_CHARS,
@@ -35,21 +40,69 @@ from server.knowledge.domain.conversations import (
     without_title_refused,
 )
 from server.knowledge.domain.session_reach import Reach, reach_sql
+from server.knowledge.store import erasure_hold, pg_conversation_states, pg_threads, thread_turns
 from server.settings import settings
+
+# The projection's rows a statement over one message, one thread or a list of threads reads
+# for their tombstones (`turn_liveness`), bound as the statement binds its own rows.
+_KEY_BOUND = (
+    "org = {org:String} AND namespace = {ns:String} AND thread_id = {tid:String} "
+    "AND agent = {agent:String} AND msg_id = {mid:String}"
+)
+_THREAD_BOUND = "org = {org:String} AND namespace = {ns:String} AND thread_id = {tid:String}"
+_THREADS_BOUND = (
+    "org = {org:String} AND namespace = {ns:String} AND thread_id IN {tids:Array(String)}"
+)
+
+
+def _live(bound: str) -> str:
+    return turn_liveness.live_sql(bound, heads=pg.enabled())
+
+
+# The rows of the label sets `{sets}` (`TurnHome.label_sets`), every row with `{every}`: in a
+# derived shadow, the copies of a turn the request reads. Bound by `_copies`.
+_COPIES = "({every:Bool} OR label_set_id IN {sets:Array(UInt64)})"
+
+
+def _copies(params: dict[str, Any], label_sets: Collection[int] | None) -> dict[str, Any]:
+    """`params` with `_COPIES` bound to `label_sets`."""
+    return {**params, "every": label_sets is None, "sets": sorted(label_sets or ())}
+
+
+# A read that serves a caller takes the messages' namespace condition from the request's
+# label scope (`label_scope.terms`): the whole condition on `loom.conversations` rows, and
+# the names alone on the projection's, which hold no label column. Each bound below is its
+# constant above with the namespace so named.
+def _thread_bound(key: str) -> str:
+    return f"org = {{org:String}} AND {key} AND thread_id = {{tid:String}}"
+
+
+def _threads_bound(key: str) -> str:
+    return f"org = {{org:String}} AND {key} AND thread_id IN {{tids:Array(String)}}"
+
+
+# not a setting: how long a thread's lock is waited for before `ThreadLockBusy`
+LOCK_WAIT_S = 30
+
+
+class ThreadLockBusy(OverloadedError):
+    """A thread's lock (`saved_message_write_lock`) stayed held past its wait, or was
+    lost."""
 
 
 @asynccontextmanager
 async def saved_message_write_lock(org: str, namespace: str, thread_id: str) -> AsyncIterator[None]:
-    """Serialize saved-state commits and embedding hand-offs for one thread."""
+    """Serialize saved-state commits and embedding hand-offs for one thread, whose turns its
+    namespace and that namespace's derived shadow hold: one lock for both names."""
     from server.core.leases import LeaseBusy, LeaseLost, cluster_lease
 
-    identity = json.dumps([org, namespace, thread_id], separators=(",", ":"))
+    identity = json.dumps([org, naming.target_of(namespace), thread_id], separators=(",", ":"))
     name = "conversation-saved:" + hashlib.sha256(identity.encode()).hexdigest()
     try:
-        async with cluster_lease(name, ttl_s=30, wait_s=30):
+        async with cluster_lease(name, ttl_s=30, wait_s=LOCK_WAIT_S):
             yield
     except (LeaseBusy, LeaseLost) as exc:
-        raise OverloadedError("the conversation's saved state is busy; retry") from exc
+        raise ThreadLockBusy("the conversation's saved state is busy; retry") from exc
 
 
 class MessageRow(BaseModel):
@@ -94,6 +147,11 @@ class MessageInsert(BaseModel):
     ts: datetime | None = None  # CH supplies now() when None
     # Whom the turn belongs to (`session_owner()`), which session reach compares; '' is nobody's.
     writer: str = ""
+    # A turn drawn from per-item reads (`labels.turn_label`), stored in its target's derived
+    # shadow: its label's entries and set id, which its vector row carries too. () and 0
+    # for every other turn.
+    input_namespaces: tuple[str, ...] = ()
+    label_set_id: int = 0
 
 
 class ThreadRow(TypedDict):
@@ -107,6 +165,9 @@ class ThreadRow(TypedDict):
     created_at: datetime
     updated_at: datetime
     agent: str
+    # The title's removals (`ThreadInsertRow`).
+    label_set_id: NotRequired[int]
+    reach_removed: NotRequired[list[str]]
 
 
 class ThreadInsertRow(TypedDict):
@@ -125,6 +186,26 @@ class ThreadInsertRow(TypedDict):
     created_at: datetime
     updated_at: datetime
     tombstoned_at: NotRequired[datetime | None]
+    # The removals of the turns the title was written from (the titler's); a row that
+    # replaces another carries them (`thread_label`).
+    label_set_id: NotRequired[int]
+    reach_removed: NotRequired[list[str]]
+
+
+class ThreadLabel(TypedDict, total=False):
+    """A thread row's label columns: its title's removals."""
+
+    label_set_id: int
+    reach_removed: list[str]
+
+
+def thread_label(row: Mapping[str, Any] | None) -> ThreadLabel:
+    """The label columns a thread row written over `row` keeps: its title's removals, which
+    a write that keeps the title keeps too."""
+    held = label_scope.carried(row or {}, label_scope.DEPENDENT_COLUMNS)
+    return ThreadLabel(
+        label_set_id=int(held["label_set_id"]), reach_removed=list(held["reach_removed"])
+    )
 
 
 class ConversationEmbeddingRow(TypedDict):
@@ -148,6 +229,8 @@ class ConversationEmbeddingRow(TypedDict):
     ts: datetime
     # The turn's writer, copied from its message row.
     writer: str
+    # The turn's label set, for a turn its target's derived shadow holds.
+    label_set_id: NotRequired[int]
 
 
 def _hydrate(row: dict[str, Any]) -> MessageRow:
@@ -182,8 +265,16 @@ async def append(
     one row: the table's deduplication window keeps the first block and drops
     the rest. Only within a month's partition, and only while the first block's
     token is still in the window; a block whose rows were since deleted still
-    drops a new one, which the caller re-reads to detect."""
+    drops a new one, which the caller re-reads to detect. A turn in a derived shadow
+    adds its label set to the identity: the shadow holds one copy of a msg_id per label
+    set, and one reader's copy must not drop another's.
+
+    Refused first, writing nothing, while an unfinished erasure of the namespace's target
+    or of the turn's thread may reach it (`erasure_hold`)."""
     ch = ch or _default_client()
+    await erasure_hold.hold(
+        msg.org, msg.namespace, what="A conversation turn", sessions=(msg.thread_id,), ch=ch
+    )
     row: dict[str, Any] = {
         "org": msg.org,
         "namespace": msg.namespace,
@@ -201,12 +292,17 @@ async def append(
         "saved_at": msg.saved_at,
         "writer": msg.writer,
     }
+    if msg.label_set_id:
+        row |= {"input_namespaces": list(msg.input_namespaces), "label_set_id": msg.label_set_id}
     if msg.ts is not None:
         row["ts"] = msg.ts
     if once_per_identity:
         # Committed: a replicated table keeps the tokens of committed and of
         # buffered inserts apart, so every writer of an identity sends it alike.
-        identity = "\x1f".join((msg.org, msg.namespace, msg.agent, msg.thread_id, msg.msg_id))
+        parts = [msg.org, msg.namespace, msg.agent, msg.thread_id, msg.msg_id]
+        if msg.label_set_id:
+            parts.append(str(msg.label_set_id))
+        identity = "\x1f".join(parts)
         insert_settings: dict[str, Any] = {
             **committed_insert_settings(),
             "insert_deduplication_token": "conversation-turn:"
@@ -215,6 +311,7 @@ async def append(
     else:
         insert_settings = batched_insert_settings()
     await ch.insert("loom.conversations", [row], settings=insert_settings)
+    request_work.note_accepted()
 
 
 async def message_exists(
@@ -225,33 +322,135 @@ async def message_exists(
     msg_id: str,
     *,
     live_only: bool = False,
+    label_sets: Collection[int] | None = None,
     ch: _CHClient | None = None,
 ) -> bool:
-    """Whether a turn exists, including tombstones unless `live_only` is set.
+    """Whether a turn exists, including tombstones unless `live_only` is set; with
+    `label_sets` (`TurnHome.label_sets`), a copy of those label sets.
 
     Append deduplication includes tombstones so a retry cannot recreate a deleted turn.
     """
     ch = ch or _default_client()
+    params = {
+        "org": org,
+        "ns": namespace,
+        "agent": agent,
+        "tid": thread_id,
+        "mid": msg_id,
+        "live_only": live_only,
+    }
     with own_write_reads():
         row = await ch.query_one(
-            """
+            f"""
             SELECT 1 AS ok FROM loom.conversations
-            WHERE org = {org:String} AND namespace = {ns:String}
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+              AND agent = {{agent:String}} AND thread_id = {{tid:String}}
+              AND msg_id = {{mid:String}} AND {_COPIES}
+              AND ({_live(_KEY_BOUND)} OR NOT {{live_only:Bool}})
+            LIMIT 1
+            """,
+            params=_copies(params, label_sets),
+        )
+    return bool(row and row.get("ok"))
+
+
+class TurnHome(NamedTuple):
+    """Where a request addresses a stored turn (`message_home`): the name that holds it
+    and, in its thread's derived shadow, the label sets of the copies there the request
+    reads (`label_sets`), which every read of the turn by its msg_id keeps to. In the
+    thread's namespace `label_sets` is None: the request addresses every copy there."""
+
+    namespace: str
+    label_sets: tuple[int, ...] | None = None
+
+
+# not a setting: the copies of one turn `message_home` judges, the request's own first, then
+# its namespace's; a key held by more, none of them one the request reads, reads as held
+_TURN_COPIES_MAX = 64
+
+
+async def message_home(
+    org: str,
+    namespace: str,
+    agent: str,
+    thread_id: str,
+    msg_id: str,
+    *,
+    writer: str = "",
+    user_id: str = "",
+    ch: _CHClient | None = None,
+) -> TurnHome | None:
+    """Where the request addresses a turn of the thread's namespace `namespace` by its
+    msg_id, a tombstoned one too, as `message_exists` finds it: that namespace when it
+    holds a copy, else its derived shadow when the request's label condition admits a copy
+    there (`label_scope.kept_rows`), a turn drawn from per-item reads; None when neither
+    holds one. An admitted shadow copy that is the request's own, written by `writer` or
+    stored or saved for `user_id`, comes before a namespace copy, so a turn another writer
+    stored in the namespace under the msg_id since does not take its place. A copy another
+    reader holds in the shadow reads as absent, so the request stores its own turn under
+    the msg_id and learns nothing of the other. A key held by more copies than one read
+    judges (`_TURN_COPIES_MAX`), none of them admitted, reads as held by copies the request
+    does not read: it addresses none of them, writes no further copy and answers as for a
+    deleted turn. A re-sent append, an import, a save and an unsave find the turn under
+    either name."""
+    read = await _turn_copies(
+        org, namespace, agent, thread_id, msg_id, writer=writer, user_id=user_id, ch=ch
+    )
+    copies, more = read[:_TURN_COPIES_MAX], len(read) > _TURN_COPIES_MAX
+    in_namespace = any(c["namespace"] == namespace for c in copies)
+    shadow = [c for c in copies if c["namespace"] != namespace]
+    held = await label_scope.kept_rows(org, namespace, shadow) if shadow else []
+    if in_namespace and not any(c["own"] for c in held):
+        return TurnHome(namespace)
+    if not held and not more:
+        return None
+    sets = tuple(sorted({int(c["label_set_id"]) for c in held}))
+    return TurnHome(naming.shadow_of(namespace), sets)
+
+
+async def _turn_copies(
+    org: str,
+    namespace: str,
+    agent: str,
+    thread_id: str,
+    msg_id: str,
+    *,
+    writer: str,
+    user_id: str,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """The name and label columns of each copy of a turn under the names of its thread's
+    namespace (`naming.key_names`), one per label set, which `message_home` judges, and
+    whether it is the request's own (`own`): written by `writer`, or stored or saved for
+    `user_id`. The request's own first, then the namespace's, at most one past
+    `_TURN_COPIES_MAX`, which says the key holds more copies than one read judges."""
+    ch = ch or _default_client()
+    with own_write_reads():
+        return await ch.query_all(
+            """
+            SELECT namespace, label_set_id, input_namespaces, reach_removed,
+                   max(({writer:String} != '' AND writer = {writer:String})
+                       OR ({uid:String} NOT IN ('', '-') AND user_id = {uid:String})) AS own
+            FROM loom.conversations
+            WHERE org = {org:String} AND namespace IN {nss:Array(String)}
               AND agent = {agent:String} AND thread_id = {tid:String}
               AND msg_id = {mid:String}
-              AND (tombstoned_at IS NULL OR NOT {live_only:Bool})
-            LIMIT 1
+            GROUP BY namespace, label_set_id, input_namespaces, reach_removed
+            ORDER BY own DESC, namespace = {ns:String} DESC, label_set_id
+            LIMIT {copies:UInt32}
             """,
             params={
                 "org": org,
                 "ns": namespace,
+                "nss": naming.key_names(namespace),
                 "agent": agent,
                 "tid": thread_id,
                 "mid": msg_id,
-                "live_only": live_only,
+                "writer": writer,
+                "uid": user_id,
+                "copies": _TURN_COPIES_MAX + 1,
             },
         )
-    return bool(row and row.get("ok"))
 
 
 class StoredMessage(BaseModel):
@@ -273,6 +472,8 @@ class StoredMessage(BaseModel):
     unsaved: int
     # The latest row's writer, which a re-embed of the stored turn keeps.
     writer: str = ""
+    # The latest row's label set (`MessageInsert.label_set_id`), which its vector row takes.
+    label_set_id: int = 0
 
 
 async def message_state(
@@ -283,43 +484,51 @@ async def message_state(
     msg_id: str,
     *,
     user_id: str,
+    label_sets: Collection[int] | None = None,
     ch: _CHClient | None = None,
 ) -> StoredMessage | None:
     """The stored rows of (thread_id, msg_id) folded into one verdict, or None
     when no row exists. Matches the rows `message_exists` dedupes on, so
-    save_message decides on the same rows an append would skip over."""
+    save_message decides on the same rows an append would skip over. With `label_sets`
+    (`TurnHome.label_sets`) only the rows of those label sets: in a derived shadow,
+    another reader's turn under the same msg_id is not the request's."""
     ch = ch or _default_client()
+    tombstoned = turn_liveness.tombstoned_sql(_KEY_BOUND, heads=pg.enabled())
     with own_write_reads():
         row = await ch.query_one(
-            """
+            f"""
             SELECT count() AS n,
                    argMax(role, ts) AS role,
                    argMax(content, ts) AS content,
                    argMax(user_id, ts) AS last_user_id,
                    argMax(run_id, ts) AS run_id,
                    argMax(writer, ts) AS writer,
+                   argMax(label_set_id, ts) AS last_label_set_id,
                    max(ts) AS last_ts,
                    max(saved_at) AS last_saved_at,
                    groupUniqArray(user_id) AS owners,
-                   countIf(tombstoned_at IS NOT NULL) > 0 AS tombstoned,
-                   countIf(NOT is_saved OR user_id != {uid:String}) AS unsaved
+                   countIf({tombstoned}) > 0 AS tombstoned,
+                   countIf(NOT is_saved OR user_id != {{uid:String}}) AS unsaved
             FROM loom.conversations
-            WHERE org = {org:String} AND namespace = {ns:String}
-              AND agent = {agent:String} AND thread_id = {tid:String}
-              AND msg_id = {mid:String}
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+              AND agent = {{agent:String}} AND thread_id = {{tid:String}}
+              AND msg_id = {{mid:String}} AND {_COPIES}
             """,
-            params={
-                "org": org,
-                "ns": namespace,
-                "agent": agent,
-                "tid": thread_id,
-                "mid": msg_id,
-                "uid": user_id,
-            },
+            params=_copies(
+                {
+                    "org": org,
+                    "ns": namespace,
+                    "agent": agent,
+                    "tid": thread_id,
+                    "mid": msg_id,
+                    "uid": user_id,
+                },
+                label_sets,
+            ),
         )
     if not row or not int(row["n"]):
         return None
-    return StoredMessage(
+    stored = StoredMessage(
         role=str(row["role"]),
         content=str(row["content"]),
         user_id=str(row.get("last_user_id") or "-"),
@@ -330,11 +539,59 @@ async def message_state(
         tombstoned=bool(row["tombstoned"]),
         unsaved=int(row["unsaved"]),
         writer=str(row.get("writer") or ""),
+        label_set_id=int(row.get("last_label_set_id") or 0),
+    )
+    if not pg.enabled():
+        return stored
+    head = await _head(org, namespace, (thread_id, agent, msg_id))
+    return _with_head(stored, head, user_id, copies=label_sets is not None)
+
+
+async def _head(
+    org: str, namespace: str, key: tuple[str, str, str]
+) -> pg_conversation_states.Head | None:
+    """The message's head; None for a key Postgres cannot store, which has none."""
+    if pg.unstorable((org, namespace, *key)):
+        return None
+    return (await pg_conversation_states.read_by_keys([(org, namespace, key)])).get(
+        (org, namespace, key)
+    )
+
+
+def _with_head(
+    stored: StoredMessage,
+    head: pg_conversation_states.Head | None,
+    user_id: str,
+    *,
+    copies: bool = False,
+) -> StoredMessage:
+    """Under the Postgres authority a message's saved state is its head's, exact at its
+    commit, whatever the rows' flags say: its saver is one of the owners and the message's
+    user, and its rows are saved for `user_id` only when the head is saved by that user.
+    In a derived shadow (`copies`, the copies of some label sets) every copy of the key
+    shares its head, so a saver who owns none of those copies and is not `user_id` saved
+    another reader's copy: the copies read as saved by nobody, and show nothing of it."""
+    saver = head.user_id if head is not None and head.user_id not in ("-", "") else ""
+    saved = head is not None and head.is_saved
+    if copies and saver not in ("", user_id, *stored.owners):
+        saver, saved = "", False
+    return stored.model_copy(
+        update={
+            "user_id": saver or stored.user_id,
+            "saved_at": to_naive_utc(head.saved_at) if saved and head is not None else None,
+            "owners": tuple(sorted({*stored.owners, saver} - {""})),
+            "tombstoned": stored.tombstoned
+            or (head is not None and head.tombstoned_at is not None),
+            "unsaved": 0 if saved and saver == user_id else 1,
+        }
     )
 
 
 class StoredEmbedding(BaseModel):
-    """The live embedding rows of one message, as save_message repairs them."""
+    """The live embedding rows of one message, as save_message repairs them. With
+    `label_sets` (`TurnHome.label_sets`) every value but `key_held` and `key_version_ts` reads
+    only the rows and copies of those label sets: in a derived shadow, another reader's copy
+    of the turn under the same msg_id is not the request's to own, conflict with or repair."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -359,6 +616,22 @@ class StoredEmbedding(BaseModel):
     # Another agent's live user or assistant turn under this key, in
     # loom.conversations, that is not this turn: its vector may not be written yet.
     key_other_turn: int = 0
+    # Live rows under this key, of any model, that hold a vector.
+    key_any_vector: int = 0
+    # Live rows under this key and model that hold a vector, of a label set the request does
+    # not read (`_HELD`): the key's one row is another reader's live copy's, which a row
+    # written for this turn would replace. A write stores none and answers as one that
+    # stores its own would, so the answer shows nothing of that copy. A row that copy's undo
+    # or erasure retired, or a failed embed's placeholder, holds the key for nobody.
+    key_held: int = 0
+    # The newest version under this key and model of any copy, retired ones included: a row
+    # written for this turn must replace it, another reader's retired row among them.
+    key_version_ts: datetime | None = None
+
+
+# An embedding row that holds its key for its copy: live, of the model `{model}`, with a
+# vector.
+_HELD = "tombstoned_at IS NULL AND embedding_model = {model:String} AND embedding_dim > 0"
 
 
 async def embedding_state(
@@ -371,59 +644,76 @@ async def embedding_state(
     user_id: str,
     embedding_model: str,
     role: str,
-    content: str,
+    content_sha256: str,
+    label_sets: Collection[int] | None = None,
     ch: _CHClient | None = None,
 ) -> StoredEmbedding:
     """Whether the message has an embedding row under `embedding_model`, and how
     many of its live rows still lack the saved flag or the owner. `role` and
-    `content` are the turn this agent holds under the key."""
+    `content_sha256` (`sha256_text` of its content, which keeps a long turn out of the query
+    parameters) are the turn this agent holds under the key; `label_sets` as
+    `StoredEmbedding` reads them."""
     ch = ch or _default_client()
+    # The message's copies under any agent that the request reads, whose tombstones the turn
+    # reads.
+    copies = _live(
+        "org = {org:String} AND namespace = {ns:String} AND thread_id = {tid:String} "
+        "AND msg_id = {mid:String}"
+    )
+    copies = f"{copies} AND {_COPIES}"
     with own_write_reads():
         row = await ch.query_one(
-            """
-            WITH agent = {agent:String} AND tombstoned_at IS NULL AS live
-            SELECT countIf(live AND embedding_model = {model:String}
+            f"""
+            WITH {_COPIES} AS ours,
+                 ours AND agent = {{agent:String}} AND tombstoned_at IS NULL AS live
+            SELECT countIf(live AND embedding_model = {{model:String}}
                            AND embedding_dim > 0) AS current,
-                   countIf(live AND (NOT is_saved OR user_id != {uid:String})) AS unsaved,
-                   countIf(live AND user_id NOT IN ('-', '', {uid:String})) AS foreign,
-                   countIf(tombstoned_at IS NULL AND embedding_model = {model:String}
+                   countIf(live AND (NOT is_saved OR user_id != {{uid:String}})) AS unsaved,
+                   countIf(live AND user_id NOT IN ('-', '', {{uid:String}})) AS foreign,
+                   countIf(ours AND tombstoned_at IS NULL AND embedding_model = {{model:String}}
                            AND embedding_dim > 0) AS key_current,
-                   countIf(tombstoned_at IS NULL AND embedding_model = {model:String}
-                           AND user_id NOT IN ('-', '', {uid:String})) AS key_foreign,
-                   countIf(agent != {agent:String} AND tombstoned_at IS NULL
-                           AND embedding_model = {model:String}
+                   countIf(ours AND tombstoned_at IS NULL AND embedding_model = {{model:String}}
+                           AND user_id NOT IN ('-', '', {{uid:String}})) AS key_foreign,
+                   countIf(ours AND agent != {{agent:String}} AND tombstoned_at IS NULL
+                           AND embedding_model = {{model:String}}
                            AND agent NOT IN (
                                SELECT agent FROM loom.conversations
-                               WHERE org = {org:String} AND namespace = {ns:String}
-                                 AND thread_id = {tid:String} AND msg_id = {mid:String}
-                                 AND tombstoned_at IS NULL AND role = {role:String}
-                                 AND lower(hex(SHA256(content))) = {sha:String}))
+                               WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                                 AND thread_id = {{tid:String}} AND msg_id = {{mid:String}}
+                                 AND {copies} AND role = {{role:String}}
+                                 AND lower(hex(SHA256(content))) = {{sha:String}}))
                            AS key_other_agent,
-                   maxOrNullIf(ts, embedding_model = {model:String}) AS version_ts,
+                   maxOrNullIf(ts, ours AND embedding_model = {{model:String}}) AS version_ts,
+                   countIf(ours AND tombstoned_at IS NULL AND embedding_dim > 0)
+                       AS key_any_vector,
+                   countIf(NOT ours AND {_HELD}) AS key_held,
+                   maxOrNullIf(ts, embedding_model = {{model:String}}) AS key_version_ts,
                    (SELECT count() FROM loom.conversations
-                    WHERE org = {org:String} AND namespace = {ns:String}
-                      AND thread_id = {tid:String} AND msg_id = {mid:String}
-                      AND agent != {agent:String} AND tombstoned_at IS NULL
+                    WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                      AND thread_id = {{tid:String}} AND msg_id = {{mid:String}}
+                      AND agent != {{agent:String}} AND {copies}
                       AND role IN ('user', 'assistant')
-                      AND NOT (role = {role:String}
-                               AND lower(hex(SHA256(content))) = {sha:String}))
+                      AND NOT (role = {{role:String}}
+                               AND lower(hex(SHA256(content))) = {{sha:String}}))
                        AS key_other_turn
             FROM loom.conversation_embeddings FINAL
-            WHERE org = {org:String} AND namespace = {ns:String}
-              AND thread_id = {tid:String} AND msg_id = {mid:String}
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+              AND thread_id = {{tid:String}} AND msg_id = {{mid:String}}
             """,
-            params={
-                "org": org,
-                "ns": namespace,
-                "agent": agent,
-                "tid": thread_id,
-                "mid": msg_id,
-                "uid": user_id,
-                "model": embedding_model,
-                "role": role,
-                # A digest keeps a long turn out of the query parameters.
-                "sha": hashlib.sha256(content.encode()).hexdigest(),
-            },
+            params=_copies(
+                {
+                    "org": org,
+                    "ns": namespace,
+                    "agent": agent,
+                    "tid": thread_id,
+                    "mid": msg_id,
+                    "uid": user_id,
+                    "model": embedding_model,
+                    "role": role,
+                    "sha": content_sha256,
+                },
+                label_sets,
+            ),
         )
     if not row:
         return StoredEmbedding(current=0, unsaved=0, foreign=0)
@@ -436,7 +726,39 @@ async def embedding_state(
         key_foreign=int(row.get("key_foreign") or 0),
         key_other_agent=int(row.get("key_other_agent") or 0),
         key_other_turn=int(row.get("key_other_turn") or 0),
+        key_any_vector=int(row.get("key_any_vector") or 0),
+        key_held=int(row.get("key_held") or 0),
+        key_version_ts=row.get("key_version_ts"),
     )
+
+
+async def vector_held(
+    org: str,
+    namespace: str,
+    thread_id: str,
+    msg_id: str,
+    *,
+    embedding_model: str,
+    label_sets: Collection[int],
+    ch: _CHClient | None = None,
+) -> bool:
+    """`StoredEmbedding.key_held` alone, for a turn just stored in a derived shadow as the
+    copy of `label_sets`: whether its key's live vector of `embedding_model` is another
+    copy's, which a row written for the turn would replace."""
+    ch = ch or _default_client()
+    params = {"org": org, "ns": namespace, "tid": thread_id, "mid": msg_id}
+    with own_write_reads():
+        row = await ch.query_one(
+            f"""
+            SELECT 1 AS held FROM loom.conversation_embeddings FINAL
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+              AND embedding_model = {{model:String}} AND thread_id = {{tid:String}}
+              AND msg_id = {{mid:String}} AND NOT {_COPIES} AND {_HELD}
+            LIMIT 1
+            """,
+            params=_copies({**params, "model": embedding_model}, label_sets),
+        )
+    return bool(row)
 
 
 async def saved_message_owner(
@@ -447,14 +769,48 @@ async def saved_message_owner(
     msg_id: str,
     *,
     table: str = "loom.conversations",
+    label_sets: Collection[int] | None = None,
+    user_id: str = "",
     ch: _CHClient | None = None,
 ) -> str | None:
-    """The owner of a live, saved row of (thread_id, msg_id), or None. A
-    transcript append asks after its embedding row landed: a save that ran
-    while the append was embedding marked the rows it could see, not this one."""
+    """The owner of a live, saved row of (thread_id, msg_id), or None; `user_id` when it
+    owns one. A transcript append asks after its embedding row landed: a save that ran
+    while the append was embedding marked the rows it could see, not this one. With
+    `label_sets` (`TurnHome.label_sets`) only the rows of those label sets: in a derived
+    shadow, another reader's copy under the same msg_id is not the request's. Under the
+    Postgres authority a turn's saved state is its key's head, which every copy of the key
+    in a derived shadow shares: with `label_sets` its saver is the owner only when it is
+    `user_id` or owns one of those copies, as `_with_head` reads it with `copies`."""
     if table not in SAVED_MESSAGE_TABLES:
         raise ValueError(f"not a saved-message table: {table}")
+    params = {
+        "org": org,
+        "ns": namespace,
+        "agent": agent,
+        "tid": thread_id,
+        "mid": msg_id,
+        "uid": user_id,
+    }
     ch = ch or _default_client()
+    if table == "loom.conversations" and pg.enabled():
+        # The head, exact at its commit: its publication may not have landed yet.
+        head = await _head(org, namespace, (thread_id, agent, msg_id))
+        if head is None or not head.is_saved:
+            return None
+        if label_sets is None or head.user_id == user_id:
+            return head.user_id
+        with own_write_reads():
+            owned = await ch.query_one(
+                f"""
+                SELECT 1 AS owned FROM loom.conversations
+                WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                  AND agent = {{agent:String}} AND thread_id = {{tid:String}}
+                  AND msg_id = {{mid:String}} AND user_id = {{saver:String}} AND {_COPIES}
+                LIMIT 1
+                """,
+                params=_copies({**params, "saver": head.user_id}, label_sets),
+            )
+        return head.user_id if owned else None
     final = " FINAL" if table == "loom.conversation_embeddings" else ""
     with own_write_reads():
         row = await ch.query_one(
@@ -463,20 +819,34 @@ async def saved_message_owner(
             WHERE org = {{org:String}} AND namespace = {{ns:String}}
               AND agent = {{agent:String}} AND thread_id = {{tid:String}}
               AND msg_id = {{mid:String}} AND is_saved AND tombstoned_at IS NULL
+              AND {_COPIES}
+            ORDER BY user_id = {{uid:String}} DESC
             LIMIT 1
             """,
-            params={
-                "org": org,
-                "ns": namespace,
-                "agent": agent,
-                "tid": thread_id,
-                "mid": msg_id,
-            },
+            params=_copies(params, label_sets),
         )
     return str(row["user_id"]) if row else None
 
 
 SAVED_MESSAGE_TABLES = ("loom.conversations", "loom.conversation_embeddings")
+
+
+def _embedding_versions(replace: str, where: str) -> str:
+    """A new version of each of a turn's embedding rows that `where` selects, with the
+    columns `replace` sets. It copies the row's latest version (`FINAL`, so a row handed to
+    another agent's copy is that copy's) at its own `ts`, and the later insert wins the
+    tie (`ReplacingMergeTree(ts)`). `where` runs in a subquery: beside the `REPLACE` it
+    would read the replaced values."""
+    return f"""
+        INSERT INTO loom.conversation_embeddings
+        SELECT * REPLACE ({replace})
+        FROM (
+            SELECT * FROM loom.conversation_embeddings FINAL
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+              AND agent = {{agent:String}} AND thread_id = {{tid:String}}
+              AND msg_id = {{mid:String}} AND {where}
+        )
+        """
 
 
 async def mark_message_saved(
@@ -488,20 +858,50 @@ async def mark_message_saved(
     msg_id: str,
     *,
     user_id: str,
+    label_sets: Collection[int] | None = None,
     ch: _CHClient | None = None,
 ) -> None:
     """Flag the live rows of a stored turn in `table` (one of
     SAVED_MESSAGE_TABLES) as saved by `user_id`, leaving every other column —
     run_id included — as written. A synchronous mutation, so the next
-    saved-message search sees it; rows already saved for the user are skipped.
+    saved-message search sees it; rows already saved for the user are skipped. With
+    `label_sets` (`TurnHome.label_sets`) only the rows of those label sets.
 
-    Only rows nobody owns ('-') or `user_id` owns are claimed, in the mutation
-    itself: mutations on a table apply in order, so of two saves claiming one
-    unowned turn the first takes it and the second matches nothing."""
+    Only rows nobody owns ('-') or `user_id` owns are claimed. Under ClickHouse-only
+    the mutation itself decides: mutations on a table apply in order, so of two saves
+    claiming one unowned turn the first takes it and the second matches nothing. Under
+    the Postgres authority an embedding row takes a version row instead, an insert of
+    what a sequential read selects, so only `saved_message_write_lock`, which the
+    callers hold, keeps two saves apart; a turn's rows are refused, since its head takes
+    the save (`state_saves.claim`)."""
     if table not in SAVED_MESSAGE_TABLES:
         raise ValueError(f"not a saved-message table: {table}")
+    if table == "loom.conversations" and pg.enabled():
+        raise ValueError("under the Postgres authority a save claims the message's head")
     ch = ch or _default_client()
-    await ch.execute(
+    params = {
+        "org": org,
+        "ns": namespace,
+        "agent": agent,
+        "tid": thread_id,
+        "mid": msg_id,
+        "uid": user_id,
+        # bound: a replicated table refuses now64() in the ClickHouse-only mutation
+        "at": naive_utc_now(),
+    }
+    params = _copies(params, label_sets)
+    if table == "loom.conversation_embeddings" and pg.enabled():
+        sql = _embedding_versions(
+            "true AS is_saved, {uid:String} AS user_id, "
+            "coalesce(saved_at, {at:DateTime64(3, 'UTC')}) AS saved_at",
+            "tombstoned_at IS NULL AND user_id IN ('-', '', {uid:String}) "
+            f"AND (NOT is_saved OR user_id != {{uid:String}}) AND {_COPIES}",
+        )
+        with sequential_reads():
+            await ch.execute(sql, params)
+        return
+    await mutate_org(
+        [org],
         f"""
         ALTER TABLE {table}
         UPDATE is_saved = true, user_id = {{uid:String}},
@@ -510,20 +910,46 @@ async def mark_message_saved(
           AND agent = {{agent:String}} AND thread_id = {{tid:String}}
           AND msg_id = {{mid:String}} AND tombstoned_at IS NULL
           AND user_id IN ('-', '', {{uid:String}})
-          AND (NOT is_saved OR user_id != {{uid:String}})
+          AND (NOT is_saved OR user_id != {{uid:String}}) AND {_COPIES}
         SETTINGS mutations_sync = 2
         """,
-        params={
-            "org": org,
-            "ns": namespace,
-            "agent": agent,
-            "tid": thread_id,
-            "mid": msg_id,
-            "uid": user_id,
-            # bound: a replicated table refuses now64() in a mutation
-            "at": naive_utc_now(),
-        },
+        params=params,
+        client=ch,
     )
+
+
+async def write_saved_embeddings(
+    org: str,
+    namespace: str,
+    agent: str,
+    thread_id: str,
+    msg_id: str,
+    *,
+    user_id: str,
+    is_saved: bool,
+    saved_at: datetime | None,
+    ch: _CHClient,
+) -> None:
+    """Under the Postgres authority, after a ClickHouse restore: a version row of each
+    live embedding row of a turn with the saver, flag and `saved_at` its head holds. The
+    head decides then, so unlike `mark_message_saved` no owner check applies."""
+    sql = _embedding_versions(
+        "{saved:Bool} AS is_saved, {uid:String} AS user_id, "
+        "{at:Nullable(DateTime64(3, 'UTC'))} AS saved_at",
+        "tombstoned_at IS NULL",
+    )
+    params = {
+        "org": org,
+        "ns": namespace,
+        "agent": agent,
+        "tid": thread_id,
+        "mid": msg_id,
+        "uid": user_id,
+        "saved": is_saved,
+        "at": saved_at,
+    }
+    with sequential_reads():
+        await ch.execute(sql, params)
 
 
 async def unsave_message(
@@ -537,16 +963,21 @@ async def unsave_message(
     user_id: str,
     remove: bool,
     when: datetime,
+    label_sets: Collection[int] | None = None,
     ch: _CHClient | None = None,
 ) -> None:
     """Withdraw `user_id`'s saved rows of a turn in `table` (one of
     SAVED_MESSAGE_TABLES): clear the flag, or remove an unrecorded transcript
-    and retire its vector. Only rows saved by that user change. The synchronous
-    mutation makes the next saved-message search omit the turn."""
+    and retire its vector. Only rows saved by that user change, and with `label_sets`
+    (`TurnHome.label_sets`) only those of the copies of those label sets. The synchronous
+    mutation makes the next saved-message search omit the turn. Under the Postgres
+    authority an embedding row takes a version row instead, as `mark_message_saved`
+    writes it."""
     if table not in SAVED_MESSAGE_TABLES:
         raise ValueError(f"not a saved-message table: {table}")
     ch = ch or _default_client()
-    removing_embedding = remove and table == "loom.conversation_embeddings"
+    embeddings = table == "loom.conversation_embeddings"
+    removing_embedding = remove and embeddings
     if removing_embedding:
         # One vector can index another agent's live copy of this turn.
         await tombstone_embeddings(
@@ -557,8 +988,48 @@ async def unsave_message(
             msg_ids=[msg_id],
             when=when,
             preserve_saved=False,
+            label_sets=label_sets,
             ch=ch,
         )
+    params = {
+        "org": org,
+        "ns": namespace,
+        "agent": agent,
+        "tid": thread_id,
+        "mid": msg_id,
+        "uid": user_id,
+        "when": when,
+    }
+    params = _copies(params, label_sets)
+    if embeddings and pg.enabled():
+        replace = "false AS is_saved, NULL AS saved_at"
+        where = f"is_saved AND user_id = {{uid:String}} AND {_COPIES}"
+        if remove:
+            replace += ", {when:DateTime} AS tombstoned_at"
+        else:
+            where = "tombstoned_at IS NULL AND " + where
+        with sequential_reads():
+            await ch.execute(_embedding_versions(replace, where), params)
+        return
+    if table == "loom.conversations" and pg.enabled():
+        # The head takes the unsave (`state_saves`); a removing one deletes the rows the
+        # claim covered, which keep the user their writer wrote. A saved head holds no
+        # tombstone, so the rows' stamp is the whole liveness test.
+        if remove:
+            await mutate_org(
+                [org],
+                f"""
+                DELETE FROM loom.conversations
+                WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                  AND agent = {{agent:String}} AND thread_id = {{tid:String}}
+                  AND msg_id = {{mid:String}} AND {turn_liveness.stamp_sql()}
+                  AND user_id IN ('-', '', {{uid:String}}) AND {_COPIES}
+                SETTINGS lightweight_deletes_sync = 2
+                """,
+                params=params,
+                client=ch,
+            )
+        return
     deleting = remove and table == "loom.conversations"
     tombstone = ", tombstoned_at = {when:DateTime}" if removing_embedding else ""
     statement = (
@@ -568,24 +1039,18 @@ async def unsave_message(
     )
     sync = "lightweight_deletes_sync" if deleting else "mutations_sync"
     live = "" if removing_embedding else "AND tombstoned_at IS NULL"
-    await ch.execute(
+    await mutate_org(
+        [org],
         f"""
         {statement}
         WHERE org = {{org:String}} AND namespace = {{ns:String}}
           AND agent = {{agent:String}} AND thread_id = {{tid:String}}
           AND msg_id = {{mid:String}} {live}
-          AND is_saved AND user_id = {{uid:String}}
+          AND is_saved AND user_id = {{uid:String}} AND {_COPIES}
         SETTINGS {sync} = 2
         """,
-        params={
-            "org": org,
-            "ns": namespace,
-            "agent": agent,
-            "tid": thread_id,
-            "mid": msg_id,
-            "uid": user_id,
-            "when": when,
-        },
+        params=params,
+        client=ch,
     )
 
 
@@ -600,36 +1065,51 @@ async def list_saved_messages(
     conversation_id: str | None = None,
     before: tuple[datetime, str, str] | None = None,
     limit: int = 50,
+    reach: Reach,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """One page of `user_id`'s live saved messages, newest first, keyed by
-    (saved_at, thread_id, msg_id). Grouped per message: a save racing a
+    """One page of `user_id`'s live saved messages that the caller's `reach` holds, newest
+    first, keyed by (saved_at, thread_id, msg_id). Grouped per message: a save racing a
     transcript append can leave two rows of one turn, and a page lists it once.
     `before` is the last key of the previous page. `content` is the message's first
-    `listed` characters, what the listing checks and cuts."""
+    `listed` characters, what the listing checks and cuts. A row outside the reach is
+    not read, so it takes no place on a page and moves no page key.
+
+    Under the Postgres authority the saved keys and their `saved_at` are the user's
+    claims in the projection, or the thread's versions when the call names one, each
+    confirmed on its latest version."""
     ch = ch or _default_client()
-    where = [
-        "org = {org:String}",
-        "namespace = {ns:String}",
-        "c.saved_at IS NOT NULL",
-        "is_saved",
-        "tombstoned_at IS NULL",
-        "user_id = {uid:String}",
-    ]
     params: dict[str, Any] = {
         "org": org,
-        "ns": namespace,
         "uid": user_id,
         "lim": int(limit),
         "listed": int(listed),
     }
+    names, key = await label_scope.terms(params, org=org, targets=[namespace])
+    where = ["org = {org:String}", names, reach_sql(reach, params)]
+    saved_at, joined = "c.saved_at", ""
+    if pg.enabled():
+        bound = _thread_bound(key)
+        if not conversation_id:
+            bound = turn_saves.claimed_bound(f"org = {{org:String}} AND {key}", "{uid:String}")
+        # A saved key's latest version holds no tombstone: a tombstone is terminal.
+        where += [turn_liveness.stamp_sql(), turn_saves.saved_by_sql("{uid:String}", bound)]
+        saved_at = f"states.{turn_saves.SAVED_AT}"
+        joined = turn_saves.state_join(bound)
+    else:
+        where += [
+            "c.saved_at IS NOT NULL",
+            "is_saved",
+            "tombstoned_at IS NULL",
+            "user_id = {uid:String}",
+        ]
     if agent not in ("*", "-"):
         where.append("agent = {agent:String}")
         params["agent"] = agent
     if conversation_id:
         where.append("thread_id = {tid:String}")
         params["tid"] = conversation_id
-    where.extend(scope_where(scope, params))
+    where.extend(_read_scope(scope, params))
     having = ""
     if before is not None:
         having = (
@@ -641,8 +1121,8 @@ async def list_saved_messages(
         f"""
         SELECT thread_id, msg_id, any(role) AS role,
                argMax(substringUTF8(content, 1, {{listed:UInt32}}), ts) AS content,
-               max(c.saved_at) AS saved_at
-        FROM loom.conversations AS c
+               max({saved_at}) AS saved_at
+        FROM loom.conversations AS c{joined}
         WHERE {" AND ".join(where)}
         GROUP BY thread_id, msg_id
         {having}
@@ -651,6 +1131,20 @@ async def list_saved_messages(
         """,
         params=params,
     )
+
+
+_NAMESPACE_STATES = "org = {org:String} AND namespace = {ns:String}"
+
+
+def _read_scope(scope: ReadFilters, params: dict[str, Any]) -> list[str]:
+    """`scope_where` over the messages the user `{uid}` saved. Under the Postgres authority
+    each one's user is its saver, so an own_user token reads them only as that user."""
+    if not pg.enabled():
+        return scope_where(scope, params)
+    if not scope.narrowed:
+        return []
+    params["scope_uid"] = scope.user_id
+    return ["{uid:String} = {scope_uid:String}"]
 
 
 async def saved_message_ids(
@@ -662,30 +1156,35 @@ async def saved_message_ids(
     *,
     scope: ReadFilters,
     user_id: str,
+    reach: Reach,
     ch: _CHClient | None = None,
 ) -> set[str]:
-    """The ids among `msg_ids` of one thread that `user_id` has live saved rows for."""
+    """The ids among `msg_ids` of one thread that `user_id` has live saved rows for
+    within the caller's `reach`."""
     ch = ch or _default_client()
-    where = [
-        "org = {org:String}",
-        "namespace = {ns:String}",
-        "thread_id = {tid:String}",
-        "msg_id IN {mids:Array(String)}",
-        "is_saved",
-        "tombstoned_at IS NULL",
-        "user_id = {uid:String}",
-    ]
     params: dict[str, Any] = {
         "org": org,
-        "ns": namespace,
         "tid": thread_id,
         "mids": list(msg_ids),
         "uid": user_id,
     }
+    names, key = await label_scope.terms(params, org=org, targets=[namespace])
+    where = [
+        "org = {org:String}",
+        names,
+        "thread_id = {tid:String}",
+        "msg_id IN {mids:Array(String)}",
+        reach_sql(reach, params),
+    ]
+    if pg.enabled():
+        bound = _thread_bound(key) + " AND msg_id IN {mids:Array(String)}"
+        where += [turn_liveness.stamp_sql(), turn_saves.saved_by_sql("{uid:String}", bound)]
+    else:
+        where += ["is_saved", "tombstoned_at IS NULL", "user_id = {uid:String}"]
     if agent not in ("*", "-"):
         where.append("agent = {agent:String}")
         params["agent"] = agent
-    where.extend(scope_where(scope, params))
+    where.extend(_read_scope(scope, params))
     rows = await ch.query_all(
         f"""
         SELECT DISTINCT msg_id FROM loom.conversations
@@ -712,8 +1211,12 @@ async def namespace_logging_enabled(
     are both "nobody has expressed a preference": defaulting those to on would
     keep transcripts for a namespace whose owner never answered the question.
 
-    Turn it on per namespace with `conversation.set_logging` or that switch.
+    Turn it on per namespace with `conversation.set_logging` or that switch. Under the
+    Postgres authority it reads the registry's head.
     """
+    if pg.enabled():
+        row = await pg_registry.row(org, namespace, ("conversation_logging_enabled",))
+        return bool(row and row["conversation_logging_enabled"])
     ch = ch or _default_client()
     r = await ch.query_one(
         """
@@ -729,12 +1232,24 @@ async def namespace_logging_enabled(
     return bool(r["e"])
 
 
+# The registry columns session reach reads.
+_REACH_COLUMNS = ("namespace", "owner_email", "conversation_logging_enabled", "retention_days")
+
+
 async def session_reach_rows(
     org: str, namespaces: list[str], *, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
-    """The directory facts session reach reads for each of `namespaces` that has a row:
-    its owner, its Record conversations switch and its retention days, with the org's
-    retention days beside them. Primary-key lookups on (org, namespace)."""
+    """The directory facts session reach reads for each of `namespaces` that has a row: its
+    owner, its Record conversations switch and its retention days, with the org's retention
+    days beside them. Primary-key lookups on (org, namespace). Under the Postgres authority
+    one Postgres statement reads the registry's head and the org's retention days."""
+    if pg.enabled():
+        return await pg_registry.select(
+            (*_REACH_COLUMNS, pg_registry.ORG_DAYS),
+            "org = $1 AND namespace = ANY($2::text[])",
+            org,
+            list(namespaces),
+        )
     ch = ch or _default_client()
     return await ch.query_all(
         """
@@ -774,7 +1289,9 @@ async def fetch_thread(
     ch: _CHClient | None = None,
 ) -> ThreadRow | None:
     """Return the thread-level metadata row, or None if absent. `agent=None`
-    reads it whoever owns it (a thread is one row per thread_id).
+    reads it whoever owns it (a thread is one row per thread_id). Every row, with its
+    title's removals: a write carries them, and the request path's read
+    (`thread_heads.fetch_thread`) blanks a title its label scope does not admit.
 
     `loom.conversation_threads` is ReplacingMergeTree(updated_at) so
     FINAL collapses earlier (title/metadata) versions; we read the
@@ -789,7 +1306,8 @@ async def fetch_thread(
         params["agent"] = agent
     row = await ch.query_one(
         f"""
-        SELECT thread_id, title, metadata, run_id, user_id, created_at, updated_at, agent
+        SELECT thread_id, title, metadata, run_id, user_id, created_at, updated_at, agent,
+               label_set_id, reach_removed
         FROM loom.conversation_threads FINAL
         WHERE org = {{org:String}}
           AND namespace = {{ns:String}}
@@ -809,8 +1327,17 @@ async def insert_embedding(
     ch: _CHClient | None = None,
 ) -> None:
     """Insert one loom.conversation_embeddings row: a turn conversation.append
-    embeds, or the summary conversation.compact writes."""
+    embeds, or the summary conversation.compact writes. Refused first, as `append` is,
+    while an unfinished erasure may reach the turn."""
     ch = ch or _default_client()
+    await erasure_hold.hold(
+        row["org"],
+        row["namespace"],
+        what="A conversation turn's vector",
+        sessions=(row["thread_id"],),
+        ch=ch,
+    )
+    await class_index.write_rows("conversation_embeddings", [cast(dict[str, Any], row)], ch=ch)
     insert_settings = embedding_insert_settings(row["embedding"])
     batched = insert_settings.get("async_insert") == 1
     try:
@@ -862,10 +1389,16 @@ async def untitle_emptied_threads(
     holds no live turn of any agent: the titler wrote them from the turns just removed.
     The row stays live, so the titler titles the thread again once turns reach it. A new
     ReplacingMergeTree(updated_at) version per row, not a mutation; an equal `updated_at`
-    keeps the later insert."""
+    keeps the later insert. Under the Postgres authority the thread heads are blanked
+    (`pg_threads.untitle`) and their publications carry it here."""
     if not thread_ids:
         return
     ch = ch or _default_client()
+    if pg.enabled():
+        # The titles are the heads': ClickHouse finds the emptied threads, Postgres blanks.
+        live = await thread_turns.live_threads(org, namespace, thread_ids, ch=ch)
+        await pg_threads.untitle(org, namespace, set(thread_ids) - live)
+        return
     # Sequential: a title another replica wrote, and the turns' waited tombstones.
     with sequential_reads():
         rows = await ch.query_all(
@@ -894,6 +1427,8 @@ async def untitle_emptied_threads(
                 "title": "",
                 "metadata": without_title_refused(r["metadata"]),
                 "updated_at": max(when, r["updated_at"]),
+                # No title, so none of the removals it carried.
+                "reach_removed": [],
             }
             for r in rows
         ]
@@ -937,15 +1472,15 @@ async def list_thread(
     ch = ch or _default_client()
     params: dict[str, Any] = {
         "org": org,
-        "ns": namespace,
         "tid": thread_id,
         "limit": int(limit),
     }
+    names, key = await label_scope.terms(params, org=org, targets=[namespace])
     where = [
         "org = {org:String}",
-        "namespace = {ns:String}",
+        names,
         "thread_id = {tid:String}",
-        "tombstoned_at IS NULL",
+        _live(_thread_bound(key)),
         reach_sql(reach, params),
     ]
     if agent is not None:
@@ -989,16 +1524,23 @@ async def list_thread(
             ORDER BY ts ASC, msg_id ASC, cityHash64(content) ASC, agent ASC
             LIMIT 1 BY {TURN}
         )"""
-    rows = await ch.query_all(
-        f"""
+    order_by = f"ts {direction}, msg_id {direction}, cityHash64(content) {direction}"
+    sql = f"""
         SELECT {columns}
         FROM {source}
         {"WHERE " + " AND ".join(page_where) if page_where else ""}
-        ORDER BY ts {direction}, msg_id {direction}, cityHash64(content) {direction}
+        ORDER BY {order_by}
         LIMIT {{limit:UInt32}}
-        """,
-        params=params,
-    )
+        """
+    if pg.enabled():
+        # Each message shows its saver as its user, as a save's rewrite shows it
+        # ClickHouse-only; in a derived shadow, only a copy its saver owns (`turn_saves`).
+        user = turn_saves.user_column("c")
+        joined = turn_saves.state_join(_thread_bound(key))
+        sql = (
+            f"SELECT c.* REPLACE ({user} AS user_id) FROM ({sql}) AS c{joined} ORDER BY {order_by}"
+        )
+    rows = await ch.query_all(sql, params=params)
     return [_hydrate(r) for r in rows]
 
 
@@ -1020,7 +1562,8 @@ async def count_thread_msgs(
     the caller asked for the messages payload.
     """
     ch = ch or _default_client()
-    params: dict[str, Any] = {"org": org, "ns": namespace, "tid": thread_id}
+    params: dict[str, Any] = {"org": org, "tid": thread_id}
+    names, key = await label_scope.terms(params, org=org, targets=[namespace])
     reach_clause = reach_sql(reach, params)
     agent_clause = ""
     if agent is not None:
@@ -1032,9 +1575,9 @@ async def count_thread_msgs(
         SELECT {turns} AS n
         FROM loom.conversations
         WHERE org = {{org:String}}
-          AND namespace = {{ns:String}}
+          AND {names}
           AND thread_id = {{tid:String}}
-          AND tombstoned_at IS NULL
+          AND {_live(_thread_bound(key))}
           AND {reach_clause}
           {agent_clause}
         """,
@@ -1064,15 +1607,15 @@ async def recent_threads(
     latest message's agent (`last_agent`), role and first
     `THREAD_EXCERPT_CHARS + LISTED_MARGIN_CHARS` characters (`last_content`, so the listing
     can check them for a high shape before it cuts the excerpt); off, they are empty. With
-    both off the page is one statement."""
+    both off, the page's threads are not read whole."""
     ch = ch or _default_client()
     params: dict[str, Any] = {
         "org": org,
-        "ns": namespace,
         "wd": window_days,
         "lim": limit,
         "off": offset,
     }
+    names, key = await label_scope.terms(params, org=org, targets=[namespace])
     # Both statements: a thread with no turn in reach is not listed, and the count and the
     # last turn of a listed one are read from the turns in reach.
     reach_clause = reach_sql(reach, params)
@@ -1080,26 +1623,10 @@ async def recent_threads(
     if agent:
         agent_clause = " AND agent = {agent:String}"
         params["agent"] = agent
-    rows = await ch.query_all(
-        f"""
-        SELECT
-            thread_id,
-            count()                                          AS msg_count,
-            min(ts)                                          AS first_seen,
-            max(ts)                                          AS last_seen
-        FROM loom.conversations
-        WHERE org = {{org:String}}
-          AND namespace = {{ns:String}}
-          AND ts > now() - toIntervalDay({{wd:UInt32}})
-          AND tombstoned_at IS NULL
-          AND {reach_clause}
-          {agent_clause}
-        GROUP BY thread_id
-        ORDER BY last_seen DESC, thread_id ASC
-        LIMIT {{lim:UInt32}} OFFSET {{off:UInt32}}
-        """,
-        params=params,
-    )
+    if pg.enabled():
+        rows = await _recent_live_threads(ch, params, names, key, reach_clause + agent_clause)
+    else:
+        rows = await _recent_unstamped_threads(ch, params, names, reach_clause, agent_clause)
     blank = {"last_agent": "", "last_role": "", "last_content": ""}
     if not rows or not (count_turns or last_turn):
         return [{**r, **blank} for r in rows]
@@ -1122,9 +1649,9 @@ async def recent_threads(
         SELECT {", ".join(selected)}
         FROM loom.conversations
         WHERE org = {{org:String}}
-          AND namespace = {{ns:String}}
+          AND {names}
           AND thread_id IN {{tids:Array(String)}}
-          AND tombstoned_at IS NULL
+          AND {_live(_threads_bound(key))}
           AND {reach_clause}
           {agent_clause}
         GROUP BY thread_id
@@ -1138,20 +1665,110 @@ async def recent_threads(
     by_thread = {r["thread_id"]: r for r in counted}
     out = []
     for r in rows:
-        keyed = by_thread.get(r["thread_id"])
-        if keyed is None:
+        counts = by_thread.get(r["thread_id"])
+        if counts is None:
             continue  # its last live turn was deleted between the two statements
-        last_agent, last_role, last_content = keyed["last_turn"] if last_turn else ("", "", "")
+        last_agent, last_role, last_content = counts["last_turn"] if last_turn else ("", "", "")
         out.append(
             {
                 **r,
-                "msg_count": keyed["n"] if count_turns else r["msg_count"],
+                "msg_count": counts["n"] if count_turns else r["msg_count"],
                 "last_agent": last_agent,
                 "last_role": last_role,
                 "last_content": last_content,
             }
         )
     return out
+
+
+async def _recent_unstamped_threads(
+    ch: _CHClient, params: dict[str, Any], names: str, reach_clause: str, agent_clause: str
+) -> list[dict[str, Any]]:
+    """`recent_threads`' page ClickHouse-only, where a removed turn's rows carry a stamp:
+    one statement over the window's unstamped rows that `names` admits."""
+    return await ch.query_all(
+        f"""
+        SELECT
+            thread_id,
+            count()                                          AS msg_count,
+            min(ts)                                          AS first_seen,
+            max(ts)                                          AS last_seen
+        FROM loom.conversations
+        WHERE org = {{org:String}}
+          AND {names}
+          AND ts > now() - toIntervalDay({{wd:UInt32}})
+          AND tombstoned_at IS NULL
+          AND {reach_clause}
+          {agent_clause}
+        GROUP BY thread_id
+        ORDER BY last_seen DESC, thread_id ASC
+        LIMIT {{lim:UInt32}} OFFSET {{off:UInt32}}
+        """,
+        params=params,
+    )
+
+
+# not a setting: the least a short page of `recent_threads` widens its candidates by
+_RECENT_WIDEN = 4
+
+
+async def _recent_live_threads(
+    ch: _CHClient, params: dict[str, Any], names: str, key: str, terms: str
+) -> list[dict[str, Any]]:
+    """`recent_threads`' page under the Postgres authority, where a removed turn's rows
+    carry no stamp. Candidate threads come from their unstamped rows that `names` admits,
+    and the page from their live turns in the window: the candidates widen until the page's
+    last thread sorts before every thread they leave out. `key` names the namespace in
+    the projection's bound."""
+    limit, offset = int(params["lim"]), int(params["off"])
+    end = offset + limit
+    asked = offset + 2 * limit
+    recent = "ts > now() - toIntervalDay({wd:UInt32})"
+    while True:
+        candidates = await ch.query_all(
+            f"""
+            SELECT thread_id, max(ts) AS last_seen
+            FROM loom.conversations
+            WHERE org = {{org:String}} AND {names}
+              AND {recent} AND {turn_liveness.stamp_sql()} AND {terms}
+            GROUP BY thread_id
+            ORDER BY last_seen DESC, thread_id ASC
+            LIMIT {{asked:UInt32}}
+            """,
+            params={**params, "asked": asked},
+        )
+        kept: list[dict[str, Any]] = []
+        for part in chunks([str(r["thread_id"]) for r in candidates]):
+            kept += await ch.query_all(
+                f"""
+                SELECT thread_id, count() AS msg_count, min(ts) AS first_seen,
+                       max(ts) AS last_seen
+                FROM loom.conversations
+                WHERE org = {{org:String}} AND {names}
+                  AND thread_id IN {{tids:Array(String)}} AND {recent}
+                  AND {_live(_threads_bound(key))} AND {terms}
+                GROUP BY thread_id
+                """,
+                params={**params, "tids": part},
+            )
+        # Newest live turn first, ties by thread_id.
+        kept.sort(key=lambda r: str(r["thread_id"]))
+        kept.sort(key=lambda r: r["last_seen"], reverse=True)
+        if len(candidates) < asked:
+            break
+        # A thread left out has no live turn newer than the last candidate's rows.
+        if len(kept) >= end and _sorts_before(kept[end - 1], candidates[-1]):
+            break
+        asked *= max(_RECENT_WIDEN, math.ceil(2 * limit / max(len(kept), 1)))
+    return kept[offset:end]
+
+
+def _sorts_before(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    """Whether thread `a` comes no later than `b` in the list: newer first, ties by
+    thread_id."""
+    if a["last_seen"] != b["last_seen"]:
+        return bool(a["last_seen"] > b["last_seen"])
+    return str(a["thread_id"]) <= str(b["thread_id"])
 
 
 async def thread_titles(
@@ -1166,13 +1783,16 @@ async def thread_titles(
     if not thread_ids:
         return {}
     ch = ch or _default_client()
+    params: dict[str, Any] = {"org": org, "ids": thread_ids}
+    # A title carries the removals of the turns it was written from.
+    names = await label_scope.where(params, org=org, targets=[namespace])
     rows = await ch.query_all(
-        """
+        f"""
         SELECT thread_id, title FROM loom.conversation_threads FINAL
-        WHERE org = {org:String} AND namespace = {ns:String}
-          AND thread_id IN {ids:Array(String)} AND tombstoned_at IS NULL
+        WHERE org = {{org:String}} AND {names}
+          AND thread_id IN {{ids:Array(String)}} AND tombstoned_at IS NULL
         """,
-        params={"org": org, "ns": namespace, "ids": thread_ids},
+        params=params,
     )
     return {str(t["thread_id"]): str(t.get("title") or "") for t in rows}
 
@@ -1192,13 +1812,14 @@ async def live_threads(
     if not thread_ids:
         return set()
     ch = ch or _default_client()
-    params: dict[str, Any] = {"org": org, "ns": namespace, "tids": thread_ids, "n": len(thread_ids)}
+    params: dict[str, Any] = {"org": org, "tids": thread_ids, "n": len(thread_ids)}
+    names, key = await label_scope.terms(params, org=org, targets=[namespace])
     reach_clause = reach_sql(reach, params)
     rows = await ch.query_all(
         f"""
         SELECT DISTINCT thread_id FROM loom.conversations
-        WHERE org = {{org:String}} AND namespace = {{ns:String}}
-          AND thread_id IN {{tids:Array(String)}} AND tombstoned_at IS NULL
+        WHERE org = {{org:String}} AND {names}
+          AND thread_id IN {{tids:Array(String)}} AND {_live(_threads_bound(key))}
           AND {reach_clause}
         LIMIT {{n:UInt32}}
         """,
@@ -1224,19 +1845,19 @@ async def live_turns(
     ch = ch or _default_client()
     params: dict[str, Any] = {
         "org": org,
-        "ns": namespace,
         "tids": thread_ids,
         "mids": msg_ids,
         "n": len(thread_ids),
     }
+    names, key = await label_scope.terms(params, org=org, targets=[namespace])
     reach_clause = reach_sql(reach, params)
     rows = await ch.query_all(
         f"""
         SELECT thread_id,
                groupUniqArrayIf(msg_id, msg_id IN {{mids:Array(String)}}) AS live_msgs
         FROM loom.conversations
-        WHERE org = {{org:String}} AND namespace = {{ns:String}}
-          AND thread_id IN {{tids:Array(String)}} AND tombstoned_at IS NULL
+        WHERE org = {{org:String}} AND {names}
+          AND thread_id IN {{tids:Array(String)}} AND {_live(_threads_bound(key))}
           AND {reach_clause}
         GROUP BY thread_id
         LIMIT {{n:UInt32}}
@@ -1257,23 +1878,42 @@ async def live_messages(
     """Every live message of one thread, oldest first, a compaction summary ahead of
     the turns at its `ts` (it sits at its first source's `ts`, so it leads the window it
     was written over). loom.conversations is a plain MergeTree: FINAL is illegal there
-    (code 181), and conversation.append's existence check keeps msg_ids unique."""
+    (code 181), and conversation.append's existence check keeps msg_ids unique.
+
+    Every live turn is read, so a compaction numbers and retires the thread's turns as
+    stored; `admitted` says whether the request's label scope admits the turn and its
+    thread's namespace holds it, and any other turn, one its label scope hides or one
+    its derived shadow holds (a turn drawn from per-item reads, which its reader alone
+    reads), is never summarized (`_compaction_candidates`), so its text reaches no row
+    without its label.
+
+    Under the Postgres authority the read is sequential: a compaction that missed an
+    earlier one's tombstones on a lagging replica would restate those turns again."""
     ch = ch or _default_client()
-    return await ch.query_all(
-        """
-        SELECT msg_id, role, content, ts, metadata, user_id, run_id, is_saved, writer
-        FROM loom.conversations
-        WHERE org = {org:String}
-          AND namespace = {ns:String}
-          AND agent = {agent:String}
-          AND thread_id = {tid:String}
-          AND tombstoned_at IS NULL
+    bound = _thread_bound("/*key*/") + " AND agent = {agent:String}"
+    user, saved, joined = "user_id", "is_saved", ""
+    if pg.enabled():
+        # Each turn's saved state and user are its key's latest version (`turn_saves`).
+        user = f"{turn_saves.user_column()} AS user_id"
+        saved = f"{turn_saves.saved_column()} AS is_saved"
+        joined = turn_saves.state_join(bound)
+    params: dict[str, Any] = {"org": org, "agent": agent, "tid": thread_id}
+    sql = f"""
+        SELECT msg_id, role, content, ts, metadata, {user}, run_id, {saved}, writer,
+               (/*label*/ AND NOT {naming.shadow_name_sql()}) AS admitted
+        FROM loom.conversations{joined}
+        WHERE org = {{org:String}}
+          AND /*key*/
+          AND agent = {{agent:String}}
+          AND thread_id = {{tid:String}}
+          AND {_live(bound)}
         ORDER BY ts ASC,
           NOT (role = 'system' AND notEmpty(JSONExtractArrayRaw(metadata, 'compacted_from'))),
           msg_id ASC
-        """,
-        params={"org": org, "ns": namespace, "agent": agent, "tid": thread_id},
-    )
+        """
+    sql = await label_scope.filled(sql, params, org=org, targets=[namespace])
+    with sequential_reads() if pg.enabled() else contextlib.nullcontext():
+        return await ch.query_all(sql, params=params)
 
 
 async def removed_msg_ids(
@@ -1289,27 +1929,29 @@ async def removed_msg_ids(
     """Those of `msg_ids` whose turn in one agent's thread, written by one of `writers`,
     was removed and left its tombstone (`conversation.undo_import`, a compaction): the
     turns conversation.import answers `deleted` for, read on the rows its existence check
-    reads. A turn a session delete or an erasure purged has no row left and is not among
-    them. Another writer's turn is never read: its removal would answer whether it held a
-    given text."""
+    reads, under both names of the thread's namespace (`naming.key_names`), since its
+    derived shadow holds the turns an import drew from per-item reads. A turn a session
+    delete or an erasure purged has no row left and is not among them. Another writer's
+    turn is never read: its removal would answer whether it held a given text."""
     wanted = sorted({m for m in msg_ids if m})
     if not wanted or not writers:
         return set()
     ch = ch or _default_client()
+    turns = (
+        "org = {org:String} AND namespace IN {nss:Array(String)} AND thread_id = {tid:String}"
+        " AND agent = {agent:String} AND msg_id IN {mids:Array(String)}"
+    )
+    removed = turn_liveness.tombstoned_sql(turns, heads=pg.enabled())
     with own_write_reads():
         rows = await ch.query_all(
-            """
+            f"""
             SELECT DISTINCT msg_id FROM loom.conversations
-            WHERE org = {org:String} AND namespace = {ns:String}
-              AND thread_id = {tid:String} AND agent = {agent:String}
-              AND msg_id IN {mids:Array(String)}
-              AND writer IN {writers:Array(String)}
-              AND tombstoned_at IS NOT NULL
-            LIMIT {n:UInt32}
+            WHERE {turns} AND writer IN {{writers:Array(String)}} AND {removed}
+            LIMIT {{n:UInt32}}
             """,
             params={
                 "org": org,
-                "ns": namespace,
+                "nss": naming.key_names(namespace),
                 "agent": agent,
                 "tid": thread_id,
                 "mids": wanted,
@@ -1339,7 +1981,8 @@ async def tombstone_messages(
     ch = ch or _default_client()
     await tombstone_embeddings(org, namespace, agent, thread_id, msg_ids=msg_ids, when=when, ch=ch)
     for part in chunks(msg_ids):
-        await ch.execute(
+        await mutate_org(
+            [org],
             """
             ALTER TABLE loom.conversations
             UPDATE tombstoned_at = {now:DateTime}
@@ -1359,6 +2002,7 @@ async def tombstone_messages(
                 "tid": thread_id,
                 "ids": part,
             },
+            client=ch,
         )
     await tombstone_embeddings(org, namespace, agent, thread_id, msg_ids=msg_ids, when=when, ch=ch)
 
@@ -1370,23 +2014,28 @@ async def tombstone_embedding_if_message_gone(
     thread_id: str,
     msg_id: str,
     *,
+    label_sets: Collection[int] | None = None,
     ch: _CHClient | None = None,
 ) -> None:
-    """Retire a late embedding if its source was removed while embedding ran.
+    """Retire a late embedding if its source was removed while embedding ran; with
+    `label_sets` (`TurnHome.label_sets`), judged on the copies of those label sets and
+    retiring their rows alone.
 
     Unsave deletes unrecorded transcripts and a session delete purges its turns;
     compaction leaves tombstones.
     Reconciliation keeps a live peer's vector and identity in either case.
     """
     ch = ch or _default_client()
+    gone = turn_liveness.removed_at_sql(_KEY_BOUND, heads=pg.enabled())
+    params = {"org": org, "ns": namespace, "agent": agent, "tid": thread_id, "mid": msg_id}
     with sequential_reads():
         row = await ch.query_one(
-            """
-            SELECT count() AS n, max(tombstoned_at) AS gone FROM loom.conversations
-            WHERE org = {org:String} AND namespace = {ns:String} AND agent = {agent:String}
-              AND thread_id = {tid:String} AND msg_id = {mid:String}
+            f"""
+            SELECT count() AS n, {gone} AS gone FROM loom.conversations
+            WHERE org = {{org:String}} AND namespace = {{ns:String}} AND agent = {{agent:String}}
+              AND thread_id = {{tid:String}} AND msg_id = {{mid:String}} AND {_COPIES}
             """,
-            params={"org": org, "ns": namespace, "agent": agent, "tid": thread_id, "mid": msg_id},
+            params=_copies(params, label_sets),
         )
     if row and (not row["n"] or row["gone"] is not None):
         await tombstone_embeddings(
@@ -1396,6 +2045,7 @@ async def tombstone_embedding_if_message_gone(
             thread_id,
             msg_ids=[msg_id],
             when=row["gone"] or datetime.now(UTC),
+            label_sets=label_sets,
             ch=ch,
         )
 
@@ -1407,46 +2057,62 @@ async def tombstone_embedding_if_message_gone(
 _SHORT_EXCERPT_CHARS = 240  # not a setting: stored rows are matched at this length
 
 
-# Live copies of the thread's turns that search indexes (user and
-# assistant turns, and compaction summaries); `full` is the text append embeds.
-_PEER_TURNS = """
-    SELECT msg_id, agent, role, run_id, user_id, is_saved, saved_at, writer, ts,
-      substringUTF8(content, 1, {embedded:UInt32}) AS full
-    FROM loom.conversations
-    WHERE org = {org:String} AND namespace = {ns:String}
-      AND thread_id = {tid:String}
-      AND (agent != {agent:String} OR ({preserve_saved:Bool} AND is_saved))
-      AND tombstoned_at IS NULL
+def _peer_turns(copies: bool) -> str:
+    """Live copies of the thread's turns that search indexes (user and assistant turns,
+    and compaction summaries); `full` is the text append embeds. Under the Postgres
+    authority a copy's saved state and user are its key's latest version, in a derived
+    shadow only on a copy that version's saver owns (`turn_saves`), which a hand-off writes
+    onto the embedding. With `copies`, only the copies of the label sets `_COPIES` binds: in
+    a derived shadow another reader's copy neither holds nor takes a row that keeps its own
+    label set."""
+    state, saved, joined = "user_id, is_saved, saved_at", "is_saved", ""
+    if pg.enabled():
+        saved = turn_saves.saved_column()
+        state = (
+            f"{turn_saves.user_column()} AS user_id, {saved} AS is_saved,"
+            f" {turn_saves.saved_at_column()} AS saved_at"
+        )
+        joined = turn_saves.state_join(_THREAD_BOUND)
+    return f"""
+    SELECT msg_id, agent, role, run_id, {state}, writer, ts,
+      substringUTF8(content, 1, {{embedded:UInt32}}) AS full
+    FROM loom.conversations{joined}
+    WHERE org = {{org:String}} AND namespace = {{ns:String}}
+      AND thread_id = {{tid:String}}
+      AND (agent != {{agent:String}} OR ({{preserve_saved:Bool}} AND {saved}))
+      AND {_live(_THREAD_BOUND)}{f" AND {_COPIES}" if copies else ""}
       AND (role IN ('user', 'assistant')
            OR (role = 'system' AND notEmpty(JSONExtractArrayRaw(metadata, 'compacted_from'))))
 """
 
 
-# Each peer copy with the text a row would hold for it at either excerpt length.
-_PEER_COPIES = (
-    "SELECT msg_id, agent, arrayJoin([full, substringUTF8(full, 1, {short:UInt32})]) AS excerpt"
-    " FROM (" + _PEER_TURNS + ")"
-)
+def _peer_copies(copies: bool) -> str:
+    """Each peer copy (`_peer_turns`) with the text a row would hold for it at either
+    excerpt length."""
+    return (
+        "SELECT msg_id, agent, arrayJoin([full, substringUTF8(full, 1, {short:UInt32})])"
+        " AS excerpt FROM (" + _peer_turns(copies) + ")"
+    )
 
 
 _RECONCILE_ROUNDS = 8
 
 
-def _unheld_embeddings(turns: str) -> str:
+def _unheld_embeddings(turns: str, copies: bool) -> str:
     """The thread's live embedding rows of the turns `turns` selects whose own agent
-    holds no peer copy of them: `agent`'s rows, and rows handed to a peer that has
-    since removed its copy."""
+    holds no peer copy of them (`_peer_turns`): `agent`'s rows, and rows handed to a peer
+    that has since removed its copy."""
     return (
         "SELECT * FROM loom.conversation_embeddings FINAL"
         " WHERE org = {org:String} AND namespace = {ns:String}"
         " AND thread_id = {tid:String} AND tombstoned_at IS NULL AND "
         + turns
         + " AND (msg_id, content_excerpt, agent) NOT IN"
-        " (SELECT msg_id, excerpt, agent FROM (" + _PEER_COPIES + "))"
+        " (SELECT msg_id, excerpt, agent FROM (" + _peer_copies(copies) + "))"
     )
 
 
-def _reconcile_sql(turns: str) -> str:
+def _reconcile_sql(turns: str, copies: bool) -> str:
     """A version row for each unheld row: passed to the latest peer copy that holds
     it (its agent, role, run, user and writer, so it answers that copy's searches,
     reach and erasure), or tombstoned when none does. `matched` marks a join match: an unmatched
@@ -1454,12 +2120,13 @@ def _reconcile_sql(turns: str) -> str:
     empty).
 
     The copy must hold the text the row's vector was built from (`embedded`). A row
-    holding the 240-character cut of its own agent's message (a tombstoned one keeps
-    its content) is taken as built from that message's longer cut, as append built it;
-    a re-embed built it from the 240 characters, which the row cannot show, so a peer
-    sharing only those does not take it. One holding exactly 240 characters with no
-    such message to check could have been built from more, so it passes to nobody
-    (`known = 0`)."""
+    holding the 240-character cut of its own agent's message (a tombstoned one keeps its
+    content; with `copies`, only a message of the label sets `_COPIES` binds, so another
+    reader's copy under the same agent and msg_id is not taken for it) is taken as built
+    from that message's longer cut, as append built it; a re-embed built it from the 240
+    characters, which the row cannot show, so a peer sharing only those does not take it.
+    One holding exactly 240 characters with no such message to check could have been
+    built from more, so it passes to nobody (`known = 0`)."""
     keep = "p.matched = 1 AND e.known = 1"
     own = "s.found = 1 AND u.content_excerpt = substringUTF8(s.src, 1, {short:UInt32})"
     return (
@@ -1474,14 +2141,15 @@ def _reconcile_sql(turns: str) -> str:
         f" if({keep}, NULL, {{now:DateTime}}) AS tombstoned_at)"
         f" FROM (SELECT u.*, if({own}, s.src, u.content_excerpt) AS embedded,"
         f" ({own}) OR lengthUTF8(u.content_excerpt) != {{short:UInt32}} AS known"
-        " FROM (" + _unheld_embeddings(turns) + ") AS u"
+        " FROM (" + _unheld_embeddings(turns, copies) + ") AS u"
         " LEFT JOIN (SELECT agent, msg_id, 1 AS found,"
         " any(substringUTF8(content, 1, {embedded:UInt32})) AS src FROM loom.conversations"
         " WHERE org = {org:String} AND namespace = {ns:String} AND thread_id = {tid:String}"
-        " GROUP BY agent, msg_id) AS s ON u.agent = s.agent AND u.msg_id = s.msg_id) AS e"
+        + (f" AND {_COPIES}" if copies else "")
+        + " GROUP BY agent, msg_id) AS s ON u.agent = s.agent AND u.msg_id = s.msg_id) AS e"
         " LEFT JOIN (SELECT msg_id, full, 1 AS matched,"
         " argMax((agent, role, run_id, user_id, is_saved, saved_at, writer), ts) AS holder"
-        " FROM (" + _PEER_TURNS + ") GROUP BY msg_id, full) AS p"
+        " FROM (" + _peer_turns(copies) + ") GROUP BY msg_id, full) AS p"
         " ON e.msg_id = p.msg_id AND e.embedded = p.full"
     )
 
@@ -1495,9 +2163,13 @@ async def tombstone_embeddings(
     msg_ids: list[str],
     when: datetime,
     preserve_saved: bool = True,
+    label_sets: Collection[int] | None = None,
     ch: _CHClient | None = None,
 ) -> None:
-    """Tombstone the embeddings of `agent`'s turns `msg_ids` in one thread.
+    """Tombstone the embeddings of `agent`'s turns `msg_ids` in one thread; with
+    `label_sets` (`TurnHome.label_sets`), only the rows of those label sets, held by or
+    passed to the copies of those label sets alone, so in a derived shadow another reader's
+    copy keeps the row it holds and takes none.
 
     The embeddings key has no agent, so a turn several agents logged is one row. It
     stays while another agent holds a live copy with the row's text, and passes to that
@@ -1515,6 +2187,10 @@ async def tombstone_embeddings(
         "preserve_saved": preserve_saved,
     }
     turns = "msg_id IN {ids:Array(String)}"
+    copies = label_sets is not None
+    if copies:
+        params = _copies(params, label_sets)
+        turns += f" AND {_COPIES}"
     # Sequential reads: on a multi-replica service a lagging replica could miss a turn
     # appended just before, leaving its embedding live once its message is tombstoned.
     with sequential_reads():
@@ -1525,15 +2201,145 @@ async def tombstone_embeddings(
             # unheld row; a round goes again only when a write landed on these turns
             # between its reconcile and that read.
             for _ in range(_RECONCILE_ROUNDS):
-                await ch.execute(_reconcile_sql(turns), bound)
+                await ch.execute(_reconcile_sql(turns, copies), bound)
                 if not await ch.query_all(
-                    "SELECT 1 FROM (" + _unheld_embeddings(turns) + ") LIMIT 1", params=bound
+                    "SELECT 1 FROM (" + _unheld_embeddings(turns, copies) + ") LIMIT 1",
+                    params=bound,
                 ):
                     break
             else:
                 raise OverloadedError(
                     f"embeddings of thread {thread_id} kept changing; retry", retry_after_s=1
                 )
+
+
+class WalkedTurn(NamedTuple):
+    """A turn the conversation embedding repair walk reads (`turns_to_embed`): its place in
+    the walk, then whom its embed is for, and its label set, which in a derived shadow
+    names the copy walked (`TurnHome.label_sets`)."""
+
+    ts: datetime
+    org: str
+    namespace: str
+    thread_id: str
+    agent: str
+    msg_id: str
+    writer: str = ""
+    user_id: str = ""
+    label_set_id: int = 0
+
+
+# The registry's columns the walk reads: a namespace's turns are walked while it is live and
+# records conversations.
+_RECORDING_COLUMNS = ("org", "namespace", "active", "conversation_logging_enabled")
+
+
+async def turns_to_embed(
+    after: WalkedTurn,
+    *,
+    since: datetime,
+    until: datetime,
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[WalkedTurn]:
+    """The user and assistant turns stored in (`since`, `until`] that hold no embedding row
+    with a vector under any model, past `after` in the walk's order (ts, org, namespace,
+    thread_id, agent, msg_id), at most `limit` of them, in namespaces that are live and
+    record conversations, as the titler reads them, and in those namespaces' derived
+    shadows, which hold their turns drawn from per-item reads (`naming.target_sql`). A turn
+    whose embed failed holds a row with no vector and is read, unless the walk stored that
+    row: the walk stores a failed row only when the text was the cause, and records its
+    attempt (`embed_attempts`). A vector of another model is a re-embed's to replace, not
+    the walk's. A turn whose rows carry a stamp is removed and is not read
+    (`turn_liveness.stamp_sql`).
+
+    In a namespace any row counts, a retired one too: a turn a compaction or an undo
+    removed keeps its retired rows, and under the Postgres authority its rows carry no
+    stamp. In a derived shadow only a live row counts (`FINAL`), so a copy whose sibling
+    under the same msg_id held the key's row is read once that sibling is undone, by a walk
+    that has not passed it yet: the walk only moves forward, and passes over the copy
+    while the sibling's row is live. Compaction never removes a shadow turn, and under the
+    Postgres authority a shadow turn an undo removed is read once, which its repair leaves
+    as deleted. An embedding row's ts is its turn's or later, so the rows that count are
+    read from the walk's place on: the bound on `ts` lets the namespace reads skip the
+    parts before it. `FINAL` prunes no partition by `ts`, which is not in the sort key, so
+    the shadow read is bounded by the sort key instead, to the shadow names of the
+    namespaces read, and skips the granules that hold no such name."""
+    ch = ch or _default_client()
+    params: dict[str, Any] = {
+        "since": since,
+        "until": until,
+        "ats": after.ts,
+        "aorg": after.org,
+        "ans": after.namespace,
+        "atid": after.thread_id,
+        "aagent": after.agent,
+        "amid": after.msg_id,
+        "limit": limit,
+    }
+    # Under Postgres an org owing a registry delivery is read from the head: the walk
+    # neither waits on the delivery nor steps its cursor past the org's turns. Sequential:
+    # the cursor steps past every turn the read leaves out, so a replica behind the writes
+    # must not answer it.
+    with (
+        pg_registry.patching(
+            _RECORDING_COLUMNS, "active AND conversation_logging_enabled"
+        ) as registry,
+        sequential_reads(),
+    ):
+        namespaces = await registry.source(params)
+        shadow = naming.shadow_name_sql()
+        rows = await ch.query_all(
+            f"""
+            SELECT c.ts AS ts, c.org AS org, c.namespace AS namespace, c.thread_id AS thread_id,
+                   c.agent AS agent, c.msg_id AS msg_id, c.writer AS writer, c.user_id AS user_id,
+                   c.label_set_id AS label_set_id
+            FROM loom.conversations AS c
+            INNER JOIN (
+                SELECT org, namespace FROM {namespaces}
+                WHERE active = true AND conversation_logging_enabled = true
+            ) AS n ON c.org = n.org AND {naming.target_sql("c.namespace")} = n.namespace
+            WHERE c.ts >= {{ats:DateTime64(3)}} AND c.ts > {{since:DateTime64(3)}}
+              AND c.ts <= {{until:DateTime64(3)}}
+              AND c.role IN ('user', 'assistant') AND {turn_liveness.stamp_sql("c")}
+              AND (c.ts, c.org, c.namespace, c.thread_id, c.agent, c.msg_id)
+                  > ({{ats:DateTime64(3)}}, {{aorg:String}}, {{ans:String}}, {{atid:String}},
+                     {{aagent:String}}, {{amid:String}})
+              AND (c.org, c.namespace, c.thread_id, c.msg_id) NOT IN (
+                  SELECT org, namespace, thread_id, msg_id
+                  FROM loom.conversation_embeddings
+                  WHERE ts >= {{ats:DateTime64(3)}} AND NOT {shadow}
+                    AND (embedding_dim > 0 OR embed_attempts > 0)
+              )
+              AND (c.org, c.namespace, c.thread_id, c.msg_id) NOT IN (
+                  SELECT org, namespace, thread_id, msg_id
+                  FROM loom.conversation_embeddings FINAL
+                  WHERE (org, namespace) IN (
+                      SELECT org, concat(namespace, '{naming.SHADOW_SUFFIX}') FROM {namespaces}
+                      WHERE active = true AND conversation_logging_enabled = true
+                  )
+                    AND ts >= {{ats:DateTime64(3)}} AND tombstoned_at IS NULL
+                    AND (embedding_dim > 0 OR embed_attempts > 0)
+              )
+            ORDER BY c.ts, c.org, c.namespace, c.thread_id, c.agent, c.msg_id
+            LIMIT {{limit:UInt32}}
+            """,
+            params,
+        )
+    return [
+        WalkedTurn(
+            to_naive_utc(r["ts"]),
+            str(r["org"]),
+            str(r["namespace"]),
+            str(r["thread_id"]),
+            str(r["agent"]),
+            str(r["msg_id"]),
+            str(r["writer"]),
+            str(r["user_id"]),
+            int(r["label_set_id"]),
+        )
+        for r in rows
+    ]
 
 
 async def titler_candidates(
@@ -1547,48 +2353,76 @@ async def titler_candidates(
     """Recent threads with at least `min_turns` live messages in namespaces that record
     conversations, untitled, not deleted, not marked `title_refused` and with metadata
     ClickHouse reads (`READABLE_METADATA`), most recent first; none of `exclude_orgs` (orgs
-    whose model calls are switched off, and those `org_registry.work_refused` lists)."""
+    whose model calls are switched off, and those `org_registry.work_refused` lists).
+
+    Under the Postgres authority the first statement takes `2 x limit` candidates by their
+    unstamped rows, and a second, bounded by the candidates, keeps those whose live turns
+    still reach `min_turns`."""
     ch = ch or _default_client()
+    heads = pg.enabled()
     params: dict[str, Any] = {
         "wh": window_hours,
         "mt": min_turns,
-        "lim": limit,
+        "lim": 2 * limit if heads else limit,
         "refused": TITLE_REFUSED,
     }
     waiting = org_registry.ch_refused_sql("c.org", sorted(exclude_orgs), params, "off")
+    with pg_registry.skipping("c.org") as registry:  # an owing org waits for a later pass
+        waiting += await registry.term(params)
+        candidates = await ch.query_all(
+            f"""
+            SELECT c.org AS org, c.namespace AS namespace, c.thread_id AS thread_id,
+                   argMax(c.agent, c.ts) AS agent, count() AS n, min(c.ts) AS created_at
+            FROM loom.conversations AS c
+            INNER JOIN loom.namespaces AS n FINAL
+                    ON c.org = n.org AND c.namespace = n.namespace
+            WHERE n.active = true AND n.conversation_logging_enabled = true
+              AND {turn_liveness.stamp_sql("c")}
+              AND c.ts > now() - toIntervalHour({{wh:UInt32}}){waiting}
+              -- Titled and deleted threads are not candidates: skipped after
+              -- the LIMIT, they filled it every pass and older untitled
+              -- threads were never reached. Nor is a thread marked
+              -- title_refused: its title, or every opening turn, read as high.
+              -- Nor one whose metadata the titler leaves alone.
+              AND (c.org, c.namespace, c.thread_id) NOT IN (
+                  SELECT org, namespace, thread_id FROM loom.conversation_threads FINAL
+                  WHERE tombstoned_at IS NOT NULL OR title != ''
+                     OR JSONExtractBool(metadata, {{refused:String}})
+                     OR NOT {READABLE_METADATA}
+              )
+            GROUP BY c.org, c.namespace, c.thread_id
+            HAVING n >= {{mt:UInt32}}
+            ORDER BY max(c.ts) DESC
+            LIMIT {{lim:UInt32}}
+            """,
+            params=params,
+        )
+    if not heads or not candidates:
+        return candidates
+    keys = [(str(r["org"]), str(r["namespace"]), str(r["thread_id"])) for r in candidates]
+    bound = "(org, namespace, thread_id) IN {keys:Array(Tuple(String, String, String))}"
+    # The live turns are filtered in a subquery: in this SELECT's WHERE, the key tuple's
+    # `agent` would name the `argMax` alias, an aggregate ClickHouse refuses there.
     return await ch.query_all(
         f"""
-        SELECT c.org AS org, c.namespace AS namespace, c.thread_id AS thread_id,
-               argMax(c.agent, c.ts) AS agent, count() AS n, min(c.ts) AS created_at
-        FROM loom.conversations AS c
-        INNER JOIN loom.namespaces AS n FINAL
-                ON c.org = n.org AND c.namespace = n.namespace
-        WHERE n.active = true AND n.conversation_logging_enabled = true
-          AND c.tombstoned_at IS NULL
-          AND c.ts > now() - toIntervalHour({{wh:UInt32}}){waiting}
-          -- Titled and deleted threads are not candidates: skipped after
-          -- the LIMIT, they filled it every pass and older untitled
-          -- threads were never reached. Nor is a thread marked
-          -- title_refused: its title, or every opening turn, read as high.
-          -- Nor one whose metadata the titler leaves alone.
-          AND (c.org, c.namespace, c.thread_id) NOT IN (
-              SELECT org, namespace, thread_id FROM loom.conversation_threads FINAL
-              WHERE tombstoned_at IS NOT NULL OR title != ''
-                 OR JSONExtractBool(metadata, {{refused:String}})
-                 OR NOT {READABLE_METADATA}
-          )
-        GROUP BY c.org, c.namespace, c.thread_id
+        SELECT org, namespace, thread_id, argMax(agent, ts) AS agent, count() AS n,
+               min(ts) AS created_at
+        FROM (
+            SELECT org, namespace, thread_id, agent, ts FROM loom.conversations
+            WHERE {bound} AND ts > now() - toIntervalHour({{wh:UInt32}}) AND {_live(bound)}
+        )
+        GROUP BY org, namespace, thread_id
         HAVING n >= {{mt:UInt32}}
-        ORDER BY max(c.ts) DESC
+        ORDER BY max(ts) DESC
         LIMIT {{lim:UInt32}}
         """,
-        params=params,
+        params={"keys": keys, "wh": window_hours, "mt": min_turns, "lim": limit},
     )
 
 
 _THREAD_COLUMNS = (
     "org, namespace, agent, thread_id, title, metadata, run_id, user_id, "
-    "created_at, updated_at, tombstoned_at"
+    "created_at, updated_at, tombstoned_at, label_set_id, reach_removed"
 )
 
 
@@ -1623,15 +2457,82 @@ async def thread_rows(
 async def opening_turns(
     org: str, namespace: str, thread_id: str, *, limit: int, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
-    """The first live user/assistant turns of a thread (any agent), oldest first."""
+    """The first live user/assistant turns of a thread (any agent), oldest first, each with
+    its namespace and label columns, which decide whether a title may be written from it
+    (`labels.derivable`)."""
     ch = ch or _default_client()
+    live = _live("org = {o:String} AND namespace = {ns:String} AND thread_id = {tid:String}")
     return await ch.query_all(
-        """
-        SELECT role, content FROM loom.conversations
-        WHERE org = {o:String} AND namespace = {ns:String} AND thread_id = {tid:String}
-          AND tombstoned_at IS NULL AND role IN ('user', 'assistant')
+        f"""
+        SELECT role, content, namespace, label_set_id, reach_removed FROM loom.conversations
+        WHERE org = {{o:String}} AND namespace = {{ns:String}} AND thread_id = {{tid:String}}
+          AND {live} AND role IN ('user', 'assistant')
         ORDER BY ts ASC, msg_id ASC
-        LIMIT {lim:UInt32}
+        LIMIT {{lim:UInt32}}
         """,
         params={"o": org, "ns": namespace, "tid": thread_id, "lim": limit},
     )
+
+
+# The live rows ClickHouse-only saved, which the first Postgres-mode boot copies into heads,
+# walked by thread in the table's key order.
+_SAVED_LIVE = "is_saved AND tombstoned_at IS NULL"
+_SAVED_WALK = ("org", "namespace", "thread_id")
+
+
+async def saved_row_count(cap: int, *, ch: _CHClient | None = None) -> int:
+    """The live saved rows, counted up to `cap` + 1: the copy's size, read from the two
+    columns that decide it."""
+    ch = ch or _default_client()
+    row = await ch.query_one(
+        f"SELECT count() AS n FROM (SELECT 1 FROM loom.conversations WHERE {_SAVED_LIVE} "
+        "LIMIT {cap:UInt64})",
+        params={"cap": cap + 1},
+    )
+    return int(row["n"]) if row else 0
+
+
+async def saved_page(
+    after: tuple[str, str, str], rows: int, *, ch: _CHClient | None = None
+) -> tuple[list[dict[str, Any]], tuple[str, str, str] | None]:
+    """The saved messages of the threads past `after` in the table's key order, about
+    `rows` saved rows' worth, cut at a thread's end so no message spans two pages: one row
+    per message key that has a saved row, with its saver (the latest saved row's
+    `user_id`), its first `saved_at` (`first_saved`) and the newest `ts` of its live rows
+    (`last_ts`). Also the page's last thread, None when the page is the table's last.
+
+    The bounds are written column by column, so the primary index reads only the page's
+    range (`server.core.key_range`), and the rows are read from the page's saved threads
+    alone."""
+    ch = ch or _default_client()
+    kinds = ("String",) * len(_SAVED_WALK)
+    span = after_key_sql(_SAVED_WALK, kinds)
+    params: dict[str, Any] = {**after_key_params(after), "skip": max(rows - 1, 0)}
+    with sequential_reads():
+        cut = await ch.query_one(
+            f"SELECT org, namespace, thread_id FROM loom.conversations "
+            f"WHERE {span} AND {_SAVED_LIVE} "
+            "ORDER BY org, namespace, thread_id LIMIT 1 OFFSET {skip:UInt64}",
+            params=params,
+        )
+        last = None if cut is None else (cut["org"], cut["namespace"], cut["thread_id"])
+        if last is not None:
+            span += " AND " + upto_key_sql(_SAVED_WALK, kinds)
+            params.update(upto_key_params(last))
+        found = await ch.query_all(
+            f"""
+            SELECT org, namespace, thread_id, agent, msg_id,
+                   argMaxIf(user_id, ts, is_saved) AS user_id,
+                   coalesce(minIf(saved_at, is_saved), maxIf(ts, is_saved)) AS first_saved,
+                   max(ts) AS last_ts
+            FROM loom.conversations
+            WHERE {span} AND tombstoned_at IS NULL AND (org, namespace, thread_id) IN (
+                SELECT org, namespace, thread_id FROM loom.conversations
+                WHERE {span} AND {_SAVED_LIVE})
+            GROUP BY org, namespace, thread_id, agent, msg_id
+            HAVING countIf(is_saved) > 0
+            ORDER BY org, namespace, thread_id, agent, msg_id
+            """,
+            params=params,
+        )
+    return found, last

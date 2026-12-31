@@ -29,7 +29,9 @@ from server.tasks.domain.questions import QUESTION_KIND
 from server.tasks.domain.reminders import REMINDER_KIND, REMINDER_SUBJECT
 from server.tasks.domain.states import TERMINAL
 from server.tasks.store import pg_tasks
+from server.tasks.store.rows import NONE_LEFT_OUT
 from tests.integration._pg_database import own_database
+from tests.integration._resources import unique_org
 
 pytestmark = pytest.mark.asyncio
 
@@ -85,6 +87,17 @@ def _row(**over: Any) -> dict[str, Any]:
 async def _create(**over: Any) -> Any:
     async with pg_tasks.writing() as w:
         return await pg_tasks.create(w, _row(**over))
+
+
+async def _create_retrying(**over: Any) -> Any:
+    """A create that retries the store's 503, as its caller is told to: a statement the
+    database holds past the stamp's age (a loaded runner) is refused before it commits."""
+    for _ in range(4):
+        try:
+            return await _create(**over)
+        except pg.PostgresUnavailableError:
+            continue
+    return await _create(**over)
 
 
 async def _claim(task: Any, owner: str = "bot") -> Any:
@@ -177,7 +190,15 @@ async def test_concurrent_pulls_take_each_task_once_with_distinct_stamps(dsn: st
     async def pull() -> list[Any]:
         async with pg_tasks.writing() as w:
             return await pg_tasks.pull(
-                w, ORG, "work", limit=5, owner="bot", lease_seconds=60, actor="process:bot"
+                w,
+                ORG,
+                "work",
+                limit=5,
+                owner="bot",
+                lease_seconds=60,
+                actor="process:bot",
+                admitted=None,
+                readers=None,
             )
 
     pulls = await asyncio.gather(*(pull() for _ in range(8)))
@@ -201,7 +222,15 @@ async def test_a_pull_claims_and_locks_only_its_limit(dsn: str, ages: range) -> 
     oldest = sorted(tasks, key=lambda t: t["created_at"])[:5]
     async with pg_tasks.writing() as w:
         got = await pg_tasks.pull(
-            w, ORG, "work", limit=5, owner="bot", lease_seconds=60, actor="process:bot"
+            w,
+            ORG,
+            "work",
+            limit=5,
+            owner="bot",
+            lease_seconds=60,
+            actor="process:bot",
+            admitted=None,
+            readers=None,
         )
         free = await pg.fetchval(
             "SELECT count(*) FROM (SELECT 1 FROM loom.tasks FOR UPDATE SKIP LOCKED) f"
@@ -295,7 +324,14 @@ async def test_text_no_task_can_hold_matches_nothing(dsn: str) -> None:
     await _create(namespace="other", created_at=datetime.now(UTC) - timedelta(days=10))
     [count] = await pg_tasks.inbox_counts(ORG, namespace="team")
     assert (count["n"], count["oldest"]) == (1, team["created_at"])
-    assert len(await pg_tasks.list_tasks(ORG, inbox="work", kinds=["fix", "x\x00"])) == 2
+    assert (
+        len(
+            await pg_tasks.list_tasks(
+                ORG, inbox="work", kinds=["fix", "x\x00"], left_out=NONE_LEFT_OUT
+            )
+        )
+        == 2
+    )
     held = await _claim(team)
     async with pg_tasks.writing() as w:
         beaten = await pg_tasks.heartbeat(
@@ -308,7 +344,15 @@ async def test_text_no_task_can_hold_matches_nothing(dsn: str) -> None:
             actor="process:bot",
         )
         pulled = await pg_tasks.pull(
-            w, ORG, "work\x00", limit=5, owner="bot", lease_seconds=60, actor="process:bot"
+            w,
+            ORG,
+            "work\x00",
+            limit=5,
+            owner="bot",
+            lease_seconds=60,
+            actor="process:bot",
+            admitted=None,
+            readers=None,
         )
     assert beaten is None and pulled == []
 
@@ -316,7 +360,9 @@ async def test_text_no_task_can_hold_matches_nothing(dsn: str) -> None:
 async def test_two_creates_under_one_key_store_one_task(dsn: str) -> None:
     for round_ in range(10):
         key = f"k-{round_}"
-        got = await asyncio.gather(_create(idempotency_key=key), _create(idempotency_key=key))
+        got = await asyncio.gather(
+            _create_retrying(idempotency_key=key), _create_retrying(idempotency_key=key)
+        )
         assert sum(t is not None for t in got) == 1
         stored = await pg_tasks.fetch_task_by_key(ORG, "work", "alice@example.com", key)
         assert stored is not None and stored == next(t for t in got if t is not None)
@@ -458,6 +504,30 @@ async def _plans(monkeypatch: pytest.MonkeyPatch, call: Any) -> list[dict[str, A
     return plans
 
 
+async def test_a_question_inbox_count_reads_its_open_questions_alone(
+    dsn: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The answered questions for another person stay in their status's row, so a count
+    reads none of them: the open questions, for the split and the open group's probe, and
+    one task of the answered group."""
+    question = {"kind": f"'{QUESTION_KIND}'", "inbox": "'questions-team'"}
+    blocked = {**question, "status": "'blocked'", "blocked_on": "'human'"}
+    maya = "'human:maya@loom.test'"
+    await _bulk(3000, **question, status="'done'", q_addressed_to=maya, ended_at="now()")
+    await _bulk(3, **blocked, q_addressed_to=maya)
+    await _bulk(2, **blocked)
+    await pg.execute("ANALYZE loom.tasks")
+    await pg.execute("ANALYZE loom.task_counts")
+
+    def count() -> Any:
+        return pg_tasks.inbox_counts(ORG, inbox="questions-team", me=["human:sam@loom.test"])
+
+    groups = [(c["status"], c["for_me"], c["n"]) for c in await count()]
+    assert groups == [("blocked", 1, 2), ("blocked", 0, 3), ("done", 1, 3000)]
+    [plan] = await _plans(monkeypatch, count)
+    assert _rows_read(plan) <= 2 * 5 + 1
+
+
 async def test_reads_stay_in_their_index_ranges_over_a_long_history(
     dsn: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -484,15 +554,24 @@ async def test_reads_stay_in_their_index_ranges_over_a_long_history(
     await pg.execute("ANALYZE loom.task_counts")
     limit = 51
 
-    [plan] = await _plans(monkeypatch, lambda: pg_tasks.list_tasks(ORG, inbox="work", limit=limit))
+    [plan] = await _plans(
+        monkeypatch,
+        lambda: pg_tasks.list_tasks(ORG, inbox="work", limit=limit, left_out=NONE_LEFT_OUT),
+    )
     assert _rows_read(plan) <= 9 * limit
     [plan] = await _plans(
-        monkeypatch, lambda: pg_tasks.list_tasks(ORG, inbox="work", limit=limit, newest_first=True)
+        monkeypatch,
+        lambda: pg_tasks.list_tasks(
+            ORG, inbox="work", limit=limit, newest_first=True, left_out=NONE_LEFT_OUT
+        ),
     )
     assert _rows_read(plan) <= 9 * 4 * limit
     # The dashboard's list for an opened triage task: its poster, every status, 500.
     [plan] = await _plans(
-        monkeypatch, lambda: pg_tasks.list_tasks(ORG, inbox="work", posted_by="carol", limit=501)
+        monkeypatch,
+        lambda: pg_tasks.list_tasks(
+            ORG, inbox="work", posted_by="carol", limit=501, left_out=NONE_LEFT_OUT
+        ),
     )
     assert _rows_read(plan) <= 2 * 4
     assert {"tasks_inbox_subject", "tasks_inbox_agent"} <= _indexes(plan)
@@ -507,12 +586,15 @@ async def test_reads_stay_in_their_index_ranges_over_a_long_history(
             from_subject=REMINDER_SUBJECT,
             limit=1,
             newest_first=True,
+            left_out=NONE_LEFT_OUT,
         ),
     )
     assert _rows_read(plan) <= 2
     [plan] = await _plans(
         monkeypatch,
-        lambda: pg_tasks.list_tasks(ORG, from_subject="carol@example.com", limit=limit),
+        lambda: pg_tasks.list_tasks(
+            ORG, from_subject="carol@example.com", limit=limit, left_out=NONE_LEFT_OUT
+        ),
     )
     assert _rows_read(plan) <= 3
     assert "tasks_poster" in _indexes(plan)
@@ -582,9 +664,12 @@ async def test_reads_stay_in_their_index_ranges_over_a_long_history(
         assert index in _indexes(plan), sql
 
 
+@pytest.mark.usefixtures("erasure_history")
 async def test_the_erasure_step_leaves_no_residue(
     dsn: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # Only the Postgres database is private to this test.
+    monkeypatch.setattr(f"{__name__}.ORG", unique_org("pg-tasks"))
     monkeypatch.setattr(settings, "pg_erasure_page_rows", 7)
     await _bulk(40, namespace="'team'")
     await _bulk(5, namespace="'other'", inbox="'elsewhere'")
@@ -625,18 +710,24 @@ async def test_the_erasure_step_leaves_no_residue(
             ("human:bob@example.com", "bob@example.com"),
         ]:
             await pg_tasks.create(w, question(addressed, poster))
+        # Kept for alice and asked by her personal agent's token: only its readers name her.
+        kept = {"item_set_id": 5, "kept_person": "alice@example.com"}
+        readers = ["alice@example.com", "sub:agent-alice"]
+        await pg_tasks.create(w, {**question("", "agent-alice"), **kept, "readers": readers})
         await pg_tasks.create(w, question("human:alice@example.com", "bob@example.com", kind="fix"))
+        # No question: only its kept line names alice, so the step clears it and it stays.
+        await pg_tasks.create(w, {**question("", "bob@example.com", kind="fix"), **kept})
     namespace = await steps_pg.pg_residue(ORG, "namespace", ["team"])
     user = await steps_pg.pg_residue(ORG, "user_id", "alice", spellings=["alice@example.com"])
-    assert (namespace["pg:loom.tasks"], user["pg:loom.tasks"]) == (40, 13)
+    assert (namespace["pg:loom.tasks"], user["pg:loom.tasks"]) == (40, 15)
 
     assert await steps_pg.delete_pg_tasks_by_namespace(ORG, "team") == 40
-    assert await steps_pg.delete_pg_tasks_by_user(ORG, ["alice@example.com"]) == 13
+    assert await steps_pg.delete_pg_tasks_by_user(ORG, ["alice@example.com"]) == 15
     assert (await steps_pg.pg_residue(ORG, "namespace", ["team"]))["pg:loom.tasks"] == 0
     after = await steps_pg.pg_residue(ORG, "user_id", "alice", spellings=["alice@example.com"])
     assert after["pg:loom.tasks"] == 0
     left = await pg.fetchval("SELECT count(*) FROM loom.tasks WHERE org = $1", ORG)
-    assert left == 8  # the other namespace's tasks, bob's reminder and question, the fix
+    assert left == 9  # the other namespace's tasks, bob's reminder and question, the fixes
     gone = await pg.fetchval(
         "SELECT count(*) FROM loom.task_counts WHERE org = $1 AND namespace = 'team'", ORG
     )

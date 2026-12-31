@@ -24,7 +24,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from server.code.app.index import compiler_tier, entry_lock, mirrors, shards
+from server.code.app.index import compiler_tier, entry_lock, mirrors, repo_registry, shards
 from server.code.app.index import ingest_pass as ingest_worker
 from server.code.workers.scip_py_delta import CodeScipPyDeltaResult
 from server.core import election_fence, leases, pg
@@ -201,10 +201,15 @@ async def test_an_operator_tier_run_in_a_workers_pod_runs_every_entry(
     assert rows.sent == []
 
 
-def test_the_code_workers_that_read_an_entrys_mirror_are_sharded() -> None:
+def test_the_sharded_workers_read_a_mirror_claim_group_jobs_or_sync_sources() -> None:
     from server.workers.registry import _WORKERS
 
     assert {w.name for w in _WORKERS if w.sharded} == {
+        "code_paths_apply",  # claims the `code_paths` jobs of its shard group's namespaces
+        "knowledge_source_sync",  # leases each source's turn
+        "decision_mining",  # leases each source's mining turn
+        "content_embed_drain",  # leases each content shard's drain
+        "ontology_code_refs",
         "code_ingest",
         "code_scip_delta",
         "code_scip_ts_delta",
@@ -358,7 +363,7 @@ def pod(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[bool]]:
 
         return run
 
-    async def _no_stagger(_spec: Any) -> Any:
+    async def _no_boot_wait(_spec: Any) -> Any:
         return 0.0, sup.LoopState()
 
     async def _drained() -> None:
@@ -367,7 +372,7 @@ def pod(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[bool]]:
     monkeypatch.setattr(leader, "runs_shards", lambda: True)
     monkeypatch.setattr(leader, "_CURRENT", _StaleLease())
     monkeypatch.setattr(leader, "stand_aside_reason", lambda: "")
-    monkeypatch.setattr(sup, "_begin_loop", _no_stagger)
+    monkeypatch.setattr(sup, "_begin_loop", _no_boot_wait)
     monkeypatch.setattr(sup, "_STALE_LEASE_RECHECK_SECONDS", 0.01)
     monkeypatch.setattr(status_store, "drain", _drained)
     monkeypatch.setattr(sup, "_record_status_row", lambda *a, **k: None)
@@ -523,15 +528,22 @@ async def test_the_sweep_removes_the_mirror_and_checkouts_of_an_entry_not_kept(
     root = tmp_path / "repos"
     monkeypatch.setattr(settings, "code_repos_root", str(root))
     monkeypatch.setattr(settings, "code_self_service_enabled", True)
-    kept, gone = (
-        repo_config(
-            org="o",
-            namespace=f"code-{n}",
-            git_dir=str(root / f"o__{n}.git"),
-            scip_checkout_dir=str(root / f"checkout-code-{n}"),
-        )
-        for n in ("kept", "gone")
+    kept = repo_config(
+        org="o",
+        namespace="code-kept",
+        git_dir=str(root / "o__kept.git"),
+        scip_checkout_dir=str(root / "checkout-code-kept"),
     )
+    # The entry of a registry row: the row names the same mirror and checkout. Its remote
+    # decides its repository's key: the port is in the key and not in the name.
+    row = {
+        "org": "o",
+        "namespace": "code-gone",
+        "repo": "git.example/acme/gone",
+        "git_remote": "https://git.example:8443/acme/gone.git",
+        "active": True,
+    }
+    gone = repo_registry.row_to_config(row)
     for path in (kept.git_dir, gone.git_dir, kept.scip_checkout_dir, gone.scip_checkout_dir):
         os.makedirs(path)
         os.utime(path, (time.time() - 3600, time.time() - 3600))
@@ -540,7 +552,7 @@ async def test_the_sweep_removes_the_mirror_and_checkouts_of_an_entry_not_kept(
 
     class _Repo:
         async def registry_rows(self) -> list[dict[str, Any]]:
-            return [{"org": "o", "namespace": "code-gone", "repo": "o/gone", "active": True}]
+            return [row]
 
     async def long_unkept(entries: list[Any]) -> list[Any]:
         return [c for c in entries if c.namespace == "code-gone"]
@@ -550,7 +562,8 @@ async def test_the_sweep_removes_the_mirror_and_checkouts_of_an_entry_not_kept(
     monkeypatch.setattr(repos, "config_error_count", lambda: 0)
     monkeypatch.setattr(shards, "long_unkept", long_unkept)
     removed = {os.path.basename(p) for p in await mirrors.sweep()}
-    assert removed == {"o__gone.git", "checkout-code-gone", "checkout-code-gone.python"}
+    checkout = os.path.basename(gone.scip_checkout_dir)
+    assert removed == {os.path.basename(gone.git_dir), checkout, f"{checkout}.python"}
 
 
 @pytest.mark.asyncio
@@ -864,15 +877,21 @@ async def _pr_history_legs(
     async def not_first(cfg: Any, repo: Any) -> bool:
         return False
 
+    async def no_other_history(cfg: Any, repo: Any) -> bool:
+        return False  # both ledgers hold only their remote's own PRs
+
     monkeypatch.setattr("server.code.domain.index.repos.configured_repos", lambda: entries)
     monkeypatch.setattr("server.code.store.index.CodeRepo", lambda: object())
     monkeypatch.setattr(bootstrap, "awaits_first_index", not_first)
+    monkeypatch.setattr(pr_history.closing, "has_remote_history", no_other_history)
     monkeypatch.setattr(pr_history, "_sync_repo", leg("sync", True))
     monkeypatch.setattr(pr_history, "_sync_items", leg("items"))
     monkeypatch.setattr(pr_history, "_fill_pr_heads", leg("heads"))
     monkeypatch.setattr(pr_history.run_links, "resolve_pending", leg("links"))
     monkeypatch.setattr(pr_history, "_backfill_windows", walk)
-    await pr_history._run(pr_history.CodePrHistoryResult())
+    result = pr_history.CodePrHistoryResult()
+    await pr_history._run(result)
+    assert not result.errors, result.errors
     return ran
 
 
@@ -888,7 +907,7 @@ async def test_a_workers_pod_syncs_its_shards_entries_in_order_and_walks_only_as
     own = [("sync", "code-b"), ("items", "code-b"), ("heads", "code-b"), ("links", "code-b")]
     monkeypatch.setattr(leader, "_CURRENT", _StaleLease())
     assert await _pr_history_legs(monkeypatch) == [*own, ("walk", "")]
-    monkeypatch.setattr(leader, "_CURRENT", SimpleNamespace(fresh=lambda: True))
+    monkeypatch.setattr(leader, "leading_term", lambda: election_fence.Term(1))
     assert await _pr_history_legs(monkeypatch) == [*own, ("walk", "code-a,code-b")]
 
 
@@ -946,7 +965,9 @@ async def test_a_leader_that_loses_the_workers_lease_stops_its_history_walk(
 
     fresh = [True]
     monkeypatch.setattr(leader, "runs_shards", lambda: True)
-    monkeypatch.setattr(leader, "_CURRENT", SimpleNamespace(fresh=lambda: fresh[0]))
+    monkeypatch.setattr(
+        leader, "leading_term", lambda: election_fence.Term(1) if fresh[0] else None
+    )
     stops: list[bool] = []
 
     async def walkable(cfg: Any, repo: Any, limited: set[str]) -> bool:
@@ -1033,7 +1054,6 @@ async def test_the_supervisor_reads_a_sharded_workers_cursor_by_host_on_a_worker
         asked.append((worker, this_host))
         return ""
 
-    monkeypatch.setattr(sup, "first_pass_delay", lambda spec: 0.0)
     monkeypatch.setattr(status_store, "resume_cursor", resume_cursor)
     code, other = WorkerSpec("code", 1, AsyncMock(), sharded=True), WorkerSpec("o", 1, AsyncMock())
     await sup._begin_loop(code)

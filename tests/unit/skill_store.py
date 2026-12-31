@@ -9,7 +9,8 @@
 seams of a save, a fork, a delete, a decision, a listing or a usage report that reach
 other stores: the fleet gate, the namespace kinds, the namespace's claim, the role
 gate, the alias directory, the namespaces the caller took up, the audit log, the
-request ledger, the namespace's retention, the count of the namespace's admin grants,
+request ledger, the namespace's retention, the namespace's review rule
+(`Skills.review_rule`, '' for off), the namespace's admin grants,
 the run ledger and the memory store a revision's evidence is read from, and the
 memory rows and the exposure ledger of a draft built from memories. The role
 gate answers from the token's role claims, as
@@ -38,12 +39,15 @@ import server.memory.app.handlers as memory_handlers
 from server.auth import aliases, authz
 from server.auth.context import current_auth
 from server.auth.fanout import Split
+from server.core.errors import OverloadedError
 from server.identity.api.models_skills import SkillFile, SkillForkInput, SkillSaveInput
 from server.identity.app import (
     namespace_membership,
+    skill_decide,
     skill_delete,
     skill_evidence,
     skill_from_memories,
+    skill_publishers,
     skill_save,
     skill_usage,
     skills,
@@ -51,6 +55,7 @@ from server.identity.app import (
 from server.identity.domain.skill_format import content_sha256
 from server.identity.store import skill_fetches
 from server.identity.store import skills as repo
+from server.memory.app import review_routes
 from server.operations.base import Role
 from tests.unit.principals import NAMESPACE, ORG
 
@@ -178,6 +183,11 @@ class Skills:
         self.admins: list[str] = [OTHER_ADMIN]
         self.admins_asked: list[tuple[tuple[str, ...], bool]] = []
         self.admins_fail = False
+        # The namespace's stored review rule ('' is off), each read of it, and whether
+        # the read fails.
+        self.review_rule = ""
+        self.rules_asked: list[tuple[str, str]] = []
+        self.rule_fails = False
         # The memory rows a draft is built from, by namespace and key, the keys each
         # read of them asked of a namespace, whether that read fails, and the keys each
         # exposure row named of a namespace.
@@ -371,6 +381,11 @@ class Skills:
     ) -> list[dict[str, Any]]:
         return [{c: r[c] for c in _LIST} for r in self._of(org, namespaces)]
 
+    async def held_namespace_acts(
+        self, org: str, namespace: str, *, ch: Any = None
+    ) -> list[dict[str, Any]]:
+        return await self.namespace_acts(org, [namespace])
+
     async def last_acts_but(
         self,
         org: str,
@@ -415,6 +430,11 @@ class Skills:
         rows = [r for r in self._of(org, [namespace]) if r["name"] == name]
         return [{c: r[c] for c in _SKILL} for r in rows]
 
+    async def held_skill_acts(
+        self, org: str, namespace: str, name: str, *, ch: Any = None
+    ) -> list[dict[str, Any]]:
+        return await self.skill_acts(org, namespace, name)
+
     async def body(
         self,
         org: str,
@@ -439,9 +459,11 @@ def install(monkeypatch: pytest.MonkeyPatch) -> Skills:
     statements = (
         "insert_rows",
         "namespace_acts",
+        "held_namespace_acts",
         "last_acts_but",
         "origins",
         "skill_acts",
+        "held_skill_acts",
         "body",
         "removal_unfinished",
         "remove_below",
@@ -467,7 +489,7 @@ def install(monkeypatch: pytest.MonkeyPatch) -> Skills:
         finally:
             store.claimed = False
 
-    async def admits(self: authz.CachedGate, namespace: str, role: Role) -> bool:
+    async def verdict(self: authz.CachedGate, namespace: str, role: Role, **_: Any) -> bool:
         return namespace in self.auth.namespaces and any(r >= role for r in self.auth.roles)
 
     async def row_in_scope(org: str, namespace: str, role: Role = Role.VIEWER, **_: Any) -> bool:
@@ -518,14 +540,20 @@ def install(monkeypatch: pytest.MonkeyPatch) -> Skills:
     async def retention_days(org: str, namespace: str, **_: Any) -> int:
         return store.retention_days
 
-    async def count_active_admins(
-        org: str, namespace: str, *, excluding: Sequence[str] = (), ch: Any = None
-    ) -> int:
+    async def active_admin_subjects(
+        org: str, namespace: str, *, excluding: Sequence[str] = (), limit: int, ch: Any = None
+    ) -> list[str]:
         store.admins_asked.append((tuple(excluding), store.claimed))
         if store.admins_fail:
             raise RuntimeError("the grants read failed")
         left_out = {subject.lower() for subject in excluding}
-        return sum(subject.lower() not in left_out for subject in store.admins)
+        return sorted(s for s in store.admins if s.lower() not in left_out)[:limit]
+
+    async def rule_on(org: str, namespace: str) -> bool:
+        store.rules_asked.append((org, namespace))
+        if store.rule_fails:
+            raise OverloadedError("the namespace's review rule could not be read", retry_after_s=1)
+        return store.review_rule != ""
 
     async def rows_by_keys(org: str, namespace: str, keys: list[str]) -> list[Any]:
         store.keys_asked.append((namespace, list(keys)))
@@ -546,12 +574,16 @@ def install(monkeypatch: pytest.MonkeyPatch) -> Skills:
     monkeypatch.setattr(skill_delete.audit, "emit_strict", emit_strict)
     monkeypatch.setattr(skill_save.machines, "fleet_at", fleet_at)
     monkeypatch.setattr(skill_save, "get_client", lambda: None)
+    monkeypatch.setattr(skill_decide, "get_client", lambda: None)
     monkeypatch.setattr(skill_save, "kind_map", kind_map)
     monkeypatch.setattr(skill_save.leases, "holding", holding)
-    monkeypatch.setattr(authz.CachedGate, "admits", admits)
+    monkeypatch.setattr(authz.CachedGate, "verdict", verdict)  # `admits` asks it too
     monkeypatch.setattr(authz, "row_in_scope", row_in_scope)
     monkeypatch.setattr(skills, "namespaces_to_search", to_search)
-    monkeypatch.setattr(skills.grants_repo, "count_active_admins", count_active_admins)
+    monkeypatch.setattr(
+        skill_publishers.grants_repo, "active_admin_subjects", active_admin_subjects
+    )
+    monkeypatch.setattr(review_routes, "rule_on", rule_on)
     monkeypatch.setattr(namespace_membership, "taken_up", taken_up)
     return store
 

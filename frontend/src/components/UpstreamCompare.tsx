@@ -4,7 +4,10 @@ import { getMemory, getMemoryById } from "../api";
 import type { UpstreamChange } from "../api/upstream";
 import { errorLine } from "../lib/errorWords";
 import { formatValue } from "../lib/format";
+import { matchesUpstream, upstreamIdentity } from "../lib/useMemoryById";
 import {
+  AFTER,
+  BEFORE,
   goneSuccessor,
   lastTextLabel,
   NO_TEXT_THEN,
@@ -13,7 +16,6 @@ import {
   replacedWith,
   restedOn,
   retiredLine,
-  revisedSides,
 } from "../lib/upstream";
 import { DiffView } from "./DiffView";
 import { RevisionCompare } from "./RevisionCompare";
@@ -27,9 +29,10 @@ type Upstream = { org: string; namespace: string; agent: string; user_id: string
 
 /**
  * What changed under the rows that rest on an upstream, per change: a revised upstream's two
- * versions, labelled by date and writer, or its text now when its key held no live row while
- * the rows rested on it; a replaced one's text against what replaced it; a retired one's last
- * text and who retired it. An expiry has no Compare: its text did not change.
+ * versions, Before and After, each with its writer and time in UTC as the tab prints times, or
+ * its text now when its key held no live row while the rows rested on it; a replaced one's
+ * text against what replaced it; a retired one's last text and who retired it. An expiry has
+ * no Compare: its text did not change.
  */
 export function UpstreamCompare({
   change: c,
@@ -44,18 +47,24 @@ export function UpstreamCompare({
 }) {
   const upstream = { org, namespace, agent: c.agent, user_id: c.user_id, session_id: c.session_id };
   if (c.change === "revised" && c.version_then && c.version_now) {
-    const [then, now] = revisedSides(c);
     return (
       <RevisionCompare
         identity={upstream}
         memoryKey={c.key}
         versions={[c.version_then, c.version_now]}
         rows={[]}
-        labelOf={(v) => (v === c.version_then ? then : v === c.version_now ? now : null)}
+        labelOf={(v) => (v === c.version_then ? BEFORE : v === c.version_now ? AFTER : null)}
+        utc
       />
     );
   }
-  return <TextCompare change={c} upstream={upstream} onOpenSuccessor={onOpenSuccessor} />;
+  const comparison = JSON.stringify([
+    upstreamIdentity(org, namespace, c),
+    c.version_then,
+    c.version_now,
+    c.successor && upstreamIdentity(org, namespace, c.successor),
+  ]);
+  return <TextCompare key={comparison} change={c} upstream={upstream} onOpenSuccessor={onOpenSuccessor} />;
 }
 
 /** The text the rows stood behind, and what replaced it when that is live and readable. A
@@ -88,7 +97,10 @@ function TextCompare({
         setRead({
           state: "read",
           text: row.found ? formatValue(row.value) : "",
-          successor: successor?.found ? formatValue(successor.value) : null,
+          successor:
+            successor && c.successor && matchesUpstream(successor, namespace, c.successor) && successor.value != null
+              ? formatValue(successor.value)
+              : null,
         });
       })
       .catch((err: unknown) => {
@@ -97,7 +109,7 @@ function TextCompare({
     return () => {
       live = false;
     };
-  }, [org, namespace, agent, user_id, session_id, c.key, version, successorId]);
+  }, [org, namespace, agent, user_id, session_id, c.key, version, successorId, c.successor]);
 
   if (read.state === "loading")
     return (

@@ -1,14 +1,16 @@
 """How the CLI's HTTP clients of a running server find it and authenticate
-(the base URL, the token, the token's unverified claims), how they
-report a failed call, and the lines a command that words an answer prints on standard
-error for what the server did not apply and what the answer is missing (`print_notes`);
+(the base URL, the token, the token's unverified claims), how they report a failed call
+and when they send a refused one once more (`shed_wait_s`), and the lines a command that
+words an answer prints on standard error for what the server did not apply and what the
+answer is missing (`print_notes`), or for a field the command sent that the server did not
+apply (`refuse_unapplied`);
 a command that sends many calls and prints counts ends with each distinct line and the
 number of calls that carried it (`run_notes`, `count_notes`); and a command line printed
 for the person to run next (`printed_command`, `session_words`, `sdk_words`,
 `login_words`), a server address as a line shows it (`server_shown`, `server_stored`),
 the refusal of a placeholder left as a value (`placeholder_left`) and of a value that is
-no address a request goes to (`address_refusal`), and the one opener of their requests,
-which follows no redirect (`open_request`)."""
+no address a request goes to (`address_refusal`, `require_address`), and the one opener of
+their requests, which follows no redirect (`open_request`)."""
 
 from __future__ import annotations
 
@@ -27,13 +29,20 @@ import threading
 import urllib.error
 import urllib.request
 from collections import Counter
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType
 from typing import IO, Any, Final, NoReturn, TextIO
 
+from server import __version__
+from server.core.http_redirects import REDIRECTS
+from server.core.listed_names import LINE_PLACE_CHARS, line_place
+
 DEFAULT_BASE_URL = "http://localhost:7777"
+# Names the command's build, which carries the server's version, so the server serves its
+# reads the per-item defaults of the release it was built for (`server.core.client_build`).
+BUILD_HEADER: Final[Mapping[str, str]] = {"X-Loom-SDK": f"loom-cli/{__version__}"}
 # Where the local token lives, as help text prints it.
 TOKEN_FILE = "~/.loom/token"
 # The source label for values read from the config file of the home (`config_source`).
@@ -129,7 +138,7 @@ def agent_mode(env: Mapping[str, str] | None = None) -> bool:
 
 
 # What a call that declared no session protection says after an answer of `denied` or
-# `unavailable`.
+# `unavailable`, or a refusal with `SESSION_PROTECTION_REQUIRED`.
 UNDECLARED_HINT = (
     "This call declared no session protection (its output is not a terminal, it runs as a "
     "workload agent, or LOOM_SESSION_PROTECTION holds another value). A host that enforces "
@@ -258,6 +267,17 @@ def _sendable(found: tuple[str, str]) -> tuple[str, str]:
     return found
 
 
+def require_address(address: str) -> None:
+    """Exit 1 with the line of `address_refusal` for an address it refuses. A command
+    that sends through an HTTP client of its own asks it of the server it resolved,
+    before it builds the client: itself, or through `connect(args, own_client=True)`
+    when a stored session can sign its call."""
+    refusal = address_refusal(address)
+    if refusal:
+        print(refusal, file=sys.stderr)
+        raise SystemExit(1)
+
+
 # ---- the `loom login` session ---------------------------------------------------
 # `connect` is how a client command of the server package finds its server and its
 # token: the hooks' two orders with the session `loom login` stored put in, so these
@@ -338,10 +358,14 @@ def _refuse(line: str) -> NoReturn:
     raise SystemExit(2)
 
 
-def connect(args: argparse.Namespace) -> tuple[str, str]:
+def connect(args: argparse.Namespace, *, own_client: bool = False) -> tuple[str, str]:
     """(token, source) as `resolve_token` answers them, and `args.server_url` set to the
     server the call goes to, without a trailing slash. A second call on one namespace
     answers what the first did.
+
+    `own_client` is for a command that sends through an HTTP client of its own: a server
+    `address_refusal` refuses ends it (`require_address`) once the server is resolved,
+    before a token is read, so no session is renewed for a call that is not sent.
 
     With `--profile`, that session and its server, ahead of the environment and of saved
     tokens. Otherwise the server is, first found: the flag, `LOOM_BASE_URL`, the server
@@ -370,10 +394,12 @@ def connect(args: argparse.Namespace) -> tuple[str, str]:
         args.server_url_given = url
     profile = getattr(args, "profile", None)
     if profile:
-        args.server_url, session_token = _profile_session(str(profile), url, token)
+        args.server_url, session_token = _profile_session(str(profile), url, token, own_client)
         return session_token, SESSION_SOURCE
     sessions = None if agent_mode() else _sessions()
     args.server_url = server = _server(url, sessions)
+    if own_client:
+        require_address(server)
     found = _given_token(token, None) or _named_file_token(None)
     signed = None
     if found is None and sessions is not None:
@@ -418,8 +444,12 @@ def _session_token(sessions: ModuleType, server: str) -> tuple[str, str] | None:
     return _take(sessions, login.profile, login.server, server), SESSION_SOURCE
 
 
-def _profile_session(profile: str, url: str | None, token: str | None) -> tuple[str, str]:
-    """(server, token) of the session `--profile` names, or exit 2 with the reason."""
+def _profile_session(
+    profile: str, url: str | None, token: str | None, own_client: bool
+) -> tuple[str, str]:
+    """(server, token) of the session `--profile` names, or exit 2 with the reason. For
+    `own_client`, a server `address_refusal` refuses exits 1 with its line before the
+    session's token is read."""
     sessions = _sessions()
     if sessions is None:
         _refuse("--profile needs the Python SDK: pip install clickhouse-loom")
@@ -440,6 +470,8 @@ def _profile_session(profile: str, url: str | None, token: str | None) -> tuple[
             "pass --profile or --server-url, not both"
         )
     server = str(url or stored).rstrip("/")
+    if own_client:
+        require_address(server)
     return server, _take(sessions, profile, str(stored), server)
 
 
@@ -545,10 +577,51 @@ def error_line(status: int, reason: str, raw: bytes) -> str:
     return detail_line(status, reason, detail)
 
 
+def refusal_detail(raw: bytes) -> dict[str, Any]:
+    """The `detail` object of Loom's error envelope; {} for any other body."""
+    try:
+        detail = json.loads(raw or b"{}").get("detail")
+    except (ValueError, AttributeError):
+        return {}
+    return detail if isinstance(detail, dict) else {}
+
+
+def refusal_code(raw: bytes) -> str:
+    """The `code` of Loom's error envelope; '' for any other body."""
+    return str(refusal_detail(raw).get("code") or "")
+
+
+def undeclared_hint(code: str) -> str:
+    """`UNDECLARED_HINT` for a refusal with `code` of a call that declared no session
+    protection and needed it; '' for any other code, and for a call that declared."""
+    return UNDECLARED_HINT if code == "SESSION_PROTECTION_REQUIRED" and not declares() else ""
+
+
+def shed_wait_s(status: int, raw: bytes) -> float | None:
+    """The seconds to wait before sending once more a call the server's request pool
+    refused before it ran: a 429 `SERVER_BUSY` that names the call's `criticality`, which
+    a batch or background op meets before the pool is full
+    (docs/architecture/failure-and-recovery.md#criticality). Its `retry_after_s` within
+    [1, 30], else 2; None for any other answer."""
+    if status != 429:
+        return None
+    detail = refusal_detail(raw)
+    if detail.get("code") != "SERVER_BUSY" or not isinstance(detail.get("criticality"), str):
+        return None
+    s = detail.get("retry_after_s")
+    if isinstance(s, bool) or not isinstance(s, int | float) or s <= 0:
+        return 2.0
+    return float(min(max(s, 1), 30))
+
+
 # How a line that names one error of a refusal counts the others. The wording is
 # `loom.cli_docs`'s (`cli.refused_more`), written here because this package installs
 # without the SDK; a test holds the two equal.
 MORE_ERRORS = "and {n} more not listed"
+
+
+def _place_fits(place: list[Any]) -> bool:
+    return len(_shown(".".join(str(p) for p in place))) <= LINE_PLACE_CHARS
 
 
 def detail_line(status: int, reason: str, detail: Any) -> str:
@@ -557,8 +630,11 @@ def detail_line(status: int, reason: str, detail: Any) -> str:
     op's `VALIDATION_FAILED` object, or the list a route that is not an op answers)
     reads `<first field>: <why>`, escaped, then `; and <n> more not listed` for the
     list's other entries and the errors the server counted without listing
-    (`errors_more`); the count follows the cut. A first entry that says nothing leaves
-    the detail's own message."""
+    (`errors_more`); the count follows the cut. The field names each segment whole or
+    not at all: a key, field name or label that would take it past `LINE_PLACE_CHARS`
+    escaped ends it at its parent, and an index never ends it. A note after the field
+    says so, as does the note a listed message ends with (`line_place`), so the cut falls
+    in `why`. A first entry that says nothing leaves the detail's own message."""
     code, message, more = "", "", ""
     listed: Any = None
     left_out: Any = None
@@ -572,8 +648,11 @@ def detail_line(status: int, reason: str, detail: Any) -> str:
         message = detail
     if isinstance(listed, list) and listed and isinstance(listed[0], dict):
         code = code or "validation_error"
-        where = ".".join(str(p) for p in listed[0].get("loc") or [])
-        why = str(listed[0].get("msg") or "")
+        said = str(listed[0].get("msg") or "")
+        at, note, why = line_place(listed[0].get("loc") or [], said, fits=_place_fits)
+        # The place is the caller's text: white space in a key is shown, never stripped.
+        place = ".".join(str(p) for p in at)
+        where = place + note if place else note.lstrip()
         counted = isinstance(left_out, int) and not isinstance(left_out, bool) and left_out >= 1
         others = len(listed) - 1 + (left_out if counted else 0)
         if where or why:
@@ -596,19 +675,20 @@ def _shown(text: object) -> str:
     return "".join(c if c.isprintable() else repr(c)[1:-1] for c in str(text))
 
 
-def notes(answer: object) -> list[str]:
+def notes(answer: object, reported: Sequence[str] = ()) -> list[str]:
     """What a command that words an answer prints on standard error after its output:
     `not applied by the server: <name>, <name>` when the answer's `ignored_args` names a
-    field, each name with the field the server guessed for it, then `degraded: <entry>`
-    for each entry of its `degraded`, in the answer's order. No line for an answer that
-    is not an object or holds neither list."""
+    field other than those of `reported`, which the command reports itself
+    (`refuse_unapplied`), each name with the field the server guessed for it, then
+    `degraded: <entry>` for each entry of its `degraded`, in the answer's order. No line
+    for an answer that is not an object or holds neither list."""
     held = answer if isinstance(answer, Mapping) else {}
     ignored, degraded, guesses = (held.get(k) for k in ("ignored_args", "degraded", "did_you_mean"))
     guesses = guesses if isinstance(guesses, Mapping) else {}
     lines = []
-    if isinstance(ignored, list) and ignored:
+    if isinstance(ignored, list) and (others := [name for name in ignored if name not in reported]):
         shown = []
-        for name in ignored:
+        for name in others:
             guess = guesses.get(name) if isinstance(name, str) else None
             shown.append(_shown(name) + (f" (did you mean {_shown(guess)}?)" if guess else ""))
         lines.append(f"not applied by the server: {', '.join(shown)}")
@@ -617,15 +697,58 @@ def notes(answer: object) -> list[str]:
     return lines
 
 
-def print_notes(*answers: object) -> None:
-    """After a command's output, on standard error: the lines of `notes` for each of
-    `answers`, in order, each line once. A command calls it for the answers whose content
-    it printed in words, and not when standard output is the answer itself as JSON, which
-    holds both keys."""
+def print_notes(*answers: object, reported: Sequence[str] = ()) -> None:
+    """After a command's output, on standard error: the lines `notes` makes of each of
+    `answers` with `reported`, in order, each line once. A command calls it for the
+    answers whose content it printed in words, and not when standard output is the
+    answer itself as JSON, which holds both keys."""
     # A script reads standard output alone, and reads it whole before these lines.
     sys.stdout.flush()
-    for note in dict.fromkeys(line for answer in answers for line in notes(answer)):
+    for note in dict.fromkeys(line for answer in answers for line in notes(answer, reported)):
         print(note, file=sys.stderr)
+
+
+# ---- a field the command sent and the server did not apply ------------------------
+# A server a release behind serves a call without the fields it does not know and names
+# them in `ignored_args`. A command that sent such a field reports it as not applied and
+# exits 1, never as a success; `print_notes` stays for the fields it did not send.
+
+NOT_APPLIED_LINE: Final = "not applied by this server: {fields}; {then}"
+THEN_RETRY: Final = "try again after the upgrade"
+
+
+def stored_without(fields: Sequence[str], what: str = "the call") -> str:
+    """The end of the line for a write the server stored without `fields`, which a retry
+    would not change: 'the server stored the call without it' (one field) or '... without
+    them'."""
+    return f"the server stored {what} without {'them' if len(fields) > 1 else 'it'}"
+
+
+def not_applied_line(fields: Sequence[str], then: str = THEN_RETRY) -> str:
+    """`NOT_APPLIED_LINE` for `fields`, or for 'a field' when none is named."""
+    return NOT_APPLIED_LINE.format(fields=", ".join(fields) or "a field", then=then)
+
+
+def unapplied(answer: object, sent: Iterable[str]) -> list[str]:
+    """The fields of `sent` that the answer's `ignored_args` names, in the order sent."""
+    ignored = answer.get("ignored_args") if isinstance(answer, Mapping) else None
+    named = (
+        {name for name in ignored if isinstance(name, str)} if isinstance(ignored, list) else set()
+    )
+    return [field for field in sent if field in named]
+
+
+def refuse_unapplied(answer: object, sent: Iterable[str], *, then: str = THEN_RETRY) -> int | None:
+    """On standard error, `NOT_APPLIED_LINE` for the fields of `sent` the answer ignored,
+    and 1; None when every sent field was applied. A command whose write stands passes its
+    `then` (`stored_without(...)`), so it never tells the person to resend that write."""
+    missed = unapplied(answer, sent)
+    if not missed:
+        return None
+    # A script reads standard output alone, and reads it whole before this line.
+    sys.stdout.flush()
+    print(not_applied_line(missed, then), file=sys.stderr)
+    return 1
 
 
 # ---- a printed command ------------------------------------------------------------
@@ -658,7 +781,8 @@ OWN_OPTIONS: Final = (("--server-url", "server_url"), ("--profile", "profile"), 
 # printed through `sdk_words`.
 SDK_OPTIONS: Final = (("--org", "org"), ("--server", "server_url"), ("--profile", "profile"))
 # For a printed command that takes no `--org` as the org of a call: `loom login`
-# (`login_words`), where it selects a cell, and a `loom call` whose fields name the org.
+# (`login_words`), where it selects a cell, a `loom call` whose fields name the org, and
+# `loom erasure status`, addressed by an id.
 SDK_SERVER_OPTIONS: Final = SDK_OPTIONS[1:]
 # The rows that carry a server address, by either side of the row: the option's
 # spellings, and the names a command's parsed arguments hold a server under.
@@ -675,6 +799,9 @@ TOKEN_PLACEHOLDER: Final = "<token>"
 # Where a credential can ride in a server address: before an `@`, in a query, in a
 # fragment.
 _CREDENTIAL_MARKS = "@?#"
+# An `@` as its escape. The standard library decodes the host of an address before it
+# connects, so in the host part the escape counts as an `@`.
+_ESCAPED_AT = "%40"
 # The options a printed command holds a placeholder for, with the name each has on the
 # parsed arguments, the placeholder and what the person writes in its place. `loom init`
 # takes no `--token`: its parser reads one as `--token-path`, the only option of this
@@ -713,7 +840,7 @@ def option(flag: str, value: str) -> list[str]:
     return [f"{flag}={value}"] if value.startswith("-") else [flag, value]
 
 
-def http_address(url: str) -> bool:
+def _parses(url: str) -> bool:
     """Whether `url` parses as an http(s) URL with a host."""
     import httpx
 
@@ -724,17 +851,34 @@ def http_address(url: str) -> bool:
     return parsed.scheme in ("http", "https") and bool(parsed.host)
 
 
+def _at_in_host_part(url: str) -> bool:
+    """Whether `url` holds `%40` between its `//` and the first `/`, `?` or `#` after
+    it, where an address holds its `user:password@`, host and port."""
+    return _ESCAPED_AT in re.split("[/?#]", url.partition("//")[2], maxsplit=1)[0]
+
+
+def http_address(url: str) -> bool:
+    """Whether a request goes to `url`: it parses as an http(s) URL with a host and
+    holds no `@` anywhere, and no `%40` in its host part. Both are looked for in the
+    text, so the answer is the same whatever a sender's library reads as the
+    `user:password@` of an address. A `%40` after the host part is an `@` of a path as
+    the refusal says to write it."""
+    return "@" not in url and not _at_in_host_part(url) and _parses(url)
+
+
 def server_shown(server: str) -> str:
     """A server address as a printed command repeats it: without `user:password@`, query
-    or fragment, its path as given. An address that holds none of `@`, `?` and `#` is
-    repeated as given.
+    or fragment, its path as given. An address that holds none of `@`, `?` and `#`, and
+    no `%40` in its host part, is repeated as given.
 
     `SERVER_PLACEHOLDER` for an address that still holds `@` once its `user:password@`
-    is cut, where what stands before the `@` cannot be told from a path, and for a value
-    that is no `http` or `https` address with a host and holds `@`, `?` or `#`."""
-    if not any(mark in server for mark in _CREDENTIAL_MARKS):
+    is cut, where what stands before the `@` cannot be told from a path, for a value
+    whose host part holds `%40`, and for a value that is no `http` or `https` address
+    with a host and holds `@`, `?` or `#`."""
+    escaped = _at_in_host_part(server)
+    if not escaped and not any(mark in server for mark in _CREDENTIAL_MARKS):
         return server
-    if not http_address(server):
+    if escaped or not _parses(server):
         return SERVER_PLACEHOLDER
     import httpx
 
@@ -745,12 +889,19 @@ def server_shown(server: str) -> str:
 def address_refusal(address: str) -> str:
     """The line that refuses `address` as where a request goes: it names the address as
     `server_shown` shows it, on one line. '' for an `http` or `https` address with a
-    host. A sender asks it before it builds a request, and for an address it refuses
-    builds and sends none: the standard library also opens an `ftp:` or `file:` address,
-    and its error for a value it cannot open quotes part of the value."""
+    host that holds no `@`, and no `%40` in its host part (`http_address`). An `http` or
+    `https` address with a host that holds one is refused with how to write it: without
+    `user:password@`, and an `@` of its path as `%40` when the address cannot be shown.
+    A sender asks it before it builds a request, and for an address it refuses builds
+    and sends none: the standard library also opens an `ftp:` or `file:` address, and
+    its error for a value it cannot open quotes part of the value."""
     if http_address(address):
         return ""
-    return f"{_shown(server_shown(address))} is not an http or https address with a host"
+    shown = server_shown(address)
+    if not _parses(address):
+        return f"{_shown(shown)} is not an http or https address with a host"
+    escaped = "; an @ in its path is written %40" if shown == SERVER_PLACEHOLDER else ""
+    return f"{_shown(shown)}: give the server's address alone, without user:password@{escaped}"
 
 
 # What a line says in place of a transport's reason for no answer, beside an address
@@ -821,7 +972,9 @@ def _stored_server() -> str | None:
 def _sdk_server(*, session: bool) -> str | None:
     """The server a command of the SDK given no server option resolves from what is
     stored alone: with `session` the server the default profile signed in to, for an
-    agent too, else the default. `loom login` reads no stored session. None where this
+    agent too, else the default. The client config file's `url`, which such a command
+    reads after a session, is left out, so a line of a run that reached it names it.
+    `loom login` reads no stored session and no config file. None where this
     run's environment holds a variable that command resolves its server from
     (`LOOM_BASE_URL` with any value, with `session` `LOOM_PROFILE`): the shell a printed
     command is run in need not hold it."""
@@ -851,14 +1004,15 @@ def _profile_read(args: object) -> str:
 
 
 def sdk_words(args: object, options: Sequence[tuple[str, str]] = SDK_OPTIONS) -> list[str]:
-    """`session_words` for a printed `loom call` or `loom proposals`. A run given
-    `--profile` names the profile, whose session names its server, and so does a run
-    signed by the session of the profile it read from `LOOM_PROFILE` (`connect` keeps
-    the name), beside the `--server-url` it was given. Any other run given no
-    `--server-url` names the server `connect` resolved, unless that command, given no
-    `--server`, resolves the same one from the default profile's stored session or the
-    default: it reads neither the config file nor the `.env` file, and its shell need
-    not hold the `LOOM_BASE_URL` or `LOOM_PROFILE` of this run."""
+    """`session_words` for a printed command of the SDK (`loom call`, `loom proposals`,
+    `loom erasure status`). A run given `--profile` names the profile, whose session
+    names its server, and so does a run signed by the session of the profile it read
+    from `LOOM_PROFILE` (`connect` keeps the name), beside the `--server-url` it was
+    given. Any other run given no `--server-url` names the server `connect` resolved,
+    unless that command, given no `--server`, resolves the same one from the default
+    profile's stored session or the default. A server from the config file or the `.env`
+    file is named: the shell the line runs in need not read the same files, nor hold the
+    `LOOM_BASE_URL` or `LOOM_PROFILE` of this run."""
     if getattr(args, "profile", None):
         return session_words(args, options)
     profile = str(getattr(args, "profile_signed", None) or "")
@@ -980,11 +1134,15 @@ def count_notes(answer: object) -> None:
 # never read as a successful op.
 
 
-def _headers(token: str) -> dict[str, str]:
-    h = {"Content-Type": "application/json"}
+def json_headers(token: str, *, may_declare: bool = True) -> dict[str, str]:
+    """The headers of a client command's JSON request: the build's (`BUILD_HEADER`), the
+    token's, and the session protection when the call declares it. A command with an HTTP
+    client of its own starts from these; one that sends no declaration, as
+    docs/architecture/document-sources.md lists, passes `may_declare=False`."""
+    h = {"Content-Type": "application/json", **BUILD_HEADER}
     if token:
         h["Authorization"] = f"Bearer {token}"
-    if declares():
+    if may_declare and declares():
         h["X-Loom-Session-Protection"] = "v1"
     return h
 
@@ -1021,11 +1179,8 @@ def _send(req: urllib.request.Request, timeout: float) -> tuple[int, dict[str, A
     return status, out
 
 
-# The statuses the standard library answers with a second request, to the address the
-# first one's `Location` names.
-REDIRECTS: Final = frozenset({301, 302, 303, 307, 308})
-# What a sender answers one of them with, as its detail or its reason: the answering
-# party's own reason phrase can name another address.
+# What a sender answers a status of `REDIRECTS` with, as its detail or its reason: the
+# answering party's own reason phrase can name another address.
 REDIRECT_NOT_FOLLOWED: Final = (
     "the address answers a redirect, which loom commands do not follow: "
     "give the address it redirects to"
@@ -1077,7 +1232,8 @@ def open_request(req: urllib.request.Request, timeout: float) -> Any:
     this package sends through the standard library is opened here, so a token goes
     nowhere but the address the command resolved. A request whose address
     `address_refusal` refuses is not opened: the opener's other handlers read a `file:`,
-    `ftp:` or `data:` address."""
+    `ftp:` or `data:` address, and no name is looked up for an address that holds an
+    `@`, or `%40` in its host part."""
     if refusal := address_refusal(req.full_url):
         raise urllib.error.URLError(refusal)
     return _opener().open(req, timeout=timeout)
@@ -1119,21 +1275,21 @@ def _ask(
 
 def get_json(url: str, token: str, timeout: float = 5.0) -> tuple[int, dict[str, Any]]:
     """GET `url`. An error status still carries its JSON body."""
-    return _ask(url, _headers(token), None, timeout)
+    return _ask(url, json_headers(token), None, timeout)
 
 
 def post_json(
     url: str, body: dict[str, Any], token: str, timeout: float = 90.0
 ) -> tuple[int, dict[str, Any]]:
     """POST `body` as JSON to `url`."""
-    return _ask(url, _headers(token), json.dumps(body).encode("utf-8"), timeout)
+    return _ask(url, json_headers(token), json.dumps(body).encode("utf-8"), timeout)
 
 
 def post_bytes(
     url: str, data: bytes, token: str, timeout: float = 90.0
 ) -> tuple[int, dict[str, Any]]:
     """POST `data` as the raw body (`knowledge.upload`, which takes a file's bytes)."""
-    headers = {**_headers(token), "Content-Type": "application/octet-stream"}
+    headers = {**json_headers(token), "Content-Type": "application/octet-stream"}
     return _ask(url, headers, data, timeout)
 
 

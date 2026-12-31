@@ -106,6 +106,7 @@ describe("MemoryInspector on a decision", () => {
     ) as HTMLElement;
     const link = within(section).getByRole("link", { name: "Upload spec" });
     const href = new URL(link.getAttribute("href") ?? "", "http://x");
+    // A page load, as a new tab is: /library, which every build serves.
     expect(href.pathname).toBe("/library");
     expect([href.searchParams.get("namespace"), href.searchParams.get("doc")]).toEqual([
       "team-arch",

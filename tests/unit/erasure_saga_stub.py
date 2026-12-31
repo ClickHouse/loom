@@ -4,6 +4,8 @@ answers one live row, so every step reaches every mutation it can issue."""
 from __future__ import annotations
 
 import contextvars
+import functools
+import inspect
 import json
 import re
 from datetime import datetime
@@ -12,15 +14,29 @@ from typing import Any
 import pytest
 
 from server.erasure.api.erasure import ErasureRequestInput
-from server.erasure.app import saga
+from server.erasure.app import saga, saga_steps
 from server.erasure.store import census as erasure_census
 from server.erasure.store import ledger as erasure_ledger
-from server.erasure.store import steps_memory
-from server.knowledge.domain import marks
+from server.erasure.store import steps_index_vectors, steps_memory
+from server.knowledge.domain import item_links, link_checks, marks
 
 _STEP: contextvars.ContextVar[str] = contextvars.ContextVar("step", default="")
 _ALTER = re.compile(r"ALTER TABLE\s+(\S+)\s+(UPDATE|DELETE|DROP PARTITION)\b")
 _LIGHT = re.compile(r"DELETE FROM\s+(\S+)")
+_UPDATED = re.compile(r"WHERE \((.*)\)\s+AND \(\{erasure_mutation_tag", re.S)
+# A whole-key read of a table derived from an item answers one key of the table's shape.
+_KEY_READ = re.compile(r" AS k FROM (\S+) ")
+_KEYS = {
+    item_links.LINK_TABLE: item_links.LINK_KEY,
+    item_links.ENDS_TABLE: item_links.LINK_KEY,
+    link_checks.TABLE: item_links.LINK_KEY,
+    item_links.ALIAS_TABLE: item_links.ALIAS_KEY,
+    item_links.ALIAS_OWNERS_TABLE: item_links.ALIAS_KEY,
+    item_links.FACET_TABLE: item_links.FACET_KEY,
+    item_links.FACET_ITEMS_TABLE: item_links.FACET_KEY,
+    item_links.DERIVATION_TABLE: item_links.DERIVATION_KEY,
+    item_links.AUDIT_TABLE: item_links.AUDIT_KEY,
+}
 
 
 class _AnyRow(dict[str, Any]):
@@ -28,8 +44,10 @@ class _AnyRow(dict[str, Any]):
 
     def __missing__(self, key: str) -> str | int:
         # h is a cityHash64; version an int the summary read parses; n a count;
-        # target_key the hash of a link target's address; revision a turn map's key
-        return 1 if key in ("h", "version", "n", "target_key", "top", "revision") else "x"
+        # target_key the hash of a link target's address; revision a turn map's key;
+        # units a refusal's literal length
+        ints = ("h", "version", "n", "target_key", "top", "revision", "units")
+        return 1 if key in ints else "x"
 
 
 def _decision_parts(needle: str) -> str:
@@ -52,8 +70,9 @@ def _decision_parts(needle: str) -> str:
 
 
 class _TraceCH:
-    """One live row per count, one row for each scope read a step mutates by; every
-    mutation is done at the first poll."""
+    """One live row per count, one row for each scope read a step mutates by and two for
+    the consent read, one for each delete of its step; every mutation is done at the first
+    poll."""
 
     def __init__(self, trace: dict[str, list[tuple[str, str]]]) -> None:
         self.trace = trace
@@ -62,14 +81,23 @@ class _TraceCH:
         self.rewritten: set[tuple[str, str, str]] = set()
         self.executed: list[str] = []  # every statement sent to execute, in order
         self.inserted: list[str] = []  # the table of each row insert, in order
+        self.versions: list[dict[str, Any]] = []  # the loom.memory rows inserted, in order
 
     async def query_one(self, sql: str, params: Any = None, **kw: Any) -> Any:
         if "system.tables" in sql:
             return {"engine": "KeeperMap"}
+        if "loom._migrations" in sql:  # the receipt stream's start, which the markers need
+            return {"applied_at": datetime(2026, 1, 1)}
+        if " AS unmarked " in sql:  # every receipt the step deletes is marked
+            return {"unmarked": 0}
+        if "groupArray((token, started_at, finished))" in sql:  # no graph projection in flight
+            return {"now": datetime(2026, 12, 1), "keys": []}
         if " AS keys" in sql:
             return {"keys": ["k"]}
         if "location != ''" in sql:  # originals in an object store: none here
             return {"stored": 0, "elsewhere": 0}
+        if " AS v" in sql and "count()" not in sql:  # a step's cut, the server's clock
+            return {"v": 1}
         if "count()" not in sql:
             return None
         # The count after the postings step's delete of term rows: the delete is done at
@@ -103,8 +131,21 @@ class _TraceCH:
                     "version": 1,
                 }
             ]
+        # The namespaces' attribution opt-out lists: none here, as an entry is a whole
+        # list; the step's own tests (test_erasure_optout_adder) blank its adder.
+        if "attribution_opt_out" in sql:
+            return []
         if sql.startswith("SELECT group_id FROM loom.principal_groups"):
             return [{"group_id": "g"}]
+        # Two consents with a version the scope names, both revoked already: the newest
+        # version of one names the scope, so the step deletes its every version; the other
+        # was narrowed since, so the step deletes its older versions alone. The revoke of
+        # an unended consent is left to the step's own tests (test_erasure_principal_steps).
+        if "AS named FROM loom.delegation_consents" in sql:
+            return [
+                _AnyRow(consent_id="ended", unended=0, named=1),
+                _AnyRow(consent_id="narrowed", unended=0, named=0),
+            ]
         # A lineage scrub's round: one key until its stamp is written.
         if "AS top FROM loom.decision_sources" in sql:
             stamped = any(
@@ -114,6 +155,45 @@ class _TraceCH:
         # A resting page's decision mark row: its parts hold the read's needle.
         if "AS mark_id, parts FROM" in sql:
             return [_AnyRow(parts=_decision_parts(params["needles"][0]))]
+        # A user saga's name rewrite reads the addresses with a version that names the
+        # user: one, until the step's rewrite of the names ran, so the step rewrites once.
+        if sql.startswith("SELECT DISTINCT namespace, source_uri FROM loom.documents"):
+            rewrote = any(" UPDATE published_by = if(" in done for done in self.executed)
+            return [] if rewrote else [_AnyRow()]
+        # The history of the memories naming the user: one another writer holds, of which
+        # the user wrote a version and settled a conflict, so the principal step rewrites
+        # its writer and its marker.
+        if "AS mid, min(version) AS first" in sql:
+            return [
+                {
+                    "ns": "a",
+                    "mid": "00000000-0000-0000-0000-0000000000a1",
+                    "first": 1,
+                    "by_first": False,
+                    "by_head": False,
+                    "wrote": True,
+                    "wrote_at": datetime(2026, 1, 1),
+                    "resolved": True,
+                    "resolved_at": datetime(2026, 1, 1),
+                }
+            ]
+        # The erased user wrote no shared proven-query record: the step's own tests
+        # (test_erasure_proven_queries) purge them.
+        if "memory_type = 'proven_query'" in sql:
+            return []
+        # The erased user holds no entity record, so a person erasure's plan is empty and
+        # its step deletes by the user id alone (test_erasure_entity_steps plans more).
+        if "FROM loom.entity_records" in sql:
+            return []
+        if (m := _KEY_READ.search(sql)) and m.group(1) in _KEYS:
+            key = _KEYS[m.group(1)]
+            return [{"k": [1 if t.startswith("UInt") else "x" for t in key.types]}]
+        if "toStartOfHour(ts) AS h" in sql:  # one hour holds the receipts to mark
+            return [{"h": datetime(2026, 12, 1), "n": 1}]
+        # The namespaces of the user's memory copies: both copies' in one union, which
+        # none of the scope read prefixes below names.
+        if sql == steps_index_vectors.MEMORY_COPY_USER_NAMESPACES:
+            return [_AnyRow()]
         if sql.startswith(("SELECT DISTINCT", "SELECT namespace,", "SELECT cityHash64")):
             return [_AnyRow()]
         if sql.startswith("SELECT _partition_id"):  # one partition holds the scope's rows
@@ -123,12 +203,21 @@ class _TraceCH:
         return []
 
     async def insert(self, table: str, rows: list[dict[str, Any]], **kw: Any) -> None:
-        """A row insert rewrites no row a count matches: recorded, not traced."""
+        """A row insert rewrites no row a count matches: recorded, not traced. One into
+        loom.memory writes new versions of memory rows, so it is traced as `INSERT`."""
         self.inserted.append(table)
+        if table == "loom.memory":
+            self.versions += rows
+            self.trace.setdefault(_STEP.get(), []).append(("INSERT", table))
 
-    async def execute(self, sql: str, params: Any = None, **kw: Any) -> None:
+    async def execute(self, sql: str, params: Any = None, **kw: Any) -> int:
+        """The rows written: one for a rewrite, as one row lives per count."""
         if m := _ALTER.search(sql):
             entry = (m.group(2), m.group(1))
+            # An update in place (`run_mutation`'s form) is done at the first poll: the rows
+            # its WHERE reads stop matching a later count of the step.
+            if m.group(2) == "UPDATE" and (where := _UPDATED.search(sql)):
+                self.rewritten.add((_STEP.get(), m.group(1), where.group(1)))
         elif m := _LIGHT.search(sql):
             entry = ("LIGHTWEIGHT", m.group(1))
         else:
@@ -142,11 +231,28 @@ class _TraceCH:
                 self.rewritten.add((_STEP.get(), sql.split()[2], where))
         self.trace.setdefault(_STEP.get(), []).append(entry)
         self.executed.append(sql)
+        return int(sql.startswith("INSERT INTO ") and " SELECT " in sql)
+
+
+async def _no_wait(_seconds: float) -> None:
+    return None
+
+
+def _unwaited(steps: tuple[tuple[str, Any], ...]) -> tuple[tuple[str, Any], ...]:
+    """`steps`, each step that waits through its `sleep` keyword (an index drop's hold of
+    `SEARCH_HOLD_SECONDS`, a fill's wait) handed one that returns at once."""
+    return tuple(
+        (name, functools.partial(fn, sleep=_no_wait))
+        if "sleep" in inspect.signature(fn).parameters
+        else (name, fn)
+        for name, fn in steps
+    )
 
 
 def saga_runner(monkeypatch: pytest.MonkeyPatch) -> Any:
     """`run(scope_type, scope_value)`: the saga's trace of (step, statements).
-    `run.ch.executed` holds every statement, `run.last["out"]` the saga's result."""
+    `run.ch.executed` holds every statement, `run.last["out"]` the saga's result. Each
+    step's `sleep` returns at once."""
     trace: dict[str, list[tuple[str, str]]] = {}
     order: list[str] = []
     last: dict[str, Any] = {}
@@ -163,6 +269,11 @@ def saga_runner(monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr("server.observability.audit.emit", _noop)
     monkeypatch.setattr("server.core.namespace_write_marks.bump", _noop)
     monkeypatch.setattr(erasure_census, "residue_census", _clean)
+    # The saga's tables and the ones a replay or a hold's wait reads (`steps_for`).
+    for table in ("USER_STEPS", "NAMESPACE_STEPS", "SESSION_STEPS"):
+        unwaited = _unwaited(getattr(saga_steps, table))
+        monkeypatch.setattr(saga, table, unwaited)
+        monkeypatch.setattr(saga_steps, table, unwaited)
 
     real_do_step = saga._do_step
 
@@ -180,6 +291,7 @@ def saga_runner(monkeypatch: pytest.MonkeyPatch) -> Any:
         order.clear()
         trace.clear()
         ch.executed.clear()
+        ch.versions.clear()
         inp = ErasureRequestInput(
             org="o", scope_type=scope_type, scope_value=scope_value, requester="ops"
         )

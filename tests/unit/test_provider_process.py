@@ -25,6 +25,7 @@ def test_windows_never_probes_a_pid_with_a_signal(monkeypatch):
         raise AssertionError("a signal on Windows could stop the process")
 
     monkeypatch.setattr(process, "_proof", None)
+    process._boot_and_pidns.cache_clear()  # a Windows process never read them
     monkeypatch.setattr(process.os, "kill", unexpected)
     monkeypatch.setattr(process.sys, "platform", "win32")
     assert process.host_proof() == ""

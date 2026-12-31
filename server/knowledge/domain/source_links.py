@@ -15,11 +15,12 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import SplitResult, parse_qs, urlsplit
 
 from server.core.errors import BadConfigError
 from server.knowledge.domain import slack
-from server.knowledge.domain.sources import parse_items
+from server.knowledge.domain.kinds import github
+from server.knowledge.domain.sources import page_store_id, parse_items
 
 _DRIVE_FOLDER_RE = re.compile(r"/drive(?:/u/\d+)?(?:/mobile)?/folders/([^/]+)")
 _DRIVE_FILE_RE = re.compile(r"/file(?:/u/\d+)?/d/([^/]+)")
@@ -29,10 +30,19 @@ _DOCS_RE = re.compile(
 _NOTION_ID_RE = re.compile(r"(?:^|-)([0-9a-fA-F]{32})$")
 _LINEAR_RE = re.compile(r"/[^/]+/(project|issue|document|team|view)/([^/]+)")
 _LINEAR_SLUG_RE = re.compile(r"(?:.*-)?([0-9a-f]{12})")
-_NOTION_HOSTS = {"notion.so", "www.notion.so"}
 _DOCS_UNREAD = {"spreadsheets": "a spreadsheet", "forms": "a form", "drawings": "a drawing"}
 _TEAM_ID_RE = re.compile(r"T[A-Z0-9]{6,20}")
 _GOOGLE_DOCS = {"document", "presentation"}
+
+# The hosts each kind's links live on; an entry with a leading dot names every subdomain
+# of the domain after the dot, and not that domain itself. Links read as items, and a
+# source card's links, take these hosts.
+KIND_HOSTS: dict[str, tuple[str, ...]] = {
+    "gdrive": ("drive.google.com", "docs.google.com"),
+    "notion": ("notion.so", "www.notion.so", ".notion.site"),
+    "linear": ("linear.app",),
+    "slack": (".slack.com",),
+}
 
 MAX_SLACK_TEAMS = 20  # not a setting: the Slack workspaces one namespace's sources read
 # Not a setting: the candidates one value names, its link forms and two Slack addresses
@@ -55,6 +65,50 @@ def parse_links(links: list[str]) -> list[ParsedLink]:
     return [_parse(link) for link in links]
 
 
+def kind_of_host(host: str) -> str:
+    """The kind whose links live on `host` (`KIND_HOSTS`), '' for none."""
+    for kind, hosts in KIND_HOSTS.items():
+        if any(host.endswith(h) if h.startswith(".") else host == h for h in hosts):
+            return kind
+    return ""
+
+
+def _web_url(link: str) -> SplitResult | None:
+    """`link` split, when it is an http(s) link; None for anything else."""
+    try:
+        url = urlsplit(link)
+    except ValueError:
+        return None
+    return url if url.scheme in ("https", "http") else None
+
+
+def _document_kind(host: str) -> str:
+    """The native kind whose links to one document live on `host`: one whose links are
+    read as items (`KIND_HOSTS`), or the code host, whose issue and pull request links
+    each name one document (`github.LINK_HOSTS`); '' for none."""
+    return kind_of_host(host) or (github.SPEC.kind if host in github.LINK_HOSTS else "")
+
+
+def web_link(text: str) -> str:
+    """`text` as an http(s) link: itself, trimmed, when it is one, and with `https://`
+    before it when it has no scheme and starts with a host a native kind's links live on
+    (`_document_kind`), as a pasted link is read; '' for anything else, a stored address
+    included."""
+    typed = text.strip()
+    if _web_url(typed) is not None:
+        return typed
+    pasted = f"https://{typed}"
+    url = _web_url(pasted) if "://" not in typed else None
+    return pasted if url is not None and _document_kind(url.hostname or "") else ""
+
+
+def link_kind(link: str) -> str:
+    """The native kind whose host the web link `link` is on (`_document_kind`); '' for
+    another host and for anything but an http(s) link."""
+    url = _web_url(link)
+    return _document_kind(url.hostname or "") if url is not None else ""
+
+
 def _parse(link: str) -> ParsedLink:
     text = link.strip()
     if not text:
@@ -70,15 +124,14 @@ def _parse(link: str) -> ParsedLink:
         return ParsedLink(link, unreadable="not a web link")
     path = url.path.rstrip("/")
     query = parse_qs(url.query)
-    if host == "drive.google.com":
-        found = _drive(path)
-    elif host == "docs.google.com":
-        found = _docs(path)
-    elif host in _NOTION_HOSTS or host.endswith(".notion.site"):
+    reads = kind_of_host(host)
+    if reads == "gdrive":
+        found = _drive(path) if host == "drive.google.com" else _docs(path)
+    elif reads == "notion":
         found = _notion(path, query)
-    elif host == "linear.app":
+    elif reads == "linear":
         found = _linear(path)
-    elif host == "app.slack.com" or host.endswith(".slack.com"):
+    elif reads == "slack":
         found = _slack(text)
     else:
         return ParsedLink(link, unreadable=f"{host or 'no host'}: not a store a source reads")
@@ -125,6 +178,15 @@ def _notion(path: str, query: dict[str, list[str]]) -> tuple[str, dict[str, Any]
     # A database's link opens one of its views.
     item_type = "database" if query.get("v") else "page"
     return "notion", {"type": item_type, "id": m.group(1)}
+
+
+def notion_id(value: str) -> str:
+    """The dashed lower-case id `value` names: an id with or without its dashes, or the
+    one a page-store link names; '' for anything else, another host's link included."""
+    if found := page_store_id(value):
+        return found
+    link = _parse(value)
+    return str(link.item["id"]) if link.kind == "notion" else ""
 
 
 def _linear(path: str) -> tuple[str, dict[str, Any]] | str:
@@ -225,6 +287,9 @@ __all__ = [
     "ParsedLink",
     "document_addresses",
     "is_slack_message_link",
+    "link_kind",
+    "notion_id",
     "parse_links",
     "slack_link_addresses",
+    "web_link",
 ]

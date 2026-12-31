@@ -1,0 +1,21 @@
+{
+  "extract_model": "claude-haiku-4-5",
+  "verifier_model": "claude-sonnet-4-6",
+  "budgets": {
+    "tool_calls_per_claim": 8,
+    "model_turns": 10,
+    "max_tokens": 4096,
+    "result_chars": 12000,
+    "cost_micro_usd_per_item": 250000
+  },
+  "claims": {
+    "operative_max": 5,
+    "supporting_max": 10
+  },
+  "reach": {
+    "org": "acme",
+    "namespaces": ["docs"]
+  },
+  "verifier_toolset_sha256": "033903adefb83fa0c55c52e0857295ae182ca3b1ae26ef4efbc5dbb70613fe9e",
+  "prompts_dir": "bench/rubrics/claim_verifier"
+}

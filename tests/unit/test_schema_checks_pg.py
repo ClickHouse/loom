@@ -10,6 +10,7 @@ tests/integration/test_schema_checks_pg.py."""
 from __future__ import annotations
 
 import asyncio
+import collections
 import contextlib
 import json
 import uuid
@@ -30,11 +31,11 @@ from server.erasure.app.saga_steps import (
     authority_steps,
 )
 from server.erasure.domain.scopes import ERASED, Unfinished
-from server.erasure.store import org_scope, steps_pg
+from server.erasure.store import memory_names, org_scope, steps_pg
 from server.erasure.store.predicates import label_actors
 from server.knowledge.api.models_schema_checks import SchemaCheckSetInput
+from server.knowledge.app import gaps, schema_checks_boot
 from server.knowledge.app import schema_checks as app
-from server.knowledge.app import schema_checks_boot
 from server.knowledge.domain import schema_checks as rules
 from server.knowledge.store import pg_schema_checks
 from server.knowledge.store import schema_checks as store
@@ -524,6 +525,49 @@ def test_under_postgres_an_erasure_since_the_call_began_refuses_the_write(
     assert not postgres.rows
 
 
+def test_under_postgres_a_user_erasure_is_matched_on_the_turn_s_connection(
+    postgres: _Postgres, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The ledger and the caller's spellings are read in the turn, on its connection:
+    another person's erasure lets the set write, and the caller's own, under a spelling
+    only the directory ties to the caller, or a directory that cannot be read refuses
+    it."""
+    erasures = [{"scope_type": "user_id", "scope_value": "ana"}]
+    directory: dict[str, Any] = {"down": False}
+
+    async def reaching(*_: Any, conn: Any = None, **__: Any) -> list[dict[str, Any]]:
+        assert conn == "conn"
+        postgres.calls.append("ledger")
+        return erasures
+
+    async def spellings(org: str, subject: str, *, conn: Any = None) -> list[str]:
+        assert conn == "conn"
+        postgres.calls.append("directory")
+        if directory["down"]:
+            raise RuntimeError("directory down")
+        return [subject, "bo"]
+
+    monkeypatch.setattr(app, "erasure_since", gaps.erasure_since)
+    monkeypatch.setattr("server.erasure.app.ledger_reads.unfinished_reaching", reaching)
+    monkeypatch.setattr("server.auth.aliases.spellings", spellings)
+
+    assert _set().changed
+    decide = ["results", "turn", "newest", "count", "ledger", "directory"]
+    assert postgres.calls == [*decide, "put", "commit"]
+
+    erasures.append({"scope_type": "user_id", "scope_value": "BO"})
+    postgres.calls.clear()
+    with pytest.raises(ValidationError, match="an erasure reached"):
+        _set("other")
+    assert postgres.calls == decide
+
+    erasures.pop()
+    directory["down"] = True
+    with pytest.raises(ValidationError, match="an erasure reached"):
+        _set("other")
+    assert list(postgres.rows) == [("memory", KEY, "-")]
+
+
 def test_under_postgres_the_ceiling_counts_inside_the_turn(postgres: _Postgres) -> None:
     for i in range(rules.MAX_CHECKS):
         postgres.rows[("memory", f"k{i}", "-")] = {}
@@ -598,6 +642,11 @@ class _Session:
         self.sql.append((sql, args))
         return []
 
+    async def fetchrow(self, sql: str, *args: Any) -> dict[str, int]:
+        # The census of memory rows naming the user as a principal: none.
+        self.sql.append((sql, args))
+        return collections.defaultdict(int)
+
     @contextlib.asynccontextmanager
     async def transaction(self) -> AsyncIterator[None]:
         yield
@@ -639,9 +688,11 @@ def test_the_erasers_take_the_org_s_lock_exclusive_before_they_change_a_row(
 def test_a_user_scope_counts_the_definitions_by_who_wrote_them(
     session: _Session, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The residue and a failover reconcile's later writes count the rows whose actor is
-    one of the user's label spellings, which the user step rewrites: a schema check's
-    `user_id` is always '-'."""
+    """The residue and a failover reconcile's later writes count the rows whose actor is one
+    of the user's label spellings, which the user step rewrites: a schema check's `user_id`
+    is always '-'. Both are bitmap reads of an index, as the counts by `person_keys` are,
+    and a user id Postgres cannot store is still counted through the user's other
+    spellings."""
     after = datetime(2026, 1, 1, tzinfo=UTC)
     written = asyncio.run(
         steps_pg.pg_written_after(
@@ -651,18 +702,33 @@ def test_a_user_scope_counts_the_definitions_by_who_wrote_them(
     assert written == 2
     sql, args = session.sql.pop()
     assert sql == (
-        "SELECT (SELECT count(*) FROM loom.knowledge_schema_checks WHERE org = $1 "
-        "AND actor = ANY($3::text[]) AND at > $2)"
+        "SELECT count(*) FROM loom.knowledge_schema_checks WHERE org = $1 "
+        "AND actor = ANY($2::text[]) AND at > $3"
     )
-    assert args == (ORG, after, label_actors(["bo"]))
+    assert args == (ORG, label_actors(["bo"]), after)
+    assert session.sql.pop() == (steps_pg._BITMAP_READ, ())
     asyncio.run(
         steps_pg.pg_written_after(ORG, "namespace", ["a"], after, {"pg_schema_checks.erase"})
     )
     sql, args = session.sql.pop()
     assert "namespace = ANY($2::text[]) AND at > $3" in sql and args == (ORG, ["a"], after)
 
+    async def none_named(*args: Any, **kwargs: Any) -> memory_names.Named:
+        return memory_names.Named()
+
     monkeypatch.setattr(pg, "enabled", lambda: True)
-    residue = asyncio.run(steps_pg.pg_residue(ORG, "user_id", "bo", spellings=["bo"]))
-    assert residue["pg:loom.knowledge_schema_checks"] == 2
-    (counted,) = [(s, a) for s, a in session.sql if "FROM loom.knowledge_schema_checks" in s]
-    assert "actor = ANY($2)" in counted[0] and counted[1] == (ORG, label_actors(["bo"]))
+    # The census of memories naming the user also reads ClickHouse, which this test has not.
+    monkeypatch.setattr(memory_names, "named_memories", none_named)
+    count = (
+        "SELECT count(*) FROM loom.knowledge_schema_checks WHERE org = $1 "
+        "AND actor = ANY($2::text[])",
+        (ORG, label_actors(["bo"])),
+    )
+    for user_id in ("bo", "bo\x00"):
+        session.sql.clear()
+        residue = asyncio.run(
+            steps_pg.pg_residue(ORG, "user_id", user_id, spellings=[user_id, "bo"])
+        )
+        assert residue["pg:loom.knowledge_schema_checks"] == 2
+        assert [s for s in session.sql if "loom.knowledge_schema_checks" in s[0]] == [count]
+        assert session.sql[session.sql.index(count) - 1] == (steps_pg._BITMAP_READ, ())

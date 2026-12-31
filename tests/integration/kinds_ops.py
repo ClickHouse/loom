@@ -100,6 +100,14 @@ async def record_hypothesis(agent: Any, *, name: str, claim: str, **kw: Any) -> 
     return out
 
 
+async def record_experiment(
+    agent: Any, *, name: str, tried: str, status: str = "done", **kw: Any
+) -> dict[str, Any]:
+    body = {"name": name, "tried": tried, "status": status, **kw}
+    out: dict[str, Any] = await agent.call("experiment.record", body)
+    return out
+
+
 async def record_requirement(agent: Any, *, name: str, statement: str, **kw: Any) -> dict[str, Any]:
     body = {"name": name, "statement": statement, **kw}
     out: dict[str, Any] = await agent.call("requirement.record", body)

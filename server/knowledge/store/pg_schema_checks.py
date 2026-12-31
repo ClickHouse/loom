@@ -17,7 +17,7 @@ from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from typing import Any
 
-from server.core import pg
+from server.core import governance_journal, pg
 from server.core.datetimes import as_aware_utc
 from server.core.errors import OverloadedError, ValidationError
 
@@ -133,7 +133,8 @@ async def put(conn: Any, row: Mapping[str, Any]) -> None:
 
 async def drop(conn: Any, org: str, namespace: str, target: tuple[str, str, str]) -> bool:
     """Delete the target's definition; whether there was one."""
-    status = await conn.execute(_DROP, *_key(org, namespace, target))
+    with governance_journal.not_journalled("schema_check.detach"):
+        status = await conn.execute(_DROP, *_key(org, namespace, target))
     return bool(int(status.split()[-1]))
 
 
@@ -144,5 +145,6 @@ async def copy(conn: Any, rows: Sequence[Mapping[str, Any]], dropped: Sequence[A
     if rows:
         await conn.executemany(_PUT, [_values(r) for r in rows])
     if dropped:
-        await conn.executemany(_DROP, [tuple(k) for k in dropped])
+        with governance_journal.not_journalled("pg.boot_copy"):
+            await conn.executemany(_DROP, [tuple(k) for k in dropped])
     return len(rows)

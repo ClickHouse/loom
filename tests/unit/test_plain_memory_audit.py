@@ -17,6 +17,7 @@ from server.memory.api.models_crud import MemorySetInput
 from server.memory.app import set_commit
 from server.memory.app.high_fence import CommitAnswer
 from server.memory.store.pg_memory import AUDIT_ROW, MEMORY_ROW
+from server.memory.store.rows import MemoryRow
 from server.observability import audit
 
 _SECRET = "private value that must never enter the audit receipt"
@@ -83,6 +84,7 @@ def _write(*, kind: str = "episodic", high: bool = False, dry_run: bool = False)
         "memory_key": input.memory_key,
         "memory_id": w.memory_id,
         "version": 7,
+        "memory_type": input.memory_type,
         "sensitivity": "high" if high else "low",
     }
     return w
@@ -106,10 +108,12 @@ async def test_plain_ch_write_emits_one_hash_only_receipt(
             "subject": {
                 "memory_key": w.input.memory_key,
                 "memory_id": w.memory_id,
-                "content_sha256": sha256_value(_SECRET),
+                # A `high` row's receipt keeps no hash: any viewer reads the audit log.
+                **({} if high else {"content_sha256": sha256_value(_SECRET)}),
                 "source_class": "external",
                 "verdict": "",
                 "pinned": True,
+                "row_labels": [],  # the stored row is not labelled
             },
         }
     ]
@@ -120,12 +124,18 @@ async def test_plain_ch_write_emits_one_hash_only_receipt(
 async def test_plain_dry_run_has_no_receipt(plain: Any, monkeypatch: Any, postgres: bool) -> None:
     writes, receipts = plain
     commit = AsyncMock()
+    # The one read a dry run makes of the store: its row, asked of the commit's check of
+    # deleted values.
+    refused = AsyncMock()
     monkeypatch.setattr(set_commit.pg, "enabled", lambda: postgres)
     monkeypatch.setattr(set_commit, "commit_set_rows", commit)
-    out = await set_commit._set_plain_insert(_write(dry_run=True), object())
+    monkeypatch.setattr(set_commit.refusals, "check_rows", refused)
+    w, ch = _write(dry_run=True), object()
+    out = await set_commit._set_plain_insert(w, ch)
     assert out.dry_run and out.noop and out.version == 0
     assert writes == receipts == []
     commit.assert_not_awaited()
+    refused.assert_awaited_once_with(ch, [w.memory_row])
 
 
 async def test_refused_plain_insert_has_no_receipt(plain: Any, monkeypatch: Any) -> None:
@@ -324,7 +334,7 @@ async def test_failed_receipt_still_retires_a_high_revisions_graph(plain, monkey
     monkeypatch.setattr(set_commit, "project_stated_relations", reconcile)
     w = _write(kind="semantic", high=True)
     w.had_existing_row = True
-    w.existing = SimpleNamespace(sensitivity="low", entities=[])
+    w.existing = MemoryRow.from_snapshot({**w.memory_row, "sensitivity": "low", "value": "public"})
     task = asyncio.create_task(set_commit.finished(w, set_commit._set_plain_insert(w, object())))
     await entered.wait()
     if cancel:
@@ -366,3 +376,76 @@ async def test_failed_receipt_still_reconciles_an_embedded_revisions_graph(plain
             ),
         )
     assert graph == set()
+
+
+@pytest.mark.parametrize("kind", ["episodic", "profile"])
+async def test_a_non_searchable_write_answers_its_row_active(plain: Any, kind: str) -> None:
+    """The receipt names the stored row's status, as a searchable write's does."""
+    out = await set_commit._set_plain_insert(_write(kind=kind), object())
+    assert out.status == "active"
+
+
+_EPISODIC_LINE = (
+    "not_searchable: memory_type 'episodic' is stored without an embedding, so "
+    "memory.search never returns it; memory.get reads it by key. Write 'semantic' for "
+    "a memory to recall by search."
+)
+_PROFILE_LINE = (
+    "not_searchable: memory.search leaves out memory_type 'profile'; profile.render "
+    "and search.query (loom_search over MCP) serve it, and memory.get reads it by key."
+)
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+@pytest.mark.parametrize(
+    ("sent", "classified", "said"),
+    [
+        ("episodic", "", _EPISODIC_LINE),
+        ("profile", "", _PROFILE_LINE),
+        ("semantic", "", None),
+        ("semantic", "episodic", _EPISODIC_LINE),
+        ("episodic", "semantic", None),
+    ],
+)
+async def test_a_write_says_when_memory_search_leaves_its_type_out(
+    monkeypatch: pytest.MonkeyPatch, sent: str, classified: str, said: str | None, dry_run: bool
+) -> None:
+    """Where only the server log said so, a dry run included, by the type the classify
+    hook resolved: an episodic row belongs in `semantic` to be recalled, while a profile
+    row has its own readers, so it is not told to become a duplicate semantic row."""
+    from server.memory.app import classify, namespace_types, write
+    from tests.unit.memory_store import MemoryStore, wire_memory_store
+
+    wire_memory_store(monkeypatch, MemoryStore())
+
+    async def config(org: str, ns: str) -> tuple[str, str]:
+        return "https://classify.example", "t"
+
+    async def types(org: str, ns: str) -> list[Any]:
+        return [{"memory_type": "semantic"}, {"memory_type": "episodic"}]
+
+    async def resolved(**_: Any) -> str:
+        return classified
+
+    monkeypatch.setattr(classify, "get_namespace_classify_config", config)
+    monkeypatch.setattr(namespace_types, "list_type_configs", types)
+    monkeypatch.setattr(classify, "classify", resolved)
+    input = MemorySetInput(
+        org="o",
+        namespace="n",
+        agent="a",
+        memory_key="k",
+        value="v",
+        memory_type=sent,
+        classify=bool(classified),
+        dry_run=dry_run,
+    )
+    out = await write.handle_memory_set(input)
+    assert out.advisories == ([said] if said else [])
+
+
+async def test_a_high_write_of_a_searchable_type_answers_active_with_no_advisory(
+    plain: Any,
+) -> None:
+    out = await set_commit._set_plain_insert(_write(kind="semantic", high=True), object())
+    assert out.status == "active" and out.advisories == []

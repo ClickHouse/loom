@@ -16,13 +16,21 @@ Wire ops:
 from __future__ import annotations
 
 import uuid
+from collections import Counter
 from collections.abc import Callable
+from contextlib import suppress
+from itertools import batched
 from typing import Any, Literal
 
+from server.core import label_scope, pg
+from server.core.ch import op_named
 from server.core.ch_params import fitting
+from server.core.diagnostics import private_work
+from server.core.hashing import sha256_value
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_graph import (
+    MAX_DEDUP_CONFIRM_KEY,
     MemoryDedupCollapseInput,
     MemoryDedupCollapseOutput,
     MemoryDedupListInput,
@@ -45,12 +53,17 @@ from server.memory.app import identity as identity_app
 from server.memory.app import webhooks
 from server.memory.app.decision_trust import apply_head_trust
 from server.memory.app.learning_access import candidate_visible
+from server.memory.app.read_receipts import note_selected, note_served_rows
 from server.memory.domain import assistant_rules
 from server.memory.domain.definitions import DEFINITION_DRAFT_KINDS
 from server.memory.domain.delete_marks import trace_body
 from server.memory.domain.memory_types import is_definition
 from server.memory.domain.promotion_source import parse_promotion_source
-from server.memory.store.rows import MemoryRow
+from server.memory.domain.provenance import copied_of
+from server.memory.store import pg_memory, protection_gate
+from server.memory.store.dedup import DuplicateRef
+from server.memory.store.reads import WILDCARD_KEY_ORDER
+from server.memory.store.rows import MemoryRow, identity_key
 from server.observability import degradations
 
 
@@ -62,17 +75,26 @@ async def _lineage_from_memory_tags(input: MemoryLineageInput) -> MemoryLineageO
     from server.core.ch import get_client
 
     ch = get_client()
+    params: dict[str, Any] = {"org": input.org, "k": input.memory_key}
+    in_label = await label_scope.where(
+        params, org=input.org, targets=[input.namespace], table="loom.memory", requested=False
+    )
+    # As a key read with an open axis picks it; the name and identity make it total (target
+    # and shadow can share an identity).
     row = await ch.query_one(
-        """
-        SELECT tags, created_at, user_id, agent, actor, source_trace, source_resource_id
+        f"""
+        SELECT tags, created_at, user_id, agent, actor, source_trace, source_resource_id,
+               source_class
         FROM loom.memory FINAL
-        WHERE org = {org:String}
-          AND namespace = {ns:String}
-          AND memory_key = {k:String}
+        WHERE org = {{org:String}}
+          AND {in_label}
+          AND memory_key = {{k:String}}
           AND tombstoned_at IS NULL
+          AND (expires_at IS NULL OR expires_at > now())
+        ORDER BY {WILDCARD_KEY_ORDER}, namespace, agent, user_id, session_id
         LIMIT 1
         """,
-        params={"org": input.org, "ns": input.namespace, "k": input.memory_key},
+        params=params,
     )
     if row is None:
         return MemoryLineageOutput(found=False, memory_key=input.memory_key)
@@ -121,8 +143,9 @@ async def _lineage_from_memory_tags(input: MemoryLineageInput) -> MemoryLineageO
                 seeded_from_msg_id=(cand_row.get("seeded_from_msg_id") or ""),
             )
 
+    # The lineage is served either way; this picks whether it names the candidate.
     if candidate is not None and not await candidate_visible(
-        input.org, input.namespace, candidate.source_kind
+        input.org, input.namespace, candidate.source_kind, hides_answer=False
     ):
         candidate = None
     return MemoryLineageOutput(
@@ -135,6 +158,7 @@ async def _lineage_from_memory_tags(input: MemoryLineageInput) -> MemoryLineageO
         rationale=f"Imported via {source_kind}" if source_kind else "",
         source_trace=trace_body(row.get("source_trace")),
         source_resource_id=str(row.get("source_resource_id") or ""),
+        source_class=copied_of(str(row.get("source_class") or "")),
         mechanism=(
             "review" if cand_id else ("import" if source_kind == "curated_doc" else "unknown")
         ),
@@ -147,9 +171,9 @@ async def _lineage_from_memory_tags(input: MemoryLineageInput) -> MemoryLineageO
 async def handle_memory_lineage(input: MemoryLineageInput) -> MemoryLineageOutput:
     """Assemble the provenance chain for a shared memory.
 
-    Fans out the target shared row, its audit chain (by promotion_event),
-    and a best-effort candidate match into one "how did this get here?"
-    response.
+    Fans out the target shared row, its audit chain (the events of its
+    promotion_event in the row's own organization and namespace), and a
+    best-effort candidate match into one "how did this get here?" response.
     """
     from server.insights.app.audit import audit_rows_for_request
     from server.memory.store import learnings as learnings_repo
@@ -157,7 +181,7 @@ async def handle_memory_lineage(input: MemoryLineageInput) -> MemoryLineageOutpu
     from server.observability.otel import traced
 
     with traced(
-        "ch.query.memory.lineage",
+        "memory.lineage.read",
         memory_key=input.memory_key,
         scope=input.scope,
     ):
@@ -186,8 +210,12 @@ async def handle_memory_lineage(input: MemoryLineageInput) -> MemoryLineageOutpu
         else:
             mechanism = "unknown"
 
+        # A promotion files its audit rows under the organization and namespace of the
+        # shared row it writes, which are the pair the row was read under.
         audit_rows = (
-            await audit_rows_for_request(promotion_event, limit=100) if promotion_event else []
+            await audit_rows_for_request(input.org, input.namespace, promotion_event, limit=100)
+            if promotion_event
+            else []
         )
 
         # Candidate match: exact via promoted_from_candidate_id, else a
@@ -258,8 +286,9 @@ async def handle_memory_lineage(input: MemoryLineageInput) -> MemoryLineageOutpu
         for r in audit_rows
     ]
 
+    # The lineage is served either way; this picks whether it names the candidate.
     if candidate is not None and not await candidate_visible(
-        input.org, input.namespace, candidate.source_kind
+        input.org, input.namespace, candidate.source_kind, hides_answer=False
     ):
         candidate = None
     return MemoryLineageOutput(
@@ -276,44 +305,147 @@ async def handle_memory_lineage(input: MemoryLineageInput) -> MemoryLineageOutpu
     )
 
 
+async def duplicate_rings(
+    org: str, label: label_scope.LabelScope, *, limit: int | None = None, ch: Any = None
+) -> list[str]:
+    """The memory_ids of the live duplicates `label` admits whose chain of canonicals comes
+    back to them (a names b, b names a), ring after ring. Updates that exchange texts at
+    once leave one, each judged against the text the other is replacing, and so does a
+    rollback of one key of a move and its way back. No row of a ring is served and none is
+    gone, so a test of each row's canonical alone does not find it. `limit` stops before the
+    ring that would pass it, the first one excepted: once a part of a ring is served, the
+    rest is no ring and stays hidden behind another fact."""
+    import server.memory.store as memory_repo
+
+    canonical_of = await memory_repo.chained_duplicates(org, label, ch=ch)
+    rings: list[str] = []
+    walked: set[str] = set()
+    for start in canonical_of:
+        path: list[str] = []
+        at = start
+        while at in canonical_of and at not in walked:
+            walked.add(at)
+            path.append(at)
+            at = canonical_of[at]
+        if at in path:
+            ring = path[path.index(at) :]  # what comes before it leads into the ring
+            if limit is not None and rings and len(rings) + len(ring) > limit:
+                break
+            rings += ring
+    return rings
+
+
+async def _live_counts(org: str, namespace: str, ids: set[str]) -> Counter[str]:
+    """Count all readable keys holding each ID, including those outside this page.
+
+    A restore under another writer can preserve both the ID and the memory key.
+    The lookup by ID returns only one of those rows.
+    """
+    import server.memory.store as memory_repo
+    from server.core.ch import decision_reads, sequential_reads
+
+    label = label_scope.without_requested(await label_scope.scope(org, [namespace]))
+    counts: Counter[str] = Counter()
+    with sequential_reads(), decision_reads():
+        for batch in batched(sorted(ids), memory_repo.LIVE_HEADS_IDS_MAX):
+            heads = await memory_repo.live_heads(org, batch, [namespace], strong=True, label=label)
+            for head in heads:
+                # Zero names a readable tombstone. An absent ID must stay unnamed.
+                counts[head.memory_id] += int(head.tombstoned_at is None)
+    return counts
+
+
+def _pair_revision(original: DuplicateRef | MemoryRow, copy: DuplicateRef | MemoryRow) -> str:
+    # A restore can preserve an ID and version under another identity.
+    return sha256_value(
+        [
+            (
+                row.memory_id,
+                row.version,
+                row.identity if isinstance(row, DuplicateRef) else identity_key(row),
+            )
+            for row in (original, copy)
+        ]
+    )
+
+
 async def handle_memory_dedup_list(input: MemoryDedupListInput) -> MemoryDedupListOutput:
     """List status='duplicate' clusters under a namespace.
 
-    Scans `find_duplicate_clusters`, then point-fetches each canonical row
-    to enrich the response with memory_key + agent for display.
+    Read the canonical keys and writers together for the page. A canonical the
+    caller's label scope leaves out is not named, not even by its id, as a conflict's
+    hidden peer is not; its duplicates, which the caller reads, are listed.
     """
     import server.memory.store as memory_repo
+    from server.core.ch import decision_reads, sequential_reads
+    from server.memory.app.search import pg_validation
 
-    rows = await memory_repo.find_duplicate_clusters(
-        input.org,
-        input.namespace,
-        limit=input.limit,
-    )
-
+    scope = await label_scope.scope(input.org, [input.namespace])
+    current = True
+    if pg.enabled():
+        names = label_scope.read_names(scope)
+        if await pg_validation.admit_review_rows(input.org, names, check_markers=True):
+            # A later rewrite can arrive during the wait. Keep the rows readable,
+            # but withhold bulk cleanup until the newer write is confirmed.
+            seen = await pg_memory.barrier(
+                input.org, names, pg_memory.MEMORY_ROW, parked="history", marked=True
+            )
+            current = not (seen.behind or seen.parked or seen.marked)
+    # The preview can feed a delete. A lagging replica can return an older version as a hit.
+    with sequential_reads(), decision_reads():
+        rows = await memory_repo.find_duplicate_clusters(
+            input.org,
+            input.namespace,
+            limit=input.limit,
+        )
+        originals = {r.canonical_id for r in rows if r.canonical_id}
+        counts = await _live_counts(
+            input.org, input.namespace, originals | {d.memory_id for row in rows for d in row.dups}
+        )
+        named = originals.intersection(counts)
+        refs = await memory_repo.canonical_refs(input.org, input.namespace, sorted(named))
+    # Replacing the original would orphan any copies the label filter hid.
+    whole = not scope.narrows
     clusters: list[_DedupCluster] = []
     for row in rows:
-        canonical_id = row.canonical_id
-        canonical_key = ""
-        canonical_agent = ""
+        canonical_id = row.canonical_id if row.canonical_id in named else ""
+        canon = refs.get(canonical_id)
+        members = Counter(d.memory_id for d in row.dups)
         if canonical_id:
-            canon = await memory_repo.get_canonical_row(input.org, canonical_id)
-            if canon is not None:
-                canonical_key = canon.memory_key
-                canonical_agent = canon.agent
+            members[canonical_id] += 1
+        ambiguous = sorted(mid for mid in members if members[mid] > 1 or counts[mid] > 1)
+        complete = not ambiguous and all(counts[mid] == 1 for mid in members)
         duplicates = [
             _DedupDuplicate(
-                memory_id=str(d[0]),
-                memory_key=d[1],
-                agent=d[2],
-                created_at=d[3],
+                memory_id=d.memory_id,
+                memory_key=d.memory_key,
+                agent=d.agent,
+                created_at=d.created_at,
+                pair_revision=(_pair_revision(canon, d) if complete and canon else ""),
             )
             for d in row.dups
         ]
+        revision = ""
+        if (
+            current
+            and whole
+            and complete
+            and canon
+            and 1 <= len(canon.memory_key) <= MAX_DEDUP_CONFIRM_KEY
+            and not canon.held
+            and not row.held
+            and row.dup_count == len(duplicates)
+        ):
+            # The list has no fixed order and a rewrite preserves the memory's id.
+            revision = sha256_value(sorted(d.pair_revision for d in duplicates))
         clusters.append(
             _DedupCluster(
                 canonical_id=canonical_id,
-                canonical_key=canonical_key,
-                canonical_agent=canonical_agent,
+                canonical_key=canon.memory_key if canon else "",
+                canonical_agent=canon.agent if canon else "",
+                canonical_created_at=canon.created_at if canon else None,
+                ambiguous_ids=ambiguous,
+                bulk_revision=revision,
                 dup_count=row.dup_count,
                 duplicates=duplicates,
             )
@@ -337,47 +469,48 @@ def _pair_not_found() -> Exception:
     )
 
 
-async def handle_memory_dedup_resolve(input: MemoryDedupResolveInput) -> MemoryDedupResolveOutput:
-    """Resolve one duplicate pair, addressed by the two memory ids.
-
-    Three decisions dispatch to:
-      keep_canonical → tombstone the duplicate row
-      keep_duplicate → clear the duplicate's tag, then tombstone the canonical
-      keep_both      → clear duplicate's tag only (both stay live)
-
-    A key alone does not name a row: several identities can hold the same
-    key, so the pair is the duplicate id plus the canonical id it points at.
-    `confirm_canonical_key` must equal the canonical row's key.
-    """
+async def _checked_pair(
+    input: MemoryDedupResolveInput, label: label_scope.LabelScope
+) -> tuple[MemoryRow, MemoryRow]:
+    """Verify two distinct, unambiguous heads under the scope of this review."""
     from fastapi import HTTPException
 
     import server.memory.store as memory_repo
-    from server.memory.domain import lock as _lock
 
-    async def _live_row(memory_id: str) -> MemoryRow | None:
-        try:
-            # The dashed form: ClickHouse refuses the braced and urn: forms Python reads.
-            memory_id = str(uuid.UUID(memory_id))
-        except ValueError:
-            return None  # not a UUID: no such row
-        return await memory_repo.get_by_id(
-            memory_id,
-            org=input.org,
-            namespace=input.namespace,
-            fresh=True,
-            strong=True,
-            scope=WHOLE_NAMESPACE,
-        )
-
-    dup_row = await _live_row(input.duplicate_id)
-    canon_row = await _live_row(input.canonical_id)
-    if (
-        dup_row is None
-        or canon_row is None
-        or dup_row.status != "duplicate"
-        or dup_row.duplicate_of != canon_row.memory_id
-    ):
+    ids: dict[str, str] = {}  # each id given -> its dashed form
+    for given in (input.duplicate_id, input.canonical_id):
+        # The dashed form: ClickHouse refuses the braced and urn: forms Python reads.
+        with suppress(ValueError):  # not a UUID: no such row
+            ids[given] = str(uuid.UUID(given))
+    wanted = sorted(set(ids.values()))
+    served, repeated = await memory_repo.served_heads_by_ids(
+        input.org, input.namespace, wanted, label, strong=True
+    )
+    dup_row = served.get(ids.get(input.duplicate_id, ""))
+    canon_row = served.get(ids.get(input.canonical_id, ""))
+    if dup_row is None or canon_row is None:
         raise _pair_not_found()
+    if dup_row.memory_id == canon_row.memory_id or repeated:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "DEDUP_AMBIGUOUS_ID",
+                "message": (
+                    "These IDs do not identify one original and one copy. "
+                    "Check the writer, user and session in Memories before deciding."
+                ),
+            },
+        )
+    if dup_row.status != "duplicate" or dup_row.duplicate_of != canon_row.memory_id:
+        raise _pair_not_found()
+    if input.if_match_pair and input.if_match_pair != _pair_revision(canon_row, dup_row):
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "DEDUP_PAIR_CHANGED",
+                "message": "The original or copy changed. Reload and compare again.",
+            },
+        )
     if input.confirm_canonical_key != canon_row.memory_key:
         raise HTTPException(
             status_code=400,
@@ -390,6 +523,36 @@ async def handle_memory_dedup_resolve(input: MemoryDedupResolveInput) -> MemoryD
                 ),
             },
         )
+    return canon_row, dup_row
+
+
+async def handle_memory_dedup_resolve(input: MemoryDedupResolveInput) -> MemoryDedupResolveOutput:
+    """Resolve one duplicate pair, addressed by the two memory ids.
+
+    Three decisions dispatch to:
+      keep_canonical → tombstone the duplicate row
+      keep_duplicate → clear the duplicate's tag, then tombstone the canonical
+      keep_both      → clear duplicate's tag only (both stay live)
+
+    A key alone does not name a row: several identities can hold the same
+    key, so the pair is the duplicate id plus the canonical id it points at.
+    `confirm_canonical_key` must equal the canonical row's key.
+
+    The rows are those `memory.dedup_list` lists: of the namespace or its derived shadow,
+    which holds a labelled row, under the request's label condition less the versions an
+    open publication request lets in. Each is read and written under the name it is
+    stored in, and its head is judged by that condition again at each write: a row the
+    caller may not read answers as a missing one, and adds no statement to the call.
+    """
+    import server.memory.store as memory_repo
+    from server.memory.domain import lock as _lock
+
+    label = label_scope.without_requested(await label_scope.scope(input.org, [input.namespace]))
+
+    def _hidden(head: MemoryRow) -> bool:
+        return not label_scope.admits(head, label, table="loom.memory")
+
+    canon_row, dup_row = await _checked_pair(input, label)
 
     canonical_tombstoned = False
     duplicate_tombstoned = False
@@ -397,17 +560,22 @@ async def handle_memory_dedup_resolve(input: MemoryDedupResolveInput) -> MemoryD
     async def _tombstone(
         row: MemoryRow, *, still: Callable[[MemoryRow], bool] | None = None
     ) -> bool:
-        """Tombstone `row`'s head, read current, unless `still(head)` no longer holds.
-        A locked side of the pair, locked since the pair was read included, is refused."""
+        """Tombstone `row`'s head, read current where it is stored, unless the caller may
+        no longer read it or `still(head)` no longer holds. A locked side of the pair,
+        locked since the pair was read included, is refused."""
 
         def _leave(head: MemoryRow) -> bool:
+            if _hidden(head) or identity_key(head) != identity_key(row):
+                return True
+            if input.if_match_pair and head.version != row.version:
+                return True
             if still is not None and not still(head):
-                return True  # no longer the pair: a 404, whatever its lock
+                return True
             _lock.assert_unlocked(head, "delete", op="memory.dedup_resolve")
             return False
 
         tombstoned = await memory_repo.tombstone_by_id(
-            input.org, row.memory_id, namespace=input.namespace, skip=_leave
+            input.org, row.memory_id, namespace=row.namespace, skip=_leave
         )
         await webhooks.announce([("memory.tombstoned", change) for change in tombstoned])
         return bool(tombstoned)
@@ -415,12 +583,23 @@ async def handle_memory_dedup_resolve(input: MemoryDedupResolveInput) -> MemoryD
     def _this_pair(head: MemoryRow) -> bool:
         return head.status == "duplicate" and head.duplicate_of == canon_row.memory_id
 
+    def _same_text(head: MemoryRow) -> bool:
+        return head.content_sha256 == canon_row.content_sha256
+
     async def _clear_flag() -> None:
+        def _changed(head: MemoryRow) -> bool:
+            return (
+                _hidden(head)
+                or identity_key(head) != identity_key(dup_row)
+                or head.version != dup_row.version
+            )
+
         if not await memory_repo.clear_duplicate_tag(
             input.org,
             dup_row.memory_id,
-            namespace=input.namespace,
+            namespace=dup_row.namespace,
             duplicate_of=canon_row.memory_id,
+            skip=_changed,
         ):
             raise _pair_not_found()  # resolved, deleted or flagged anew since it was read
 
@@ -429,12 +608,16 @@ async def handle_memory_dedup_resolve(input: MemoryDedupResolveInput) -> MemoryD
             raise _pair_not_found()  # resolved, deleted or flagged anew since it was read
         duplicate_tombstoned = True
     elif input.decision == "keep_duplicate":
-        # The canonical's lock, then the duplicate's flag: a failure before the
+        # The canonical's lock and protection, then the duplicate's flag: a failure before the
         # canonical's delete (a lock taken on it since this check, 423) leaves both live
         # and the pair out of the queue, never a duplicate pointing at a deleted canonical.
         _lock.assert_unlocked(canon_row, "delete", op="memory.dedup_resolve")
+        await protection_gate.refuse_early([canon_row], "delete")
         await _clear_flag()
-        canonical_tombstoned = await _tombstone(canon_row)  # False: deleted since
+        # False for a canonical deleted or rewritten since, and for one that kept changing:
+        # with the flag cleared, the request sent again would find no pair.
+        with suppress(pg_memory.AdmissionContendedError):
+            canonical_tombstoned = await _tombstone(canon_row, still=_same_text)
     elif input.decision == "keep_both":
         await _clear_flag()
 
@@ -492,7 +675,7 @@ async def handle_memory_related(input: MemoryRelatedInput) -> MemoryRelatedOutpu
         return [held for g in by_display.values() if (held := [n for n in g if n in kept])]
 
     with traced("ch.query.memory.related", memory_key=input.memory_key):
-        source_entities, rows = await memory_repo.find_related_by_entities(
+        source_entities, rows, source = await memory_repo.find_related_by_entities(
             identity,
             input.memory_key,
             top_k=input.top_k,
@@ -502,33 +685,53 @@ async def handle_memory_related(input: MemoryRelatedInput) -> MemoryRelatedOutpu
         )
 
     if not source_entities:
-        # Distinguish "row missing" from "row exists but no entities".
-        src = await memory_repo.get_by_key(identity, input.memory_key, fresh=True, scope=scope)
-        reason = "source_not_found" if src is None else "source_has_no_entities"
-        return MemoryRelatedOutput(results=[], source_entities=[], reason=reason)
+        # Distinguish "row missing" from "row exists but no entities"; an expired source
+        # is missing, as the source read has it.
+        src = await memory_repo.get_by_key(
+            identity, input.memory_key, fresh=True, scope=scope, include_expired=False
+        )
+        if src is None:
+            return MemoryRelatedOutput(results=[], source_entities=[], reason="source_not_found")
+        # The reason says the row exists: the run's record takes it with its label.
+        note_served_rows([src])
+        return MemoryRelatedOutput(results=[], source_entities=[], reason="source_has_no_entities")
 
-    hits = [
-        _MemoryRelatedHit(
+    # The answer serves the source's entities and each match's excerpt: each row goes to
+    # the run's record under the namespace it is stored in, a derived shadow's with its
+    # label set. A related row's receipt takes the version read here, with no hash: the
+    # statement selects none.
+    note_served_rows([source])
+    note_selected(input.namespace, rows)
+    source_class = copied_of(str(source.get("source_class") or ""))
+    hits: list[_MemoryRelatedHit] = []
+    for r in rows:
+        hit = _MemoryRelatedHit(
             memory_key=r["memory_key"],
             memory_type=r["memory_type"],
             content_excerpt=r["content_excerpt"],
             overlap_count=int(r["overlap_count"]),
             shared_entities=list(r["shared_entities"]),
+            source_class=copied_of(str(r.get("source_class") or "")),
         )
-        for r in rows
-    ]
-    await apply_head_trust(
-        input.org,
-        [(h, {**r, "namespace": input.namespace}) for h, r in zip(hits, rows, strict=True)],
-    )
+        hit._row_namespace = str(r["namespace"])
+        hits.append(hit)
+    # A decision's head is read under the request's label condition (`guidance_heads`): a
+    # version written since under a set the request lacks lends it no trust field.
+    await apply_head_trust(input.org, list(zip(hits, rows, strict=True)))
     matched = {n for h in hits for n in h.shared_entities}
     block = resolved[0].block(scope=scope, matched=matched) if resolved else []
     return MemoryRelatedOutput(
         results=hits,
         source_entities=source_entities,
+        source_class=source_class,
         reason="",
         identity=block or None,
     )
+
+
+def _label_columns(row: object) -> dict[str, Any]:
+    """`row`'s label set and removals, the columns a search document copies from its row."""
+    return label_scope.carried(row, label_scope.DEPENDENT_COLUMNS)
 
 
 async def handle_memory_dedup_collapse(
@@ -545,9 +748,9 @@ async def handle_memory_dedup_collapse(
     vector sort. Re-emitting those mirror rows with `status='duplicate'` (a
     versioned insert, the `supersede_duplicates` pattern) lets the leg's own
     predicate skip them before the sort. `dry_run` (the default) reports the
-    pairs, the orphans (canonical no longer active — see
-    `memory.resolve_orphan_duplicates`) and the stale mirror rows without
-    writing. WRITER-callable: it changes no value, key or lifecycle state.
+    pairs, the orphans (canonical not active: gone, conflicted or itself a duplicate)
+    and the stale mirror rows without writing. WRITER-callable: it changes no value,
+    key or lifecycle state.
     """
     import server.memory.store as memory_repo
 
@@ -564,17 +767,28 @@ async def handle_memory_dedup_collapse(
     )
     canonical_key = {r.canonical_id: r.memory_key for r in canon_rows}
     live = [p for p in pairs if p.duplicate_of in canonical_key]
-    identities = {(p.agent, p.user_id, p.session_id, p.memory_key) for p in live}
-    mirror = await memory_repo.embedding_mirror_for_keys(
-        input.org, input.namespace, [p.memory_key for p in live]
-    )
-    stale = [
-        r
-        for r in mirror
-        if (str(r["agent"]), str(r["user_id"]), str(r["session_id"]), str(r["memory_key"]))
-        in identities
-        and str(r.get("status") or "") != "duplicate"
-    ]
+    # A row's mirror rows are stored under its own name, and a kept version in the derived
+    # shadow shares the identity of the target's row: each pair's are read under its name.
+    # A document copies the label columns of the version it was built from, and labels
+    # decide who reads it: one of another version (another model's, of an earlier text) can
+    # carry a set the request does not read, so only those that carry the label columns of
+    # the row read are restamped. A relabel in place whose vector re-emit failed
+    # (`labels.relabel_in_place`) leaves the row's documents under the old label, and they
+    # are left too; `loom reconcile-status --apply` on the row's name mirrors its status
+    # onto them. The reads take every live document at the keys, those of a hidden version
+    # included, so they run as private work: what they read counts in no `Server-Timing`.
+    stale: list[dict[str, Any]] = []
+    for ns in sorted({p.namespace for p in live}):
+        here = [p for p in live if p.namespace == ns]
+        read = {(p.agent, p.user_id, p.session_id, p.memory_key): _label_columns(p) for p in here}
+        with private_work(logs_after=True), op_named():
+            mirror = await memory_repo.embedding_mirror_for_keys(
+                input.org, ns, [p.memory_key for p in here]
+            )
+        for r in mirror:
+            ident = (str(r["agent"]), str(r["user_id"]), str(r["session_id"]), str(r["memory_key"]))
+            if read.get(ident) == _label_columns(r) and str(r.get("status") or "") != "duplicate":
+                stale.append(r)
     restamped = 0
     if not input.dry_run and stale:
         restamped = await memory_repo.restamp_embedding_rows(

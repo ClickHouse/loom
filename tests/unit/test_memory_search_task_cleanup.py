@@ -11,6 +11,9 @@ from server.memory.api.models_search import MemorySearchInput
 from server.memory.app.search import handler as search_handler
 from server.memory.app.search import scope
 
+# The pre-check's namespace names, as the arm binds them (`label_scope.key_sql`).
+_NAMES = "namespace IN {lk_n:Array(String)}"
+
 
 def _input() -> MemorySearchInput:
     return MemorySearchInput(
@@ -144,6 +147,55 @@ async def test_a_failing_stage_cancels_the_taken_up_reads(monkeypatch: pytest.Mo
     await asyncio.sleep(0)
     assert cancelled == ["t1"]
     assert all(t.done() for t in run.side_tasks if t is not None)
+
+
+async def test_a_failing_stage_cancels_the_recall_decision_and_its_read_still_fills_the_cache(
+    launched: list[scope._SearchRun], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The decision is the pass's and goes with it; the closer read it joined is shared by
+    the consumer's searches, so it runs on and answers the next pass from the cache."""
+    from server.memory.app import recall_credit
+    from server.observability import consumer
+    from server.observability.consumer import SOURCE_SELF_REPORTED
+
+    reading = asyncio.Event()
+    release = asyncio.Event()
+
+    class _Ledger:
+        async def query_all(
+            self, sql: str, params: dict[str, Any] | None = None
+        ) -> list[dict[str, Any]]:
+            if sql != recall_credit._CLOSER_SQL:
+                return []
+            reading.set()
+            await release.wait()
+            return [{"seen": 1}]
+
+        async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> None:
+            return None
+
+    async def _fail_after_the_closer_read_starts(*_a: Any, **_k: Any) -> Any:
+        await asyncio.wait_for(reading.wait(), 5)
+        raise RuntimeError("enrichment failed")
+
+    monkeypatch.setattr("server.core.ch.get_client", lambda: _Ledger())
+    monkeypatch.setattr(
+        search_handler, "_resolve_query_enrichment", _fail_after_the_closer_read_starts
+    )
+    consumer.set_current_consumer("clickgap", SOURCE_SELF_REPORTED)
+    try:
+        with pytest.raises(RuntimeError, match="enrichment failed"):
+            await search_handler.handle_memory_search(_input())
+    finally:
+        consumer.set_current_consumer("", "")
+    (run,) = launched
+    assert run.recall_decision_task is not None
+    assert run.recall_decision_task.cancelled()
+    flight = recall_credit._CLOSER_READS.running(("o", "clickgap"))
+    assert flight is not None
+    release.set()
+    assert await asyncio.wait_for(flight, 5) is True
+    assert recall_credit._CLOSER_CACHE.get(("o", "clickgap")) is True
 
 
 async def test_a_timed_out_pass_cancels_the_scope_reads(
@@ -350,7 +402,7 @@ def _key_match_reads(monkeypatch: pytest.MonkeyPatch, *, block: bool) -> Any:
 
     class _CH(_FakeCH):
         async def query_all(self, sql: str, params: dict | None = None) -> list[dict]:
-            if sql != key_match_precheck_sql():
+            if sql != key_match_precheck_sql(_NAMES):
                 return []
             state.reads += 1
             state.reading.set()

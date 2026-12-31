@@ -24,7 +24,7 @@ const NOT_CHECKED: Record<string, string> = {
   // The preview also shows a document a connected source serves, and nothing in it says which
   // kind this one is: the words hold for both.
   missing:
-    "This library stores no live document at this address. Either it was deleted after it was opened here, or a connected source serves it, and a connected source's documents are not checked.",
+    "No live document is stored at this address. Either it was deleted after it was opened here, or a connected source serves it, and a connected source's documents are not checked.",
   unreadable: "You can no longer read this document.",
   revision_not_recorded:
     "This document has no revision number yet, so there is no text to check a quote against. It gets one the next time it is saved.",
@@ -114,7 +114,7 @@ function Verdict({ answer, passage }: { answer: QuoteAnswer; passage: Passage | 
   if (answer.verdict === "not_in_cited_revision")
     return (
       <>
-        <Badge text="Not found" state="danger" size="sm" />
+        <Badge text="Quote not found" state="danger" size="sm" />
         <p className="m-0">
           {answer.reason === "partial_word"
             ? "These words appear in this document's text only as part of longer words: quote whole words."

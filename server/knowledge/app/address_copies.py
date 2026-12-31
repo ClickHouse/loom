@@ -1,8 +1,10 @@
 """The stored documents a pipeline that keeps one document a file compares with its
 source: the documents of one address range, the pipeline's own documents under a
-wider range outside the prefix it keeps, and which of them no legal hold covers. Its
-caller is the code plane's repository documents leg
-(`server.code.app.index.repo_documents`).
+wider range outside the prefix it keeps, which of them no legal hold covers and no
+erasure waits on, and the live documents at a file's addresses. Its callers are the
+code plane's repository documents leg (`server.code.app.index.repo_documents`), a live
+source's schema cards (`server.live.app.cards`) and, for the publication an archive
+import's undo waits on (`owed`), `server.knowledge.app.archive_import`.
 
 Every read is sequentially consistent: a replica behind the pipeline's own write would
 answer that the address is free, and the pipeline would write the document again.
@@ -20,6 +22,9 @@ from server.knowledge.domain.legal_holds import HoldsUnreadable
 from server.knowledge.store import documents
 from server.knowledge.store.documents import DocumentRow, StoredCopy
 
+# Re-exported: a `fields_page` row, which a caller outside the knowledge plane names.
+from server.knowledge.store.documents import StoredFields as StoredFields
+
 log = logging.getLogger(__name__)
 
 
@@ -28,6 +33,15 @@ async def page(org: str, namespace: str, prefix: str, after: str, limit: int) ->
     order past `after` (`documents.copies_under`)."""
     with sequential_reads():
         return await documents.copies_under(org, namespace, prefix, after, limit)
+
+
+async def fields_page(
+    org: str, namespace: str, prefix: str, after: str, limit: int
+) -> list[StoredFields]:
+    """`page`, with each document's title, description, tags and metadata
+    (`documents.fields_under`)."""
+    with sequential_reads():
+        return await documents.fields_under(org, namespace, prefix, after, limit)
 
 
 async def outside(
@@ -48,16 +62,30 @@ async def held(org: str, namespace: str, uri: str) -> DocumentRow | None:
         return await documents.get_one(org, namespace, uri)
 
 
+async def held_at(org: str, namespace: str, uris: Sequence[str]) -> dict[str, DocumentRow]:
+    """The live documents at `uris`, by address, in one statement; a free address has
+    none. Under the Postgres authority a source's head answers for a commit ClickHouse
+    does not hold yet."""
+    # not served: whether each address is held, and the settings its document holds
+    with sequential_reads():
+        found = await documents.get_many_by_uris(org, namespace, list(uris))
+    return {doc.source_uri: doc for doc in found}
+
+
 async def unheld(org: str, namespace: str, uris: Sequence[str]) -> list[str]:
-    """The ones of `uris` no legal hold of the namespace covers, in their order; none
-    when its holds cannot be read, since every document is then held
-    (`legal_holds.held_documents`)."""
+    """The ones of `uris` that no legal hold of the namespace covers and no erasure
+    waits on, in their order (`legal_holds.held_documents`, `legal_holds.erasure_owed`:
+    one read of the holds, one of the waiting erasures). An erasure waits on a document
+    a hold covered when it ran, until the release leg has run it there, whether or not
+    the hold is released. An empty list when either cannot be read: every document then
+    counts as held."""
     try:
-        covered = await legal_holds.held_documents(org, namespace, uris)
+        kept = set(await legal_holds.held_documents(org, namespace, uris))
+        kept |= await legal_holds.erasure_owed(org, [namespace], uris)
     except HoldsUnreadable:
         log.info("documents of %s/%s held: %s", org, namespace, HoldsUnreadableError.code)
         return []
-    return [uri for uri in uris if uri not in covered]
+    return [uri for uri in uris if uri not in kept]
 
 
 async def owed(org: str, namespace: str, prefix: str, actor: str) -> bool:

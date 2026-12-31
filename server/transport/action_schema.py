@@ -42,7 +42,7 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from server.operations.base import Operation
+from server.operations.base import Operation, strip_titles
 
 NAMESPACE = "Loom"
 _IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -88,7 +88,6 @@ def _mcp_visible(op: Operation) -> bool:
 
 def build_manifest(operations: list[Operation] | None = None) -> dict[str, Any]:
     from server.operations.registry import ALL_OPERATIONS
-    from server.transport.mcp_schemas import strip_titles
 
     ops = operations if operations is not None else list(ALL_OPERATIONS)
     tools: list[dict[str, Any]] = []

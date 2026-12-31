@@ -7,6 +7,10 @@ only the superseded row, so a history read of the live table loses the version
 that was active. The fake below applies that merge to the live table and keeps
 every inserted row in the mirror, the way memory_record_versions_mv does.
 
+Every version of a decision whose maker is the extractor is served with an empty maker,
+as every decision read serves it, at a record time as in the history, and a conflict read
+leaves out the maker rows that name it.
+
 The schema half pins the mirror to the table column for column (read from
 schemas/schema.sql, the canonical dump), like the loom.memory_versions test.
 """
@@ -14,12 +18,16 @@ schemas/schema.sql, the canonical dump), like the loom.memory_versions test.
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 from datetime import datetime
 from typing import Any
 
 import server.memory.app.records as h
-from server.memory.api.models_records import MemoryRecordHistoryInput
+from server.memory.api.models_records import MemoryRecordConflictsInput, MemoryRecordHistoryInput
+from server.memory.app import past_time_records
+from server.memory.domain.decision_people import MINING_PROCESS
+from server.memory.domain.decision_schema import SCHEMA_NAME
 from tests.unit.schema_ddl import column_names, columns, ddl, ttl, view_select
 
 RID = "11111111-1111-4111-8111-111111111111"
@@ -27,15 +35,22 @@ T0 = datetime(2026, 1, 1, 12, 0, 0)
 T1 = datetime(2026, 1, 1, 12, 5, 0)
 
 
-def _row(status: str, version: int, updated_at: datetime, valid_to: datetime | None) -> dict:
+def _row(
+    status: str,
+    version: int,
+    updated_at: datetime,
+    valid_to: datetime | None,
+    schema_name: str = "s",
+    record_json: str = '{"state": "open"}',
+) -> dict:
     return {
         "record_id": RID,
         "org": "o",
         "namespace": "n",
-        "schema_name": "s",
+        "schema_name": schema_name,
         "memory_key": "k",
         "memory_id": None,
-        "record_json": '{"state": "open"}',
+        "record_json": record_json,
         "status": status,
         "valid_at": None,
         "valid_to": valid_to,
@@ -65,32 +80,29 @@ class _MergingCH:
         if "loom.memory_record_fields" in sql:
             return []
         rows = self.mirror if "loom.memory_record_versions" in sql else self.live
+        if "loom.memory_record_versions FINAL" in sql:
+            # FINAL keeps the last row inserted of each version.
+            rows = list({(r["record_id"], r["version"]): r for r in rows}.values())
         rows = [
             r
             for r in rows
             if r["org"] == p["org"]
-            and r["namespace"] == p["ns"]
+            and r["namespace"] == p["ls_t0"]
             and r["record_id"] in p["ids"]
             and r["tombstoned_at"] is None
         ]
         rows.sort(key=lambda r: (r["updated_at"], r["version"]), reverse=True)
-        if "LIMIT 1 BY record_id, version" in sql:
-            seen: set[tuple[str, int]] = set()
-            rows = [
-                r
-                for r in rows
-                if (r["record_id"], r["version"]) not in seen
-                and not seen.add((r["record_id"], r["version"]))
-            ]
         return [
             {
                 "rid": r["record_id"],
+                "schema_name": r["schema_name"],
                 "memory_key": r["memory_key"],
                 "mid": "",
                 "record_json": r["record_json"],
                 "status": r["status"],
                 "valid_at": r["valid_at"],
                 "valid_to": r["valid_to"],
+                "source_class": r.get("source_class", ""),
             }
             for r in rows
         ]
@@ -128,6 +140,126 @@ def test_history_folds_an_exact_replay_of_one_version(monkeypatch) -> None:
     active = _row("active", 100, T0, None)
     ch = _MergingCH([active, dict(active)])
     assert len(_history(ch, monkeypatch)) == 1
+
+
+def test_each_version_names_the_class_its_row_stores(monkeypatch) -> None:
+    """Fails when a version is served without the class its row stores: a copied record's
+    fields, or those of a version an older build wrote, which stores none, would reach a
+    model unfenced. A record written in Loom names none."""
+    active = _row("active", 100, T0, None) | {"source_class": "asserted"}
+    closed_by_older_build = _row("superseded", 200, T1, T1)
+    rows = _history(_MergingCH([active, closed_by_older_build]), monkeypatch)
+    assert [(r.status, r.source_class) for r in rows] == [
+        ("superseded", "imported"),
+        ("active", ""),
+    ]
+    copied = _row("active", 100, T0, None) | {"source_class": "external"}
+    ch = _MergingCH([copied])
+    monkeypatch.setattr(h, "get_client", lambda: ch)
+    (current,) = asyncio.run(h._records_by_ids("o", "n", [RID]))
+    assert current.source_class == "external"
+    assert "source_class" in ch.sql[0]
+
+
+def test_every_version_serves_the_extractor_as_maker_empty(monkeypatch) -> None:
+    """Fails when a record read serves the extractor as a decision's maker: a version an
+    older build stored, read before the maker backfill rewrote it or from the history
+    after, at a record time as in the history."""
+    mined = json.dumps({"outcome": "Weekly releases", "decision_maker": MINING_PROCESS})
+    emptied = json.dumps({"outcome": "Weekly releases", "decision_maker": ""})
+    ch = _MergingCH(
+        [
+            _row("active", 100, T0, None, SCHEMA_NAME, mined),
+            _row("active", 200, T1, None, SCHEMA_NAME, emptied),
+        ]
+    )
+    rows = _history(ch, monkeypatch)
+    assert [r.record for r in rows] == [{"outcome": "Weekly releases", "decision_maker": ""}] * 2
+    other = _MergingCH([_row("active", 100, T0, None, "incident", mined)])
+    (row,) = _history(other, monkeypatch)
+    assert row.record["decision_maker"] == MINING_PROCESS
+
+    then = {"rid": RID, "record_json": mined, "next_version": 200, "status": "active"}
+    then |= {"version": 100, "since": "changed"}
+    states = {RID: {"outcome": "value", "decision_maker": "value"}}
+    item = past_time_records._item(then, states, SCHEMA_NAME)
+    assert item.record == {"outcome": "Weekly releases", "decision_maker": ""}
+    assert item.field_states == {"outcome": "value", "decision_maker": "absent"}
+
+
+def test_a_conflict_read_leaves_out_the_extractor_as_maker(monkeypatch) -> None:
+    """Fails when memory.record.conflicts serves the extractor as a decision's maker: a
+    mined decision restated with a person as its maker records the extractor as the prior
+    maker, which every other record read serves as empty."""
+    stored = [
+        (SCHEMA_NAME, "decision_maker", MINING_PROCESS, "Dana"),
+        (SCHEMA_NAME, "decision_maker_basis", "self", "stated"),
+        (SCHEMA_NAME, "outcome", "Monthly releases", "Weekly releases"),
+        ("incident", "decision_maker", MINING_PROCESS, "Dana"),
+    ]
+    rows = [
+        {
+            "schema_name": schema,
+            "memory_key": "k",
+            "field_name": field,
+            "prior_value": json.dumps(prior),
+            "incoming_value": json.dumps(incoming),
+            "prid": f"prior-{schema}",
+            "irid": f"incoming-{schema}",
+        }
+        for schema, field, prior, incoming in stored
+    ]
+
+    class _Conflicts:
+        async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[dict]:
+            return rows
+
+    monkeypatch.setattr(h, "get_client", _Conflicts)
+    out = asyncio.run(
+        h.handle_memory_record_conflicts(MemoryRecordConflictsInput(org="o", namespace="n"))
+    )
+    assert [(r.schema_name, r.field_name, r.prior_value) for r in out.rows] == [
+        (SCHEMA_NAME, "outcome", "Monthly releases"),
+        ("incident", "decision_maker", MINING_PROCESS),
+    ]
+
+
+def test_each_read_names_the_schema_of_its_record(monkeypatch) -> None:
+    """Fails when a record read serves a row without its schema: the MCP fence reads a
+    person served with no basis as a source's on a decision's record alone, which it tells
+    by the row's schema."""
+    (row,) = _history(_MergingCH([_row("active", 100, T0, None, "incident")]), monkeypatch)
+    assert row.schema_name == "incident"
+    ch = _MergingCH([_row("active", 100, T0, None, SCHEMA_NAME)])
+    monkeypatch.setattr(h, "get_client", lambda: ch)
+    (current,) = asyncio.run(h._records_by_ids("o", "n", [RID]))
+    assert current.schema_name == SCHEMA_NAME
+    then = {"rid": RID, "record_json": "{}", "next_version": 0, "status": "active"}
+    then |= {"version": 100, "since": "current"}
+    assert past_time_records._item(then, {}, "incident").schema_name == "incident"
+
+
+def test_a_record_with_no_key_names_the_schema_it_was_read_by(monkeypatch) -> None:
+    """Fails when a record with no key, which has no Postgres head and is read from
+    ClickHouse by the schema the query names, a column that read does not select, is served
+    without that schema."""
+
+    async def no_heads(*_: Any) -> tuple[list[dict], dict]:
+        return [], {}
+
+    class _CH:
+        async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[dict]:
+            if "loom.memory_record_fields" in sql:
+                return []
+            row = {"rid": RID, "memory_key": "", "mid": "", "record_json": '{"state": "open"}'}
+            return [row | {"status": "active", "updated_at": T0, "version": "1"}]
+
+    monkeypatch.setattr(h.pg_records, "heads_by_ids", no_heads)
+    monkeypatch.setattr(h.label_scope, "_loader", None)
+    monkeypatch.setattr(h, "get_client", lambda: _CH())
+    (row,) = asyncio.run(h._heads_by_ids("o", "n", [RID], "incident"))
+    assert (row.record_id, row.memory_key, row.schema_name) == (RID, "", "incident")
+    assert row.record == {"state": "open"}
 
 
 def test_current_reads_stay_on_the_live_table(monkeypatch) -> None:

@@ -9,17 +9,23 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import datetime
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
 import pytest
 
-from server.auth import machines
+from server.auth import delegation, machines
 from server.auth.context import current_auth
 from server.clients import gdrive
 from server.clients._checked_access import CheckedAccess
-from server.core import request_work
-from server.core.errors import BadConfigError, ValidationError
+from server.core import instances, request_work
+from server.core.errors import (
+    AuthInsufficientError,
+    BadConfigError,
+    OverloadedError,
+    ValidationError,
+)
 from server.core.secrets_at_rest import unseal
 from server.knowledge.api.models_sources import (
     KnowledgeSourceAddInput,
@@ -31,11 +37,23 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceUpdateInput,
 )
 from server.knowledge.app import connected_accounts as accounts
-from server.knowledge.app import connected_sources, source_access, source_titles, sources
+from server.knowledge.app import (
+    connected_sources,
+    extractors,
+    source_access,
+    source_titles,
+    sources,
+)
 from server.knowledge.domain.connected_accounts import CREDENTIAL_PURPOSE
-from server.knowledge.domain.sources import KnowledgeSource
+from server.knowledge.domain.sources import (
+    DISABLED_ACTION,
+    GDRIVE_FORMATS_MIGRATION,
+    KnowledgeSource,
+)
 from server.knowledge.store import mirrors, source_push, source_retirements
+from server.knowledge.store import sources as source_store
 from server.operations.base import Role, grant_rank
+from server.settings import settings
 from tests.unit.principals import acting_as
 from tests.unit.test_connected_source_authority import (
     _ACCESS,
@@ -46,6 +64,8 @@ from tests.unit.test_connected_source_authority import (
 from tests.unit.test_connected_source_authority import (
     _World as _AuthorityWorld,
 )
+
+pytestmark = pytest.mark.usefixtures("draw_scope")
 
 _SOURCE_ID = "11111111-2222-4333-8444-555555555555"
 _FILE = "owned-file-0001"
@@ -76,6 +96,10 @@ class _World(_AuthorityWorld):
         self.pause_native = False
         self.native_entered = asyncio.Event()
         self.native_release = asyncio.Event()
+        # The source's stored sync state, by name, and what the provider answers a read
+        # with in place of the file.
+        self.states: dict[str, dict[str, str]] = {}
+        self.native_answer: httpx.Response | None = None
         # The module binds the client at its import, so patching `ch.get_client` reaches it
         # only when a test is the first to import it.
         monkeypatch.setattr(connected_sources, "get_client", lambda: self)
@@ -106,6 +130,10 @@ class _World(_AuthorityWorld):
         if "FROM loom.knowledge_mirrors" in query:
             assert params["namespaces"] == ["shared-space"]
             return [{"mirror": _MIRROR, "namespace": "shared-space"}]
+        if (
+            "SELECT person, address FROM loom.person_aliases" in query
+        ):  # nobody holds an email alias
+            return []
         assert "FROM loom.namespaces" in query
         self.directory_reads += 1
         subject = self.row_owner(params["sub"])
@@ -127,7 +155,7 @@ class _World(_AuthorityWorld):
             role = self.roles[subject]
             spellings = [subject, subject + "@example.com"]
             return {
-                "grants": [("shared-space", grant_rank(role.name.lower()))],
+                "grants": [("shared-space", grant_rank(role.name.lower()), [])],
                 "spellings": spellings,
                 "held": spellings,
             }
@@ -137,11 +165,12 @@ class _World(_AuthorityWorld):
             return {"role": role.name.lower()}
         return await super().query_one(query, params, **kw)
 
-    async def active(self, org: str, spellings: list[str]) -> bool:
-        assert org == "team" and all(self.row_owner(s) in self.roles for s in spellings)
+    async def active(self, org: str, owners: list[str], holders: list[str]) -> bool:
+        assert org == "team" and owners == holders
+        assert all(self.row_owner(s) in self.roles for s in owners)
         return self.account_active
 
-    async def deactivated(self, email: str) -> bool:
+    async def deactivated(self, email: str, *, org: str = "") -> bool:
         assert self.row_owner(email) in self.roles
         return self.scim_ended
 
@@ -157,7 +186,7 @@ class _World(_AuthorityWorld):
 
     async def read_states(self, org: str, namespace: str, names: dict[str, str], **_kw: Any):
         assert (org, namespace, list(names)) == ("team", "shared-space", ["documents"])
-        return {}
+        return dict(self.states)
 
     async def write_state(self, org: str, namespace: str, name: str, **kw: Any) -> None:
         assert (org, namespace, name) == ("team", "shared-space", "documents")
@@ -190,6 +219,8 @@ class _World(_AuthorityWorld):
         self.native_entered.set()
         if self.pause_native:
             await self.native_release.wait()
+        if self.native_answer is not None:
+            return self.native_answer
         return httpx.Response(
             200,
             json={
@@ -263,6 +294,87 @@ async def test_owner_update_probes_and_commits_only_the_selected_connected_sourc
     assert answer["probe"]["documents"] == 0
 
 
+def _personal_agent_token(*, live_accounts: bool = True):
+    """The owner's personal agent token: a service account's, made from their sign-in
+    session, reading as its creator, with the signed `live_accounts` claim."""
+    return _auth(
+        subject="sa:laptop-ab12cd",
+        namespaces=("*",),
+        is_service_account=True,
+        session_id=None,
+        token_id="personal-token",
+        first_party=False,
+        parents=("primary-token",),
+        parent_iats=(int(time.time()) - 20,),
+        creator="person@example.com",
+        reads_as_creator=True,
+        live_accounts=live_accounts,
+    )
+
+
+async def test_the_owners_personal_agent_token_reads_the_account_but_cannot_update_its_items(
+    world, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a connected source's item update, which drives the owner's account
+    (it probes new items with it and replaces the stored source), takes the requester a
+    live read takes: the owner's personal agent token with `live_accounts` could then
+    change what is mirrored from the person's account. The same token's live checkout of
+    the source holds, so the refusal is the update's own."""
+    state, bag = world
+
+    async def active(org: str, creator: str) -> bool:
+        return True
+
+    monkeypatch.setattr(delegation, "creator_account_active", active)
+    with request_work.bind(bag), acting_as(_personal_agent_token()):
+        with pytest.raises(AuthInsufficientError):
+            await sources.handle_knowledge_source_update(
+                KnowledgeSourceUpdateInput(**_SCOPE, add_items=[{"type": "file", "id": _ADDED}])
+            )
+        assert state.source_writes == [] and state.state_writes == []
+        assert state.refresh_requests == [] and state.native_requests == []
+        authority = await accounts.resolve(
+            **_SCOPE, deadline=time.monotonic() + 60, expected_source_id=_SOURCE_ID, live_read=True
+        )
+    assert authority.requester == "person"
+
+
+async def test_a_pause_stored_while_a_connected_update_probes_is_kept(world) -> None:
+    """An administrator pauses the source, and sets its recheck age and budget, while its
+    owner's item update probes. Fails when the update writes over the row it read before
+    the probe: that resumes the source, a widening `sync_paused` change, and drops the
+    age and the budget."""
+    state, bag = world
+    assert state.source is not None
+    state.pause_native = True
+    with request_work.bind(bag), acting_as(_auth()):
+        work = asyncio.create_task(
+            sources.handle_knowledge_source_update(
+                KnowledgeSourceUpdateInput(**_SCOPE, add_items=[{"type": "file", "id": _ADDED}])
+            )
+        )
+        try:
+            await state.await_stage(state.native_entered, work)
+            paused = replace(
+                state.source, paused=True, recheck_after_s=900, rate_budget={"per_minute": 30}
+            )
+            state.source = paused
+        finally:
+            state.native_release.set()
+        result = await work
+    [saved] = state.source_writes
+    assert saved == replace(
+        paused,
+        items=[{"type": "file", "id": _FILE}, {"type": "file", "id": _ADDED}],
+        config=saved.config,
+    )
+    assert saved.config["include"] == ["pdf"]
+    assert result.added == [{"type": "file", "id": _ADDED}]
+    # The update's own request waits in the sync state, as one to a paused source does.
+    [written] = state.state_writes
+    assert written["detail"]["requested_at"] and written["detail"]["full"] is True
+
+
 async def test_a_connected_update_naming_only_the_mining_switch_is_not_told_to_name_it(
     world,
 ) -> None:
@@ -278,6 +390,283 @@ async def test_a_connected_update_naming_only_the_mining_switch_is_not_told_to_n
             KnowledgeSourceUpdateInput(**_SCOPE, mine_decisions=False)
         )
     assert state.source_writes == []
+
+
+@pytest.mark.parametrize("rolled_out", [False, True])
+async def test_a_connected_update_naming_a_new_drive_kind_waits_for_the_fleet(
+    world, monkeypatch: pytest.MonkeyPatch, rolled_out: bool
+) -> None:
+    """Fails when the owner's update stores a file kind an older build's listing cannot
+    name before every live process reads it."""
+    state, bag = world
+    at = GDRIVE_FORMATS_MIGRATION if rolled_out else GDRIVE_FORMATS_MIGRATION - 1
+
+    async def fleet_at(ch: Any, migration: int) -> bool:
+        return migration <= at
+
+    monkeypatch.setattr(machines, "fleet_at", fleet_at)
+    update = KnowledgeSourceUpdateInput(**_SCOPE, include=["pdf", "sheets"])
+    with request_work.bind(bag), acting_as(_auth()):
+        if not rolled_out:
+            with pytest.raises(OverloadedError) as refused:
+                await sources.handle_knowledge_source_update(update)
+            assert refused.value.to_detail()["reason"] == "rollout_incomplete"
+            assert state.source_writes == []
+            return
+        await sources.handle_knowledge_source_update(update)
+    [saved] = state.source_writes
+    assert saved.config["include"] == ["pdf", "sheets"]
+
+
+@pytest.mark.parametrize(
+    ("rolled_out", "dry_run"),
+    [(False, False), (True, False), (False, True)],
+    ids=["refused-below-the-gate", "stored-at-the-gate", "dry-run-asks-no-gate"],
+)
+async def test_a_connected_add_naming_a_new_drive_kind_waits_for_the_fleet(
+    world, monkeypatch: pytest.MonkeyPatch, rolled_out: bool, dry_run: bool
+) -> None:
+    """Fails when the owner's add stores a file kind an older build's listing cannot name
+    before every live process reads it, or when a dry run, which stores nothing, waits."""
+    state, bag = world
+    at = GDRIVE_FORMATS_MIGRATION if rolled_out else GDRIVE_FORMATS_MIGRATION - 1
+    asked: list[int] = []
+
+    async def fleet_at(ch: Any, migration: int) -> bool:
+        asked.append(migration)
+        return migration <= at
+
+    async def free(*_a: Any, **_kw: Any) -> None:
+        return None
+
+    for check in ("_require_source_namespace", "_require_no_erasure", "_require_free"):
+        monkeypatch.setattr(sources, check, free)
+    monkeypatch.setattr(machines, "fleet_at", fleet_at)
+    state.source = None  # the name is free: the add registers it
+    add = KnowledgeSourceAddInput(
+        **_SCOPE,
+        kind="gdrive",
+        credential_mode="connected",
+        items=[{"type": "file", "id": _FILE}],
+        include=["pdf", "sheets"],
+        dry_run=dry_run,
+    )
+    with request_work.bind(bag), acting_as(_auth()):
+        if not (rolled_out or dry_run):
+            with pytest.raises(OverloadedError) as refused:
+                await sources.handle_knowledge_source_add(add)
+            assert refused.value.to_detail()["reason"] == "rollout_incomplete"
+            assert (state.source_writes, state.native_requests) == ([], [])
+            return
+        await sources.handle_knowledge_source_add(add)
+    assert (GDRIVE_FORMATS_MIGRATION in asked) is not dry_run
+    if dry_run:
+        assert state.source_writes == []
+        return
+    [saved] = state.source_writes
+    assert saved.config["include"] == ["pdf", "sheets"]
+
+
+async def _admin_add(world: Any, monkeypatch: pytest.MonkeyPatch, **fields: Any) -> Any:
+    """An administrator's connected add of a free name, with `fields` on its input; its
+    answer."""
+    state, bag = world
+
+    async def free(*_a: Any, **_kw: Any) -> None:
+        return None
+
+    async def fleet_at(_ch: Any, _migration: int) -> bool:
+        return True
+
+    for check in ("_require_source_namespace", "_require_no_erasure", "_require_free"):
+        monkeypatch.setattr(sources, check, free)
+    monkeypatch.setattr(machines, "fleet_at", fleet_at)
+    state.roles["person"] = Role.ADMIN
+    state.source = None  # the name is free: the add registers it
+    add = KnowledgeSourceAddInput(
+        **_SCOPE,
+        kind="gdrive",
+        credential_mode="connected",
+        items=[{"type": "file", "id": _FILE}],
+        **{"include": ["pdf"], **fields},
+    )
+    with request_work.bind(bag), acting_as(_auth(roles=(Role.ADMIN,))):
+        return await sources.handle_knowledge_source_add(add)
+
+
+async def test_a_connected_add_stores_mining_off_and_takes_no_default(
+    world, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a connected source, mirrored and so never mined, stores its switch on,
+    its answer names a mining default it took or the origin one follows, or an add that
+    sends the switch on stores it off instead of refusing it."""
+    state, _ = world
+    added = await _admin_add(world, monkeypatch)
+    [saved] = state.source_writes
+    stored = source_store._source(source_store._row(saved, source_store._raw_columns(saved)))
+    assert stored.mine_decisions is False
+    assert (added.applied, added.mining_origin) == ([], "")
+    with pytest.raises(BadConfigError, match="connected account is never mined"):
+        await _admin_add(world, monkeypatch, mine_decisions=True)
+    assert len(state.source_writes) == 1
+
+
+@pytest.mark.parametrize("on", [True, False])
+async def test_an_administrators_connected_add_stores_discover_org_wide(
+    world, monkeypatch: pytest.MonkeyPatch, on: bool
+) -> None:
+    """Fails when a connected add drops `discover_org_wide`, as the stored row reads back."""
+    state, _ = world
+    await _admin_add(world, monkeypatch, discover_org_wide=on)
+    [saved] = state.source_writes
+    stored = source_store._source(source_store._row(saved, source_store._raw_columns(saved)))
+    assert stored.discover_org_wide is on
+    assert (stored.credential_mode, stored.items) == ("connected", [{"type": "file", "id": _FILE}])
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+async def test_a_connected_add_refreshes_the_catalogue_index_of_its_namespace(
+    world, monkeypatch: pytest.MonkeyPatch, dry_run: bool
+) -> None:
+    """Fails when a connected add leaves its card out of `loom_search` until the governance
+    worker's next pass, or when a dry run, which registers nothing, starts a refresh."""
+    state, _ = world
+    started: list[KnowledgeSource] = []
+    monkeypatch.setattr(connected_sources.catalog_admin, "start_index", started.append)
+    await _admin_add(world, monkeypatch, dry_run=dry_run)
+    assert started == ([] if dry_run else state.source_writes)
+    assert len(state.source_writes) == (0 if dry_run else 1)
+
+
+def _transcriber(monkeypatch: pytest.MonkeyPatch, backend: str | None) -> None:
+    """Every replica transcribes a source's media, through a route of `backend` for each
+    format (None: no route takes any), with no price set."""
+
+    async def fleet_state(_migration: int) -> bool:
+        return True
+
+    async def media_route(_fmt: str, _media_type: str = "") -> Any:
+        return None if backend is None else SimpleNamespace(backend=backend, max_media_seconds=60)
+
+    monkeypatch.setattr(instances, "fleet_state_cached", fleet_state)
+    monkeypatch.setattr(extractors, "media_route", media_route)
+    monkeypatch.setattr(settings, "knowledge_stt_price_per_minute_usd", None)
+    monkeypatch.setattr(settings, "knowledge_stt_daily_audio_seconds", 3600)
+
+
+def _audio_file(state: _World) -> None:
+    state.native_answer = httpx.Response(
+        200,
+        json={
+            "id": _FILE,
+            "name": _TITLE,
+            "mimeType": "audio/mpeg",
+            "trashed": False,
+            "modifiedTime": "2020-01-01T00:00:00Z",
+        },
+    )
+
+
+def _assert_route_alone(transcription: Any, route: str | None) -> None:
+    """`transcription` names `route` and counts nothing, or is None when `route` is."""
+    if route is None:
+        assert transcription is None
+        return
+    assert transcription is not None and transcription.route == route
+    assert (transcription.files_counted, transcription.backfill_hours) == (0, 0.0)
+    assert transcription.audio_hours_per_window is None
+    assert (transcription.daily_quota_hours, transcription.fits) == (1.0, True)
+
+
+# Each case's include, transcriber route backend and the route the answer names (None: no
+# transcription).
+_MEDIA_CASES = pytest.mark.parametrize(
+    ("include", "backend", "route"),
+    [
+        (["audio"], None, "none"),
+        (["audio", "pdf"], "openai_compatible", "unpriced"),
+        (["audio"], "local", None),
+        (["pdf"], None, None),
+    ],
+    ids=["no-transcriber", "unpriced", "transcribed", "no-media"],
+)
+
+
+@_MEDIA_CASES
+async def test_a_connected_dry_run_flags_media_this_deployment_does_not_transcribe(
+    world,
+    monkeypatch: pytest.MonkeyPatch,
+    include: list[str],
+    backend: str | None,
+    route: str | None,
+) -> None:
+    """Fails when a connected Drive source naming audio or video is not told a route that
+    leaves it untranscribed, when its answer counts or lists more of the owner's
+    account than the probe read, or when a source naming no media is answered one."""
+    state, _ = world
+    _transcriber(monkeypatch, backend)
+    if "audio" in include:
+        _audio_file(state)
+    added = await _admin_add(world, monkeypatch, include=include, dry_run=True)
+    assert added.dry_run and state.source_writes == []
+    _assert_route_alone(added.transcription, route)
+    assert added.transcription_unread is False
+    assert _TITLE not in added.model_dump_json()
+    assert {r.url.path for r in state.native_requests} == {"/drive/v3/files/" + _FILE}
+
+
+async def test_a_connected_add_that_stores_answers_no_transcription(
+    world, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state, _ = world
+    _transcriber(monkeypatch, None)
+    _audio_file(state)
+    added = await _admin_add(world, monkeypatch, include=["audio"])
+    assert len(state.source_writes) == 1
+    assert (added.transcription, added.transcription_unread) == (None, False)
+
+
+@_MEDIA_CASES
+async def test_the_owners_check_flags_media_this_deployment_does_not_transcribe(
+    world,
+    monkeypatch: pytest.MonkeyPatch,
+    include: list[str],
+    backend: str | None,
+    route: str | None,
+) -> None:
+    """Fails when the owner's check of a connected Drive source naming audio or video is
+    not told a route that leaves it untranscribed, or counts what their account
+    lists."""
+    state, bag = world
+    assert state.source is not None
+    state.source = replace(state.source, config={"include": include})
+    _transcriber(monkeypatch, backend)
+    if "audio" in include:
+        _audio_file(state)
+    with request_work.bind(bag), acting_as(_auth()):
+        result = await sources.handle_knowledge_source_check(KnowledgeSourceCheckInput(**_SCOPE))
+        _private_answer(result, bag)
+    assert result.reachable and result.summary == "the connected source was reached"
+    assert (result.documents, result.sample) == (0, [])
+    _assert_route_alone(result.transcription, route)
+    assert result.transcription_unread is False
+    assert len(state.native_requests) == 1
+
+
+async def test_an_admin_check_of_a_connected_source_says_nothing_of_its_media(
+    world, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an administrator's check, which proves the connection's standing alone,
+    answers anything of the owner's selection."""
+    state, bag = world
+    assert state.source is not None
+    state.source = replace(state.source, config={"include": ["audio"]})
+    _transcriber(monkeypatch, None)
+    with request_work.bind(bag), acting_as(_operator()):
+        result = await sources.handle_knowledge_source_check(KnowledgeSourceCheckInput(**_SCOPE))
+    assert result.reachable and result.summary == "the connected credential was accepted"
+    assert (result.transcription, result.transcription_unread) == (None, False)
+    assert state.native_requests == []
 
 
 async def test_namespace_admin_cannot_choose_new_items_for_another_owners_account(world) -> None:
@@ -320,6 +709,61 @@ async def test_owner_check_withholds_provider_counts_titles_and_marks_the_respon
     assert result.checked == 1
     assert len(state.refresh_requests) == len(state.native_requests) == 1
     assert state.source_writes == [] and state.state_writes == []
+
+
+def _turned_off(state: _World) -> None:
+    """The source's last turn met the provider's answer that its API is turned off."""
+    off = {"reason": "accessnotconfigured", "action": DISABLED_ACTION, "at": "2020-01-01"}
+    detail = {"status": "upstream_disabled", "error": "off", "disabled": off}
+    state.states["documents"] = {"state_value": "", "detail": json.dumps(detail)}
+
+
+async def test_a_check_names_an_api_the_provider_turned_off_not_the_connection(world) -> None:
+    """Fails when the owner's check of a connected source whose provider API is turned
+    off says the connection was refused, or writes the source's state."""
+    state, bag = world
+    _turned_off(state)
+    body = {"error": {"errors": [{"reason": "accessNotConfigured"}]}}
+    state.native_answer = httpx.Response(403, json=body)
+    with request_work.bind(bag), acting_as(_auth()):
+        result = await sources.handle_knowledge_source_check(KnowledgeSourceCheckInput(**_SCOPE))
+    assert not result.reachable
+    assert result.summary == (
+        "upstream_disabled: the upstream API is turned off (accessnotconfigured). "
+        + DISABLED_ACTION
+    )
+    assert state.state_writes == []
+
+
+async def test_an_admin_check_of_the_connection_releases_no_source_and_says_so(world) -> None:
+    """Fails when an administrator's check, which tries the connection and not the API
+    the turns call, releases a source whose provider API was turned off, or does not say
+    how to release it."""
+    state, bag = world
+    _turned_off(state)
+    with request_work.bind(bag), acting_as(_operator()):
+        result = await sources.handle_knowledge_source_check(KnowledgeSourceCheckInput(**_SCOPE))
+    assert result.reachable
+    assert result.summary.startswith("the connected credential was accepted")
+    assert result.summary.endswith("sync the source now to try it again")
+    assert state.state_writes == []
+
+
+async def test_the_owners_passing_probe_releases_a_source_whose_api_was_turned_off(
+    world,
+) -> None:
+    """Fails when the owner's passing probe, which reads the API the turns call, leaves
+    the source skipped, keeps the disabled words, or records no probe or request."""
+    state, bag = world
+    _turned_off(state)
+    with request_work.bind(bag), acting_as(_auth()):
+        result = await sources.handle_knowledge_source_check(KnowledgeSourceCheckInput(**_SCOPE))
+    assert result.reachable and result.summary == "the connected source was reached"
+    [written] = state.state_writes
+    detail = written["detail"]
+    assert (detail["status"], detail["error"]) == ("", "") and "disabled" not in detail
+    assert detail["probe"] == {"status": "ok", "at": result.checked_at, "failures": 0, "reason": ""}
+    assert detail["requested_at"] and detail["full"] is False
 
 
 @pytest.mark.parametrize("stage", ("refresh", "native"))
@@ -376,8 +820,9 @@ async def _local_operation(operation: str):
             KnowledgeSourceSyncNowInput(**_SCOPE, full=True)
         )
     assert operation == "remove"
+    # A mirrored source's copies are queued whatever the call asks.
     return await sources.handle_knowledge_source_remove(
-        KnowledgeSourceRemoveInput(**_SCOPE, confirm="documents", delete_documents=True)
+        KnowledgeSourceRemoveInput(**_SCOPE, confirm="documents")
     )
 
 
@@ -442,6 +887,20 @@ _CHECKED = {
     "stores_copy": True,
     "later_matches": False,  # its one item names one file
     "limits": ["groups_not_expanded", "link_shares_not_read"],
+    "permission_lag_bound_s": None,
+    "capped": False,
+    "recheck_after_s": 0,
+    # A source read per item takes no acknowledgement.
+    "acknowledged_at": None,
+    "reader_count": None,
+    "acknowledgement": None,
+    "public_grant": False,
+    "acknowledgement_due_at": None,
+    "acknowledgement_needed": None,
+    # Only a source assigned to a worker declares its upstream's rights.
+    "upstream_rights": None,
+    "upstream_rights_at": None,
+    "upstream_rights_by": None,
 }
 
 
@@ -470,7 +929,7 @@ def _reads(state: _World, monkeypatch: pytest.MonkeyPatch, *listed: KnowledgeSou
     monkeypatch.setattr(sources.store, "list_sources", list_sources)
     monkeypatch.setattr(sources.store, "read_states", read_states)
     monkeypatch.setattr(sources.store, "get_source", get_source)
-    monkeypatch.setattr(sources, "_source_refusal", accepted)
+    monkeypatch.setattr(sources, "place_refusal", accepted)
     monkeypatch.setattr(source_access, "prepare", no_mirror_plan)
     monkeypatch.setattr(source_titles, "collect", no_titles)
 

@@ -7,6 +7,7 @@ slug a Markdown renderer gives its heading, as the docs' own links name it."""
 
 from __future__ import annotations
 
+import functools
 import re
 from array import array
 from collections import Counter
@@ -26,8 +27,9 @@ _HEADING = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
 # `memory.set` is two terms, `LOOM_AUTH_REQUIRED` three.
 _SPLIT = re.compile(r"[\s!-/:-@\[-`{-}]+")
 # A whole identifier (`memory.set`, `loom_assistant_model`, `read_scope`) is a term too,
-# so an exact op or setting name finds the line that names it.
-_IDENTIFIER = re.compile(r"[a-z0-9]+(?:[._][a-z0-9]+)+")
+# so an exact op or setting name finds the line that names it. The lookbehind starts a
+# match only where a word starts: a scan tries no match from inside a word.
+_IDENTIFIER = re.compile(r"(?<![a-z0-9])[a-z0-9]+(?:[._][a-z0-9]+)+")
 # A query term this short (`a`, `I`) says nothing about a page.
 _MIN_TERM = 2
 # A query past this many terms is cut: each term reads its postings once.
@@ -130,11 +132,24 @@ _STOP = frozenset(
 )
 
 
-def terms(text: str) -> list[str]:
-    """Every term of `text`, repeats kept: its words, folded, then its whole identifiers."""
+@functools.lru_cache(maxsize=1 << 16)
+def _fold_shipped(word: str) -> str:
+    """`_fold` of a word of a page this build ships, kept: the pages repeat their words.
+    A query's words are folded without it, so the kept words are the build's own."""
+    return _fold(word)
+
+
+def term_counts(text: str) -> Counter[str]:
+    """How often each term of `text`, a page's text, occurs: its words, folded, and its
+    whole identifiers. The words are counted before they are folded, so each distinct
+    word of `text` is folded once."""
     lowered = text.lower()
-    words = [_fold(t) for t in _SPLIT.split(lowered) if len(t) >= _MIN_TERM]
-    return words + _IDENTIFIER.findall(lowered)
+    counts: Counter[str] = Counter()
+    for word, n in Counter(_SPLIT.split(lowered)).items():
+        if len(word) >= _MIN_TERM:
+            counts[_fold_shipped(word)] += n
+    counts.update(_IDENTIFIER.findall(lowered))
+    return counts
 
 
 def query_terms(query: str) -> list[str]:
@@ -195,12 +210,11 @@ def build(pages: Iterable[tuple[str, str]]) -> Index:
             sid = len(index.sections)
             index.sections.append(section)
             index.pages.setdefault(path, []).append(sid)
-            tf = Counter(terms(section.text))
+            tf = term_counts(section.text)
             heading = section.breadcrumb[-1] if section.breadcrumb else section.title
-            for t in terms(heading):
-                tf[t] += _HEADING_WEIGHT
-            for t in terms(section.title):
-                tf[t] += 1
+            for t, n in term_counts(heading).items():
+                tf[t] += n * _HEADING_WEIGHT
+            tf.update(term_counts(section.title))
             index.lengths.append(sum(tf.values()))
             for t, n in tf.items():
                 counts.setdefault(t, {})[sid] = n
@@ -246,7 +260,7 @@ def snippet(text: str, wanted: list[str]) -> str:
     for i, line in enumerate(lines):
         if _HEADING.match(line):
             continue
-        held = want.intersection(terms(line))
+        held = want.intersection(term_counts(line))
         score = sum(3 if _IDENTIFIER.fullmatch(t) else 1 for t in held)
         if score > best:
             start, best = i, score
@@ -282,18 +296,17 @@ def find_section(index: Index, path: str, breadcrumb: tuple[str, ...]) -> Sectio
 
 
 def section_text(
-    index: Index, path: str, breadcrumb: tuple[str, ...], anchor: str = ""
+    sections: list[Section], breadcrumb: tuple[str, ...], anchor: str = ""
 ) -> Section | None:
-    """The section at `anchor`, else at `breadcrumb` (its first, should a page repeat a
-    heading), with its subsections' text joined in, or None. No anchor and the empty
-    breadcrumb are the whole page."""
-    sections = page_sections(index, path)
+    """Of a page's `sections`, the one at `anchor`, else at `breadcrumb` (its first, should
+    the page repeat a heading), with its subsections' text joined in, or None. No anchor
+    and the empty breadcrumb are the whole page."""
     if not sections:
         return None
     if not anchor and not breadcrumb:
         first = sections[0]
         text = "\n\n".join(s.text for s in sections if s.text)
-        return Section(path, first.title, (), "", text)
+        return Section(first.path, first.title, (), "", text)
     at = next(
         (
             i
@@ -329,5 +342,4 @@ __all__ = [
     "section_text",
     "slug",
     "split_page",
-    "terms",
 ]

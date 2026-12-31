@@ -9,9 +9,9 @@ import {
   type OpenInvite,
 } from "../api/invites";
 import { errorLine } from "../lib/errorWords";
-import { absoluteTime, fmtInt } from "../lib/format";
+import { fmtInt, listTimeTitle } from "../lib/format";
 import { CopyButton } from "./CopyButton";
-import { subjectLabel } from "../lib/grantSubject";
+import { subjectLabel } from "../lib/subjectLabel";
 import { toast, toastError } from "./Toast";
 
 type Scope = { org: string; namespace: string };
@@ -39,23 +39,26 @@ export function InviteLinks({
   );
 }
 
-/** What an invitation by email did: the link, and whether the server emailed it. */
+/** What an invitation by email did: the link, whether the server emailed it, and whether
+ *  someone with no account can sign up through it. */
 function InviteSent({ email, result }: { email: string; result: InviteResult }) {
   const link = inviteLink(result);
+  const sendIt = result.signs_up ? "Send them this link:" : "If they have an account here, send them this link:";
   return (
     <div className="space-y-2 rounded-lg border border-border p-3 text-sm">
       <p>
         {result.emailed
           ? `Emailed an invitation to ${email}. You can also send them this link:`
-          : `No account in this org has verified ${email}. Send them this link:`}
+          : `No account in this org has verified ${email}. ${sendIt}`}
       </p>
       <div className="flex items-center gap-2">
         <code className="code-inline min-w-0 flex-1 truncate text-xs">{link}</code>
         <CopyButton text={link} label="Copy link" ariaLabel={`Copy link for ${email}`} className="shrink-0" />
       </div>
       <p className="text-xs text-text-muted">
-        It works once, until {absoluteTime(result.expires_at)}: whoever opens it signed in gets the role, under the
-        account they sign in with.
+        It works once, until {listTimeTitle(result.expires_at)}: whoever opens it signed in gets the role, under the
+        account they sign in with
+        {result.signs_up ? ", and someone with no account signs up through it." : ". It makes no new account."}
       </p>
     </div>
   );
@@ -150,7 +153,7 @@ export function OpenInvitations({
                 <span className="text-xs text-text-muted">
                   {r.stopped
                     ? `stopped: made by ${subjectLabel(r.created_by, scope.org)}, and admits nobody now`
-                    : `${roleWord(r.role)}, by ${subjectLabel(r.created_by, scope.org)}, until ${absoluteTime(r.expires_at)}`}
+                    : `${roleWord(r.role)}, by ${subjectLabel(r.created_by, scope.org)}, until ${listTimeTitle(r.expires_at)}`}
                 </span>
                 <Button
                   type="secondary"

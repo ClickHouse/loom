@@ -21,6 +21,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
+from server.observability import roots
 from server.workers import pass_context
 
 log = logging.getLogger(__name__)
@@ -115,25 +116,77 @@ def get_registry() -> WorkerStatusRegistry:
 
 
 def shown_worker_row(row: dict[str, Any]) -> dict[str, Any]:
-    """A registry row as a caller other than the platform admin reads it: without
-    `last_error`, its outcome cut to numbers and flags. The registry is process-wide,
-    so a pass's text and an outcome's strings can name another org."""
-    out = {k: v for k, v in row.items() if k != "last_error"}
+    """A worker's row without the text its pass wrote: no `last_error`, no `namespace`,
+    and its `last_outcome` and `detail` cut to their numbers and flags. A pass runs for
+    every org, so its text and an outcome's strings can name any of them. `/v1/health`
+    and `ops.health` serve a registry row this way to every caller, and
+    `/v1/admin/workers.status` a merged row to a caller some org refuses."""
+    out = {k: v for k, v in row.items() if k not in ("last_error", "namespace")}
     if "last_outcome" in row:
-        outcome = row["last_outcome"] or {}
-        out["last_outcome"] = {
-            k: v for k, v in outcome.items() if isinstance(v, bool | int | float)
-        }
+        out["last_outcome"] = _numbers_and_flags(row["last_outcome"])
+    if "detail" in row:
+        try:
+            stored = json.loads(row["detail"] or "{}")
+        except ValueError:  # a detail cut at its bound is no JSON object
+            stored = None
+        kept = _numbers_and_flags(stored)
+        out["detail"] = json.dumps(kept, sort_keys=True) if kept else ""
     return out
+
+
+def _numbers_and_flags(outcome: Any) -> dict[str, Any]:
+    """The members of `outcome` that are a number or a flag; none of what is no object."""
+    if not isinstance(outcome, dict):
+        return {}
+    return {k: v for k, v in outcome.items() if isinstance(v, bool | int | float)}
 
 
 # The counts of a pass that its `loom.worker_status` row keeps, by worker: the keys a
 # pass may declare with `pass_context.public_counts`. A private pass's row carries them
 # beside its code, so a key here holds a number that names no org, namespace or source.
 PUBLIC_COUNTS: dict[str, frozenset[str]] = {
-    "knowledge_source_retire": frozenset({"expired_silent", "expired_waiting", "silent_over_day"}),
+    "governance_journal_drainer": frozenset(
+        {
+            "configured",
+            "audit_key_gone",
+            "store_fault",
+            "store_failed",
+            "appended",
+            "stragglers",
+            "dropped_days",
+            "genesis_waiting",
+            "undrained",
+            "oldest_undrained_seconds",
+            "lag_seconds",
+            "head_seq",
+        }
+    ),
+    "knowledge_source_retire": frozenset(
+        {
+            "expired_silent",
+            "expired_waiting",
+            "silent_over_day",
+            "narrowed_for_a_person",
+            "narrowed_unasked",
+            "narrowed_unrecorded",
+        }
+    ),
     "decision_cascade": frozenset(
-        {"retired", "deleted", "kept", "backfilled", "namespaces", "review_records_backfilled"}
+        {
+            "retired",
+            "deleted",
+            "derived_deleted",
+            "kept",
+            "backfilled",
+            "namespaces",
+            "review_records_backfilled",
+            "versions_purged",
+            "versions_retired",
+            "owners_capped_orgs",
+            "owners_unread_orgs",
+            "makers_emptied",
+            "versions_rederiving",
+        }
     ),
     "doc_decision_links": frozenset(
         {
@@ -150,8 +203,35 @@ PUBLIC_COUNTS: dict[str, frozenset[str]] = {
         }
     ),
     "knowledge_document_purge": frozenset({"purged", "deferred", "left", "records_cleared"}),
+    "knowledge_vector_method_watch": frozenset({"scopes", "listed", "written"}),
+    "link_suggestions": frozenset({"done", "skipped", "failed", "suggested", "capped_namespaces"}),
     "discussion_turn_backfill": frozenset({"turn", "marker", "section", "pending"}),
+    "knowledge_item_derive": frozenset(
+        {
+            "sources",
+            "examined",
+            "derived",
+            "rewritten",
+            "key_texts_read",
+            "strip_texts_read",
+            "unprocessed",
+            "busy",
+            "aliases_written",
+        }
+    ),
+    "link_target_check": frozenset(
+        {
+            "resolved",
+            "unresolved",
+            "unresolvable_skipped",
+            "rechecked",
+            "retracted",
+            "failed",
+            "namespaces",
+        }
+    ),
     "knowledge_store_check": frozenset({"checked", "missing", "failed"}),
+    "knowledge_source_probes": frozenset({"planned", "probed", "failed", "skipped", "left"}),
     "knowledge_source_governance": frozenset(
         {
             "released",
@@ -160,9 +240,32 @@ PUBLIC_COUNTS: dict[str, frozenset[str]] = {
             "erasures_finished",
             "removed",
             "deferred",
+            "shortened",
             "candidates_cancelled",
             "sources",
             "blocked",
+            "retired_links",
+            "tags_rewritten",
+            "tags_pending",
+            "cards_refreshed",
+            "cards_probed",
+            "index_refreshed",
+            "optout_namespaces",
+            "optout_rewritten",
+            "rolling_sources",
+            "rolling_removed_sources",
+            "rolling_purged_unrederived",
+            "rolling_expired_retired",
+            "rolling_versions_purged",
+            "rolling_deferred",
+            "rolling_decisions_marked",
+            "rolling_decisions_restated",
+            "rolling_decisions_held",
+            "rolling_overdue",
+            "advice_namespaces",
+            "advice_moves",
+            "revocations_done",
+            "revocations_pending",
         }
     ),
     "audit_verifier": frozenset({"lag_seconds", "pending_windows", "windows_closed"}),
@@ -239,13 +342,14 @@ def record_pass(name: str, *, trace_pass: bool = True) -> Iterator[_PassRecord]:
 
     A worker that can touch private sources omits its root span with
     ``trace_pass=False``: a span opened before that work cannot hide its duration.
+    Such a pass exports no span at all, so nothing opened inside it is an orphan root.
     """
     rec = _PassRecord()
     started = time.monotonic()
     wall_started = datetime.now(UTC)
     set_worker_identity(name, fresh=True)
     with pass_context.ensure_pass(name):
-        with _pass_span(name) if trace_pass else nullcontext() as span:
+        with _pass_span(name) if trace_pass else roots.untraced() as span:
             try:
                 yield rec
             except Exception as e:
@@ -287,9 +391,7 @@ def _pass_span(name: str) -> Any:
 
         return _otel.worker_pass_span(name)
     except Exception:  # noqa: BLE001 — telemetry must never fail a pass
-        import contextlib
-
-        return contextlib.nullcontext()
+        return nullcontext()
 
 
 def _finish_span(

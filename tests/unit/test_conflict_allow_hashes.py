@@ -24,6 +24,7 @@ from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
 from server.core import ch as core_ch
 from server.core import pg
+from server.core.errors import ValidationError
 from server.core.hashing import sha256_value_json
 from server.memory.api.models_conflicts import ConflictsAllowlistListInput, ConflictsResolveInput
 from server.memory.app import conflicts as cf
@@ -38,7 +39,7 @@ from server.memory.domain.definition_disputes import (
     holds,
 )
 from server.memory.domain.fact_scope import EVERYWHERE_KEY
-from server.memory.store import MemoryRow, pg_memory
+from server.memory.store import MemoryRow, pg_conflict_allowlist, pg_memory
 from server.memory.store import conflicts as repo
 from server.memory.store.rows import stored_value_text
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
@@ -147,7 +148,10 @@ class _World:
         if "{pairs:Array(Tuple(String, String))}" in sql:
             wanted = {tuple(p) for p in params["pairs"]}
             return [r for r in live if (r["memory_key_a"], r["memory_key_b"]) in wanted]
-        return [r for r in live if params["k"] in (r["memory_key_a"], r["memory_key_b"])]
+        wanted_keys = set(params["keys"])
+        return [
+            r for r in live if r["memory_key_a"] in wanted_keys or r["memory_key_b"] in wanted_keys
+        ]
 
     async def query_one(self, sql: str, params: Any = None, **_: Any) -> dict[str, Any] | None:
         self.statements.append(sql)
@@ -182,18 +186,25 @@ class _World:
 
 @pytest.fixture
 def world(monkeypatch: pytest.MonkeyPatch) -> _World:
+    from tests.unit.claims_fake import fake_key_locks
+
+    fake_key_locks(monkeypatch, wait_s=1.0)
     w = _World()
 
     async def get_by_id(memory_id: str, *, namespace: str | None = None, **_: Any) -> Any:
         return w.heads.get(memory_id)
 
-    async def settle(org: str, *, activate: list[str], **_: Any) -> list[dict[str, Any]]:
-        for memory_id in activate:
-            w.heads[memory_id] = w.heads[memory_id].model_copy(update={"status": "active"})
+    async def settle(
+        org: str, *, survivors: dict[str, tuple[str, list[str]]], **_: Any
+    ) -> list[dict[str, Any]]:
+        for memory_id, (status, links) in survivors.items():
+            w.heads[memory_id] = w.heads[memory_id].model_copy(
+                update={"status": status, "conflict_with": links}
+            )
         return []
 
-    async def count(*_: Any, **__: Any) -> tuple[int, int]:
-        return 0, 0
+    async def count(*_: Any, **__: Any) -> tuple[int, int, int]:
+        return 0, 0, 0
 
     async def announce(events: Any) -> None:
         return None
@@ -411,12 +422,46 @@ async def test_under_postgres_the_probe_reads_the_heads_not_loom_memory(
         asked.append(args)
         return world.holds(world.heads, *args[2:])
 
+    # Under Postgres the allowlist is Postgres's too: the world's pairs stand for it.
+    async def pairs_of(org: str, ns: str, pairs: Any) -> list[dict[str, Any]]:
+        return [dict(world.pairs[p]) for p in pairs if p in world.pairs]
+
+    async def upsert(rows: list[dict[str, Any]]) -> None:
+        world.pairs.update({(r["memory_key_a"], r["memory_key_b"]): dict(r) for r in rows})
+
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_memory, "pair_still_held", from_heads)
+    monkeypatch.setattr(pg_conflict_allowlist, "pairs_of", pairs_of)
+    monkeypatch.setattr(pg_conflict_allowlist, "upsert", upsert)
     await _allow(target)
     assert world.hashes() == (_sha("The deploy day is Tuesday."), _sha(FRIDAY))
     assert asked == [("o", "n", A, _sha(MONDAY), B, _sha(FRIDAY))]
     assert not any("loom.memory FINAL" in sql for sql in world.statements)
+
+
+async def test_under_postgres_an_allow_of_keys_too_long_to_index_settles_nothing(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the allow settles before its pair is refused: the conflict is settled,
+    the answer is a 422 that says nothing was written, and the next write flags the pair
+    again. ClickHouse holds such a pair, and allows it."""
+    long_a, long_b = "plan/" + "a" * 1300, "plan/" + "b" * 1300
+    world.put(1, long_a, MONDAY, peer=2)
+    target = world.put(2, long_b, FRIDAY, peer=1)
+    settled: list[str] = []
+
+    async def settle(org: str, **_: Any) -> list[dict[str, Any]]:
+        settled.append(org)
+        return []
+
+    monkeypatch.setattr(repo, "settle", settle)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    with pytest.raises(ValidationError, match="longer than the allowlist can index"):
+        await _allow(target)
+    assert settled == [] and world.pairs == {}
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    assert (await _allow(target)).resolved
+    assert settled == ["o"] and set(world.pairs) == {(long_a, long_b)}
 
 
 async def test_an_allow_of_the_same_two_texts_keeps_the_pair_bound(world: _World) -> None:
@@ -594,6 +639,117 @@ async def test_the_list_serves_bound_and_no_hash(world: _World) -> None:
     assert _sha(MONDAY) not in served and _sha(FRIDAY) not in served and "sha256" not in served
 
 
+@pytest.mark.parametrize("order", [(0, 1), (1, 0)])
+@pytest.mark.parametrize("decision", ["both", "key", "edited", "missing", "unavailable"])
+async def test_an_import_checks_an_allowed_pair_before_retiring_a_sibling(
+    monkeypatch: pytest.MonkeyPatch, order: tuple[int, int], decision: str
+) -> None:
+    from contextlib import AsyncExitStack, asynccontextmanager
+    from types import SimpleNamespace
+
+    from server.memory.app import bulk_set
+    from server.memory.app.bulk_rows import _BulkWriteState
+    from server.memory.store.key_write_lock import key_write_locks, lock_name
+
+    state = _BulkWriteState(namespace_row={"default_conflict_policy": "newest_wins"})
+    write = SimpleNamespace(org="o", namespace="n", agent="agent")
+    keys = [A, B]
+    values = ["The retry delay is 1ms for billing.", "The retry delay is 2ms for billing."]
+    for i in order:
+        key = keys[i]
+        row = dict(
+            agent="agent",
+            user_id="-",
+            session_id="-",
+            memory_type="semantic",
+            memory_key=key,
+            memory_id=str(i),
+            value=json.dumps(values[i]),
+            version=2,
+            status="active",
+            source_class="asserted",
+            tags=[],
+        )
+        state.memory_rows.append(row)
+        state.existing_rows[key] = SimpleNamespace(**row)
+    inside: list[str] = []
+
+    @asynccontextmanager
+    async def hold(org, ns, agent, user, session, key, *, for_review):
+        assert for_review and (org, ns) == ("o", "n")
+        inside.append(lock_name(org, ns, agent, user, session, key))
+        try:
+            yield
+        finally:
+            inside.pop()
+
+    reads = []
+
+    async def allowed(org, ns, pairs, *, ch):
+        reads.append((org, ns, pairs, list(inside)))
+        if decision == "unavailable":
+            raise ConnectionError("read failed")
+        if decision == "missing":
+            return {}
+        if decision == "key":
+            return {(A, B): ("", "")}
+        return {(A, B): (_sha(values[0]), _sha(values[1] if decision == "both" else "changed"))}
+
+    monkeypatch.setattr(key_write_locks, "hold", hold)
+    monkeypatch.setattr(repo, "allowlist_pairs", allowed)
+    async with AsyncExitStack() as locks:
+        found = await bulk_set._bulk_intra_batch_pairs(None, write, state, locks)
+        expected = sorted(lock_name("o", "n", "agent", "-", "-", key) for key in keys)
+        assert reads == [("o", "n", [(A, B)], expected)]
+        assert inside == expected
+        retire = decision in {"edited", "missing"}
+        assert found == ([(str(order[0]), str(order[1]))] if retire else [])
+        assert [r["status"] for r in state.memory_rows] == [
+            "superseded" if retire else "active",
+            "active",
+        ]
+    assert not inside
+
+
+@pytest.mark.parametrize(("count", "rewrite"), [(17, True), (50, False)])
+async def test_an_import_checks_an_allowed_pair_only_within_a_bounded_review(
+    monkeypatch: pytest.MonkeyPatch, count: int, rewrite: bool
+) -> None:
+    from contextlib import AsyncExitStack
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from server.memory.app import bulk_set, conflict_resolver
+    from server.memory.app.bulk_rows import _BulkWriteState
+
+    state = _BulkWriteState(namespace_row={"default_conflict_policy": "newest_wins"})
+    for i in range(count):
+        key = f"note-{i}"
+        row = dict(
+            memory_key=key,
+            memory_id=str(i),
+            memory_type="semantic",
+            value=json.dumps(f"The retry delay is {i + 1}ms for billing."),
+            version=2,
+            status="active",
+            source_class="asserted",
+            tags=[],
+        )
+        state.memory_rows.append(row)
+        if rewrite:
+            state.existing_rows[key] = SimpleNamespace(**row)
+    hold = AsyncMock()
+    read = AsyncMock(return_value={})
+    monkeypatch.setattr(conflict_resolver, "hold_review_keys", hold)
+    monkeypatch.setattr(repo, "allowlist_pairs", read)
+    write = SimpleNamespace(org="o", namespace="n", agent="agent")
+    async with AsyncExitStack() as locks:
+        found = await bulk_set._bulk_intra_batch_pairs(None, write, state, locks)
+    hold.assert_not_awaited()
+    read.assert_not_awaited()
+    assert not found and all(r["status"] == "active" for r in state.memory_rows)
+
+
 @pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
 async def test_a_pair_written_without_the_hash_columns_lists_as_not_bound() -> None:
     """The insert a build one release behind makes names no hash column: the pair reads
@@ -610,6 +766,12 @@ async def test_a_pair_written_without_the_hash_columns_lists_as_not_bound() -> N
     ch = LocalCH(ddl("conflict_allowlist"), old, bound)
     listed = await repo.allowlist_list("o", "n", ch=ch)
     assert {(r["memory_key_a"], bool(r["bound"])) for r in listed} == {(A, False), ("plan/x", True)}
+    assert await repo.allowed_pair("o", "n", B, A, ch=ch) == ("", "")
+    assert await repo.allowed_pair("o", "n", B, "plan/y", ch=ch) is None
+    assert await repo.allowed_pair("o", "n", "plan/y", "plan/x", ch=ch) == (
+        _sha(FRIDAY),
+        _sha(MONDAY),
+    )
     assert await repo.allowlisted_peers("o", "n", B, ch=ch) == {A: ("", "")}
     assert await repo.allowlisted_peers("o", "n", "plan/y", ch=ch) == {
         "plan/x": (_sha(FRIDAY), _sha(MONDAY))

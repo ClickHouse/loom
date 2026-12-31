@@ -64,7 +64,7 @@ const ACTION = "Still accurate for every moved section of this commit";
 
 /** The stale list as the card's panel mounts it, on the trunk of acme/shop. */
 function Stale() {
-  const writerReason = useTrunkWriterReason("code-acme-api", "acme/shop");
+  const writerReason = useTrunkWriterReason("acme", "code-acme-api", "acme/shop");
   return <RepoStaleByCommit org="acme" namespace="code-acme-api" repoId="r-1" writerReason={writerReason} />;
 }
 
@@ -109,7 +109,7 @@ describe("RepoStaleByCommit", () => {
     render(<Stale />);
     await userEvent.click(await screen.findByRole("button", { name: ACTION }));
     const dialog = await screen.findByRole("dialog", { name: ACTION });
-    expect(within(dialog).getByText(`Left out: Runbook. ${needsRole("writer", "ops")}`)).toBeInTheDocument();
+    expect(within(dialog).getByText(`Left out: Runbook. ${needsRole("writer", "ops", null)}`)).toBeInTheDocument();
     expect(within(dialog).queryByText("Deploy")).toBeNull();
     await userEvent.type(within(dialog).getByLabelText("Why it still holds (required)"), "Renames only");
     await userEvent.click(within(dialog).getByRole("button", { name: ACTION }));
@@ -134,7 +134,7 @@ describe("RepoStaleByCommit", () => {
     render(<Stale />);
     await userEvent.click(await screen.findByRole("button", { name: "Confirm all back to anchored text (2)" }));
     const dialog = await screen.findByRole("dialog", { name: "Confirm all back to anchored text (2)" });
-    expect(within(dialog).getByText(`Left out: Runbook. ${needsRole("writer", "ops")}`)).toBeInTheDocument();
+    expect(within(dialog).getByText(`Left out: Runbook. ${needsRole("writer", "ops", null)}`)).toBeInTheDocument();
   });
 
   it("keeps the group action in view with the role it needs when the caller writes none of its documents", async () => {
@@ -145,7 +145,7 @@ describe("RepoStaleByCommit", () => {
     render(<Stale />);
     const action = await screen.findByRole("button", { name: ACTION });
     expect(action).toHaveAttribute("aria-disabled", "true");
-    expect(action).toHaveAccessibleDescription(needsRole("writer", "team"));
+    expect(action).toHaveAccessibleDescription(needsRole("writer", "team", null));
   });
 
   it("a reader's Still accurate on the card names the maintainer", async () => {
@@ -184,7 +184,7 @@ describe("RepoStaleByCommit", () => {
     await userEvent.click(await screen.findByRole("button", { name: ACTION }));
     const dialog = await screen.findByRole("dialog", { name: ACTION });
     expect(within(dialog).getByText(`Left out: Guide. ${needsMaintainer("acme/shop")}`)).toBeInTheDocument();
-    expect(within(dialog).getByText(`Left out: Runbook. ${needsRole("writer", "ops")}`)).toBeInTheDocument();
+    expect(within(dialog).getByText(`Left out: Runbook. ${needsRole("writer", "ops", null)}`)).toBeInTheDocument();
     expect(within(dialog).queryByText(/Needs writer on code-acme-api/)).toBeNull();
   });
 

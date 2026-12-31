@@ -106,19 +106,24 @@ FORMAT = re.compile(
     f"{_set(_FORMATTING)}|(?<={_set(_IDEOGRAPHS)}){_set(_SUPPLEMENTARY_SELECTORS)}|{_FLAG_TAG}"
 )
 # Whatever HIDDEN or FORMAT takes, and the fillers: a supplementary selector either way.
-_INVISIBLE = re.compile(_set(_RENDERS_AS_NOTHING))
+INVISIBLE = re.compile(_set(_RENDERS_AS_NOTHING))
+# A run of tags outside the flag sequences: text no reader sees, which a document write
+# removes, while the tags that spell a flag stay.
+TAGS_OUTSIDE_FLAGS = re.compile(f"(?:(?!{_FLAG_TAG}){_set(_TAGS)})+")
+# One explicit bidirectional control: kept in stored text, shown escaped and counted.
+BIDI = re.compile(_set(_BIDI_CONTROLS))
 _JSON_ESCAPED = re.compile(_set(_RENDERS_AS_NOTHING + _DEL_AND_C1 + _SEPARATORS))
 
 
 def escape_invisible(text: str) -> str:
     """`text` with each character that renders as nothing written as `⟨U+XXXX⟩` (U+27E8,
     U+27E9), the rest kept. Idempotent: the escape holds none of these characters."""
-    return _INVISIBLE.sub(lambda m: f"⟨U+{ord(m.group()):04X}⟩", text)
+    return INVISIBLE.sub(lambda m: f"⟨U+{ord(m.group()):04X}⟩", text)
 
 
 def strip_invisible(text: str) -> str:
     """`text` without the characters that render as nothing, wherever they stand."""
-    return _INVISIBLE.sub("", text)
+    return INVISIBLE.sub("", text)
 
 
 def backslash_escape_invisible(text: str) -> str:
@@ -126,7 +131,7 @@ def backslash_escape_invisible(text: str) -> str:
     that does not print: `\\xXX`, `\\uXXXX`, or `\\UXXXXXXXX` past the basic plane. For a
     quoted name (`server.core.listed_names`), where the escape is no longer than the
     character's escaped JSON form."""
-    return _INVISIBLE.sub(lambda m: m.group().encode("unicode_escape").decode("ascii"), text)
+    return INVISIBLE.sub(lambda m: m.group().encode("unicode_escape").decode("ascii"), text)
 
 
 def json_literal(
@@ -162,8 +167,11 @@ def export_ranges() -> list[tuple[int, int, str]]:
 
 
 __all__ = [
+    "BIDI",
     "FORMAT",
     "HIDDEN",
+    "INVISIBLE",
+    "TAGS_OUTSIDE_FLAGS",
     "backslash_escape_invisible",
     "escape_invisible",
     "export_ranges",

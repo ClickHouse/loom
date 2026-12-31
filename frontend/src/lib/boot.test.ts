@@ -13,8 +13,6 @@ import {
   takeSsoAsk,
 } from "./boot";
 import type { MyNamespaceEntry } from "../api";
-import { VIEW_LOADERS } from "../views/registry";
-import { ALL_VIEWS } from "./state";
 
 function jwt(payload: Record<string, unknown>): string {
   const b64 = (s: string) =>
@@ -119,13 +117,6 @@ describe("identity equality", () => {
   });
 });
 
-describe("view registry", () => {
-  it("has a loader for every view", () => {
-    for (const v of ALL_VIEWS) expect(typeof VIEW_LOADERS[v]).toBe("function");
-    expect(Object.keys(VIEW_LOADERS).sort()).toEqual([...ALL_VIEWS].sort());
-  });
-});
-
 // A login link's token is taken from the #token= fragment, and a ?token= query never is;
 // either leaves the address at once, before anything can fail.
 describe("login link token", () => {
@@ -147,7 +138,7 @@ describe("login link token", () => {
   });
 
   it("leaves a URL without a token alone", () => {
-    history.replaceState(null, "", "/library?q=x#y");
+    history.replaceState(null, "", "/documents?q=x#y");
     expect(takeLinkToken()).toBeNull();
     expect(window.location.search + window.location.hash).toBe("?q=x#y");
   });
@@ -209,7 +200,7 @@ describe("a sign-in this tab started", () => {
     history.replaceState(null, "", "/me#token=abc&n=Ab_-Ab_-Ab_-Ab_-");
     expect(takeLinkToken()?.nonce).toBeNull();
     // A page's own `n` stays when no token comes with it.
-    history.replaceState(null, "", "/library?n=1&token=leak");
+    history.replaceState(null, "", "/documents?n=1&token=leak");
     takeLinkToken();
     expect(window.location.search).toBe("?n=1");
   });

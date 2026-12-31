@@ -40,8 +40,9 @@ from server.core.background import bounded_gather
 from server.core.ch import sequential_reads
 from server.core.datetimes import naive_utc_now, naive_utc_now_ms
 from server.core.errors import caller_text
+from server.core.state_keys import scope_key
 from server.knowledge.app import anchor_baselines, mark_writes
-from server.knowledge.app.anchor_subject import MIRROR_LIMITS, DocumentAnchors, Edit
+from server.knowledge.app.anchor_subject import MIRROR_LIMITS, DocumentAnchors, Edit, retry_cursor
 from server.knowledge.domain import anchor_check, anchor_grammar, hidden_text
 from server.knowledge.domain.anchor_check import (
     CHECKED_MARK,
@@ -87,6 +88,8 @@ class AnchorPassResult:
     repositories: int = 0  # repositories visited
     rechecked: int = 0
     wide_ranges: int = 0
+    since_walks: int = 0  # changes whose versions were read for the commit that made them
+    since_capped: int = 0  # changes given their newest commit: too many versions to read
     raised: int = 0  # part entries opened
     advanced: int = 0  # open parts that took a new state or commit
     returned: int = 0
@@ -139,7 +142,7 @@ def lease_name(org: str, cns: str) -> str:
 
 def _gate_cursor(org: str, cns: str) -> Cursor[dict[str, str]]:
     """When the documents clause first held the repository's gate."""
-    return Cursor(f"gate/{org}/{cns}", {}, namespace=CURSOR_NS)
+    return Cursor(scope_key("gate/", org, cns), {}, namespace=CURSOR_NS)
 
 
 @dataclass(frozen=True)
@@ -226,7 +229,7 @@ async def follow_all(result: AnchorPassResult, *, until: float) -> None:
         for k in trunks
         if work.dirty(k)
         or work.detail(k).backlog
-        or f"retry/{k[0]}/{k[1]}" in retries
+        or retry_cursor(*k).name in retries
         or _sweep_due(work.detail(k), now)
         or work.body_marks_due(k) is not None
     }
@@ -388,6 +391,8 @@ async def _under_lease(
     if due is not None and await body_marks_refresh(org, repo_id, due):
         body_marks = due  # kept while a document stays busy: the next pass retries
     result.wide_ranges += files.wide_ranges
+    result.since_walks += files.since_walks
+    result.since_capped += files.since_capped
     anchored = await document_anchors.holds_live(org, cns)
     return _detail(
         p,

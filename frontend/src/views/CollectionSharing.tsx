@@ -6,16 +6,19 @@ import { type CollectionEntry, isAuthDisabled } from "../api";
 import { distinctTitle } from "../lib/collections";
 import { ApiError } from "../lib/errors";
 import { errorLine } from "../lib/errorWords";
-import { andList, fmtInt } from "../lib/format";
-import { grantSpellings, isAgentSubject, mySpellings, namesMe, subjectLabel } from "../lib/grantSubject";
+import { andList, fmtCount, fmtInt } from "../lib/format";
+import { grantSpellings, mySpellings, namesMe } from "../lib/grantSubject";
+import { isAgentSubject, subjectLabel } from "../lib/subjectLabel";
 import { allGrants, type GrantsAt } from "../lib/grantPages";
+import { PUBLIC_OFF_HEADER, PUBLIC_SUBJECT, publicLabel } from "../lib/publicGrantWords";
+import { hasOrgAdminClaim } from "../lib/role";
 import { PHONE_QUERY, useMedia } from "../lib/useMedia";
 import { useAbortableEffect } from "../lib/hooks";
 import { useStore } from "../lib/state";
 import { Skeleton } from "../components/Skeleton";
-import { IconButton } from "../components/IconButton";
 import { LoadingSkeleton } from "../components/ui";
 import { type InheritedAccess, MembersDialog } from "../flows/MembersDialog";
+import { type PublicSwitch, usePublicGrantsSwitch } from "../flows/PublicGrant";
 import { collectionPath, type HiddenPart, hiddenWhat } from "./LibraryHierarchy";
 import { focusViewHeading } from "../lib/place";
 
@@ -36,16 +39,16 @@ export interface WhoCanSee {
   onlyYou: boolean;
 }
 
-function plural(n: number, one: string, many: string): string {
-  return `${fmtInt(n)} ${n === 1 ? one : many}`;
-}
-
 /** Who can see a collection, in words, from the active grants on it and on the parents the
  *  person can read. `me`: whoami's subject; its other spellings come from the grants read.
  *  `above`: a parent missing from the list, in words, whose grants reach it unseen.
  *  `empty`: it holds no documents yet. A read cut short counts "or more", and a parent
  *  whose grants could not be read is named as one; neither concludes "Only you" or that no
- *  one else can see it. */
+ *  one else can see it. `publicSwitch`: the org's public grants switch as read
+ *  (`usePublicGrantsSwitch`). `on` names a grant to the public on it readable outside the
+ *  org; `off` names who does read it, beside a note that the grant serves nothing; null (not
+ *  read: the caller is no org admin, who is not told the switch, or the read is out) and
+ *  `unread` name it readable outside the org while the org's public grants are on. */
 export function whoCanSee({
   grants,
   me,
@@ -53,6 +56,7 @@ export function whoCanSee({
   titleOf,
   above = null,
   empty = false,
+  publicSwitch = null,
 }: {
   grants: ReadAt[];
   me: string;
@@ -60,6 +64,7 @@ export function whoCanSee({
   titleOf: (namespace: string) => string;
   above?: string | null;
   empty?: boolean;
+  publicSwitch?: PublicSwitch | null;
 }): WhoCanSee {
   // Each person once, under any of their spellings, by where their access is given nearest
   // to the collection; the person reading is "".
@@ -97,22 +102,30 @@ export function whoCanSee({
     ...(above ? [{ who: above, text: `Also everyone who can see ${above}` }] : []),
   ];
   const ownNs = grants[0]?.namespace ?? "";
+  // A grant to the public opens its own collection alone, never one under it, and nothing
+  // while the org's public grants are off.
+  const publicOff = publicSwitch === "off";
+  const offNote = publicOff && from.get(PUBLIC_SUBJECT) === ownNs ? PUBLIC_OFF_HEADER : "";
+  if (from.get(PUBLIC_SUBJECT) !== ownNs || publicOff) from.delete(PUBLIC_SUBJECT);
   const fromTitles = [...new Set([...from.values()].filter((ns) => ns !== ownNs))].map(titleOf);
   const subjects = [...from.keys()];
   const others = subjects.filter((s) => s !== "");
   const inheritedFrom = fromTitles.length > 0 ? `Inherited from ${andList(fromTitles)}` : "";
-  const tail = [inheritedFrom, ...unseen.map((u) => u.text)];
+  const tail = [inheritedFrom, ...unseen.map((u) => u.text), offNote];
   const shared = empty ? "Anything added here is shared with them" : "";
+  if (others.includes(PUBLIC_SUBJECT)) {
+    return { who: publicLabel(publicSwitch === "on"), how: shared, onlyYou: false };
+  }
   if (others.includes("everyone")) {
     // Only where the grant to everyone comes from: nothing when it is on the collection itself.
     const at = from.get("everyone");
     const via = at && at !== ownNs ? `Inherited from ${titleOf(at)}` : "";
-    return { who: `Everyone in ${org}`, how: [via, shared].filter(Boolean).join(" · "), onlyYou: false };
+    return { who: `Everyone in ${org}`, how: [via, offNote, shared].filter(Boolean).join(" · "), onlyYou: false };
   }
   if (others.length === 0 && unseen.length === 0 && !cut) {
     return {
-      who: subjects.length > 0 ? "Only you" : "No one is named on it",
-      how: subjects.length > 0 ? "Not shared with anyone" : "",
+      who: subjects.length > 0 ? "Only you" : "No members listed",
+      how: [subjects.length > 0 ? "Not shared with anyone" : "", offNote].filter(Boolean).join(" · "),
       onlyYou: subjects.length > 0,
     };
   }
@@ -129,7 +142,7 @@ export function whoCanSee({
     const [through, ...rest] = unseen;
     return {
       who: through ? `Everyone who can see ${through.who}` : "More people than are shown here",
-      how: [...rest.map((u) => u.text), shared].filter(Boolean).join(" · "),
+      how: [...rest.map((u) => u.text), offNote, shared].filter(Boolean).join(" · "),
       onlyYou: false,
     };
   }
@@ -138,10 +151,11 @@ export function whoCanSee({
     : more > 0
       ? `${head.join(", ")} and ${fmtInt(more)} more`
       : andList(head);
-  // Counted here only: grants.list folds a person's spellings within one place, not across the lineage.
+  // Counted on this collection only, as granted here, since the names above include the
+  // parents': grants.list folds a person's spellings within one place, not across the lineage.
   const here = new Set<string>();
   for (const r of grants[0]?.rows ?? []) {
-    if (r.status === "active") here.add(namesMe(r, mine) ? "" : r.subject);
+    if (r.status === "active" && r.subject !== PUBLIC_SUBJECT) here.add(namesMe(r, mine) ? "" : r.subject);
   }
   const hereSubjects = [...here];
   const hereGroups = hereSubjects.filter((x) => x.startsWith("group:")).length;
@@ -150,12 +164,12 @@ export function whoCanSee({
   const herePeople = hereSubjects.length - hereGroups - hereAgents;
   const counts = andList(
     [
-      herePeople > 0 ? plural(herePeople, "person", "people") : "",
-      hereGroups > 0 ? plural(hereGroups, "group", "groups") : "",
-      hereAgents > 0 ? plural(hereAgents, "agent", "agents") : "",
+      herePeople > 0 ? fmtCount(herePeople, "person", "people") : "",
+      hereGroups > 0 ? fmtCount(hereGroups, "group") : "",
+      hereAgents > 0 ? fmtCount(hereAgents, "agent") : "",
     ].filter(Boolean),
   );
-  const counted = counts ? `${counts} here${grants[0]?.cut ? ", or more" : ""}` : "";
+  const counted = counts ? `${counts} granted here${grants[0]?.cut ? ", or more" : ""}` : "";
   return { who, how: [counted, ...tail, shared].filter(Boolean).join(" · "), onlyYou: false };
 }
 
@@ -206,6 +220,7 @@ export function useAudience({
   byName,
   repeated,
   truncated = false,
+  inheritedOnly = false,
   empty = false,
   retryFocus = focusViewHeading,
 }: {
@@ -219,6 +234,8 @@ export function useAudience({
   repeated: Set<string>;
   /** The list of collections was cut short: a parent missing from it may be past its end. */
   truncated?: boolean;
+  /** Preview the grants a new child would inherit. */
+  inheritedOnly?: boolean;
   /** It holds no documents yet. */
   empty?: boolean;
   /** Where Retry sends the focus: the page's heading, as a list's Retry does. */
@@ -286,9 +303,24 @@ export function useAudience({
   // The collection's own read was refused (403), not failed: said as "isn't shown to you".
   const refusedOwn = !!answer && "error" in answer && answer.error instanceof ApiError && answer.error.status === 403;
   const hiddenWords = above ? hiddenWhat(truncated) : null;
+  // Read only by an org or platform admin, the role the read takes, and only for a
+  // collection granted to the public, never for a child's preview, which inherits no such grant.
+  const holdsPublic =
+    !inheritedOnly && !!read?.[0]?.rows.some((r) => r.subject === PUBLIC_SUBJECT && r.status === "active");
+  const publicSwitch = usePublicGrantsSwitch(org, holdsPublic && hasOrgAdminClaim(whoami));
   const words =
     collection && !readsNoGrants && read
-      ? whoCanSee({ grants: read, me: whoami?.subject ?? "", org, titleOf, above: hiddenWords, empty })
+      ? whoCanSee({
+          grants: inheritedOnly
+            ? read.map((at) => ({ ...at, rows: at.rows.filter((r) => r.subject !== PUBLIC_SUBJECT) }))
+            : read,
+          me: whoami?.subject ?? "",
+          org,
+          titleOf,
+          above: hiddenWords,
+          empty,
+          publicSwitch,
+        })
       : null;
 
   let line: ReactNode = null;
@@ -426,7 +458,8 @@ export function useCollectionSharing({
       inherited.push({
         namespace: at.namespace,
         title: titleOf(at.namespace),
-        rows: at.failed ? null : at.rows,
+        // A parent's grant to the public opens that parent alone.
+        rows: at.failed ? null : at.rows.filter((r) => r.subject !== PUBLIC_SUBJECT),
         note: at.refused ? `Who can see ${titleOf(at.namespace)} isn't shown to you.` : undefined,
         cut: at.cut,
         onOpen: () => {
@@ -470,7 +503,7 @@ export function useCollectionSharing({
       }}
       org={org}
       namespace={shown.namespace}
-      // A title, with the address beneath it; an untitled collection is named by its address once.
+      // By its title; an untitled collection is named by its address.
       label={shown.title?.trim() || undefined}
       // The collection's role decides, not a token claim: none reaches a collection.
       manage={shown.role === "admin"}
@@ -488,14 +521,13 @@ export function useCollectionSharing({
 
 function Line({ children, busy = false }: { children: ReactNode; busy?: boolean }) {
   return (
-    // Its words wrap in its own column, so the figures beside it keep their line. A read
-    // again keeps them, marked busy.
+    // Reserve room for the audience so the session invitation wraps before it crowds out the names.
     // biome-ignore lint/a11y/useSemanticElements: a named group of words, not form controls, so not a fieldset
     <div
       role="group"
       aria-label="Who can see it"
       aria-busy={busy || undefined}
-      className="flex min-w-0 flex-1 basis-64 items-center gap-1.5"
+      className="flex min-w-0 flex-1 basis-40 sm:basis-64 items-center gap-1.5"
     >
       {children}
     </div>
@@ -515,14 +547,17 @@ function Words({ icon, who, how, busy }: { icon: "lock" | "users"; who: string; 
 }
 
 /** **Share** for an admin of the collection shown, **See who** for anyone else: both open
- *  the members dialog, which gives a non-admin its list with its controls unavailable. On a phone,
- *  where the header has no room for another label, its icon alone with a tooltip. */
+ *  the members dialog, which gives a non-admin its list with its controls unavailable. */
 export function ShareButton({ collection, onOpen }: { collection: CollectionEntry; onOpen: () => void }) {
   const phone = useMedia(PHONE_QUERY);
   const label = collection.role === "admin" ? "Share" : "See who";
-  if (phone) return <IconButton icon="users" label={label} onClick={onOpen} />;
   return (
-    <Button type="secondary" htmlType="button" iconLeft="users" onClick={onOpen}>
+    <Button
+      type={phone ? "empty" : "secondary"}
+      htmlType="button"
+      iconLeft={phone ? undefined : "users"}
+      onClick={onOpen}
+    >
       {label}
     </Button>
   );

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 import json
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
@@ -16,18 +17,19 @@ from unittest.mock import AsyncMock
 import pytest
 
 from server.core import leases
+from server.core.ch import query_settings
 from server.knowledge.api.models_sources import (
     KnowledgeSourceSyncNowInput,
     KnowledgeSourceUpdateInput,
 )
-from server.knowledge.app import source_push, source_sync
+from server.knowledge.app import dependency_holds, source_push, source_sync
 from server.knowledge.app import source_requests as requests
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain.sources import CUT_DOCUMENTS, KnowledgeSource, turn_lease_name
 from server.knowledge.store import source_requests as store
 from server.knowledge.store.source_requests import page as scan
 from server.settings import settings
-from server.workers import pass_context
+from server.workers import leader, pass_context
 from server.workers.status import get_registry
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 from tests.unit.clock_fake import ManualClock
@@ -54,14 +56,21 @@ class _Turns:
         # Documents each turn writes, and whether the pass bound cuts it short.
         self.changed = 0
         self.cut = False
+        # Whether each turn leaves an archive import leg's work for the next one, the leg
+        # time each turn's pass gave, and whether that pass was the request worker's.
+        self.continues = False
+        self.leg_s: list[float] = []
+        self.prompt: list[bool] = []
 
     async def __call__(self, src: KnowledgeSource, state: Any, run: Any) -> Any:
         self.ran.append(src.name)
         self.left.append(run.left)
+        self.leg_s.append(run.leg_time.left)
+        self.prompt.append(run.prompt)
         run.left -= min(run.left, self.spend)
         if self.during is not None:
             await self.during(src)
-        turn = source_sync.TurnResult(changed=self.changed)
+        turn = source_sync.TurnResult(changed=self.changed, continues=self.continues)
         if self.status != "ok":
             turn.fail(self.status, "the provider refused")
         if self.cut:
@@ -242,6 +251,17 @@ def test_a_held_lease_is_checked_before_any_state_read(setup: _Setup) -> None:
     assert setup.markers.reads == [(ORG, NS, "decks")] * 2
 
 
+def test_a_shared_hold_starts_no_prompt_turn_and_leaves_the_marker(setup: _Setup) -> None:
+    # A turn during an embedder outage would only stop at its first write.
+    setup.ask()
+    dependency_holds.hold_shared("embedder")
+    _, cursor = _pass()
+    assert setup.turns.ran == [] and setup.pending() and cursor == ""
+    dependency_holds.answered("embedder")
+    _pass(cursor)
+    assert setup.turns.ran == ["decks"] and not setup.pending()
+
+
 def test_a_marker_with_no_request_is_cleared_without_a_turn(setup: _Setup) -> None:
     # A marker an older turn's request left must not start a turn nobody asked for.
     setup.ask()
@@ -312,7 +332,7 @@ def test_prompt_turns_share_one_document_allowance_per_sync_interval(
     setup: _Setup, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # An allowance counted per pass would let 15 passes an interval each spend it.
-    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_pass", 3)
+    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_turn", 3)
     monkeypatch.setattr(settings, "knowledge_source_sync_interval_seconds", 900)
     setup.world.sources = []
     for name in ("a", "b", "c"):
@@ -333,16 +353,25 @@ def test_prompt_turns_share_one_document_allowance_per_sync_interval(
     assert (setup.turns.ran, setup.turns.left) == (["a", "b", "c"], [3, 1, 3])
 
 
-def test_a_prompt_turn_mines_nothing(setup: _Setup, monkeypatch: pytest.MonkeyPatch) -> None:
-    # Mining calls a model: started on every request it would spend the namespace's
-    # cap share outside the sync pass that accounts for it.
+def test_a_workers_pod_turns_what_a_prompt_turn_turned_at_its_next_pass(
+    setup: _Setup, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A source asked for every few minutes gets a prompt turn every gap: counted as a recent
+    # turn, it would keep every pod's pass from turning it.
     monkeypatch.setattr(source_sync, "_turn_of", _TURN_OF)  # the folder turn itself
+    # The due check reads the clock the turns stamp with.
+    monkeypatch.setattr(source_sync, "utc_now", lambda: WALL + timedelta(seconds=setup.clock.t))
     setup.world.files = [_file("doc1", DOCS, "2026-01-01T00:00:00.000Z")]
     setup.ask()
     result, _ = _pass()
-    assert (result.synced, result.changed, result.extracted) == (1, 1, 0)
-    assert len(setup.world.upserts) == 1 and setup.world.mined == []
-    assert "mined" not in _detail(setup.world) and not setup.pending()
+    assert (result.synced, result.changed) == (1, 1) and not setup.pending()
+    monkeypatch.setattr(leader, "runs_shards", lambda: True)
+    monkeypatch.setattr(leader, "leading_term", lambda: None)
+    turned = asyncio.run(source_sync.run_sync())
+    assert turned.synced == 1
+    # The pass's own turn is a recent one: the next pod's pass leaves the source.
+    left = asyncio.run(source_sync.run_sync())
+    assert left.synced == 0 and left.left_to_others == {f"{ORG}/{NS}/decks"}
 
 
 def test_a_pass_reads_the_repository_registry_only_when_a_marker_waits(
@@ -437,6 +466,33 @@ def test_a_marker_in_a_deactivated_namespace_is_cleared_once(setup: _Setup) -> N
     assert setup.markers.reads == [(ORG, NS, "decks")]
 
 
+@pytest.mark.parametrize(
+    ("switch", "restricted"),
+    [(True, True), (False, True), (True, False)],
+    ids=["on", "off", "widened"],
+)
+def test_a_private_slack_source_gets_a_prompt_turn_only_while_it_may_be_read(
+    setup: _Setup, monkeypatch: pytest.MonkeyPatch, switch: bool, restricted: bool
+) -> None:
+    """Fails when sync_now or a confirmation reads a source of private channels that the
+    deployment's switch turned off, or whose namespace is no longer restricted: each must
+    stop every turn, not the pass's alone."""
+    monkeypatch.setattr(settings, "knowledge_slack_private_channels_enabled", switch)
+
+    async def _restricted(org: str, namespace: str) -> bool:
+        return restricted
+
+    monkeypatch.setattr(source_sync.namespace_classification, "is_restricted", _restricted)
+    private = {"private_channels": {"access": "namespace"}, "audience_attested": True}
+    setup.world.sources.append(
+        dataclasses.replace(_source("chat"), kind="slack", kind_options=private)
+    )
+    setup.ask("chat")
+    _pass()
+    assert setup.turns.ran == (["chat"] if switch and restricted else [])
+    assert not setup.pending("chat")
+
+
 def test_a_marker_under_an_open_erasure_is_left(setup: _Setup) -> None:
     # A row written after the erasure purged the table would outlast the erasure.
     setup.ask()
@@ -482,6 +538,27 @@ def test_a_prompt_turn_is_recorded_under_the_request_worker(
     assert asyncio.run(_failing()) == [("knowledge_source_requests", "sync", "SourcesFailed")]
     asyncio.run(source_sync.run_sync())
     assert named[-1] == "knowledge_source_sync"
+
+
+def test_a_prompt_turns_start_is_tagged_with_the_request_worker_alone(
+    setup: _Setup, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The marker names no source id, so the start's reads name none, not an empty one.
+    tags: list[str] = []
+    get_source = source_sync.store.get_source
+
+    async def _get_source(*a: Any, **kw: Any) -> Any:
+        tags.append(query_settings()["log_comment"])
+        return await get_source(*a, **kw)
+
+    monkeypatch.setattr(source_sync.store, "get_source", _get_source)
+    setup.ask()
+    _pass()
+    assert setup.turns.ran == ["decks"]
+    start, *during = tags
+    assert start == f"worker.{requests.WORKER}"
+    # The state write reads the registration again inside the turn's ledger row.
+    assert during and all(t.startswith(f"worker.{requests.WORKER}.turn st_") for t in during)
 
 
 def test_a_prompt_turn_writes_one_state_row_and_at_most_two_marker_rows(
@@ -559,6 +636,31 @@ def test_a_delivery_during_an_empty_turn_is_renewed_under_the_hold(
     assert setup.turns.ran == ["decks", "decks"]
 
 
+async def _import_left_work(src: KnowledgeSource) -> None:
+    """An archive import leg that stopped with work left: it asks for the next turn."""
+    await source_push.ask_sync(src)
+
+
+def test_a_turn_that_leaves_an_import_s_work_is_asked_again_and_holds_nothing(
+    setup: _Setup, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A hold after each turn of a long import preview would space its turns a sync
+    # interval apart: the request is renewed and waits the gap alone.
+    monkeypatch.setattr(settings, "knowledge_source_sync_request_gap_seconds", 120)
+    monkeypatch.setattr(settings, "knowledge_source_sync_interval_seconds", 900)
+    setup.ask()
+    setup.turns.during, setup.turns.continues = _import_left_work, True
+    _pass()
+    detail = _detail(setup.world)
+    assert setup.turns.leg_s == [source_sync.ARCHIVE_PROMPT_LEG_MAX_S]
+    assert detail["requested_at"] != ASKED and setup.pending()
+    assert "request_idle_at" not in detail
+    setup.turns.during, setup.turns.continues = None, False
+    setup.clock.advance(120)
+    _pass()
+    assert setup.turns.ran == ["decks", "decks"]
+
+
 def test_a_delivery_during_a_full_turn_leaves_a_plain_request(setup: _Setup) -> None:
     # A renewal that kept `full` would list the whole source again for one edit.
     setup.ask(full=True)
@@ -622,6 +724,30 @@ def test_an_empty_poll_with_no_request_holds_nothing(setup: _Setup) -> None:
     setup.clock.advance(float(settings.knowledge_source_sync_request_gap_seconds))
     _pass()
     assert setup.turns.ran == ["decks", "decks"]
+
+
+def test_each_pass_gives_its_turns_its_archive_leg_time(setup: _Setup) -> None:
+    # The leg time is the pass's, shared by its turns: the sync pass's is the longer, so a
+    # request worker pass holds a marker behind an import for well under a minute.
+    asyncio.run(source_sync.run_sync())
+    setup.ask()
+    setup.clock.advance(float(settings.knowledge_source_sync_request_gap_seconds))
+    _pass()
+    assert setup.turns.leg_s == [
+        source_sync.ARCHIVE_LEG_MAX_S,
+        source_sync.ARCHIVE_PROMPT_LEG_MAX_S,
+    ]
+    assert source_sync.ARCHIVE_PROMPT_LEG_MAX_S < 60 < source_sync.ARCHIVE_LEG_MAX_S
+
+
+def test_only_the_request_worker_pass_is_a_prompt_pass(setup: _Setup) -> None:
+    # A github turn of a prompt pass lists only the boards a sync interval old
+    # (`github_boards.step`), so a hint at every request gap does not list every board.
+    asyncio.run(source_sync.run_sync())
+    setup.ask()
+    setup.clock.advance(float(settings.knowledge_source_sync_request_gap_seconds))
+    _pass()
+    assert setup.turns.prompt == [False, True]
 
 
 def test_sync_now_is_not_held(setup: _Setup, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -17,15 +17,18 @@ from typing import Any
 
 import pytest
 
+from server.auth import authz
+from server.core import audit_label, label_scope, naming
 from server.core.errors import AuthInsufficientError, NotFoundError, ValidationError
+from server.identity.app import restricted_access
 from server.memory.api.models_copy_rules import MemoryCopyRuleRunInput
 from server.memory.app import copy_rules
 from server.memory.app.pg_admission import ProjectionBehindError
-from server.memory.domain.copy_outcome import destination_outcome
+from server.memory.domain.copy_outcome import deciding_copy, outcome_with
 from server.memory.domain.copy_rules import MAX_CANDIDATES, MAX_PENDING, STOPPED_LISTED
 from server.memory.store.rows import MemoryRow
 from server.operations.base import Role
-from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, RecordedCH, ddl
 from tests.unit.principals import ORG, acting_as, principal
 
 needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -64,6 +67,7 @@ def _source(key: str, **over: Any) -> str:
         "memory_type": "semantic",
         "status": "active",
         "sensitivity": "",
+        "tags": ["runbook"],
         "content_sha256": H1,
         "from_id": None,
         "from_namespace": "",
@@ -76,7 +80,7 @@ def _source(key: str, **over: Any) -> str:
     return (
         f"('{ORG}', '{f['namespace']}', '{f['agent']}', '{f['user_id']}', "
         f"'{f['session_id']}', '{key}', '{f['memory_type']}', '\"text of {key}\"', 1, "
-        f"['runbook'], '{f['status']}', '{f['sensitivity']}', '{f['memory_id']}', "
+        f"{f['tags']!r}, '{f['status']}', '{f['sensitivity']}', '{f['memory_id']}', "
         f"'{f['content_sha256']}', {_sql(f['from_id'])}, '{f['from_namespace']}', "
         f"{_sql(f['redacted_at'])}, {_sql(f['expires_at'])}, {_sql(f['tombstoned_at'])}, "
         "'2029-06-01 00:00:00', '2029-06-01 00:00:00')"
@@ -159,8 +163,11 @@ def preview(monkeypatch: pytest.MonkeyPatch) -> Any:
         yield
 
     monkeypatch.setattr(copy_rules.repo, "find", find)
-    monkeypatch.setattr(copy_rules, "row_in_scope", row_in_scope)
-    monkeypatch.setattr(copy_rules, "note_restricted_access", note_restricted_access)
+    # The handler's own checks, and those `named_namespaces` makes.
+    for module in (copy_rules, authz):
+        monkeypatch.setattr(module, "row_in_scope", row_in_scope)
+    for module in (copy_rules, restricted_access):
+        monkeypatch.setattr(module, "note_restricted_access", note_restricted_access)
     monkeypatch.setattr(copy_rules.pg_validation, "published_reads", published_reads)
     monkeypatch.setattr(copy_rules, "get_client", lambda: state.ch)
     monkeypatch.setattr(copy_rules, "naive_utc_now", lambda: NOW)
@@ -201,6 +208,32 @@ def _rows(out: Any) -> dict[tuple[str, str, str], tuple[str, str]]:
 
 
 # ---------------------------------------------------------------- over the fixture table
+
+
+@needs_clickhouse
+async def test_project_lessons_only_match_the_intended_team_and_rule(
+    preview: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(copy_rules, "MAX_CANDIDATES", 1)
+    rule_id = "project-" + "a" * 32
+    preview.rules[rule_id] = _rule(rule_id=rule_id)
+    prefix = f"lessons/{rule_id}/"
+    intended = ["runbook", "project-team:team"]
+    preview.ch = LocalCH(
+        *_setup(
+            _source(prefix + "ours", tags=intended),
+            _source(prefix + "other-team", tags=["runbook", "project-team:other"]),
+            _source(prefix + "ambiguous", tags=[*intended, "project-team:other"]),
+            _source(prefix + "missing-team"),
+            _source("lessons/project-" + "b" * 32 + "/other-rule", tags=intended),
+            _source("lessons/without-rule", tags=intended),
+        )
+    )
+    generic = await run()
+    assert generic.matched == 0 and not generic.truncated
+    out = await run(rule_id=rule_id)
+    assert not out.truncated
+    assert [(r.memory_key, r.status) for r in out.rows] == [(prefix + "ours", "would_apply")]
 
 
 @needs_clickhouse
@@ -263,9 +296,10 @@ async def test_a_preview_names_every_selected_row_in_key_order(preview: Any) -> 
     for key in ("c/removed", "d/edited"):
         held = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{TEAM}/{key}"))
         assert by_key[key, "writer"].target_memory_id == held
-    # The source was read as a viewer, on a paused rule, inside the published reads.
+    # The source was read as a viewer, on a paused rule, inside the published reads of
+    # the source, the destination and the destination's shadow, where a labelled copy is.
     assert preview.asked == [(SOURCE, Role.VIEWER)]
-    assert preview.published == [(ORG, [SOURCE, TEAM])]
+    assert preview.published == [(ORG, [SOURCE, TEAM, naming.shadow_of(TEAM)])]
     assert [(auth, named) for auth, named in preview.restricted] == [
         (WRITER, {"op": "memory.copy_rule.run", "org": ORG, "namespace": SOURCE, "transport": "op"})
     ]
@@ -319,6 +353,194 @@ async def test_the_answer_holds_at_most_limit_rows_and_counts_all(preview: Any) 
     assert sum(out.reasons.values()) == out.noop + out.refused
 
 
+def _labelled(key: str, namespace: str, columns: str, values: str) -> str:
+    """An INSERT of the source memory at `key` stored in `namespace` with the label
+    `columns` set to `values`."""
+    row = _source(key, namespace=namespace)
+    return f"INSERT INTO loom.memory ({_COLUMNS}, {columns}) VALUES {row[:-1]}, {values})"
+
+
+@needs_clickhouse
+async def test_the_candidates_are_read_in_the_callers_label_scope(
+    preview: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A row of the source that carries another namespace's removal the caller holds is a
+    candidate as any other: its copy carries the removal. One whose removal lapsed for the
+    caller is no candidate, as for a missing row. No row of the source's derived shadow is
+    one, served to the caller or not, since a rule never copies it, and neither is one of
+    the destination's shadow. Fails when the read leaves out the label condition or reads
+    a shadow."""
+    shadow = naming.shadow_of(SOURCE)
+    preview.ch = LocalCH(
+        *_setup(_source("a/new")),
+        _labelled("b/served", shadow, "label_set_id, input_namespaces", "7, ['r1#0']"),
+        _labelled("c/removal", SOURCE, "reach_removed", "['finance#0:default_label']"),
+        _labelled("d/unserved", shadow, "label_set_id, input_namespaces", "8, ['r2#0']"),
+        _labelled("e/team", naming.shadow_of(TEAM), "label_set_id", "7"),
+        _labelled("f/lapsed", SOURCE, "reach_removed", "['r9#0:default_label']"),
+    )
+    monkeypatch.setattr(label_scope, "_loader", _serves_set_7)
+    assert _rows(await run()) == {
+        ("a/new", "writer", "-"): ("would_apply", ""),
+        ("c/removal", "writer", "-"): ("would_apply", ""),
+    }
+
+
+async def _serves_set_7(org: str, targets: Any) -> label_scope.LabelScope:
+    """A caller served label set 7 of the source's shadow, for whom the source's removal of
+    `r9` lapsed."""
+    return label_scope.LabelScope(
+        targets=targets,
+        unheld={SOURCE: ("r9#0:default_label",)},
+        shadows={naming.shadow_of(SOURCE): (7,)},
+    )
+
+
+def _labelled_copy(key: str, label_set_id: int, **over: Any) -> str:
+    """An INSERT of the destination's copy of the source memory at `key`, stored in the
+    destination's shadow under label set `label_set_id`."""
+    row = _copy(key, namespace=naming.shadow_of(TEAM), **over)
+    return f"INSERT INTO loom.memory ({_COLUMNS}, label_set_id) VALUES {row[:-1]}, {label_set_id})"
+
+
+async def _serves_team_set_7(org: str, targets: Any) -> label_scope.LabelScope:
+    """A caller served label set 7 of the destination's shadow and not set 8."""
+    shadows = {naming.shadow_of(TEAM): (7,)} if TEAM in (targets or ()) else {}
+    return label_scope.LabelScope(targets=targets, shadows=shadows)
+
+
+@needs_clickhouse
+async def test_a_copy_the_caller_does_not_read_answers_as_a_collision(
+    preview: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The destination's shadow holds copies of label set 8, which the caller does not
+    read, and one of set 7, which it reads. Each copy still decides its candidate; the
+    caller is answered a collision with no id for an outcome a hidden copy decided, a write
+    over a hidden copy names no id, and no reason or count says what the hidden copy is.
+    The audit row keeps that answer and carries the label of set 7 alone. Fails when the
+    answer or the audit row names a hidden copy's id or state, in a row, a reason, a count
+    or a label."""
+    from server.memory.api.ops_copy_rules import memory_copy_rule_run as op
+
+    hidden = {
+        "a/pending": {"status": "proposed"},
+        "b/rejected": {"status": "rejected"},
+        "c/removed": {"tombstoned_at": _PAST},
+        "d/copied": {},
+        "e/diverged": {},
+        "g/edited-over-removed": {"tombstoned_at": _PAST},
+    }
+    edited = ("e/diverged", "g/edited-over-removed")
+    preview.ch = LocalCH(
+        *_setup(
+            *(_source(key, content_sha256=H2 if key in edited else H1) for key in hidden),
+            _source("f/served-pending"),
+        ),
+        *(_labelled_copy(key, 8, **over) for key, over in hidden.items()),
+        _labelled_copy("f/served-pending", 7, status="proposed"),
+    )
+    monkeypatch.setattr(label_scope, "_loader", _serves_team_set_7)
+    out = await run()
+    collision = ("refused", "collision", "")
+    assert {r.memory_key: (r.status, r.reason, r.target_memory_id) for r in out.rows} == {
+        "a/pending": collision,
+        "b/rejected": collision,
+        "c/removed": collision,
+        "d/copied": collision,
+        "e/diverged": collision,
+        "f/served-pending": (
+            "noop",
+            "pending",
+            str(uuid.uuid5(uuid.NAMESPACE_URL, f"{TEAM}/f/served-pending")),
+        ),
+        "g/edited-over-removed": ("would_apply", "", ""),
+    }
+    counts = (out.matched, out.would_apply, out.noop, out.refused, out.already_copied)
+    assert (counts, out.reasons) == ((7, 1, 1, 5, 0), {"collision": 5, "pending": 1})
+    text = out.model_dump_json()
+    for key in hidden:
+        assert str(uuid.uuid5(uuid.NAMESPACE_URL, f"{TEAM}/{key}")) not in text
+    # The audit row keeps the answer, with the label of the copy it counts that the caller
+    # reads, so `audit.list` serves it to the caller and to that copy's other readers.
+    subject = op.audit_subject(
+        MemoryCopyRuleRunInput(org=ORG, namespace=TEAM, rule_id="runbooks"),
+        out.model_dump(mode="json"),
+    )
+    kept = ("matched", "would_apply", "noop", "refused", "already_copied", "reasons")
+    assert {name: subject[name] for name in kept} == {
+        "matched": 7,
+        "would_apply": 1,
+        "noop": 1,
+        "refused": 5,
+        "already_copied": 0,
+        "reasons": {"collision": 5, "pending": 1},
+    }
+    shadow = {"namespace": naming.shadow_of(TEAM), "input_namespaces": [], "reach_removed": []}
+    assert subject[audit_label.FIELD] == [{**shadow, "label_set_id": 7}]
+
+
+@needs_clickhouse
+async def test_the_copy_that_answers_decides_what_the_caller_is_told(
+    preview: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A copy a run wrote again under the other name keeps its id and leaves a tombstone
+    behind it. The live copy answers for the candidate, and whether the caller reads that
+    row decides the answer: a served copy over a hidden tombstone is named, and a hidden
+    copy over a served tombstone is a collision. Fails when the caller is judged by the
+    id, which both rows carry."""
+    served, hidden = "p/served-over-hidden-tombstone", "q/hidden-over-served-tombstone"
+    preview.ch = LocalCH(
+        *_setup(
+            _source(served),
+            _copy(served, status="proposed"),
+            _source(hidden),
+            _copy(hidden, tombstoned_at=_PAST),
+        ),
+        _labelled_copy(served, 8, tombstoned_at=_PAST),
+        _labelled_copy(hidden, 8, status="proposed"),
+    )
+    monkeypatch.setattr(label_scope, "_loader", _serves_team_set_7)
+    out = await run()
+    assert {r.memory_key: (r.status, r.reason, r.target_memory_id) for r in out.rows} == {
+        served: ("noop", "pending", str(uuid.uuid5(uuid.NAMESPACE_URL, f"{TEAM}/{served}"))),
+        hidden: ("refused", "collision", ""),
+    }
+
+
+@needs_clickhouse
+async def test_a_copy_the_caller_reads_on_its_own_rows_is_named(
+    preview: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The caller reads label set 9 of the destination's shadow on the rows it wrote
+    alone, and wrote this rule's undecided copy there: the answer names the copy and
+    counts it in `pending`, as `memory.get` serves it. Fails when the condition of the
+    rows served is rendered without the table that names a row's writer."""
+    key = "r/own-copy"
+    copy = _copy(key, namespace=naming.shadow_of(TEAM), status="proposed")
+    preview.ch = LocalCH(
+        *_setup(_source(key)),
+        f"INSERT INTO loom.memory ({_COLUMNS}, label_set_id, actor, source_trace) VALUES "
+        f"{copy[:-1]}, 9, 'agent:feeder', 'copy_rule:runbooks@3')",
+    )
+
+    async def own_rows(org: str, targets: Any) -> label_scope.LabelScope:
+        if TEAM not in (targets or ()):
+            return label_scope.LabelScope(targets=targets)
+        return label_scope.LabelScope(
+            targets=targets,
+            own_only={naming.shadow_of(TEAM): frozenset({9})},
+            own_actor="agent:feeder",
+        )
+
+    monkeypatch.setattr(label_scope, "_loader", own_rows)
+    out = await run()
+    named = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{TEAM}/{key}"))
+    assert [(r.memory_key, r.status, r.reason, r.target_memory_id) for r in out.rows] == [
+        (key, "noop", "pending", named)
+    ]
+    assert out.pending == 1
+
+
 def _others(key: str, *deleted: bool) -> list[str]:
     """The destination's rows at `key` under three identities that are not a copy's,
     each deleted where `deleted` says so. The first two sort before a copy's identity in
@@ -355,7 +577,9 @@ async def test_the_destination_read_answers_two_rows_a_key_and_the_same_outcome(
         *_others("s/free", True, True, True),
     )
     keys = ["p/copied", "q/removed", "r/taken", "s/free"]
-    held = await copy_rules.memory_repo.rows_at_keys(ORG, TEAM, keys, ch=LocalCH(*setup))
+    held = await copy_rules.memory_repo.rows_at_keys(
+        ORG, TEAM, keys, label=label_scope.every_row(TEAM), ch=LocalCH(*setup)
+    )
     at_key: dict[str, list[dict[str, Any]]] = {key: [] for key in keys}
     for row in held:
         at_key[row["memory_key"]].append(row)
@@ -363,7 +587,7 @@ async def test_the_destination_read_answers_two_rows_a_key_and_the_same_outcome(
 
     def outcome(key: str, sha256: str = H1) -> tuple[str, str]:
         source = SimpleNamespace(memory_id=mid(key), namespace=SOURCE, content_sha256=sha256)
-        judged = destination_outcome(source, at_key[key])
+        judged = outcome_with(source, at_key[key], deciding_copy(source, at_key[key]))
         return judged.status, judged.reason
 
     # The copy is one of the two rows, whatever else holds the key.
@@ -403,6 +627,35 @@ async def test_more_than_1000_matches_answer_truncated(preview: Any) -> None:
     assert (whole.truncated, whole.matched, len(whole.rows)) == (False, 1000, 100)
 
 
+@needs_clickhouse
+async def test_the_candidates_read_takes_the_source_alone_under_a_plain_limit(
+    preview: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """1,000 of the source's own memories and two rows of its derived shadow the caller
+    is served, sorted before and after them: the statement reads the source namespace
+    alone and stops at the bound with a plain `LIMIT`, which lets ClickHouse sort only the
+    rows it keeps, so the evaluation is whole and names no shadow row. Fails when the read
+    takes the shadow too, or bounds each namespace apart (`LIMIT BY`), which sorts every
+    match."""
+    shadow = naming.shadow_of(SOURCE)
+    label = ("label_set_id, input_namespaces", "7, ['r1#0']")
+    preview.ch = RecordedCH(
+        *_bulk(MAX_CANDIDATES),
+        _labelled("a/served", shadow, *label),
+        _labelled("z/served", shadow, *label),
+    )
+    monkeypatch.setattr(label_scope, "_loader", _serves_set_7)
+    out = await run(limit=1000)
+    assert (out.truncated, out.matched, out.refused) == (False, MAX_CANDIDATES, 0)
+    assert [out.rows[0].memory_key, out.rows[-1].memory_key] == ["bulk/0000", "bulk/0999"]
+    [(sql, params, answer)] = [a for a in preview.ch.answers if "{lim:UInt32}" in a[0]]
+    # The label condition names the source alone, and binds no shadow.
+    assert "namespace = {ls_t0:String}" in sql and params["ls_t0"] == SOURCE
+    assert shadow not in repr(params)
+    assert sql.rstrip().endswith("LIMIT {lim:UInt32}") and " BY namespace" not in sql
+    assert {row["namespace"] for row in answer} == {SOURCE}
+
+
 # ---------------------------------------------------------------- refusals: nothing is read
 
 
@@ -429,9 +682,8 @@ async def test_a_caller_who_cannot_read_the_source_is_refused_before_any_read(
 ) -> None:
     with pytest.raises(AuthInsufficientError) as refused:
         await run(OUTSIDER)
-    assert str(refused.value) == (
-        "the caller cannot read acme/alice-notes, the source of copy rule 'runbooks'"
-    )
+    # The source is named only to a reader of it.
+    assert str(refused.value) == "the caller cannot read the source of copy rule 'runbooks'"
     assert preview.asked == [(SOURCE, Role.VIEWER)]
     assert (preview.published, preview.restricted) == ([], [])
 
@@ -480,7 +732,15 @@ def stubbed(preview: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
     """The handler over reads that answer `preview.read`, `preview.held` and
     `preview.copies`."""
     preview.read, preview.held, preview.calls = [], [], []
-    preview.copies = {"pending": 0, "stopped": 0, "stopped_rows": []}
+    preview.copies = {
+        "undecided": 0,
+        "pending": 0,
+        "shared": 0,
+        "shared_ids": frozenset(),
+        "stopped": 0,
+        "stopped_rows": [],
+        "stopped_labels": [],
+    }
 
     async def candidates(org: str, source: str, conditions: Any, **named: Any) -> list[Any]:
         preview.calls.append(("candidates", org, source, named["limit"], named["scope"].scope))

@@ -120,8 +120,8 @@ function runHook(payload, { tmp, url = "http://127.0.0.1:9", env = {}, client = 
     child.on("close", () => {
       // The events this run judged.
       const events = spooled(tmp).filter((e) => !before.has(e.event_id));
-      const hso = out ? JSON.parse(out).hookSpecificOutput : {};
-      resolve({ deny: hso.permissionDecisionReason ?? null, updatedInput: hso.updatedInput ?? null, events });
+      const hso = (out ? JSON.parse(out).hookSpecificOutput : null) ?? {};
+      resolve({ deny: hso.permissionDecisionReason ?? null, updatedInput: hso.updatedInput ?? null, events, out });
     });
     child.stdin.end(JSON.stringify(payload));
   });
@@ -257,6 +257,7 @@ test("a checkout behind the index is answered for a file no commit since the bas
       base_commit: head,
       as_of: FAR_BEHIND,
       consumer: "claude-code-shunt",
+      include_per_item: "own",
     });
     assert.deepEqual(seen[1].body, {
       org: "o",
@@ -265,6 +266,7 @@ test("a checkout behind the index is answered for a file no commit since the bas
       token_budget: 4000,
       include_lessons: false,
       consumer: "claude-code-shunt",
+      include_per_item: "own",
     });
   });
   // A file the server lists runs: it differs from the indexed commit.
@@ -285,6 +287,47 @@ test("a checkout behind the index is answered for a file no commit since the bas
     assert.equal(r.deny, null);
     assertEvents(r, [{ decision: "ran_locally", reason: "index_base_unknown", tool: "Read", path: "src/a.cpp" }]);
     assert.deepEqual(lookups(seen), ["/v1/code.changed_paths"]);
+  });
+});
+
+test("a refusal is printed with what is not drawn in a path or a declaration escaped, in each client's shape", async () => {
+  const rel = "src/a\u200b.cpp";
+  const { dir, head } = checkout({ [rel]: BIG });
+  const entries = [{ ...BIG_ENTRIES[0], qualified_name: "f\u202e0" }, ...BIG_ENTRIES.slice(1)];
+  const shown = (text) => {
+    assert.ok(text.includes("instead of running Read on src/a\\u200b.cpp; this is the result"), text);
+    assert.ok(text.includes("\n1-1 f\\u202e0 int f0()\n451-451 f450 int f450()\n"), text);
+    assert.doesNotMatch(text, /[\u200b\u202e]/);
+  };
+  await withServer(outlineAt(head, entries), async (url) => {
+    const claude = await runHook(readOf(dir, rel), { tmp: seed(dir), url });
+    shown(claude.deny);
+    // What is sent and spooled is the path as it is.
+    assertEvents(claude, [{ decision: "answered", tool: "Read", path: rel }]);
+    // A client that reads another shape: a decision and its reason.
+    const gemini = await runHook(
+      { tool_name: "read_file", tool_input: { file_path: path.join(dir, rel) }, cwd: dir, session_id: "e2e-gemini" },
+      { tmp: seed(dir), url, client: ["gemini"] },
+    );
+    const answer = JSON.parse(gemini.out);
+    assert.deepEqual(Object.keys(answer), ["decision", "reason"]);
+    assert.equal(answer.decision, "deny");
+    shown(answer.reason.replace("running read_file on", "running Read on"));
+    // A client that reads the refusal in two fields.
+    const cursor = await runHook(
+      {
+        tool_name: "Shell",
+        tool_input: { command: `cat ${rel}`, cwd: dir },
+        workspace_roots: [dir],
+        conversation_id: "e2e-cursor",
+      },
+      { tmp: seed(dir), url, client: ["cursor"] },
+    );
+    const messages = JSON.parse(cursor.out);
+    assert.deepEqual(Object.keys(messages), ["permission", "user_message", "agent_message"]);
+    assert.equal(messages.permission, "deny");
+    shown(messages.user_message.replace("running cat on", "running Read on"));
+    assert.equal(messages.agent_message, messages.user_message);
   });
 });
 
@@ -1161,3 +1204,52 @@ for (const status of ["modified", "untracked"]) {
     });
   }
 }
+
+test("an unindexed checkout is named once per session, and Cursor's allow stays {}", async (t) => {
+  const { dir } = checkout({ "src/a.cpp": "int a;\n" });
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-shunt-skip-")));
+  t.after(() => {
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+  const read = { ...readOf(dir, "src/a.cpp"), session_id: "skip-1" };
+  const first = await runHook(read, { tmp });
+  const told = JSON.parse(first.out).hookSpecificOutput;
+  assert.equal(told.permissionDecision, undefined);
+  assert.match(told.additionalContext, /no git remote Loom can match/);
+  assert.match(told.additionalContext, /Repositories → Add repository/);
+  const second = await runHook(read, { tmp });
+  assert.equal(second.out, "");
+  const cursor = await runHook({ ...read, session_id: "skip-cursor" }, { tmp, client: ["cursor"] });
+  assert.deepEqual(JSON.parse(cursor.out), {});
+});
+
+test("only reads and searches count, and reporting off records no checkout", async (t) => {
+  const { dir } = checkout({ "a.cpp": "int a;\n" });
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-shunt-report-")));
+  t.after(() => {
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+  const call = { cwd: dir, session_id: "skip-shell", tool_name: "Bash", tool_input: { command: "pwd" } };
+  const client = ["codex"];
+  const state = path.join(tmp, ".loom", "state");
+  const tallies = () => (fs.existsSync(state) ? fs.readdirSync(state).filter((f) => f.startsWith("shunt-tally")) : []);
+  // A cold cache lets Codex refresh the repository lookup even for a plain shell command.
+  assert.equal((await runHook(call, { tmp, client })).out, "");
+  assert.deepEqual(tallies(), []);
+  await runHook(readOf(dir, "a.cpp"), { tmp, env: { LOOM_SHUNT_REPORT: "off" } });
+  assert.deepEqual(tallies(), []);
+  const read = { ...call, tool_input: { command: "cat a.cpp" } };
+  const replies = await Promise.all(Array.from({ length: 4 }, () => runHook(read, { tmp, client })));
+  assert.equal(replies.filter((r) => r.out.includes("no git remote")).length, 1);
+  const check = path.join(path.dirname(HOOK), "..", "bin", "loom-code-check.mjs");
+  const status = (report) =>
+    execFileSync(process.execPath, [check, "--cwd", dir], {
+      env: hostEnv({ PATH: process.env.PATH, HOME: tmp, TMPDIR: tmp, LOOM_API_KEY: TOKEN, LOOM_SHUNT_REPORT: report }),
+      encoding: "utf8",
+    });
+  assert.match(status("on"), /local-runs: no_remote 4/);
+  assert.doesNotMatch(status("off"), /local-runs/);
+  for (const file of tallies()) assert.ok(!fs.readFileSync(path.join(state, file), "utf8").includes(dir));
+});

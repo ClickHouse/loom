@@ -8,10 +8,11 @@ namespace is one branch's indexed head, so the answer says what the two indexes 
 what a merge would do. Both heads are pinned in the answer, and `divergence` gives their
 merge-base and ahead/behind counts from the shared git mirror when this process holds it.
 `heads_stable` is false when a head or its commit cursor moves, the definition reads
-disagree, or the rows supply evidence of an unfinished publish. The fence re-reads the
-definition capture, symbols and fingerprints for the paths the diff compared. A commit
-outside the pinned head's history with a different blob at the definition's path, or a
-file blob outside its tree, is also evidence.
+disagree, or the rows supply evidence of an unfinished publish; for an entry another Loom
+instance indexes, also while a shipment is half applied or when one was applied during
+the call. The fence re-reads the definition capture, symbols and fingerprints for the
+paths the diff compared. A commit outside the pinned head's history with a different blob
+at the definition's path, or a file blob outside its tree, is also evidence.
 An earlier writer can start a delete before the request with no cursor: a live file row
 that records chunks over an entirely tombstoned cohort exposes that window even with
 no mirror. A stable result reports agreement of the available checks.
@@ -42,12 +43,15 @@ from server.code.api.models_branch import (
     CodeBranchDiffInput,
     CodeBranchDiffOutput,
 )
+from server.code.app import shipments
 from server.code.app.common import (
     index_as_of,
     require_code_intel,
     resolve_code_identity,
 )
+from server.code.app.shipments import external
 from server.code.app.spans import code_span, set_code_span_attributes, span_attrs
+from server.code.app.stable_head import unread
 from server.code.domain.index.branch_diff import (
     DefinitionChange,
     FileDiff,
@@ -95,7 +99,8 @@ async def _compare(
     from server.core.errors import PreconditionFailedError
 
     repo = CodeRepo()
-    (head_commit, base_commit), publishing = await _published_heads(repo, org, [ns, against])
+    before = await _published_heads(repo, org, [ns, against])
+    head_commit, base_commit = before.heads
     missing = [n for n, c in ((ns, head_commit), (against, base_commit)) if not c]
     if missing:
         raise PreconditionFailedError(
@@ -151,23 +156,21 @@ async def _compare(
             files,
             input.limit,
         )
-    stable = (
-        not publishing
-        and overlaps_stable
-        and await _settled(
-            repo,
-            org,
-            {ns: head_commit, against: base_commit},
-            input.path_prefix,
-            manifests={ns: head_files, against: base_files},
-            captures={
-                ns: _Captured(head_capture[0], head_capture[1], tuple(read_paths), reads[ns]),
-                against: _Captured(
-                    base_capture[0], base_capture[1], tuple(read_paths), reads[against]
-                ),
-            },
-        )
+    fenced = not before.busy and overlaps_stable
+    stable = fenced and await _settled(
+        repo,
+        org,
+        {ns: head_commit, against: base_commit},
+        input.path_prefix,
+        applied=before.applied,
+        manifests={ns: head_files, against: base_files},
+        captures={
+            ns: _Captured(head_capture[0], head_capture[1], tuple(read_paths), reads[ns]),
+            against: _Captured(base_capture[0], base_capture[1], tuple(read_paths), reads[against]),
+        },
     )
+    if not fenced:
+        await _read_after(org, [ns, against])
     head_as_of, base_as_of = await asyncio.gather(
         _as_of(repo, org, ns, head_commit), _as_of(repo, org, against, base_commit)
     )
@@ -203,9 +206,18 @@ async def _compare(
     return out
 
 
+@dataclass(frozen=True, slots=True)
+class _Published:
+    """What one read of the namespaces' state rows says, by namespace in order."""
+
+    heads: tuple[str, ...]  # each `git_head`
+    applied: tuple[str, ...]  # each shipment applied last, '' for an entry indexed here
+    busy: bool  # whether any is partway through publishing a commit
+
+
 async def _published_heads(
-    repo: CodeRepo, org: str, namespaces: list[str]
-) -> tuple[tuple[str, ...], bool]:
+    repo: CodeRepo, org: str, namespaces: list[str], *, after: bool = False
+) -> _Published:
     """Each namespace's `git_head`, and whether any is partway through publishing a
     commit: an incremental pass writing a commit on top of `git_head` (its slice cursor
     names that base), or a bootstrap between its slices (its index cursor set). The
@@ -217,23 +229,50 @@ async def _published_heads(
     clock than the last one, or a replica behind the writer's, still shows the cursor. A
     writer of an earlier build sets no cursor for a commit of one round and clears it
     before `git_head` moves, so a missing cursor proves nothing alone: `_settled` reads
-    the rows too. One read of the namespaces' state rows."""
+    the rows too.
+
+    An entry another Loom instance indexes publishes shipments instead: it is partway
+    through one while its state names a shipment not applied to its end. Its state comes
+    from the call's shipment reads (`after`: the read after the diff's reads); a failed
+    read refuses the diff before its reads and counts as partway after them."""
     from server.code.app.index.bootstrap import CURSOR_KEY
     from server.code.app.index.pass_stream import SLICE_KEY
+    from server.code.domain.index.state import SHIPMENT_KEY, shipment_unfinished
     from server.core.ch import own_write_reads
 
-    with own_write_reads():
-        states = await repo.all_state_many([(org, n) for n in namespaces])
-    sides = [states.get((org, n)) or {} for n in namespaces]
+    shipped = [n for n in namespaces if external(org, n)]
+    local = [(org, n) for n in namespaces if n not in shipped]
+    states: dict[str, IndexState | None] = {}
+    if local:
+        with own_write_reads():
+            rows = await repo.all_state_many(local)
+        states = {n: rows.get((org, n)) or {} for _, n in local}
+    if shipped:
+        rnd = await shipments.begin(repo, org, shipped)
+        assert rnd is not None  # the namespaces are external, so the round reads them
+        if after:
+            await rnd.settle(shipped)
+        states |= {n: rnd.latest(n) for n in shipped}
+        if not after and None in states.values():
+            raise unread()
+    sides = [(states[n] or {}, n in shipped) for n in namespaces]
 
     def value(state: IndexState, key: str) -> str:
         return str((state.get(key) or {}).get("value") or "")
 
-    def busy(state: IndexState) -> bool:
+    def busy(state: IndexState, shipped: bool) -> bool:
         base, dots, _ = value(state, SLICE_KEY).partition("..")
-        return bool(value(state, CURSOR_KEY)) or (bool(dots) and base == value(state, "git_head"))
+        return (
+            bool(value(state, CURSOR_KEY))
+            or (bool(dots) and base == value(state, "git_head"))
+            or shipment_unfinished(state, external=shipped)
+        )
 
-    return tuple(value(s, "git_head") for s in sides), any(busy(s) for s in sides)
+    return _Published(
+        heads=tuple(value(s, "git_head") for s, _ in sides),
+        applied=tuple(value(s, SHIPMENT_KEY) if ext else "" for s, ext in sides),
+        busy=any(busy(s, ext) for s, ext in sides) or None in states.values(),
+    )
 
 
 async def _head_tree(org: str, ns: str, head: str, paths: list[str]) -> dict[str, str] | None:
@@ -405,6 +444,7 @@ async def _settled(
     heads: dict[str, str],
     prefix: str,
     *,
+    applied: tuple[str, ...],
     manifests: dict[str, Manifest] | None = None,
     paths: set[str] | None = None,
     captures: dict[str, _Captured] | None = None,
@@ -421,12 +461,21 @@ async def _settled(
     manifests against its tree. When a mirror is unavailable the store checks
     still run. An older publication without a cursor, evidence in the checked
     rows or a usable mirror can be invisible to this fence.
+
+    An entry another Loom instance indexes is fenced by its state reads instead of the
+    row versions (`applied`, as the first state read found them): a snapshot of the head's
+    own commit writes rows after a `git_head` row it leaves as it was, which would read as
+    unpublished.
     """
-    after, publishing = await _published_heads(repo, org, list(heads))
-    if publishing or after != tuple(heads.values()):
+    after = await _published_heads(repo, org, list(heads), after=True)
+    if after.busy or after.heads != tuple(heads.values()) or after.applied != applied:
         return False
     unnamed = await asyncio.gather(
-        *(repo.rows_after_head(org, n, head, prefix, _chunk_model()) for n, head in heads.items())
+        *(
+            repo.rows_after_head(org, n, head, prefix, _chunk_model())
+            for n, head in heads.items()
+            if not external(org, n)
+        )
     )
     if any(unnamed):
         return False
@@ -525,14 +574,14 @@ async def _tree_holds(
 
 async def _refused_at_head(org: str, ns: str, head: str, paths: list[str]) -> set[str]:
     """The `paths` the namespace's own rules refuse at `head`: not under its prefixes, or
-    refused by its denylist with the ignore file and `.gitattributes` read at that head.
-    A file refused only as generated is not one of them: ingest still declares its definitions
-    (`declared=True`). The test ingest applies to a path (`ingest_pass._scope_of`), asked of
-    the rules the branch
-    is published under. A path refused there is one the index declines to hold, so its
-    tombstone is not a publish in progress, whether or not the file ever changed. Both rule
-    files are read inside one `code_branch_diff_divergence_timeout_s`; a read that runs past
-    it raises `gitrepo.GitTimedOut`, which `_tree_holds` reads as a fence it could not check."""
+    refused by its denylist with the ignore file and `.gitattributes` read at that head. A
+    file refused only as generated is not one of them: ingest still declares its definitions
+    (`declared=True`). The test ingest applies to a path (`denylist.scope_at`), asked of the
+    rules the branch is published under. A path refused there is one the index declines to
+    hold, so its tombstone is not a publish in progress, whether or not the file ever
+    changed. Both rule files are read inside one `code_branch_diff_divergence_timeout_s`; a
+    read that runs past it raises `gitrepo.GitTimedOut`, which `_tree_holds` reads as a
+    fence it could not check."""
     if not paths:
         return set()
     from server.code.app.index import gitrepo
@@ -550,13 +599,25 @@ async def _refused_at_head(org: str, ns: str, head: str, paths: list[str]) -> se
     return {p for p in paths if not takes_path(cfg.path_prefixes, denylist, p, declared=True)}
 
 
+async def _read_after(org: str, namespaces: list[str]) -> None:
+    """The state read after the diff's reads for the sides another Loom instance indexes,
+    which `_settled` makes when it runs: their blocks are made from it."""
+    rnd = shipments.current(org)
+    shipped = [n for n in namespaces if rnd is not None and rnd.covers(n)]
+    if rnd is not None and shipped:
+        await rnd.settle(shipped)
+
+
 async def _as_of(repo: CodeRepo, org: str, ns: str, commit: str) -> dict[str, Any]:
     """The namespace's provenance block when it names `commit`, the head the answer
     pinned, and {} otherwise: `index_as_of` serves from a 30 s cache, which can still
-    name the commit before that head."""
+    name the commit before that head. For an entry another Loom instance indexes it is
+    made from the call's shipment reads, stale when a shipment was applied between them."""
+    rnd = shipments.current(org)
+    since = rnd.watch(ns) if rnd is not None and rnd.covers(ns) else None
     try:
         async with asyncio.timeout(settings.code_branch_diff_divergence_timeout_s):
-            block = await index_as_of(repo, org, ns)
+            block = await index_as_of(repo, org, ns, since=since)
     except TimeoutError:
         # an unknown freshness, as `index_as_of` notes a failed read
         degradations.partial("code_index", "as_of_unread", "read past the divergence budget")
@@ -769,7 +830,8 @@ async def _overlap_with(
     """(the sibling's head, the definitions it shares with `here`, whether its rows held
     still at that head through the read), None without an index. The sibling is fenced
     as the pair is: its state before the reads, `_settled` after them."""
-    (head,), publishing = await _published_heads(repo, org, [sibling])
+    before = await _published_heads(repo, org, [sibling])
+    (head,) = before.heads
     if not head:
         return None
     wanted = paths[: settings.code_branch_diff_max_definition_paths]
@@ -788,11 +850,12 @@ async def _overlap_with(
     there, _moved = diff_definitions(
         symbols, {p: base.symbols.get(p, []) for p in differing}, fps, base.fingerprints
     )
-    held = not publishing and await _settled(
+    held = not before.busy and await _settled(
         repo,
         org,
         {sibling: head},
         base.prefix,
+        applied=before.applied,
         manifests={sibling: theirs},
         paths=set(wanted),
         captures={

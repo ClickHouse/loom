@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { COMMIT_CHARS, DOCS_TEXT, type DocsTextKey, docsText, linkedName, shortCommit } from "./docsText";
+import { COMMIT_CHARS, DOCS_TEXT, type DocsTextKey, docsCount, docsText, linkedName, shortCommit } from "./docsText";
 
 // The rows whose wording the living-documents views and Take it up in the namespace and
 // collection views must keep exactly, each with its template. A key a view needs beyond
@@ -42,8 +42,9 @@ const CATALOGUE: Record<string, string> = {
   "ui.callout.replace": "Replace…",
   "ui.callout.review_draft": "Review the draft",
   "ui.callout.confirm_back": "Confirm all back to anchored text ({n})",
-  "ui.still_accurate.text": "Records that this section still holds after the change. It records no stewardship review.",
-  "ui.mine.empty": "Nothing here is yours to act on; set stewards with Stewardship…",
+  "ui.still_accurate.text":
+    "Records that this section still holds after the change. This does not count as a scheduled review.",
+  "ui.mine.empty": "Nothing is assigned to you. Open Owners & review dates…",
   "ui.not_supported": "This server does not support {field}; nothing was listed.",
   "ui.reports.title": "Open outdated reports ({n})",
   "ui.reports.title_mine": "Your open outdated reports ({n})",
@@ -76,7 +77,6 @@ const LINKS: Record<string, string> = {
   "ui.links.state.returned": "Back to the text used",
   "ui.links.state.unreadable": "A source you can't read",
   "ui.links.into_revised": "Built from an older revision",
-  "ui.links.from_empty": "Not built from other documents.",
   "ui.links.into_empty": "Nothing here was built from this document.",
   "ui.links.into_unread": "What was built from this document could not be read.",
   "ui.links.into_more": "and more",
@@ -84,7 +84,6 @@ const LINKS: Record<string, string> = {
   "ui.links.properties": "Properties",
   "ui.links.property": "Property",
   "ui.links.value": "Value",
-  "ui.links.properties_empty": "No frontmatter properties.",
   "ui.links.properties_skipped": "Stored; not served as properties: {skipped}.",
   "ui.links.replaced_by": "Replaced by {title}",
   "ui.links.replaced_by_unreadable": "Replaced by a document you can't read",
@@ -100,7 +99,6 @@ const LINKS: Record<string, string> = {
   "ui.links.replaces_hint": "An address in this namespace, or knowledge:<namespace>/<address>.",
   "ui.links.replaces_add": "Add",
   "ui.links.replaces_remove": "Remove {name}",
-  "ui.links.replaces_max": "At most {n} documents.",
   "ui.links.replaces_unknown": "No document you can write is at this address.",
   "ui.links.replaces_saved": "Saved the documents this one replaces.",
   "ui.links.save": "Save",
@@ -109,6 +107,86 @@ const LINKS: Record<string, string> = {
   "ui.links.filter_max": "At most {n} property filters.",
   "ui.links.hide_replaced": "Hide replaced",
   "ui.links.none": "No document here matches these filters.",
+};
+
+// The document view's Links section, each key with its wording.
+const ITEM_LINKS: Record<string, string> = {
+  "ui.item_links.heading": "Links",
+  "ui.item_links.depth": "Depth",
+  "ui.item_links.step_one": "1 step",
+  "ui.item_links.step_two": "2 steps",
+  "ui.item_links.direction": "Direction",
+  "ui.item_links.both": "Both",
+  "ui.item_links.outgoing": "Outgoing",
+  "ui.item_links.incoming": "Incoming",
+  "ui.item_links.leads": "Show leads",
+  "ui.item_links.relations": "Relations",
+  "ui.item_links.all_relations": "All relations",
+  "ui.item_links.hop_direct": "Directly linked",
+  "ui.item_links.hop_two": "Two steps away",
+  "ui.item_links.hop_more": "{n} steps away",
+  "ui.item_links.edge_out": "outgoing",
+  "ui.item_links.edge_in": "incoming",
+  "ui.item_links.asserter_count": "asserted by {n}",
+  "ui.item_links.lead_badge": "Lead",
+  "ui.item_links.state.revised": "Revised",
+  "ui.item_links.state.gone": "Deleted",
+  "ui.item_links.state.unresolved": "Not found",
+  "ui.item_links.moved_from": "moved from {address}",
+  "ui.item_links.node_cut": "More links",
+  "ui.item_links.hub": "Hub: {n} links, not expanded",
+  "ui.item_links.more": "Show more",
+  "ui.item_links.cut_nodes": "Stopped at the node limit.",
+  "ui.item_links.cut_reply": "Stopped at the reply size limit.",
+  "ui.item_links.depth_clamped": "Depth limited to {n} by this server.",
+  "ui.item_links.empty_strong": "No strong links.",
+  "ui.item_links.empty_all": "No links.",
+  "ui.item_links.empty_stored_strong": "No strong stored links.",
+  "ui.item_links.empty_stored_all": "No stored links.",
+  "ui.item_links.missing": "This document is not available.",
+  "ui.item_links.retry": "Retry",
+  "ui.item_links.derived.label": "Include derived",
+  "ui.item_links.derived.hint": "Links computed at read from this namespace's rules. Nothing is stored.",
+  "ui.item_links.derived.heading": "Derived",
+  "ui.item_links.derived.empty": "No derived links.",
+  "ui.item_links.derived.filtered":
+    "Derived links come only from the rules the Relations filter names. Clear it to apply every rule.",
+  "ui.item_links.derived.via": "via",
+  "ui.item_links.derived.field": "derived links",
+  "ui.item_links.derived.relation_retired": "{rule} answers nothing: its relation {relation} was retired.",
+  "ui.item_links.derived.nodes": "{rule} stopped at the node limit.",
+  "ui.item_links.derived.seeds": "{rule} stopped where one step reached too many items.",
+  "ui.item_links.derived.hub": "{rule} did not walk through an item with too many links.",
+  "ui.item_links.derived.rules_capped": "{rule} was not walked: this read reached its limit on rules.",
+  "ui.item_links.derived.rule_unreadable": "{rule} is stored in a form this server cannot read.",
+  "ui.item_links.derived.rule_too_long": "{rule} was skipped: its path is longer than this server allows.",
+  "ui.item_links.derived.warning": "{rule} answered fewer links than it could:",
+  "ui.item_links.finding.chip": "Agent finding",
+  "ui.item_links.finding.by": "by {agents}",
+  "ui.item_links.finding.decided": "Decided",
+  "ui.item_links.finding.confirmed_by": "confirmed by {people}",
+  "ui.item_links.finding.confirm": "Confirm",
+  "ui.item_links.finding.confirm_title": "Confirm this finding?",
+  "ui.item_links.finding.confirm_message":
+    'It becomes a decided link between {item} and the finding "{record}", recorded as your decision. It stays until the finding\'s record is erased.',
+  "ui.item_links.finding.changed": "The finding changed since it was shown. The links were read again.",
+  "ui.item_links.finding.not_served": "This server does not confirm findings yet. Try again after the upgrade.",
+};
+
+// The Properties panel's Facets block: its caption and column heads, the Explain toggle,
+// its states, and the words of each value's origin.
+const FACETS: Record<string, string> = {
+  "ui.facets.title": "Facets",
+  "ui.facets.field": "Field",
+  "ui.facets.values": "Values",
+  "ui.facets.explain": "Explain",
+  "ui.facets.explain_loading": "Reading where each value came from…",
+  "ui.facets.explain_retry": "Retry",
+  "ui.facets.explain_unserved": "This server does not explain facets yet.",
+  "ui.facets.from": "{rule} · {input}",
+  "ui.facets.entry": "map entry {n}",
+  "ui.facets.generation": "template {generation}",
+  "ui.facets.inputs": "from {inputs}",
 };
 
 // The `ui.review.*` group: a place's Agent drafts and protected prefixes, a collection's
@@ -143,7 +221,6 @@ const REVIEW: Record<string, string> = {
   "ui.review.remove": "Remove",
   "ui.review.add": "Add",
   "ui.review.saved": "Document rules saved",
-  "ui.review.rules_unknown": "This server does not set document rules yet.",
   "ui.review.dialog_title": "Document rules · {collection}",
   "ui.review.loading": "Loading document rules",
   "ui.review.one_collection": "Applies to this collection only.",
@@ -189,7 +266,6 @@ const REVIEW: Record<string, string> = {
   "ui.review.protected_done": "Protected {n} documents",
   "ui.review.protected_done_one": "Protected 1 document",
   "ui.review.protected_only": "Protected only",
-  "ui.review.protected_only_hint": "Only the documents an agent cannot change",
   "ui.review.protected_ignored": "The Protected filter is not available on this deployment yet.",
   "ui.review.none_protected": "None of the selected documents was protected one by one.",
   "ui.review.remove_failed": "Couldn't remove protection from {name}",
@@ -205,7 +281,6 @@ const REVIEW: Record<string, string> = {
   "ui.review.new_document": "New document, draft waiting",
   "ui.review.new_document_sr": ", a new document: its first draft waits for review",
   "ui.review.has_draft": "Has draft",
-  "ui.review.has_draft_hint": "Only the documents with a draft waiting for review",
   "ui.review.has_draft_ignored": "The Has draft filter is not available on this deployment yet.",
   "ui.review.title": "Draft of {uri}",
   "ui.review.draft_loading": "Loading the draft",
@@ -256,6 +331,9 @@ const REVIEW: Record<string, string> = {
   "ui.review.note_missing": "Say why the draft is rejected",
   "ui.review.decide_person_only": "Only a person publishes or rejects a draft. Sign in as a person.",
   "ui.review.publish": "Publish",
+  "ui.review.publish_confirm": "Publish this draft?",
+  "ui.review.publish_confirm_body":
+    "Readers are served what it changes from now on. A publish is not undone: a later draft replaces it.",
   "ui.review.reject": "Reject",
   "ui.review.published_toast": "Published as revision {revision}",
   "ui.review.published_links_toast": "Links published; revision {revision} stays live",
@@ -274,7 +352,7 @@ const REVIEW: Record<string, string> = {
   "ui.review.size.more": "+{n} bytes",
   "ui.review.size.less": "−{n} bytes",
   "ui.review.queue_intro":
-    "Agents' edits of this namespace's documents that wait for a person. A draft opens in the Library, where it is published or rejected.",
+    "Agents' edits of this namespace's documents that wait for a person. A draft opens in Documents, where it is published or rejected.",
   "ui.review.queue_line": "Review the draft by {author}",
   "ui.review.queue_line_code": "Review the code draft of {uri}, asked for by {author}",
   "ui.review.queue_age": "{age} ago",
@@ -287,7 +365,7 @@ const REVIEW: Record<string, string> = {
   "ui.review.queue_not_served": "This server does not hold document drafts.",
   "ui.review.in_collections": "Document drafts in collections ({n})",
   "ui.review.tab": "Document drafts",
-  "ui.review.worklist_link": "Review the draft of {uri} in the Library",
+  "ui.review.worklist_link": "Review the draft of {uri} in Documents",
   "ui.review.stewardship_drafts_one": "1 draft waiting",
   "ui.review.stewardship_drafts": "{n} drafts waiting",
   "ui.review.tokens_hint":
@@ -350,6 +428,16 @@ describe("DOCS_TEXT", () => {
     expect(served).toEqual(LINKS);
   });
 
+  it("holds the ui.item_links group, each key with its wording and no key past it", () => {
+    const served = Object.fromEntries(Object.entries(DOCS_TEXT).filter(([k]) => k.startsWith("ui.item_links.")));
+    expect(served).toEqual(ITEM_LINKS);
+  });
+
+  it("holds the ui.facets group, each key with its wording and no key past it", () => {
+    const served = Object.fromEntries(Object.entries(DOCS_TEXT).filter(([k]) => k.startsWith("ui.facets.")));
+    expect(served).toEqual(FACETS);
+  });
+
   it("holds the ui.review group, each key with its wording and no key past it", () => {
     const served = Object.fromEntries(Object.entries(DOCS_TEXT).filter(([k]) => k.startsWith("ui.review.")));
     expect(served).toEqual(REVIEW);
@@ -361,6 +449,14 @@ describe("DOCS_TEXT", () => {
       expect(template.trim()).not.toBe("");
     }
   });
+
+  // The team vocabulary names what it lists a term, never by the storage word.
+  it("calls a vocabulary item a term in every Structure string", () => {
+    const words = Object.entries(DOCS_TEXT).filter(([k]) => k.startsWith("ui.structure."));
+    // Try a prompt's strings are among them: what a prompt delivers is told as terms too.
+    expect(words.some(([k]) => k.startsWith("ui.structure.try."))).toBe(true);
+    for (const [key, template] of words) expect(template, key).not.toMatch(/\bentr(y|ies)\b/i);
+  });
 });
 
 describe("docsText", () => {
@@ -370,6 +466,14 @@ describe("docsText", () => {
     );
     expect(docsText("ui.trust.possibly_stale")).toBe("Possibly stale ({n})");
     expect(docsText("ui.covering.title_symbol", { name: "Invoice.total" })).toBe("Docs covering Invoice.total");
+  });
+
+  it("counts with the one form at 1 and fills the other fields either way", () => {
+    const fields = { names: "customer, order", tokens: "61", budget: "250" };
+    expect(docsCount("ui.structure.try.matched", 2, fields)).toBe("2 terms match: customer, order (61 of 250 tokens)");
+    expect(docsCount("ui.structure.try.matched", 1, { ...fields, names: "customer" })).toBe(
+      "1 term matches: customer (61 of 250 tokens)",
+    );
   });
 
   it("prints a commit at the length every surface prints", () => {

@@ -6,14 +6,16 @@ decision while it is set aside. The state is read from the row's own tags
 reads its kind items' tags in one statement.
 
 Its own module, imported by every model that serves it, as `models_trust` is. It also holds
-the models of the record ops (`hypothesis.record`, `requirement.record`) and of
-`memory.set_aside`, whose operations are in `ops_kinds`.
+the models of the record ops (`hypothesis.record`, `requirement.record`,
+`experiment.record`) and of `memory.set_aside`, whose operations are in `ops_kinds`, and a
+hypothesis's assessment as `memory.chain` serves it (`KindAssessment`).
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import asdict
+from datetime import datetime
 from typing import Annotated, Any, Literal
 
 from pydantic import (
@@ -24,19 +26,23 @@ from pydantic import (
     model_serializer,
 )
 
+from server.core.content_tag import CONTENT
 from server.core.naming import SENTINEL
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.memory.api.models_common import IdentityName
 from server.memory.api.models_upstream import NotLive, SettledNote
 from server.memory.domain import record_kinds
-from server.memory.domain.record_kinds import Kind, SetAsideReason
-from server.memory.domain.sensitivity import Sensitivity
+from server.memory.domain.record_kinds import Kind, Outcome, SetAsideReason
+from server.memory.domain.sensitivity import Sensitivity, holds_high_text
+from server.operations.arguments import PerItemInput
+from server.operations.base import LEDGER_WITHHELD, LedgerWithheld
 
 
 class SetAside(BaseModel):
     # Why the row was set aside: priority, constraint, scope, premise or other.
     reason: SetAsideReason
     # The note given when it was set aside, one line of at most 300 characters; '' for none.
-    note: str = ""
+    note: Annotated[str, CONTENT] = ""
     # The UTC day it was set aside, YYYY-MM-DD; '' when none was recorded.
     on: str
 
@@ -113,6 +119,22 @@ class StatusSet(BaseModel):
     status_on: str = ""
 
 
+class KindAssessment(BaseModel):
+    # experiment: an experiment's evidence edge; writer: the hypothesis writer's stated
+    # status.
+    source: Literal["experiment", "writer"]
+    # The experiment's key; '' for the writer.
+    memory_key: str = ""
+    # The evidence relation: supports, validates, refutes or tests; '' for the writer.
+    relation: str = ""
+    # What it says: supported, refuted, open, or none for tests.
+    outcome: Literal["supported", "refuted", "open", "none"]
+    # The edge's author, or the record's writer.
+    by: str = ""
+    # When it was declared or stated.
+    at: datetime
+
+
 # Text a record op takes, stored stripped; whitespace alone in a needed field answers 422
 # before any write.
 _Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
@@ -120,6 +142,8 @@ _Sentences = Annotated[str, StringConstraints(strip_whitespace=True, min_length=
 _Rationale = Annotated[str, StringConstraints(strip_whitespace=True, max_length=4000)]
 _Line = Annotated[str, StringConstraints(strip_whitespace=True, max_length=500)]
 _Condition = Annotated[str, StringConstraints(strip_whitespace=True, max_length=1000)]
+_Paragraph = Annotated[str, StringConstraints(strip_whitespace=True, max_length=2000)]
+_Ref = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
 
 
 class KindRecordInput(BaseModel):
@@ -132,11 +156,11 @@ class KindRecordInput(BaseModel):
     session_id: IdentityName = Field(default=SENTINEL)
     # The run this was recorded in (run.begin); `-` for none.
     run_id: str = Field(default=SENTINEL)
-    # The row's key; '' derives it from the name: the kind's prefix (req: or hyp:) and the
-    # name's words joined by -.
+    # The row's key; '' derives it from the name: the kind's prefix (req:, hyp: or exp:)
+    # and the name's words joined by -.
     memory_key: str = Field(default="", max_length=256)
     # A short name, the row's title.
-    name: _Name
+    name: Annotated[_Name, LEDGER_WITHHELD]
     # Keys of memories this rests on; each becomes a watched depends_on edge, and a change
     # to one flags this row.
     depends_on: list[str] = Field(default_factory=list, max_length=20)
@@ -146,30 +170,55 @@ class KindRecordInput(BaseModel):
     sensitivity: Sensitivity | None = None
 
 
-class HypothesisRecordInput(KindRecordInput):
+class HypothesisRecordInput(KindRecordInput, PerItemInput, AudienceInput):
     # The claim, as one or two sentences.
-    claim: _Sentences
+    claim: Annotated[_Sentences, LEDGER_WITHHELD]
     # What result would show the claim wrong.
-    refutation_criterion: _Condition = ""
+    refutation_criterion: Annotated[_Condition, LEDGER_WITHHELD] = ""
     # Why the team expects it to hold.
-    rationale: _Rationale = ""
+    rationale: Annotated[_Rationale, LEDGER_WITHHELD] = ""
     # open, supported or refuted, stated by the hypothesis's writer; unset keeps a status
     # already set, and a first record, or one over a row nothing assessed, reads the
     # evidence at the key.
     status: Literal["open", "supported", "refuted"] | None = None
 
 
-class RequirementRecordInput(KindRecordInput):
+class RequirementRecordInput(KindRecordInput, PerItemInput, AudienceInput):
     # What is required, as one or two sentences.
-    statement: _Sentences
+    statement: Annotated[_Sentences, LEDGER_WITHHELD]
     # Why it is required.
-    rationale: _Rationale = ""
+    rationale: Annotated[_Rationale, LEDGER_WITHHELD] = ""
     # Where it comes from: a customer, a contract, a regulation, a person.
-    source: _Line = ""
+    source: Annotated[_Line, LEDGER_WITHHELD] = ""
     # When it does not apply.
-    exception: _Condition = ""
+    exception: Annotated[_Condition, LEDGER_WITHHELD] = ""
     # Keys of memories it is derived from; each becomes a watched derived_from edge.
     derived_from: list[str] = Field(default_factory=list, max_length=20)
+
+
+class TestedHypothesis(BaseModel):
+    # The hypothesis's key.
+    key: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1024)]
+    # supports, refutes or inconclusive; written as a supports, refutes or tests edge.
+    outcome: Outcome
+
+
+class ExperimentRecordInput(KindRecordInput, PerItemInput, AudienceInput):
+    # What was tried.
+    tried: Annotated[_Sentences, LEDGER_WITHHELD]
+    # The conditions it ran under: data, load, versions.
+    conditions: Annotated[_Paragraph, LEDGER_WITHHELD] = ""
+    # What happened; '' while planned.
+    result: Annotated[_Rationale, LEDGER_WITHHELD] = ""
+    # planned or done.
+    status: Literal["planned", "done"]
+    # The hypotheses it tests, each with its outcome; a planned experiment takes only
+    # inconclusive.
+    tests: list[TestedHypothesis] = Field(default_factory=list, max_length=20)
+    # Links, run ids or file paths behind the result.
+    evidence_refs: Annotated[list[_Ref], LEDGER_WITHHELD] = Field(
+        default_factory=list, max_length=20
+    )
 
 
 class KindRecordOutput(BaseModel):
@@ -182,8 +231,8 @@ class KindRecordOutput(BaseModel):
     # True when the writer's own active record at the key existed and is now superseded by
     # this one.
     superseded_prior: bool = False
-    # How many edges this call wrote besides its depends_on and derived_from edges: 0 for a
-    # requirement or a hypothesis, which write no other edge.
+    # How many edges this call wrote besides its depends_on and derived_from edges: an
+    # experiment's edges to the hypotheses it tests; 0 for a requirement or a hypothesis.
     edges_written: int = 0
     # The depends_on and derived_from keys now linked.
     depends_on_linked: list[str] = Field(default_factory=list)
@@ -213,15 +262,33 @@ class KindRecordOutput(BaseModel):
     next: str = ""
 
 
-class HypothesisRecordOutput(KindRecordOutput):
+class HypothesisRecordOutput(KindRecordOutput, AudienceEcho):
     pass
 
 
-class RequirementRecordOutput(KindRecordOutput):
+class RequirementRecordOutput(KindRecordOutput, AudienceEcho):
     pass
 
 
-class MemorySetAsideInput(BaseModel):
+class ExperimentRecordOutput(KindRecordOutput, AudienceEcho):
+    # Tested keys with no live row you can read; no edge was written for them.
+    tests_missing: list[str] = Field(default_factory=list)
+
+
+def _note_reads_high(value: Any) -> bool:
+    """Whether a set-aside note reads as high as sent or as the row keeps it
+    (`record_kinds.clean_note`), which is the text the handler refuses."""
+    if isinstance(value, str) and holds_high_text(record_kinds.clean_note(value)):
+        return True
+    return holds_high_text(value)
+
+
+# A set-aside note that reads as high is refused, so only a refused call holds one: its
+# ledger row keeps only the note's length.
+HIGH_NOTE = LedgerWithheld(_note_reads_high)
+
+
+class MemorySetAsideInput(PerItemInput, AudienceInput):
     org: str
     namespace: str
     # The caller's identity, for which rows it may change: team rows and its own.
@@ -235,7 +302,7 @@ class MemorySetAsideInput(BaseModel):
     # Why: priority, constraint, scope, premise or other; required unless restore.
     reason: SetAsideReason | None = None
     # A note kept on one line and cut to 300 characters; required with reason other.
-    note: str = Field(default="", max_length=2000)
+    note: Annotated[str, HIGH_NOTE] = Field(default="", max_length=2000)
     # True takes the row back: its set-aside is removed and its status stays.
     restore: bool = False
 
@@ -250,7 +317,7 @@ class SetAsideRow(BaseModel):
     changed: bool
 
 
-class MemorySetAsideOutput(BaseModel):
+class MemorySetAsideOutput(AudienceEcho):
     # The key sent.
     memory_key: str
     # Every row at the key this call wrote or found already as asked: the team's rows and
@@ -259,5 +326,6 @@ class MemorySetAsideOutput(BaseModel):
     # The state of the caller's own row at the key as this call left it, else the first
     # team row's.
     kind_state: KindState
-    # Upstream notes on these rows that setting aside or restoring cleared.
+    # Upstream notes on these rows that setting them aside cleared; a restore clears only
+    # their reinstated notes, and the notes the set-aside cleared show again.
     notes_settled: list[SettledNote] = Field(default_factory=list)

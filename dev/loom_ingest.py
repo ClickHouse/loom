@@ -7,8 +7,10 @@ server converts a `.vtt` or `.transcript.json` transcript itself) and
 publish the document's next revision. This CLI parses nothing: what a
 format becomes (sections, tables, page locators) is the extractor's,
 and a format no configured extractor serves fails the job with
-`format_unavailable`. By default it waits for each job and prints how
-it ended.
+`format_unavailable`. A `.eml` or `.mbox` file, or one sent with
+`--format mail`, is threaded as the uploader's own mail, which only they
+read; `--format text` stores a mail file as one text document. By
+default it waits for each job and prints how it ended.
 
 Supported sources:
   - Local filesystem path
@@ -77,11 +79,11 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         help="JWT (default: $LOOM_API_KEY or ~/.loom/token)",
     )
     p.add_argument("--org", help="Org. Default: derived from JWT claim 'org'")
-    p.add_argument("--namespace", help="Namespace. Default: first claim 'namespaces' entry")
+    p.add_argument("--namespace", help="Namespace. Default: the token's default namespace")
     p.add_argument(
         "--title",
         help="Document title (default: the file name less its extension; a .transcript.json "
-        "file's own title, else its name)",
+        "file's own title, else its name; for a .eml or .mbox file, each thread's subject)",
     )
     p.add_argument("--tags", default="", help="Comma-separated tag list (default: none)")
     p.add_argument("--source-uri", help="Source identifier (default: file://<absolute-path>)")
@@ -123,7 +125,8 @@ def _resolve_token(args: argparse.Namespace) -> str:
 
 
 def _resolve_identity(args: argparse.Namespace, token: str) -> tuple[str, str]:
-    """Org + namespace from the CLI, falling back to the token's claims."""
+    """Org + namespace from the CLI, the org falling back to the token's claims. Either is
+    "" when neither names it: the server names the token's (`take_identity`)."""
     if args.org and args.namespace:
         return args.org, args.namespace
     from loom.token import decode_token_claims
@@ -132,12 +135,7 @@ def _resolve_identity(args: argparse.Namespace, token: str) -> tuple[str, str]:
     if claims is None:
         print("Could not decode the token as a JWT. Pass --org and --namespace.", file=sys.stderr)
         sys.exit(2)
-    org = args.org or claims.org
-    namespace = args.namespace or (claims.namespaces[0] if claims.namespaces else None)
-    if not org or not namespace:
-        print("JWT did not carry org / namespaces. Pass --org and --namespace.", file=sys.stderr)
-        sys.exit(2)
-    return org, namespace
+    return args.org or claims.org or "", args.namespace or ""
 
 
 def _parse_s3_uri(uri: str) -> tuple[str, str]:
@@ -279,15 +277,27 @@ def _plan(args: argparse.Namespace) -> list[str]:
     return [str(path)]
 
 
+# The ends of the names of the files the server titles itself: a JSON transcript by its
+# own `title`, else by its name, and each thread of a mail file by its subject.
+_MAIL = (".eml", ".mbox")
+_SERVER_TITLED = (".transcript.json", *_MAIL)
+
+
 def _default_title(name: str) -> str:
     """The title a file is given when --title gives none: its name less the extension;
-    '' for a `.transcript.json` file, which the server titles by the file's own `title`,
-    else by its name."""
-    return "" if name.casefold().endswith(".transcript.json") else Path(name).stem
+    '' for a file the server titles itself (`_SERVER_TITLED`)."""
+    return "" if name.casefold().endswith(_SERVER_TITLED) else Path(name).stem
+
+
+def _reads_as_mail(args: argparse.Namespace, file: _File) -> bool:
+    """Whether the server reads the file as mail: by the declared --format, else by its
+    name, as the server reads a declared format first."""
+    return args.format == "mail" if args.format else file.filename.casefold().endswith(_MAIL)
 
 
 def _ingest_args(args: argparse.Namespace, file: _File) -> dict[str, Any]:
-    """`knowledge.ingest`'s fields for one file, past its upload_id."""
+    """`knowledge.ingest`'s fields for one file, past its upload_id. A file read as mail
+    has threads that are the uploader's own (`own_mail`), which only they read."""
     return {
         "source_uri": args.source_uri or file.source_uri,
         "title": args.title or _default_title(file.filename),
@@ -295,6 +305,7 @@ def _ingest_args(args: argparse.Namespace, file: _File) -> dict[str, Any]:
         "metadata": {"ingested_from": file.source_uri},
         "allow_partial": args.allow_partial,
         "options": {"format": args.format} if args.format else {},
+        **({"own_mail": True} if _reads_as_mail(args, file) else {}),
     }
 
 
@@ -342,10 +353,26 @@ async def _ingest_all(
     args: argparse.Namespace, uris: list[str], token: str, org: str, namespace: str
 ) -> int:
     from loom import Agent
+    from loom.cli_default_namespace import take_identity
     from loom.errors import LoomError
 
     failures = 0
     async with Agent(org, namespace, "loom-ingest", base_url=args.base_url, api_key=token) as agent:
+        if not args.dry_run:
+            try:
+                await take_identity(
+                    agent, "loom-ingest", org=args.org or "", namespace=namespace, fallback_org=""
+                )
+            except LoomError as e:
+                print(f"✗ the token's default namespace: {e}", file=sys.stderr)
+                return 2
+            if not agent.org:
+                print(
+                    "The token names no org and the server named none. Pass --org.", file=sys.stderr
+                )
+                return 2
+            if not agent.namespace:
+                return 2
         for uri in uris:
             try:
                 file = _materialize(uri)

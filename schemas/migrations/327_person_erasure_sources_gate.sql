@@ -1,0 +1,9 @@
+-- No statement: this file raises the build's schema version past the first build whose
+-- person erasure keys a person by their upstream ids, writes those ids' hashes into the
+-- keep-out entry (`uid_sha256`, read since migration 296), takes the text out of the code
+-- plane's change-history rows (`speaker.code_rows`), rewrites the copies a mirror line
+-- includes and purges the copies of a passage its source removed since the preview. A
+-- confirmation that needs any of these waits until every live replica runs this version
+-- (`PERSON_SOURCES_MIGRATION` in server/erasure/domain/scopes.py): an older build parses
+-- no such scope, refuses such a passage as stale, has no `speaker.code_rows` step and
+-- ignores the entry's upstream ids.

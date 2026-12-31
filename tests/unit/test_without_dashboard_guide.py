@@ -4,8 +4,10 @@ every command, flag, operation, field and SDK method the page names exists, and 
 worklist sample is what `loom worklist` prints. Every page under `docs/features/`,
 `docs/guides/`, `docs/operations/` and `docs/architecture/` is read for its commands,
 flags, operations and fields too, and a feature page names the commands of the view or
-the operations it describes. Each check reads a page and returns its faults, so the last
-case can hand it a wrong line."""
+the operations it describes. The namespaces page's worklist section introduces every
+kind, names the kinds in the server's order in its sentence on their order, and names the
+kinds listed to a writer and to an admin. Each check reads a page and returns its faults,
+so the last case can hand it a wrong line."""
 
 from __future__ import annotations
 
@@ -15,24 +17,24 @@ import importlib
 import itertools
 import json
 import re
-import shlex
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import loom
 import pytest
-from loom import cli, cli_fields, cli_worklist
+from loom import cli, cli_fields, cli_memory, cli_worklist
 
+from server.cli.login import runs_sdk_command
 from server.memory.domain.worklist import KINDS
 from server.operations.dashboard import NOT_IN_DASHBOARD
 from server.operations.registry import OPERATIONS_BY_NAME
 from tests.unit._docs_tables import code_spans, ops_in, section, table
-from tests.unit.cli_commands import parsed
-from tests.unit.markdown_links import FENCE
+from tests.unit.cli_commands import command_words, console_faults, page_text
 
 ROOT = Path(__file__).resolve().parents[2]
 GUIDE = ROOT / "docs/guides/without-the-dashboard.md"
+NAMESPACES = ROOT / "docs/features/namespaces-and-sharing.md"
 SIDEBAR = ROOT / "frontend/src/layout/Sidebar.tsx"
 TREE = json.loads((ROOT / "tests/unit/snapshots/cli_tree.json").read_text(encoding="utf-8"))
 HEADING = "## Dashboard view → command and SDK call"
@@ -56,6 +58,8 @@ VIEW_COMMANDS = {
     "docs/features/memory/conflicts-and-refusal.md": (
         "loom definitions",
         "loom guardrails never-save",
+        "loom memory consolidate",
+        "loom memory consolidations",
     ),
     "docs/features/memory/procedures-and-learnings.md": ("loom learnings",),
     "docs/features/namespaces-and-sharing.md": (
@@ -72,7 +76,11 @@ VIEW_COMMANDS = {
         "loom knowledge source check",
         "loom reports list",
     ),
-    "docs/features/memory/extraction.md": ("loom memory extractions", "loom guardrails rules"),
+    "docs/features/memory/extraction.md": (
+        "loom memory extractions",
+        "loom guardrails rules",
+        "loom guardrails rules clear",
+    ),
     "docs/features/memory/history-and-provenance.md": (
         "loom stewardship",
         "loom reports file",
@@ -104,7 +112,6 @@ NOT_BUILT = {
     },
     "docs/architecture/authority-migration.md": {
         "loom authority migrate --apply: no flag --apply",
-        "loom authority migrate --abort: no flag --abort",
     },
     "docs/architecture/failure-and-recovery.md": {
         "loom authority migrate --apply: no flag --apply",
@@ -125,8 +132,6 @@ _LABEL = re.compile(r'\{\s*id:\s*"[^"]+",\s*label:\s*"([^"]+)"')
 # A printed command: a line of a code block, with or without its prompt, or a code span
 # that starts with `loom `.
 _PRINTED = re.compile(r"(?:^[ \t]*(?:\$ )?|`)loom ([^`\n]*)", re.MULTILINE)
-# The shell words that end a command.
-_END = {"|", ">", ">>", "<", ";", "&&", "\\"}
 _NAME = re.compile(r"[a-z][a-z0-9-]*")
 # A word that stands for several subcommands, such as `accept|reject`.
 _NAMES = re.compile(rf"{_NAME.pattern}(?:\|{_NAME.pattern})+")
@@ -136,9 +141,68 @@ _SDK_NAME = re.compile(r"agent((?:\.\w+)+)(\.\*)?")
 _SDK_MODULE = re.compile(r"(loom\.\w+)\.(\w+)")
 _SDK_METHOD = re.compile(r"\.(\w+)\(")
 # The first line `loom worklist` prints for a kind: its name, its total and, for the
-# kind that counts them, its changed upstream keys.
+# kinds that count them, its changed upstream keys, the replaced decisions its rows name
+# or its open conflicts.
 _KIND_HEAD = re.compile(
-    r"(\w+): (at least )?(\d+) waiting(?: on (?:at least )?(\d+) changed upstreams?)?, settled by .*"
+    r"(\w+): (at least )?(\d+) waiting"
+    r"(?: (?:on (?:at least )?(\d+) (?:changed upstreams?|decisions?)|in (\d+) conflicts?))?"
+    r", settled by .*"
+)
+
+# The kinds a page gives in the worklist's order, between the sentence's colon and the
+# reason for the order, in the page's text with each run of whitespace read as one space.
+_KIND_ORDER = re.compile(
+    r"The order of kinds is fixed and every answer keeps it: (.*?), so what is served"
+)
+# The words that sentence has for each kind.
+_KIND_WORDS = {
+    "conflict": "conflicts",
+    "definition_dispute": "disputed definitions",
+    "user_contradicted": "memories contradicted by users",
+    "misleading_memory": "misleading memories",
+    "evidence_changed": "changed evidence",
+    "upstream_changed": "changed upstreams",
+    "entity_suggestion": "entity suggestions",
+    "stale_section": "stale document sections",
+    "stale_term": "possibly stale terms",
+    "report": "reports",
+    "answer_report": "answer reports",
+    "stale_verification": "stale verifications",
+    "review": "reviews",
+    "discussion_decision": "decisions that wait for review",
+    "decision_owner_inactive": "decisions whose owner left",
+    "decision_orphaned": "orphaned decisions",
+    "decision_owner_unadmitted": "decisions whose owner lost access",
+    "proposal": "proposals",
+    "link_suggestion": "kinds and links Loom suggested",
+    "change_request": "changes agents ask for",
+    "duplicate": "duplicates",
+    "learning": "learnings",
+    "curator_draft": "drafted answers",
+    "live_operation": "proposed live operations",
+    "skill_draft": "skill drafts",
+    "document_draft": "document drafts",
+    "suite_draft": "suite drafts",
+    "extractor_audit_due": "extractor audits",
+    "channel_pending_notice": "channels waiting for their notice",
+    "channel_proposed": "channels a propose item offered",
+    "observed_waiting": "observed sources where people wait",
+    "accountable_person_needed": "bindings that need an accountable person",
+    "acknowledgement_due": "sources due an acknowledgement",
+    "declaration_due": "sources due a declaration",
+    "question": "questions",
+    "correction": "corrections",
+    "labelled_output": "labelled outputs",
+    "publication_requested": "publication requests",
+    "publication_declined": "declined publications",
+    "label_item_gone": "memories whose items left",
+    "kept_person_inactive": "memories kept for people who left",
+    "names_replaced": "memories that name something of a replaced decision",
+}
+# The kinds a page names as listed to a writer and to an admin, read the same way.
+_KIND_LISTING = re.compile(
+    r"Every kind above is listed to every viewer, except (.*?), which are listed to a "
+    r"writer, and (.*?), which are listed to an admin\."
 )
 
 # The command families with no dashboard view, each with the reason.
@@ -147,14 +211,14 @@ _NO_VIEW = {
     "git-hook": "installs a hook in a checkout; it calls no operation",
     "rename-plan": "its operation has no dashboard control",
     "pr": "its operation has no dashboard control",
+    "parity": "replays recorded reads against a server and checks thresholds; no page shows a replay",
+    "scip-upload": "sends a build host's index to the compiler tier; no page uploads one",
 }
 # The operation of each family whose reason is that it has no dashboard control.
-_NO_VIEW_OPS = {"rename-plan": "code.rename_plan", "pr": "decision.pr_block"}
-
-
-def _text(page: Path) -> str:
-    """The page, each command that continues on the next line joined into one line."""
-    return re.sub(r"\\\n[ \t]*", "", page.read_text(encoding="utf-8"))
+_NO_VIEW_OPS = {
+    "rename-plan": "code.rename_plan",
+    "pr": "decision.pr_block",
+}
 
 
 def _rows(page: Path) -> list[dict[str, str]]:
@@ -163,19 +227,9 @@ def _rows(page: Path) -> list[dict[str, str]]:
     return table(page, HEADING, COLUMNS) if held else []
 
 
-def _words(command: str) -> list[str]:
-    """The words of a command after `loom`, up to a comment, a pipe or a redirect."""
-    try:
-        words = shlex.split(command, comments=True)
-    except ValueError:
-        words = command.split()
-    end = next((n for n, word in enumerate(words) if word in _END), len(words))
-    return words[:end]
-
-
 def _printed(page: Path) -> list[list[str]]:
     """The words of every command the page prints."""
-    return [_words(found) for found in _PRINTED.findall(_text(page))]
+    return [command_words(found) for found in _PRINTED.findall(page_text(page))]
 
 
 def _calls(page: Path) -> list[tuple[str, list[str]]]:
@@ -188,7 +242,7 @@ def _calls(page: Path) -> list[tuple[str, list[str]]]:
 def _calls_in_spans(page: Path) -> list[tuple[str, list[str]]]:
     """Each span of the table's second column that is an operation followed by its
     fields, such as `memory.get_by_id include_reviews:=true`, as `_calls` gives a line."""
-    spans = [_words(span) for row in _rows(page) for span in code_spans(row[COMMAND])]
+    spans = [command_words(span) for row in _rows(page) for span in code_spans(row[COMMAND])]
     return [(words[0], words[1:]) for words in spans if words[1:] and ops_in(f"`{words[0]}`")]
 
 
@@ -229,8 +283,13 @@ def _options(node: Any) -> set[str]:
 def _walk(words: list[str]) -> tuple[list[Any], list[str], str | None]:
     """The parsers `words` end at, the words after them, and the name that is no
     subcommand, if one is. An SDK command is read in the SDK's parser, any other in the
-    command tree. An `a|b` word ends the walk at the parser of each of its parts."""
-    nodes: list[Any] = [_sdk_parser() if words[:1] and words[0] in cli.COMMANDS else TREE]
+    command tree; `runs_sdk_command` tells them apart as `loom` does, so the server's
+    subcommand of a family both packages name is read in the tree. An `a|b` word ends
+    the walk at the parser of each of its parts, all in one package: a word that mixes the
+    two packages' subcommands of such a family is read in the SDK's parser. `loom memory get|set|search` is walked
+    as the `loom call` it runs."""
+    words = cli_memory.as_call(words) or words
+    nodes: list[Any] = [_sdk_parser() if runs_sdk_command(words) else TREE]
     rest = list(words)
     while rest and len(nodes) == 1 and (children := _subcommands(nodes[0])):
         parts = rest[0].split("|") if _NAMES.fullmatch(rest[0]) else [rest[0]]
@@ -302,9 +361,9 @@ def flag_faults(page: Path) -> list[str]:
             last: list[Any] | None = None
             for span in code_spans(cell):
                 if span.startswith("loom "):
-                    last = _walk(_words(span.removeprefix("loom ")))[0]
+                    last = _walk(command_words(span.removeprefix("loom ")))[0]
                 elif span.startswith("--"):
-                    lacking = [span] if last is None else _unknown_flags(last, _words(span))
+                    lacking = [span] if last is None else _unknown_flags(last, command_words(span))
                     faults += [
                         f"{row[VIEW]}: {flag} is no flag of the command before it"
                         for flag in lacking
@@ -369,24 +428,10 @@ def sdk_faults(page: Path) -> list[str]:
     return faults
 
 
-def console_faults(page: Path) -> list[str]:
-    """The lines of a code block that run an SDK command other than `loom call` and
-    that its parser refuses."""
-    faults: list[str] = []
-    for block in FENCE.finditer(_text(page)):
-        for line in block.group(0).splitlines():
-            if not line.startswith(("loom ", "$ loom ")):
-                continue
-            words = _words(line.split("loom ", 1)[1])
-            if not words or words[0] not in cli.COMMANDS or words[0] == "call":
-                continue
-            try:
-                parsed(shlex.join(["loom", *words]))
-            except SystemExit as stop:
-                # `--help` exits 0 after it prints: the parser took the line.
-                if stop.code:
-                    faults.append(f"{line}: refused by the parser")
-    return faults
+def _unwrapped(text: str) -> str:
+    """`text` with each run of whitespace read as one space, so a sentence reads the same
+    however its page wraps it."""
+    return " ".join(text.split())
 
 
 def _worklist_sample(page: Path) -> str:
@@ -396,25 +441,79 @@ def _worklist_sample(page: Path) -> str:
     return re.split(r"\n(?:\$ |```)", printed, maxsplit=1)[0]
 
 
+def kind_order_faults(page: Path) -> list[str]:
+    """How the page's sentence on the order of worklist kinds differs from the kinds the
+    server declares: it holds one item a kind, in the kinds' order, each in the words
+    `_KIND_WORDS` has for the kind. A sentence with another count of items is one fault,
+    and so is the first item that is not its kind's words. A kind `_KIND_WORDS` has no
+    words for is a fault of that table, whatever the page says."""
+    if wordless := [kind.kind for kind in KINDS if kind.kind not in _KIND_WORDS]:
+        return [
+            f"`_KIND_WORDS` in {Path(__file__).name} has no words for {wordless}: add a row "
+            "for each, with the words the page's sentence on the order of kinds has for it"
+        ]
+    listed = _KIND_ORDER.search(_unwrapped(page.read_text(encoding="utf-8")))
+    if not listed:
+        return ["the page has no sentence on the order of kinds"]
+    items = re.split(r", (?:then )?", listed[1])
+    if len(items) != len(KINDS):
+        return [f"the order sentence holds {len(items)} items for {len(KINDS)} kinds: {items}"]
+    for at, (item, kind) in enumerate(zip(items, KINDS, strict=True), 1):
+        if item != _KIND_WORDS[kind.kind]:
+            return [f"item {at} of the order sentence is {item!r}, and kind {at} is {kind.kind}"]
+    return []
+
+
+def kind_intro_faults(page: Path) -> list[str]:
+    """The kinds the page's worklist section does not name before its sentence on their
+    order, where it says what each kind lists. A section with no such sentence is a fault:
+    a kind it names anywhere would read as introduced."""
+    worklist = _unwrapped(section(page, "### The worklist"))
+    intro, found, _ = worklist.partition("The order of kinds is fixed")
+    if not found:
+        return ["the worklist section has no sentence on the order of kinds"]
+    named = set(code_spans(intro))
+    missing = [kind.kind for kind in KINDS if kind.kind not in named]
+    return [f"the worklist section introduces no {missing}"] if missing else []
+
+
+def kind_listing_faults(page: Path) -> list[str]:
+    """How the page's sentence on who each kind is listed to differs from the kinds'
+    `listing_role`: it names the kinds listed to a writer and those listed to an admin,
+    and a kind it names for neither is listed to every viewer."""
+    found = _KIND_LISTING.search(_unwrapped(page.read_text(encoding="utf-8")))
+    if not found:
+        return ["the page has no sentence on who each kind is listed to"]
+    faults: list[str] = []
+    for role, named in (("writer", found[1]), ("admin", found[2])):
+        declared = {kind.kind for kind in KINDS if kind.listing_role == role}
+        if differ := sorted(declared ^ set(code_spans(named))):
+            faults.append(f"the kinds the page lists to a {role} differ in {differ}")
+    return faults
+
+
 def worklist_faults(page: Path) -> list[str]:
     """How the page's worklist sample differs from what `loom worklist` prints for an
-    answer that holds every kind as it is declared, with the sample's own counts."""
+    answer that holds every kind as it is declared, with the sample's own counts: 0 for
+    a kind it prints no header for, which its nothing-waiting line counts."""
     sample = _worklist_sample(page)
-    heads = [found for line in sample.splitlines() if (found := _KIND_HEAD.fullmatch(line))]
-    names = [found.group(1) for found in heads]
-    if names != [kind.kind for kind in KINDS]:
-        return [f"the sample's kinds are {names}"]
+    lines = sample.splitlines()
+    heads = {found.group(1): found for line in lines if (found := _KIND_HEAD.fullmatch(line))}
+    if unknown := sorted(set(heads) - {kind.kind for kind in KINDS}):
+        return [f"the sample names kinds the server does not declare: {unknown}"]
     answered = [
         {
             "kind": kind.kind,
-            "total": int(found.group(3)),
-            "capped": bool(found.group(2)),
-            "groups_total": int(found.group(4)) if found.group(4) else None,
+            "total": int(found.group(3)) if found else 0,
+            "capped": bool(found and found.group(2)),
+            "groups_total": int(found.group(4)) if found and found.group(4) else None,
+            "open_conflicts": int(found.group(5)) if found and found.group(5) else None,
             "reason": kind.reason,
             "settle_op": kind.settle_op,
             "settle_role": kind.settle_role,
         }
-        for kind, found in zip(KINDS, heads, strict=True)
+        for kind in KINDS
+        for found in [heads.get(kind.kind)]
     ]
     printed = cli_worklist.render({"kinds": answered}, None, ["loom"], WORKLIST_NAMESPACE, [])
     return [
@@ -504,8 +603,20 @@ def test_every_console_line_of_an_sdk_command_parses(page: Path) -> None:
     assert not console_faults(page)
 
 
-def test_the_worklist_sample_names_every_kind_as_the_command_prints_it() -> None:
+def test_the_worklist_sample_reads_as_the_command_prints_it() -> None:
     assert not worklist_faults(GUIDE)
+
+
+def test_the_namespaces_page_orders_the_kinds_as_the_worklist_does() -> None:
+    assert not kind_order_faults(NAMESPACES)
+
+
+def test_the_namespaces_page_introduces_every_worklist_kind() -> None:
+    assert not kind_intro_faults(NAMESPACES)
+
+
+def test_the_namespaces_page_names_the_role_each_kind_is_listed_to() -> None:
+    assert not kind_listing_faults(NAMESPACES)
 
 
 @pytest.mark.parametrize(("page", "commands"), VIEW_COMMANDS.items(), ids=VIEW_COMMANDS)
@@ -518,6 +629,13 @@ def test_each_feature_page_names_the_commands_of_its_view(
 def test_a_console_line_that_asks_for_help_is_no_fault(tmp_path: Path) -> None:
     page = tmp_path / "page.md"
     page.write_text("```console\n$ loom reports list --help\n```\n", encoding="utf-8")
+    assert not console_faults(page)
+
+
+def test_a_console_line_of_a_shared_family_s_server_command_is_no_fault(tmp_path: Path) -> None:
+    # `loom` runs it in the server package: the SDK's parser never reads the line.
+    page = tmp_path / "page.md"
+    page.write_text("```console\n$ loom compliance verify-chain --all\n```\n", encoding="utf-8")
     assert not console_faults(page)
 
 
@@ -543,13 +661,27 @@ def _all_families_but_one() -> str:
     return _table([("Memories", f"`loom {name}`", "") for name in families[1:]])
 
 
-def _worklist_sample_of(kinds: tuple[Any, ...], reasons: dict[str, str] | None = None) -> str:
+# The count `loom worklist` prints beside the total of each kind that counts one: its
+# changed upstream keys, its replaced decisions or its open conflicts. Each is unlike the
+# total of 3 these kinds wait on, so a count read back as another number shows.
+_KIND_COUNTS = {
+    "upstream_changed": {"groups_total": 2},
+    "names_replaced": {"groups_total": 1},
+    "conflict": {"open_conflicts": 2},
+}
+
+
+def _worklist_sample_of(
+    kinds: tuple[Any, ...], reasons: dict[str, str] | None = None, idle: str = ""
+) -> str:
     """A page whose worklist sample is what the command prints for `kinds`, each with
-    one row waiting and its own reason, or the one `reasons` gives its name."""
+    one row waiting, or three and its count for a kind in `_KIND_COUNTS`, but the kind
+    `idle` names with none, and its own reason, or the one `reasons` gives its name."""
     answered = [
         {
             "kind": kind.kind,
-            "total": 1,
+            "total": 0 if kind.kind == idle else 3 if kind.kind in _KIND_COUNTS else 1,
+            **({} if kind.kind == idle else _KIND_COUNTS.get(kind.kind, {})),
             "reason": (reasons or {}).get(kind.kind, kind.reason),
             "settle_op": kind.settle_op,
             "settle_role": kind.settle_role,
@@ -560,6 +692,121 @@ def _worklist_sample_of(kinds: tuple[Any, ...], reasons: dict[str, str] | None =
     return f"\n{WORKLIST}\n\n```console\n{WORKLIST_COMMAND}\n{printed}\n```\n"
 
 
+def _idle_kinds_miscounted() -> str:
+    """A sample whose last kind waits on nothing and whose nothing-waiting line counts
+    two kinds."""
+    sample = _worklist_sample_of(KINDS, idle=KINDS[-1].kind)
+    return sample.replace(
+        "nothing waiting in the other kind (-v prints it)",
+        "nothing waiting in the other 2 kinds (-v prints each)",
+    )
+
+
+def _kind_order(items: list[str]) -> str:
+    """A sentence on the order of kinds that holds `items`, wrapped as a page wraps it."""
+    listed = ",\n".join(items[:-1]) + f", then {items[-1]}"
+    return (
+        "The order of kinds is fixed and\nevery answer keeps it: "
+        f"{listed}, so what\nis served wrong comes first.\n"
+    )
+
+
+def _kind_order_one_short() -> str:
+    """A sentence on the order of kinds with one item fewer than the kinds."""
+    return _kind_order([_KIND_WORDS[kind.kind] for kind in KINDS[:-1]])
+
+
+def _kind_order_two_swapped() -> str:
+    """A sentence on the order of kinds that holds every kind's words, the first two in
+    each other's place."""
+    first, second, *rest = (_KIND_WORDS[kind.kind] for kind in KINDS)
+    return _kind_order([second, first, *rest])
+
+
+def _kind_intro_one_short() -> str:
+    """A worklist section that names every kind but the last before its sentence on
+    their order, wrapped as a page wraps it, and the last kind after it."""
+    named = ", ".join(f"`{kind.kind}`" for kind in KINDS[:-1])
+    return (
+        f"\n### The worklist\n\nThe kinds are {named}. The order of kinds is\nfixed. "
+        f"The `{KINDS[-1].kind}` kind is the last.\n"
+    )
+
+
+def _kind_intro_with_no_order_sentence() -> str:
+    """A worklist section that names every kind and has no sentence on their order."""
+    named = ", ".join(f"`{kind.kind}`" for kind in KINDS)
+    return f"\n### The worklist\n\nThe kinds are {named}.\n"
+
+
+def _kind_intro_of_every_kind() -> str:
+    """A worklist section that names every kind before its sentence on their order,
+    wrapped as a page wraps it."""
+    named = ", ".join(f"`{kind.kind}`" for kind in KINDS)
+    return f"\n### The worklist\n\nThe kinds are {named}. The order of kinds is\nfixed.\n"
+
+
+def _kind_listing_one_short() -> str:
+    """The sentence on who each kind is listed to, with one of the kinds listed to an
+    admin left out."""
+    writer, admin = (
+        ", ".join(f"`{kind.kind}`" for kind in KINDS if kind.listing_role == role)
+        for role in ("writer", "admin")
+    )
+    return (
+        "Every kind above is listed to every viewer, except\n"
+        f"{writer}, which are listed to a writer, and\n"
+        f"{admin.split(', ', 1)[1]}, which are listed to\nan admin.\n"
+    )
+
+
+def test_a_kind_with_no_header_is_read_as_none_waiting(tmp_path: Path) -> None:
+    page = tmp_path / "page.md"
+    page.write_text(_worklist_sample_of(KINDS, idle=KINDS[-1].kind), encoding="utf-8")
+    assert "\nnothing waiting in the other kind (-v prints it)\n" in page.read_text(
+        encoding="utf-8"
+    )
+    assert not worklist_faults(page)
+
+
+def test_the_counts_beside_a_kinds_total_are_read_back(tmp_path: Path) -> None:
+    """Fails when the sample's changed upstreams, replaced decisions or open conflicts
+    are read back as no count or as another number."""
+    page = tmp_path / "page.md"
+    page.write_text(_worklist_sample_of(KINDS), encoding="utf-8")
+    printed = page.read_text(encoding="utf-8")
+    assert "\nupstream_changed: 3 waiting on 2 changed upstreams, settled by " in printed
+    assert "\nnames_replaced: 3 waiting on 1 decision, settled by " in printed
+    assert "\nconflict: 3 waiting in 2 conflicts, settled by " in printed
+    assert not worklist_faults(page)
+
+
+def test_an_order_sentence_wrapped_across_a_line_ends_the_introduction(tmp_path: Path) -> None:
+    """Fails when the worklist section is read as its page wraps it: the sentence on the
+    order of kinds, split by a line break, is not found, and the section reads as one
+    with no such sentence."""
+    page = tmp_path / "page.md"
+    page.write_text(_kind_intro_of_every_kind(), encoding="utf-8")
+    assert "The order of kinds is\nfixed" in page.read_text(encoding="utf-8")
+    assert not kind_intro_faults(page)
+
+
+def test_a_kind_with_no_words_is_a_fault_of_the_table_of_words(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a kind `_KIND_WORDS` has no row for is reported as a wrong item of the
+    page's sentence, which holds the kind's words: the fault names the table and the kind."""
+    page = tmp_path / "page.md"
+    page.write_text(_kind_order([_KIND_WORDS[kind.kind] for kind in KINDS]), encoding="utf-8")
+    assert not kind_order_faults(page)
+    last = KINDS[-1].kind
+    monkeypatch.delitem(_KIND_WORDS, last)
+    assert kind_order_faults(page) == [
+        f"`_KIND_WORDS` in test_without_dashboard_guide.py has no words for ['{last}']: add a "
+        "row for each, with the words the page's sentence on the order of kinds has for it"
+    ]
+
+
 @pytest.mark.parametrize(
     ("check", "page"),
     [
@@ -567,6 +814,9 @@ def _worklist_sample_of(kinds: tuple[Any, ...], reasons: dict[str, str] | None =
         (command_faults, "`loom copy-rule pause\\|resum <rule_id>`"),
         (flag_faults, "`loom history versions <key> --dif`"),
         (flag_faults, "`loom proposals accept\\|reject <key> --namespace <ns> --reason x`"),
+        (command_faults, "`loom compliance verify-chan`"),
+        (flag_faults, "`loom compliance verify-chain --al`"),
+        (flag_faults, "`loom compliance verify <file> --journal`"),
         (flag_faults, _table([("Memories", "`--apply` writes it", "")])),
         (flag_faults, _table([("Memories", "`loom history versions <key>`, `--diff --dif`", "")])),
         (operation_faults, "`loom call memory.serch query=x`"),
@@ -577,10 +827,19 @@ def _worklist_sample_of(kinds: tuple[Any, ...], reasons: dict[str, str] | None =
         (field_faults, _table([("Memories", "`memory.get_by_id include_review:=true`", "")])),
         (sdk_faults, _table([("Tracker sources", "", "`agent.tracker.source_add(...)`")])),
         (console_faults, "```console\n$ loom reports list\n```\n"),
+        (console_faults, '```console\n$ loom memory search "deploy" topk:=5\n```\n'),
+        (console_faults, "```console\n$ loom compliance verify --journal pack.zip\n```\n"),
+        (flag_faults, _table([("Memories", '`loom memory search "<q>"`, `--namespac <ns>`', "")])),
         (navigation_faults, _all_labels_but_one),
         (family_faults, _all_families_but_one),
         (worklist_faults, lambda: _worklist_sample_of(KINDS[:-1])),
         (worklist_faults, lambda: _worklist_sample_of(KINDS, {KINDS[0].kind: "It waits."})),
+        (worklist_faults, _idle_kinds_miscounted),
+        (kind_order_faults, _kind_order_one_short),
+        (kind_order_faults, _kind_order_two_swapped),
+        (kind_intro_faults, _kind_intro_one_short),
+        (kind_intro_faults, _kind_intro_with_no_order_sentence),
+        (kind_listing_faults, _kind_listing_one_short),
         (functools.partial(view_command_faults, commands=("loom suites",)), "`loom suite list`"),
     ],
 )

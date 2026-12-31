@@ -8,7 +8,10 @@ its file, so the diff shows it. `make write-shapes` (`LOOM_UPDATE_WRITE_SHAPES=1
 rewrites the files of the server's authority. Against a server that lists no code
 repository, each case and the rewrite fail with one message and write no file
 (`_require_code_repository`): `memory.search` reads a hit's code links only where a
-repository is configured.
+repository is configured. Against one that sends `memory.record.query`'s caller-shaped
+read as its own user, not as `LOOM_CH_READER_USER`, that case fails the same way
+(`_require_reader_user`): the reader's settings profile sets the `readonly=2` its line
+holds.
 
 Under the Postgres authority the rules of `tests/mode_shapes.py` then run over every
 request the test sent, each judged as the op it sent: each KeeperMap statement, FINAL
@@ -17,12 +20,17 @@ of the case's op must still match a statement and not have expired. Once every c
 run, each entry not held to every request, unless a race decides its step, must have
 matched a request of one of them (`run_targets`). The server runs with
 `LOOM_CH_LOG_COMMENT_SEQ_SITE`, so a sequential read names its site. A registry's
-refresh read is not flagged, except the blacklist's watermark (`_WATERMARK`), and
-neither is a scan a process caches (`mode_shapes.CACHED_SCANS`). Under the ClickHouse
-authority `memory.set` must show its insert fences, the control that the rules see a
-KeeperMap statement. A ClickHouse-authority server has no `LOOM_PG_DSN` in CI, so a
-Postgres statement on one of these paths fails its request, and every request must
-answer 200.
+refresh read is not flagged, and neither is a scan a process caches
+(`mode_shapes.CACHED_SCANS`). The reads that fill a process's cache of state past the
+caller's scope, such as the blacklist's patterns and watermark, are the request's private
+work (`ch.uncounted_in_request`): they carry no request id, only the first word of the tag
+current when they run. Under the request's own tag that is the op alone, which no request
+matches; after the request switched its tag it is that tag's word, so `_tagged` matches the
+fill between the send and the answer as it matches the switched tag's other statements.
+Under the ClickHouse authority `memory.set` must show its insert fences, the control that
+the rules see a KeeperMap statement. A ClickHouse-authority server has no `LOOM_PG_DSN` in
+CI, so a Postgres statement on one of these paths fails its request, and every request
+must answer 200, an erasure with `status` `completed`.
 
 A queued insert is one line, its own; the flush ClickHouse runs later for the queue,
 and the views that flush fires, belong to no single request and are not in a file.
@@ -33,15 +41,17 @@ line. So is a delete a request sends only while ClickHouse has not merged a row 
 repeats until ClickHouse has finished its mutation (`_POLL`) is one line, whatever its
 count: the count is the mutation's time.
 
-A request that retires an orphan row, reads a shared row's consent or captures an
-erasure's refusals replaces its query tag (`_SWITCHED_TAGS`), and its later statements
-carry no request id; the schema guard's ledger read, a refresh read, has a tag of its
-own. They are read by the tag and by the time between the send and the answer, so
-`memory.demote`'s file holds its writes. The statements read that started before the
-answer must be at least as many as the request's `Server-Timing` header counts, so a tag
-missing from `_SWITCHED_TAGS` fails the case. The header is built before the statements
-the request sends after its handler (its audit row, its tail), so a missing tag of no
-more statements than those still passes.
+A request that retires an orphan row or reads a shared row's consent replaces its query
+tag for the rest of the request, and a user erasure's email alias step replaces it for
+that step's statements only (`_SWITCHED_TAGS`): the statements under one of those tags
+carry no request id. The schema guard's ledger read, a refresh read, has a tag of its
+own. An erasure sets the key of each write mark it moves in its handler, under the
+key's own tag (`_OP_SWITCHED_TAGS`). They are read by the tag and by the time between the
+send and the answer, so `memory.demote`'s file holds its writes. The statements read that
+started before the answer must be at least as many as the request's `Server-Timing`
+header counts, so a tag missing from `_SWITCHED_TAGS` fails the case. The header is built
+before the statements the request sends after its handler (its audit row, its tail), so a
+missing tag of no more statements than those still passes.
 
 An op is sent in a fresh org: once to fill the per-process caches (a table's column
 types are read once per process), then again with a request id of its own. A cache
@@ -69,6 +79,7 @@ import pytest
 
 from bench.scale_load import WORDS
 from bench.write_parity import shape_counts, shape_lines
+from server.auth.jwt import mint_token
 from server.core.ch_statement_text import statement_shape
 from tests import mode_shapes
 from tests.integration._resources import unique_org
@@ -102,6 +113,27 @@ WRITES = [
     "knowledge.delete",
     "knowledge.restore",
     "run.begin",
+    "conversation.create",
+    "conversation.update",
+    "inbox.register",
+    "task.create",
+    "task.claim",
+    "task.pull",
+    "task.heartbeat",
+    "task.complete",
+    "memory_schema.register",
+    "memory_schema.propose",
+    "memory_schema.approve",
+    "memory.record.write",
+    "decision.record",
+    "knowledge.reports.submit",
+    "knowledge.reports.update",
+    "knowledge.reports.evidence",
+    "knowledge.corrections.open",
+    "knowledge.corrections.checkpoint",
+    "knowledge.corrections.close",
+    "knowledge.corrections.cancel",
+    "knowledge.corrections.apply",
 ]
 # A snapshot named for one case of an op, and the op it sends.
 _WIRE_OP = {
@@ -111,8 +143,29 @@ _WIRE_OP = {
     "memory.set.if_match": "memory.set",
     "memory.set.proposed": "memory.set",
     "erasure.request.user_id": "erasure.request",
+    "memory.get.authenticated": "memory.get",
 }
-READS = ["memory.get", "memory.list", "memory.search", "knowledge.get", "knowledge.search"]
+READS = [
+    "memory.get",
+    "memory.get.authenticated",
+    "memory.list",
+    "memory.search",
+    "knowledge.get",
+    "knowledge.search",
+    "conversation.get",
+    "memory_schema.list",
+    "memory.record.query",
+    "knowledge.reports.get",
+    "knowledge.reports.list",
+    "knowledge.corrections.get",
+    "knowledge.corrections.list",
+]
+# The cases whose cache-filling and read sends carry a token naming the namespace and no
+# traffic class: such a get reads the namespace's class and the subject's grant map, which
+# an unauthenticated one never reads. The setup's sends carry none, so nothing reads them
+# before the get. The token is a service account's: a person's first request in an org also
+# auto-claims a personal namespace, which reads every namespace-scoped table.
+_AUTHENTICATED = {"memory.get.authenticated"}
 _NS = "shapes"
 _KEYS = ["first", "second"]
 _BULK_ITEMS = 20
@@ -159,10 +212,12 @@ def _document(n: int) -> str:
 
 
 async def _stored(call: Call, ident: dict[str, str], keys: list[str]) -> list[dict[str, Any]]:
-    """Each key set once, with a text of its own; the answers, in order."""
+    """Each key set once, with a text of its own and its search document stored; the
+    answers, in order."""
     out = []
     for i, key in enumerate(keys):
         body = {**ident, "memory_key": key, "memory_type": "semantic", "value": _text(100 + i)}
+        body["wait_for_verdict"] = True
         out.append(await call("memory.set", body))
     return out
 
@@ -417,6 +472,284 @@ async def _run_begin(call: Call, ident: dict[str, str]) -> list[dict[str, Any]]:
     return [{**ident, "run_id": f"shapes-run-{n}", "goal": _text(n, 4)} for n in range(2)]
 
 
+def _threads(ident: dict[str, str], offset: int = 0) -> list[dict[str, Any]]:
+    """Two threads, each titled with a text of its own."""
+    return [
+        {**ident, "thread_id": f"thread-{i}", "title": _text(offset + i, 4), "metadata": {"n": i}}
+        for i in range(2)
+    ]
+
+
+async def _conversation_create(call: Call, ident: dict[str, str]) -> list[dict[str, Any]]:
+    return _threads(ident)
+
+
+async def _conversation_update(call: Call, ident: dict[str, str]) -> list[dict[str, Any]]:
+    """Two threads created: each body titles one again."""
+    for body in _threads(ident):
+        await call("conversation.create", body)
+    return _threads(ident, offset=10)
+
+
+async def _conversation_get(call: Call, ident: dict[str, str]) -> list[dict[str, Any]]:
+    """A thread of two turns, read whole."""
+    thread = _threads(ident)[0]
+    await call("conversation.create", thread)
+    body = {**ident, "thread_id": thread["thread_id"]}
+    for i, role in enumerate(("user", "assistant")):
+        await call("conversation.append", {**body, "role": role, "content": _text(20 + i)})
+    return [body] * 2
+
+
+async def _inbox(call: Call, ident: dict[str, str]) -> None:
+    """The inbox `shapes`, worked by the caller's agent."""
+    await call("inbox.register", {**ident, "inbox": _NS, "owner_agent": ident["agent"]})
+
+
+async def _tasks(call: Call, ident: dict[str, str], n: int) -> list[str]:
+    """`n` tasks the caller posts to its inbox from the inbox's own namespace, each in
+    todo; their ids."""
+    await _inbox(call, ident)
+    ids = []
+    for i in range(n):
+        body = {**ident, "inbox": _NS, "kind": "fix", "title": _text(200 + i, 4)}
+        ids.append(str((await call("task.create", body))["task"]["task_id"]))
+    return ids
+
+
+async def _inbox_register(call: Call, ident: dict[str, str]) -> list[dict[str, Any]]:
+    return [{**ident, "inbox": f"{_NS}-{n}", "owner_agent": ident["agent"]} for n in range(2)]
+
+
+async def _task_create(call: Call, ident: dict[str, str]) -> list[dict[str, Any]]:
+    await _inbox(call, ident)
+    return [{**ident, "inbox": _NS, "kind": "fix", "title": _text(n, 4)} for n in range(2)]
+
+
+async def _task_claim(call: Call, ident: dict[str, str]) -> list[dict[str, Any]]:
+    return [{**ident, "task_id": task_id} for task_id in await _tasks(call, ident, 2)]
+
+
+async def _task_pull(call: Call, ident: dict[str, str]) -> list[dict[str, Any]]:
+    await _tasks(call, ident, 2)
+    return [{**ident, "inbox": _NS}] * 2
+
+
+async def _claimed(call: Call, ident: dict[str, str]) -> list[str]:
+    """Two tasks the caller's agent holds at fence 1."""
+    ids = await _tasks(call, ident, 2)
+    for task_id in ids:
+        await call("task.claim", {**ident, "task_id": task_id})
+    return ids
+
+
+async def _task_heartbeat(call: Call, ident: dict[str, str]) -> list[dict[str, Any]]:
+    return [{**ident, "task_id": task_id, "fence": 1} for task_id in await _claimed(call, ident)]
+
+
+async def _task_complete(call: Call, ident: dict[str, str]) -> list[dict[str, Any]]:
+    return [
+        {**ident, "task_id": task_id, "fence": 1, "outcome": {"n": n}}
+        for n, task_id in enumerate(await _claimed(call, ident))
+    ]
+
+
+_SCHEMA_FIELDS = [
+    {"name": "title", "type": "string", "required": True},
+    {"name": "state", "type": "string", "enum_values": ["open", "done"]},
+]
+
+
+def _schema(ident: dict[str, str], name: str) -> dict[str, Any]:
+    scope = {"org": ident["org"], "namespace": ident["namespace"]}
+    return {**scope, "name": name, "fields": _SCHEMA_FIELDS}
+
+
+async def _schema_register(call: Call, ident: dict[str, str]) -> list[dict[str, Any]]:
+    """Each body registers a schema of a name of its own."""
+    return [_schema(ident, f"shapes-{n}") for n in range(2)]
+
+
+async def _schema_approve(call: Call, ident: dict[str, str]) -> list[dict[str, Any]]:
+    """Two proposed schemas: each body approves one."""
+    scope = {"org": ident["org"], "namespace": ident["namespace"]}
+    for n in range(2):
+        await call("memory_schema.propose", _schema(ident, f"shapes-{n}"))
+    return [{**scope, "name": f"shapes-{n}", "decision": "approve"} for n in range(2)]
+
+
+async def _schema_list(call: Call, ident: dict[str, str]) -> list[dict[str, Any]]:
+    await call("memory_schema.register", _schema(ident, "shapes"))
+    scope = {"org": ident["org"], "namespace": ident["namespace"]}
+    return [{**scope, "include_proposed": True}] * 2
+
+
+async def _record_write(call: Call, ident: dict[str, str]) -> list[dict[str, Any]]:
+    """A registered schema: each body writes a record of a key of its own."""
+    await call("memory_schema.register", _schema(ident, "shapes"))
+    return [
+        {
+            **ident,
+            "schema_name": "shapes",
+            "memory_key": f"record-{n}",
+            "fields": {"title": {"value": _text(n, 4)}, "state": {"value": "open"}},
+        }
+        for n in range(2)
+    ]
+
+
+async def _decision_record(call: Call, ident: dict[str, str]) -> list[dict[str, Any]]:
+    """Each body records a decision of a scenario of its own; the first registers the
+    namespace's decision schema."""
+    return [
+        {
+            **ident,
+            "category": "Deploy",
+            "scenario": _text(n, 6),
+            "reasoning": _text(10 + n, 8),
+            "outcome": _text(20 + n, 3),
+            "alternatives": [_text(30 + n, 3)],
+        }
+        for n in range(2)
+    ]
+
+
+async def _record_query(call: Call, ident: dict[str, str]) -> list[dict[str, Any]]:
+    """A schema with no identity field and a record written with no key: under Postgres
+    the query reads it from ClickHouse by id, as no head holds it."""
+    await call("memory_schema.register", _schema(ident, "shapes"))
+    fields = {"title": {"value": _text(0, 4)}, "state": {"value": "open"}}
+    await call("memory.record.write", {**ident, "schema_name": "shapes", "fields": fields})
+    scope = {"org": ident["org"], "namespace": ident["namespace"]}
+    return [{**scope, "schema_name": "shapes"}] * 2
+
+
+def _scope(ident: dict[str, str]) -> dict[str, str]:
+    return {"org": ident["org"], "namespace": ident["namespace"]}
+
+
+def _report(ident: dict[str, str], n: int) -> dict[str, Any]:
+    """A report with no target, of a problem of its own for each `n`."""
+    return {**ident, "kind": "missing", "problem": _text(300 + n)}
+
+
+async def _reports(call: Call, ident: dict[str, str], n: int = 2) -> list[str]:
+    """`n` reports filed: their ids."""
+    return [
+        str((await call("knowledge.reports.submit", _report(ident, i)))["report_id"])
+        for i in range(n)
+    ]
+
+
+async def _report_submit(call: Call, ident: dict[str, str]) -> list[dict[str, Any]]:
+    """Each body files a report of its own."""
+    return [_report(ident, i) for i in range(2)]
+
+
+async def _report_get(call: Call, ident: dict[str, str]) -> list[dict[str, Any]]:
+    [rid] = await _reports(call, ident, 1)
+    return [{**_scope(ident), "report_id": rid}] * 2
+
+
+async def _report_list(call: Call, ident: dict[str, str]) -> list[dict[str, Any]]:
+    await _reports(call, ident)
+    return [_scope(ident)] * 2
+
+
+async def _report_update(call: Call, ident: dict[str, str]) -> list[dict[str, Any]]:
+    """Two reports filed: each body takes one."""
+    return [
+        {**_scope(ident), "report_id": r, "action": "take"} for r in await _reports(call, ident)
+    ]
+
+
+async def _report_evidence(call: Call, ident: dict[str, str]) -> list[dict[str, Any]]:
+    """Two reports filed and two runs begun: each body adds a run to one report."""
+    bodies = []
+    for i, rid in enumerate(await _reports(call, ident)):
+        run = await call("run.begin", {**ident, "goal": _text(700 + i, 4)})
+        bodies.append({**_scope(ident), "report_id": rid, "evidence": [f"run:{run['run_id']}"]})
+    return bodies
+
+
+async def _corrections(call: Call, ident: dict[str, str], n: int = 2) -> list[str]:
+    """`n` corrections opened, each on a report of its own: their ids."""
+    ids = []
+    for rid in await _reports(call, ident, n):
+        opened = await call("knowledge.corrections.open", {**ident, "inputs": [f"report:{rid}"]})
+        ids.append(str(opened["correction"]["correction_id"]))
+    return ids
+
+
+async def _correction_open(call: Call, ident: dict[str, str]) -> list[dict[str, Any]]:
+    """Two reports filed: each body opens a correction on one."""
+    return [{**ident, "inputs": [f"report:{r}"]} for r in await _reports(call, ident)]
+
+
+async def _correction_get(call: Call, ident: dict[str, str]) -> list[dict[str, Any]]:
+    [cid] = await _corrections(call, ident, 1)
+    return [{**_scope(ident), "correction_id": cid}] * 2
+
+
+async def _correction_list(call: Call, ident: dict[str, str]) -> list[dict[str, Any]]:
+    await _corrections(call, ident)
+    return [_scope(ident)] * 2
+
+
+def _each_correction(**change: Any) -> Bodies:
+    """Two corrections opened: each body sends `change` to one."""
+
+    async def bodies(call: Call, ident: dict[str, str]) -> list[dict[str, Any]]:
+        return [
+            {**_scope(ident), "correction_id": cid, **change}
+            for cid in await _corrections(call, ident)
+        ]
+
+    return bodies
+
+
+async def _correction_apply(call: Call, ident: dict[str, str]) -> list[dict[str, Any]]:
+    """Two facts, each with a report on it and a correction closed with a plan that
+    revises it and rests on the report: each body accepts one plan."""
+    bodies = []
+    for i in range(2):
+        key = f"fact-{i}"
+        await call(
+            "memory.set",
+            {**ident, "memory_key": key, "memory_type": "semantic", "value": _text(400 + i)},
+        )
+        fact = await call("memory.get", {**ident, "memory_key": key})
+        filed = await call(
+            "knowledge.reports.submit",
+            {**_report(ident, i), "kind": "incorrect", "target_kind": "memory", "target_key": key},
+        )
+        rid = filed["report_id"]
+        opened = await call(
+            "knowledge.corrections.open",
+            {**ident, "inputs": [f"memory:{fact['memory_id']}", f"report:{rid}"]},
+        )
+        cid = opened["correction"]["correction_id"]
+        target = {
+            "memory_id": fact["memory_id"],
+            "version": fact["version_text"],
+            "content_sha256": fact["content_sha256"],
+        }
+        item = {"item": "fact", "action": "revise", "target": target, "value": _text(500 + i)}
+        closed = await call(
+            "knowledge.corrections.close",
+            {
+                **_scope(ident),
+                "correction_id": cid,
+                "result": "awaiting_review",
+                "reason": _text(600 + i),
+                "plan": [{**item, "supports": [f"report:{rid}"]}],
+            },
+        )
+        sha = closed["correction"]["plan_sha256"]
+        bodies.append({**_scope(ident), "correction_id": cid, "approved_sha256": sha})
+    return bodies
+
+
 # What each op needs stored, then its two request bodies: the one that fills the
 # caches and the one whose statements are read.
 _BODIES: dict[str, Bodies] = {
@@ -441,11 +774,44 @@ _BODIES: dict[str, Bodies] = {
     "knowledge.delete": _knowledge_delete,
     "knowledge.restore": _knowledge_restore,
     "run.begin": _run_begin,
-    "memory.get": _same_read({"memory_key": _KEYS[0]}),
+    "inbox.register": _inbox_register,
+    "task.create": _task_create,
+    "task.claim": _task_claim,
+    "task.pull": _task_pull,
+    "task.heartbeat": _task_heartbeat,
+    "task.complete": _task_complete,
+    "memory_schema.register": _schema_register,
+    "memory_schema.propose": _schema_register,
+    "memory_schema.approve": _schema_approve,
+    "memory.record.write": _record_write,
+    "decision.record": _decision_record,
+    # Another agent's key: the get answers from its any-agent lookup, whether that was sent
+    # at once or, refused a slot, after the own row's miss.
+    "memory.get": _same_read({"memory_key": _KEYS[0], "agent": "reader"}),
+    "memory.get.authenticated": _same_read({"memory_key": _KEYS[0], "agent": "reader"}),
     "memory.list": _same_read({}),
     "memory.search": _same_read({"query": _text(100, 4)}),
     "knowledge.get": _knowledge_get,
     "knowledge.search": _knowledge_search,
+    "conversation.create": _conversation_create,
+    "conversation.update": _conversation_update,
+    "conversation.get": _conversation_get,
+    "memory_schema.list": _schema_list,
+    "memory.record.query": _record_query,
+    "knowledge.reports.submit": _report_submit,
+    "knowledge.reports.get": _report_get,
+    "knowledge.reports.list": _report_list,
+    "knowledge.reports.update": _report_update,
+    "knowledge.reports.evidence": _report_evidence,
+    "knowledge.corrections.open": _correction_open,
+    "knowledge.corrections.get": _correction_get,
+    "knowledge.corrections.list": _correction_list,
+    "knowledge.corrections.checkpoint": _each_correction(stage="read", outcome="completed"),
+    "knowledge.corrections.close": _each_correction(
+        result="no_correction_needed", reason="Nothing is wrong."
+    ),
+    "knowledge.corrections.cancel": _each_correction(reason="Superseded."),
+    "knowledge.corrections.apply": _correction_apply,
 }
 
 # Registries a process reads again once its copy is older than a period: the read is
@@ -455,25 +821,17 @@ _REFRESH_READS = frozenset(
     statement_shape(f"{sql} FORMAT Native")
     for sql in (
         "SELECT filename FROM loom._migrations FINAL",
-        "SELECT count() AS n, sum(version) AS s FROM loom.blacklist_version",
-        "SELECT pattern_id, org, namespace, pattern, pattern_type, scope, reason"
-        " FROM loom.blacklist FINAL WHERE tombstoned_at IS NULL"
-        " ORDER BY created_at ASC, pattern_id ASC",
         "SELECT org, namespace, webhook_id, url, secret_ref, events, created_at, is_deleted,"
         " version FROM loom.memory_webhooks FINAL WHERE is_deleted = 0"
         " LIMIT _CAST(100000, 'UInt32')",
         "SELECT org FROM loom.org_model_calls FINAL WHERE enabled = 0",
+        # An org's label settings, read again once its copy is older than the grant cache
+        # TTL or its watermark moved (`server/auth/namespace_labels.py`).
+        "SELECT namespace, default_label, working_for, declassify_role, label_person_writes,"
+        " declassify_review FROM loom.namespace_label_settings FINAL WHERE org = 'o'"
+        " ORDER BY namespace ASC LIMIT _CAST(1, 'UInt64')",
     )
 )
-# The blacklist's version watermark, read at most once a check interval
-# (`blacklist_version_check_interval_seconds`, 2 s), is a ClickHouse-only step under the
-# Postgres authority, so it is flagged: a write there learns of a change from its policy
-# generations, and the test waits out the interval before the request it reads, so a
-# write that read the watermark again would send it.
-_WATERMARK = statement_shape(
-    "SELECT count() AS n, sum(version) AS s FROM loom.blacklist_version FORMAT Native"
-)
-_WATERMARK_WAIT_S = 2.5
 # A redaction deletes the vector rows of the key's older texts. One stays beside the
 # head's row until a merge folds it, so the delete is sent by the requests that come
 # before that merge and not by the others; the count before it is sent by all.
@@ -496,18 +854,25 @@ _POLL = statement_shape(
     " FROM system.mutations WHERE (database = 'loom') AND (`table` = 'memory')"
     " AND (command LIKE '%erasure:1:2%') ORDER BY create_time DESC LIMIT 1 FORMAT Native"
 )
-# Tags a request replaces its own with (`set_query_tag` in server/memory/store/refusals.py
-# and server/erasure/store/refusals.py): its statements from there on hold no request id.
-# The schema guard's ledger read has a tag of its own (server/core/ch_schema_guard.py),
-# and the request that found the guard's copy stale counts it.
+# Tags a request replaces its own with (`set_query_tag` in server/memory/store/refusals.py,
+# and the alias step's `query_tag` in server/erasure/store/steps_principals.py): its
+# statements under one hold no request id. The schema guard's ledger read has a tag of its
+# own (server/core/ch_schema_guard.py), and the request that found the guard's copy stale
+# counts it. The reads that resolve an audience, a served hit's label among them, run
+# under one too (`_QUERY_TAG` in server/auth/reach.py).
 _SWITCHED_TAGS = [
     "memory.retire_orphan_vector",
     "memory.shared_consent",
     "memory.retire_orphan_shared",
-    "erasure.memory_refusals",
-    "erasure.memory_refusals_delivered",
+    "erasure.person_aliases.delete",
     "ch.schema_guard",
+    "auth.audience",
 ]
+# The tags one op alone switches to. An erasure sets the key of each write mark it moves
+# in its handler (`namespace_write_marks.bump`), so its `Server-Timing` counts them; a
+# write's key is set by a detached task its request does not count, and is no line of its
+# file.
+_OP_SWITCHED_TAGS = {"erasure.request": ["namespace_write_marks.key"]}
 # The ClickHouse-authority control: a set takes its insert fences in Keeper, a step the
 # Postgres authority does not run.
 _CONTROL_OP = "memory.set"
@@ -573,12 +938,16 @@ def _micros(seconds: float) -> int:
     return int(seconds * 1_000_000)
 
 
-async def _logged(ch_client: Any, tag: str, sent: float, answered: float) -> list[dict[str, Any]]:
+async def _logged(
+    ch_client: Any, tag: str, sent: float, answered: float, op_tags: tuple[str, ...] = ()
+) -> list[dict[str, Any]]:
     """Every ended statement of the request tagged `tag`, sent at `sent` and answered
     at `answered`, once none is running and none was added for `_QUIET_S`: a request
-    may leave statements running after its answer, and start others."""
+    may leave statements running after its answer, and start others. `op_tags` are the
+    tags its op alone switches to."""
     # A statement digest may follow the tag.
-    params: dict[str, Any] = {"tag": tag, "tag_sp": f"{tag} ", "switched": _SWITCHED_TAGS}
+    switched = [*_SWITCHED_TAGS, *op_tags]
+    params: dict[str, Any] = {"tag": tag, "tag_sp": f"{tag} ", "switched": switched}
     params.update(sent=_micros(sent), answered=_micros(answered))
     deadline = time.monotonic() + _SETTLE_S
     seen, quiet_since = -1, time.monotonic()
@@ -632,16 +1001,34 @@ async def _sent_once(
     the statements of each send before it with the op it is judged as."""
     ident = {"org": unique_org("shapes"), "namespace": _NS, "agent": "bot"}
     judged_as: dict[str, str] = {}
+    token: dict[str, str] = {}
+    if op in _AUTHENTICATED:
+        minted = mint_token(
+            subject="shapes-reader", org=ident["org"], namespaces=[_NS], roles=["viewer"]
+        )
+        token = {"Authorization": f"Bearer {minted}"}
 
-    async def post(name: str, body: dict[str, Any], request_id: str) -> httpx.Response:
-        r = await http.post(f"/v1/{name}", json=body, headers={"X-Request-Id": request_id})
+    async def post(
+        name: str, body: dict[str, Any], request_id: str, headers: dict[str, str] | None = None
+    ) -> httpx.Response:
+        sent = {"X-Request-Id": request_id, **(headers or {})}
+        r = await http.post(f"/v1/{name}", json=body, headers=sent)
         assert r.status_code == 200, f"{name}: {r.status_code} {r.text[:400]}"
+        # A failed or handed-off erasure answers 200 too, and its statements stop short of
+        # the op's.
+        if name == "erasure.request":
+            answer = r.json()
+            assert answer["status"] == "completed", (
+                f"{name}: {answer['status']}: {(answer.get('failure_reason') or '')[:400]}"
+            )
         return r
 
-    async def call(name: str, body: dict[str, Any], case: str = "") -> dict[str, Any]:
+    async def call(
+        name: str, body: dict[str, Any], case: str = "", headers: dict[str, str] | None = None
+    ) -> dict[str, Any]:
         request_id = secrets.token_hex(8)
         judged_as[request_id] = case or name
-        return dict((await post(name, body, request_id)).json())
+        return dict((await post(name, body, request_id, headers)).json())
 
     fills_caches, read = await _BODIES[op](call, ident)
     if authority == "postgres" and op in READS:
@@ -649,14 +1036,13 @@ async def _sent_once(
     if authority == "postgres" and op == "erasure.request.user_id":
         await _erased_rows_published(ch_client, ident["org"])
     wire_op = _WIRE_OP.get(op, op)
-    await call(wire_op, fills_caches, op)
-    if authority == "postgres":
-        await asyncio.sleep(_WATERMARK_WAIT_S)
+    await call(wire_op, fills_caches, op, token)
     request_id = secrets.token_hex(8)
     sent = time.time()
-    answer = await post(wire_op, read, request_id)
+    answer = await post(wire_op, read, request_id, token)
     answered = time.time()
-    rows = await _logged(ch_client, f"{wire_op} {request_id}", sent, answered)
+    op_tags = tuple(_OP_SWITCHED_TAGS.get(wire_op, ()))
+    rows = await _logged(ch_client, f"{wire_op} {request_id}", sent, answered, op_tags)
     counted = _COUNTED.search(answer.headers.get("Server-Timing", ""))
     ran = int(counted[1]) if counted else 0
     before = sum(1 for r in rows if r["started_us"] <= _micros(answered))
@@ -697,7 +1083,7 @@ def _flag(
     keepermap: set[str],
 ) -> None:
     """Add the targets of the read send, as `op`, and of each send before it to `sent`."""
-    unflagged = (_REFRESH_READS - {_WATERMARK}) | mode_shapes.CACHED_SCANS
+    unflagged = _REFRESH_READS | mode_shapes.CACHED_SCANS
     sent.setdefault(op, set()).update(mode_shapes.flagged(rows, keepermap, unflagged))
     for name, statements in earlier:
         sent.setdefault(name, set()).update(mode_shapes.flagged(statements, keepermap, unflagged))
@@ -743,6 +1129,29 @@ async def _require_code_repository(http: httpx.AsyncClient) -> None:
     )
 
 
+# The op whose read of its table holds a `readonly=2` only the reader user's settings
+# profile sets (the other reads that hold one set it in code), and that table.
+_READER_OP, _READER_TABLE = "memory.record.query", "loom.memory_records"
+
+
+def _require_reader_user(op: str, rows: list[dict[str, Any]]) -> None:
+    """Fail unless `_READER_OP`'s caller-shaped read ran as the reader user, whose settings
+    profile sets `readonly=2`: a server started without LOOM_CH_READER_USER sends it as its
+    own user, and so does a change that stops sending it as the reader; this process's
+    environment says nothing about the server's."""
+    if op != _READER_OP or any(
+        _READER_TABLE in r["tables"] and dict(r["settings"]).get("readonly") == "2" for r in rows
+    ):
+        return
+    pytest.fail(
+        f"{op} read {_READER_TABLE} with no readonly=2, so the read did not run as the reader "
+        "user and the snapshot file is not CI's statements: start the server at LOOM_BASE_URL "
+        "with LOOM_CH_READER_USER=loom_reader as .github/workflows/ci.yml does; if it was, "
+        "the server no longer sends the read as the reader user",
+        pytrace=False,
+    )
+
+
 async def _check(
     op: str, http: httpx.AsyncClient, ch_client: Any, run_targets: dict[str, Targets]
 ) -> None:
@@ -760,6 +1169,7 @@ async def _check(
     keepermap = _keepermap_tables(ch_client)
     sent: Targets = {}
     rows, common, earlier = await _sent_once(op, http, ch_client, authority)
+    _require_reader_user(op, rows)
     _flag(sent, op, rows, earlier, keepermap)
     text = "\n".join(shape_lines(common)) + "\n"
     for _ in range((_UPDATE_REPEATS if update else _REPEATS) - 1):
@@ -820,6 +1230,21 @@ async def test_a_statement_that_failed_before_it_started_is_reported(ch_client: 
     assert [r["type"] for r in rows] == ["ExceptionBeforeStart"]
 
 
+def _stub_server(paths: list[str], status: int, repos: dict[str, Any]) -> httpx.AsyncClient:
+    """A client of a ClickHouse-authority server that answers `/v1/health`, and
+    `/v1/code.repos` with `status` and `repos`, alone; each path asked goes in `paths`."""
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        paths.append(request.url.path)
+        if request.url.path == "/v1/health":
+            return httpx.Response(200, json={"storage_authority": "clickhouse"})
+        if request.url.path == "/v1/code.repos":
+            return httpx.Response(status, json=repos)
+        return httpx.Response(404)
+
+    return httpx.AsyncClient(transport=httpx.MockTransport(answer), base_url="http://test")
+
+
 @pytest.mark.parametrize(
     ("status", "body"),
     [
@@ -834,20 +1259,40 @@ async def test_a_server_that_lists_no_code_repository_is_refused(
     # listing does not answer, sends the op and writes a file without the read of
     # `loom.memory_code_links`.
     paths: list[str] = []
-
-    def answer(request: httpx.Request) -> httpx.Response:
-        paths.append(request.url.path)
-        if request.url.path == "/v1/health":
-            return httpx.Response(200, json={"storage_authority": "clickhouse"})
-        if request.url.path == "/v1/code.repos":
-            return httpx.Response(status, json=body)
-        return httpx.Response(404)
-
     monkeypatch.setenv("LOOM_UPDATE_WRITE_SHAPES", "1")
     monkeypatch.setitem(globals(), "SNAPSHOTS", tmp_path)
-    transport = httpx.MockTransport(answer)
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+    async with _stub_server(paths, status, body) as client:
         with pytest.raises(pytest.fail.Exception, match="LOOM_CODE_REPO"):
             await _check("memory.search", client, None, {})
     assert paths == ["/v1/health", "/v1/code.repos"]
     assert os.listdir(tmp_path) == []
+
+
+async def test_a_record_query_not_sent_as_the_reader_user_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Fails when a rewrite writes `memory.record.query`'s file from a caller-shaped read
+    # without the reader profile's `readonly=2`, or the check refuses another op's read
+    # or the reader's.
+    own_user: dict[str, Any] = {
+        "query": f"SELECT count() FROM {_READER_TABLE}",
+        "query_kind": "Select",
+        "tables": [_READER_TABLE],
+        "settings": {"max_execution_time": "30"},
+        "log_comment": f"{_READER_OP} rq1",
+    }
+    reader = {**own_user, "settings": {"readonly": "2"}}
+
+    async def sent_once(*_: Any) -> tuple[list[dict[str, Any]], Counter[str], Earlier]:
+        return [own_user], Counter({own_user["query"]: 1}), []
+
+    monkeypatch.setenv("LOOM_UPDATE_WRITE_SHAPES", "1")
+    monkeypatch.setitem(globals(), "SNAPSHOTS", tmp_path)
+    monkeypatch.setitem(globals(), "_keepermap_tables", lambda _ch: set())
+    monkeypatch.setitem(globals(), "_sent_once", sent_once)
+    async with _stub_server([], 200, {"repos": [{"namespace": _NS}]}) as client:
+        with pytest.raises(pytest.fail.Exception, match="LOOM_CH_READER_USER=loom_reader"):
+            await _check(_READER_OP, client, None, {})
+    assert os.listdir(tmp_path) == []
+    _require_reader_user("memory.search", [own_user])
+    _require_reader_user(_READER_OP, [own_user, reader])

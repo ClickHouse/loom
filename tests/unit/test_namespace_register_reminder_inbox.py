@@ -76,7 +76,7 @@ def registry(monkeypatch: pytest.MonkeyPatch) -> _Registry:
         return {"inbox": inbox, "owner_namespace": owner} if org == ORG and owner else None
 
     monkeypatch.setattr(h, "get_client", lambda: world)
-    monkeypatch.setattr(h, "resolve_subject", lambda: "owner@example.com")
+    monkeypatch.setattr(h, "resolve_subject", lambda _org: "owner@example.com")
     monkeypatch.setattr(h, "account_change", _held)
     monkeypatch.setattr(h.namespaces_repo, "fetch_row", _fetch_row)
     monkeypatch.setattr(h, "require_admin_of_existing", _admin)
@@ -174,8 +174,8 @@ async def test_get_and_list_serve_the_inbox(monkeypatch: pytest.MonkeyPatch) -> 
     async def _no_guide(org: str, namespaces: list[str]) -> dict[str, Any]:
         return {}
 
-    async def _every_collection(org: str) -> tuple[str, dict[str, Any]]:
-        return "", {}
+    async def _every_collection(org: str) -> None:
+        return None
 
     async def _no_rules(org: str, namespace: str) -> DocumentRulesOut:
         return DocumentRulesOut(namespace=namespace)
@@ -183,7 +183,7 @@ async def test_get_and_list_serve_the_inbox(monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setattr("server.memory.app.namespace_types.list_type_configs", _no_types)
     monkeypatch.setattr(h.document_rules, "served_of", _no_rules)
     monkeypatch.setattr(h.namespace_guides, "summaries", _no_guide)
-    monkeypatch.setattr("server.auth.context.collection_clause", _every_collection)
+    monkeypatch.setattr("server.auth.context.readable_collections", _every_collection)
     row = {
         "namespace": NS,
         "kind": "memory",

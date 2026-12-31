@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 import hashlib
+import json
 import time
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
@@ -33,10 +35,11 @@ from server.core.errors import (
     OverloadedError,
     OwnerClaimSpentError,
     PreconditionFailedError,
+    ValidationError,
 )
-from server.identity.api import ops_org
+from server.identity.api import ops_org, ops_org_admins
 from server.identity.api.models_org import OrgCreateInput, OrgListInput, OrgUpdateInput
-from server.identity.app import mail, org_signup
+from server.identity.app import mail, org_admin_changes, org_signup
 from server.identity.app import orgs as handlers
 from server.operations.base import Role
 from server.settings import settings
@@ -83,13 +86,15 @@ class _Directory:
             return self._update(body)
         if route == "/claimed":
             return self._claimed(body)
+        if route == "/owner":
+            return self._owner(body)
         if route == "":
             return {"orgs": [], "params": kw["params"]}
         raise AssertionError(route)
 
     def _create(self, body: dict[str, Any]) -> dict[str, Any]:
         digest = org_names.request_hash(
-            body["name"], body["display_name"], body["origin"], body["nonce"]
+            body["name"], body["display_name"], body["origin"], body["nonce"], body["owner_email"]
         )
         row = self.rows.get(body["name"])
         if row is not None:
@@ -112,6 +117,7 @@ class _Directory:
             "owner_claim_expires_at": self.now + timedelta(seconds=body["owner_claim_ttl_s"]),
             "owner_claim_version": 1,
             "claimed_at": None,
+            "owner_email": body["owner_email"],
         }
         return self._answer(row)
 
@@ -129,6 +135,16 @@ class _Directory:
             row["display_name"] = body["display_name"]
         row["version"] += 1
         return self._answer(row)
+
+    def _owner(self, body: dict[str, Any]) -> dict[str, Any]:
+        """The router's `set_owner`, which serves only the cell the org is placed on."""
+        row = self.rows[body["name"]]
+        assert row["cell"] == settings.cell
+        changed = row["owner_email"] != body["owner_email"]
+        if changed:
+            row["owner_email"] = body["owner_email"]
+            row["version"] += 1
+        return {**self._answer(row), "changed": changed}
 
     def _claimed(self, body: dict[str, Any]) -> dict[str, Any]:
         row = self.rows[body["org"]]
@@ -174,26 +190,41 @@ class _Cell:
         self.refuse_lease = False  # grant refused before it writes
         self.fail_grant: Exception | None = None  # raised by grant after its row landed
         self.revokes = 0
+        # Whether the org holds a namespace row or live grant of another subject
+        # (`org_admins.holds_others`): none, so the org is open while it has no admin.
+        self.others = False
 
-    async def grant(self, org: str, subject: str) -> None:
+    async def holds_others(self, org: str, subject: str, **_: Any) -> bool:
+        return self.others
+
+    async def grant(self, org: str, subject: str) -> bool:
         if self.refuse_lease:
             raise org_admins.LeaseRefused("another change of org 'acme' is running")
+        made = not self.admins.get((org, subject), False)
         self.admins[(org, subject)] = True
         self.revoked_at.pop((org, subject), None)
         if self.fail_grant is not None:
             raise self.fail_grant
+        return made
 
-    async def revoke(self, org: str, subject: str) -> datetime | None:
+    async def revoke(self, org: str, subject: str, *, keep_one: bool = False) -> bool | None:
         self.revokes += 1
         if self.fail_revoke:
             raise RuntimeError("the store is away")
         if (org, subject) not in self.admins:
             return None
+        if keep_one and await self.admins_of(org) == {subject}:
+            raise org_admins.last_admin(org, subject)
+        revoked = self.admins[(org, subject)]
         self.admins[(org, subject)] = False
-        return self.revoked_at.setdefault((org, subject), datetime.now(UTC))
+        self.revoked_at.setdefault((org, subject), datetime.now(UTC))
+        return revoked
 
     async def is_admin(self, org: str, subject: str) -> bool:
         return self.admins.get((org, subject), False)
+
+    async def admins_of(self, org: str) -> set[str]:
+        return {s for (o, s), live in self.admins.items() if o == org and live}
 
     async def provision(self, **kw: Any) -> None:
         if self.fail_account:
@@ -227,6 +258,8 @@ def cell_writes(monkeypatch: pytest.MonkeyPatch) -> _Cell:
     fake = _Cell()
     for name in ("grant", "revoke", "is_admin"):
         monkeypatch.setattr(org_admins, name, getattr(fake, name))
+    monkeypatch.setattr(org_admins, "admins", fake.admins_of)
+    monkeypatch.setattr(org_admins, "holds_others", fake.holds_others)
     monkeypatch.setattr(self_signup, "provision_account", fake.provision)
 
     async def _emit(event_type: str, **kw: Any) -> str:
@@ -302,7 +335,7 @@ async def test_a_sign_up_replay_never_reissues_nor_answers_a_reissued_claim(
     row, claim = await replay()
     assert claim == "" and row["owner_claim_version"] == 2
     found = await directory.claimable("acme")
-    assert found is not None and not found.binds_email and found.admits(reissued)
+    assert found is not None and found.bound_email(reissued, "ann@x.com") == ""
 
 
 async def test_an_org_with_no_claim_gets_one_only_by_reissue(directory: _Directory) -> None:
@@ -402,6 +435,21 @@ def test_the_landing_checks_the_claim_and_writes_nothing(
     assert client.get("/org/claim").status_code == 200
 
 
+# Fails when a server-rendered sign-in page loses the dashboard's mark or dark theme, or when
+# styling it loosens the policy that lets it load nothing but its own inline style.
+def test_a_sign_in_page_wears_the_dashboard_mark_and_theme_inline() -> None:
+    page = _client().get("/org/claim")
+    assert page.status_code == 200
+    head, body = page.text.split("<body>", 1)
+    assert '<svg aria-hidden="true"' in body and "Loom</header>" in body
+    for token in ("background:#151515", "background:#faff69", "font:14px/1.5 Inter"):
+        assert token in head
+    assert page.headers["content-security-policy"] == (
+        "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'"
+    )
+    assert "<link" not in page.text and "<img" not in page.text and "<script" not in page.text
+
+
 def test_a_self_service_claim_admits_only_the_email_it_was_made_for(
     directory: _Directory, no_failed_counts: None
 ) -> None:
@@ -499,6 +547,7 @@ def names(monkeypatch: pytest.MonkeyPatch) -> _Names:
     monkeypatch.setattr(self_signup, "email_in_use", fake.email_in_use)
     monkeypatch.setattr(org_claims, "_account_exists", fake.exists)
     monkeypatch.setattr(jit, "holds_state", fake.holds)
+    monkeypatch.setattr(jit, "held_as_alias", AsyncMock(return_value=False))
     monkeypatch.setattr("server.core.ch.get_client", lambda: None)
     return fake
 
@@ -532,6 +581,77 @@ def test_a_password_redeem_spends_the_claim_first_and_makes_an_org_admin(
     again = _client().post("/org/claim/redeem", data=_password_form(claim, "bob"))
     assert again.status_code == 404
     assert len(cell_writes.accounts) == 1 and ("acme", "bob") not in cell_writes.admins
+
+
+@pytest.mark.parametrize("closed_by", ["an admin row", "rows of others"])
+def test_a_redeem_in_an_org_that_is_not_open_spends_nothing(
+    directory: _Directory,
+    cell_writes: _Cell,
+    no_failed_counts: None,
+    password_redeem: None,
+    closed_by: str,
+) -> None:
+    """Fails when a claim reissued while the org was open, or `org.create`'s, makes its
+    holder admin of an org that has an admin, or that people joined since: an operator who
+    holds the claim would then read every member's content by org reach."""
+    claim = asyncio.run(_made(directory))
+    if closed_by == "an admin row":
+        cell_writes.admins[("acme", "zed")] = True
+    else:
+        cell_writes.others = True
+    calls = list(directory.calls)
+    page = _client().post("/org/claim/redeem", data=_password_form(claim))
+    assert page.status_code == 409, page.text
+    assert "no longer opens the org" in page.text
+    assert directory.calls == calls  # the directory spent nothing
+    assert not cell_writes.accounts and ("acme", "ann") not in cell_writes.admins
+
+
+async def test_the_hosts_claim_is_spent_in_an_org_that_is_not_open(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The host's claim (`loom org admin add --claim`, `Claimable.opens_at`) opens the org
+    whatever it holds, as the host's `--subject` adds an org admin in any org; any other
+    claim spends nothing there."""
+    spent: list[str] = []
+
+    class _Local:
+        async def claimed(self, org: str, version: int, claim_hash: bytes) -> dict[str, Any]:
+            spent.append(org)
+            return {}
+
+    monkeypatch.setattr(org_claims, "org_directory", lambda: _Local())
+    monkeypatch.setattr(org_claims, "_not_held", AsyncMock(return_value=None))
+    monkeypatch.setattr(org_claims, "open_to", AsyncMock(return_value=False))
+    now = datetime.now(UTC)
+    found = org_admins.Claimable(
+        org="acme",
+        display_name="Acme",
+        origin="config",
+        claim_hash=b"x" * 32,
+        expires_at=now + timedelta(hours=1),
+        claim_version=2,
+        claimed_at=None,
+        now=now,
+        opens_at=now,
+    )
+    assert await org_claims._spend(found, "claim", "", "ann") is None
+    other = dataclasses.replace(found, opens_at=None)
+    refused = await org_claims._spend(other, "claim", "", "ann")
+    assert refused is not None and refused.status_code == 409
+    assert spent == ["acme"]
+
+
+def test_the_claimed_page_links_the_sign_in_with_its_org(
+    directory: _Directory, cell_writes: _Cell, no_failed_counts: None, password_redeem: None
+) -> None:
+    """The owner signs in to the org claimed, not the default org: the page's link fills the
+    sign-in's Org field, and the page says so."""
+    claim = asyncio.run(_made(directory))
+    page = _client().post("/org/claim/redeem", data=_password_form(claim))
+    assert page.status_code == 200, page.text
+    assert '<a href="/?org=acme">Sign in to acme</a>' in page.text
+    assert "The link fills in the Org field of the sign-in." in page.text
 
 
 async def test_two_concurrent_redeems_of_one_claim_make_one_org_admin(
@@ -756,7 +876,7 @@ class _Accounts:
     async def naming(self, org: str, ident: str) -> list[dict[str, Any]]:
         return [dict(r) for r in self.rows if r["org"] == org and r["contact_email"] == ident]
 
-    async def subjects_revoked(self, subjects: list[str], *, issued_at: int) -> bool:
+    async def subjects_revoked(self, subjects: list[str], *, issued_at: int, org: str = "") -> bool:
         return bool(self.revoked & set(subjects))
 
     async def refuses_subject(self, subject: str, **_k: Any) -> bool:
@@ -880,27 +1000,70 @@ async def test_an_idp_bind_whose_grant_fails_says_the_claim_is_spent_and_revokes
     assert revoked == [] and cell_writes.events == []
 
 
-@pytest.mark.parametrize("why", ["revoked", "scim"])
+@pytest.mark.parametrize(
+    "unknown",
+    [
+        pg.PostgresUnavailableError("the commit's answer was lost", outcome_unknown=True),
+        # With no router, the grant's insert under the org's lease (`leases.holding`).
+        leases.LeaseUnavailable(
+            "a write under this claim was sent and not answered",
+            operation="org-directory:acme",
+            outcome_unknown=True,
+        ),
+        leases.ClaimExpired(
+            "the work under this claim was cut off at a write that may be in force",
+            operation="org-directory:acme",
+            outcome_unknown=True,
+        ),
+    ],
+    ids=["commit answer lost", "insert unanswered under the lease", "claim cut at the insert"],
+)
+async def test_an_idp_bind_whose_grant_may_be_in_force_says_so(
+    directory: _Directory,
+    cell_writes: _Cell,
+    identities: _Accounts,
+    monkeypatch: pytest.MonkeyPatch,
+    unknown: Exception,
+) -> None:
+    async def _grant(org: str, subject: str) -> None:
+        raise unknown
+
+    monkeypatch.setattr(org_admins, "grant", _grant)
+    identities.add("acme", _base(), "owner@x.com")
+    page = await _idp_redeem(directory)
+    assert page.status_code == 503 and b"you may be the org's admin" in page.body
+    assert b"not made the org's admin" not in page.body
+    assert "/claimed" in directory.calls
+    # The event names the org and the account, and holds nothing of the error.
+    [(event, kw)] = cell_writes.events
+    assert event == "auth.org_owner_grant_unconfirmed"
+    named = {"org": "acme", "namespace": _base(), "actor": _base()}
+    assert kw == {**named, "subject": {"org": "acme", "namespace": _base()}}
+
+
+@pytest.mark.parametrize("why", ["revoked", "scim", "reserved_handle"])
 async def test_an_idp_redeem_refuses_an_sso_account_that_cannot_sign_in(
     directory: _Directory, cell_writes: _Cell, identities: _Accounts, why: str
 ) -> None:
-    identities.add("acme", _base(), "owner@x.com")
-    (identities.revoked if why == "revoked" else identities.scim_refused).add(_base())
+    if why == "reserved_handle":  # a handle an older build gave, which no token carries
+        identities.add("acme", "public", "owner@x.com")
+    else:
+        identities.add("acme", _base(), "owner@x.com")
+        (identities.revoked if why == "revoked" else identities.scim_refused).add(_base())
     page = await _idp_redeem(directory)
     assert page.status_code == 403 and b"Nothing was spent" in page.body
     assert "/claimed" not in directory.calls and cell_writes.admins == {}
 
 
-async def test_an_idp_redeem_walks_past_a_name_holding_a_live_admin_row(
+async def test_an_idp_redeem_in_an_org_holding_a_live_admin_row_spends_nothing(
     directory: _Directory, cell_writes: _Cell, identities: _Accounts
 ) -> None:
-    # A redeem whose account write and revoke both failed left this row, with no account.
+    """A live org admin row administers the org, even one with no account, which a redeem
+    whose account write and revoke both failed left: no plain claim redeems there."""
     cell_writes.admins[("acme", _base())] = True
     page = await _idp_redeem(directory)
-    assert page.status_code == 200, page.body
-    [account] = cell_writes.accounts
-    assert account["subject"] == f"{_base()}-2"
-    assert cell_writes.admins[("acme", f"{_base()}-2")] is True
+    assert page.status_code == 409 and b"no longer opens the org" in page.body
+    assert "/claimed" not in directory.calls and cell_writes.accounts == []
 
 
 async def test_an_idp_redeem_walks_past_an_inactive_account_of_the_email(
@@ -1054,6 +1217,10 @@ async def test_an_idp_redeem_whose_name_is_taken_after_the_walk_spends_nothing(
     assert "/claimed" not in directory.calls and cell_writes.accounts == []
     monkeypatch.setattr(jit, "free_name", walk)
     page = await org_claims.finish_oidc(pending, "owner@x.com", "")
+    if taken_by == "admin_row":
+        # The row administers the org now: the claim no longer opens it.
+        assert page.status_code == 409 and b"no longer opens the org" in page.body
+        return
     assert page.status_code == 200, page.body
     [account] = cell_writes.accounts
     assert account["subject"] == f"{_base()}-2"
@@ -1215,6 +1382,7 @@ async def test_removing_an_org_admin_ends_the_tokens_its_role_was_signed_into(
     from_now_on = revocation.from_now_on()
     monkeypatch.setattr(revocation, "from_now_on", lambda: from_now_on)  # the clock held
     await cell_writes.grant("acme", "ann")
+    await cell_writes.grant("acme", "cat")  # so ann is not the org's last org admin
     before = int(time.time()) - 60
     signed_in = mint_token("ann", "acme", ["ann"], ["org_admin"], issued_at=before)
     # Another org's account of the same name is another person's.
@@ -1239,6 +1407,13 @@ async def test_removing_an_org_admin_ends_the_tokens_its_role_was_signed_into(
     later = mint_token("ann", "acme", ["ann"], ["org_admin"], issued_at=int(time.time()) + 10)
     assert verify_token(later).has_role(Role.ORG_ADMIN)  # a token minted after the removal
     assert len(revocations.rows) == 1
+    # Each removal is recorded with who made it, the repeat as one that changed nothing.
+    removed = [kw for e, kw in cell_writes.events if e == "org_admin.revoked"]
+    assert [(kw["org"], kw["namespace"], kw["subject"]) for kw in removed] == [
+        ("acme", "-", {"subject": "ann", "changed": True}),
+        ("acme", "-", {"subject": "ann", "changed": False}),
+    ]
+    assert removed[0]["actor"].endswith(ADMIN.subject)
 
 
 async def test_a_repeated_removal_moves_the_cutoff_later_never_earlier(
@@ -1247,10 +1422,11 @@ async def test_a_repeated_removal_moves_the_cutoff_later_never_earlier(
     revocations: _Revocations,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A retry's revoke answers the stored revocation time, but its cutoff comes from its
-    own clock, after the first revoke was seen."""
+    """A retry's revoke finds the row revoked and writes nothing, but its cutoff comes from
+    its own clock, after the first revoke was seen."""
     now = datetime.now(UTC)
     await cell_writes.grant("acme", "ann")
+    await cell_writes.grant("acme", "cat")  # so ann is not the org's last org admin
     with acting_as(ADMIN):
         await handlers.handle_create(OrgCreateInput(name="acme"))
         for at in (now, now + timedelta(seconds=30), now):
@@ -1263,21 +1439,421 @@ async def test_a_repeated_removal_moves_the_cutoff_later_never_earlier(
     assert len(cutoffs) == 2 and cutoffs[1] - cutoffs[0] == timedelta(seconds=30)
 
 
+@pytest.fixture
+def accounts(monkeypatch: pytest.MonkeyPatch) -> set[tuple[str, str]]:
+    """The (org, subject) pairs holding an account: ann and bob of acme."""
+    from server.identity.store import namespaces as namespaces_repo
+
+    held = {("acme", "ann"), ("acme", "bob")}
+
+    async def _holds(org: str, subject: str, **_: Any) -> bool:
+        return (org, subject) in held
+
+    monkeypatch.setattr(namespaces_repo, "holds_account", _holds)
+    return held
+
+
+async def test_a_platform_admin_makes_an_account_of_the_org_an_org_admin(
+    directory: _Directory, cell_writes: _Cell, accounts: set[tuple[str, str]]
+) -> None:
+    with acting_as(ADMIN):
+        await handlers.handle_create(OrgCreateInput(name="acme"))
+        # A name with no account would keep the next sign-up from taking it: refused.
+        with pytest.raises(NotFoundError, match="holds no account"):
+            await handlers.handle_update(
+                OrgUpdateInput(name="acme", version=1, add_org_admin="nobody")
+            )
+        with pytest.raises(ValidationError, match="one change"):
+            await handlers.handle_update(
+                OrgUpdateInput(name="acme", version=1, add_org_admin="ann", remove_org_admin="bob")
+            )
+        await handlers.handle_update(OrgUpdateInput(name="acme", version=1, add_org_admin="bob"))
+    assert cell_writes.admins == {("acme", "bob"): True}
+    granted = [kw for e, kw in cell_writes.events if e == "org_admin.granted"]
+    assert [(kw["org"], kw["namespace"], kw["subject"]) for kw in granted] == [
+        ("acme", "-", {"subject": "bob", "changed": True})
+    ]
+    assert granted[0]["actor"].endswith(ADMIN.subject)
+
+
+@pytest.mark.parametrize("closed_by", ["an admin row", "rows of others"])
+async def test_a_platform_admin_adds_no_org_admin_in_an_org_that_is_not_open(
+    directory: _Directory,
+    cell_writes: _Cell,
+    accounts: set[tuple[str, str]],
+    closed_by: str,
+) -> None:
+    """Making oneself org admin is a path to content: refused once the org has an admin, and
+    while it holds a namespace row or grant that is not the caller's."""
+    if closed_by == "an admin row":
+        cell_writes.admins[("acme", "ann")] = True
+    else:
+        cell_writes.others = True
+    with acting_as(ADMIN):
+        await handlers.handle_create(OrgCreateInput(name="acme"))
+        with pytest.raises(PreconditionFailedError) as refused:
+            await handlers.handle_update(
+                OrgUpdateInput(name="acme", version=1, add_org_admin="bob")
+            )
+    assert refused.value.to_detail()["reason"] == "org_not_open"
+    assert "loom org admin add" in refused.value.message
+    assert ("acme", "bob") not in cell_writes.admins
+
+
+async def test_an_operator_of_another_org_owns_nothing_under_a_members_handle(
+    directory: _Directory,
+    cell_writes: _Cell,
+    accounts: set[tuple[str, str]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the open check reads a token of another org under its bare subject: the
+    org's rows are a member's who shares the operator's handle, and they would count as the
+    operator's own, so the org would read as open to it. On a token of the org itself the
+    subject is the caller's, and its own rows leave the org open."""
+    import dataclasses
+
+    asked: list[str] = []
+
+    async def holds_others(org: str, subject: str, **_: Any) -> bool:
+        asked.append(subject)
+        return subject != ADMIN.subject  # every row is the member's
+
+    monkeypatch.setattr(org_admins, "holds_others", holds_others)
+    with acting_as(dataclasses.replace(ADMIN, org="ops")):
+        await handlers.handle_create(OrgCreateInput(name="acme"))
+        with pytest.raises(PreconditionFailedError) as refused:
+            await handlers.handle_update(
+                OrgUpdateInput(name="acme", version=1, add_org_admin="bob")
+            )
+    assert refused.value.to_detail()["reason"] == "org_not_open"
+    assert asked == [f"platform:{ADMIN.subject}"] and cell_writes.admins == {}
+    with acting_as(ADMIN):
+        await handlers.handle_update(OrgUpdateInput(name="acme", version=1, add_org_admin="bob"))
+    assert asked[1:] == [ADMIN.subject] and cell_writes.admins == {("acme", "bob"): True}
+
+
+async def test_a_platform_admin_never_removes_the_last_org_admin(
+    directory: _Directory, cell_writes: _Cell, revocations: Any
+) -> None:
+    """Emptied of admins, the org would open to the operator's own steps again."""
+    cell_writes.admins.update({("acme", "ann"): True, ("acme", "bob"): True})
+    with acting_as(ADMIN):
+        await handlers.handle_create(OrgCreateInput(name="acme"))
+        await handlers.handle_update(OrgUpdateInput(name="acme", version=1, remove_org_admin="bob"))
+        with pytest.raises(PreconditionFailedError):
+            await handlers.handle_update(
+                OrgUpdateInput(name="acme", version=1, remove_org_admin="ann")
+            )
+    assert cell_writes.admins == {("acme", "ann"): True, ("acme", "bob"): False}
+
+
+async def test_an_org_is_administered_by_a_connections_admin_group(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Its members sign in as org admin with no row; a disabled connection counts too, so
+    turning it off never opens the org."""
+    from types import SimpleNamespace
+
+    from server.auth import org_connections
+
+    async def no_admins(org: str) -> set[str]:
+        return set()
+
+    async def rows(org: str) -> tuple[Any, ...]:
+        return (SimpleNamespace(admin_group="loom-admins", enabled=False),)
+
+    async def others(org: str, subject: str, **_: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(org_admins, "admins", no_admins)
+    monkeypatch.setattr(org_admins, "holds_others", others)
+    monkeypatch.setattr(org_connections, "rows", rows)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    assert await org_claims.administered("acme")
+    assert not await org_claims.open_to("acme", "ann")
+    monkeypatch.setattr(pg, "enabled", lambda: False)  # no connection outside Postgres
+    assert await org_claims.open_to("acme", "ann")
+
+
+def _org_admin(org: str = "acme", **fields: Any) -> Any:
+    import dataclasses
+
+    auth = principal(
+        Role.ORG_ADMIN, org=org, namespaces=("ann",), subject="ann", service_account=False
+    )
+    return dataclasses.replace(auth, **fields)
+
+
+async def test_an_org_admin_adds_and_removes_the_org_admins_of_its_own_org(
+    directory: _Directory,
+    cell_writes: _Cell,
+    revocations: _Revocations,
+    accounts: set[tuple[str, str]],
+) -> None:
+    from server.identity.api.models_org_admins import OrgAdminChangeInput
+    from server.identity.app import org_admin_changes as changes
+
+    with acting_as(ADMIN):
+        await handlers.handle_create(OrgCreateInput(name="acme"))
+    await cell_writes.grant("acme", "ann")
+    with acting_as(_org_admin()):
+        added = await changes.handle_add(OrgAdminChangeInput(org="acme", subject="bob"))
+        assert added.is_org_admin and cell_writes.admins[("acme", "bob")]
+        removed = await changes.handle_remove(OrgAdminChangeInput(org="acme", subject="bob"))
+        assert not removed.is_org_admin and not cell_writes.admins[("acme", "bob")]
+        assert len(revocations.rows) == 1  # bob's org_admin tokens end
+        with pytest.raises(NotFoundError, match="holds no account"):
+            await changes.handle_add(OrgAdminChangeInput(org="acme", subject="nobody"))
+        # The org's last org admin stays: nothing is revoked, no token ends.
+        with pytest.raises(PreconditionFailedError) as last:
+            await changes.handle_remove(OrgAdminChangeInput(org="acme", subject="ann"))
+    assert last.value.extra["reason"] == "last_org_admin"
+    assert cell_writes.admins[("acme", "ann")] and len(revocations.rows) == 1
+    # Nor does a platform admin remove the last one with org.update.
+    with acting_as(ADMIN), pytest.raises(PreconditionFailedError):
+        await handlers.handle_update(OrgUpdateInput(name="acme", version=1, remove_org_admin="ann"))
+    assert cell_writes.admins[("acme", "ann")]
+
+
+async def test_an_org_admin_change_answers_and_records_whether_it_changed_anything(
+    directory: _Directory,
+    cell_writes: _Cell,
+    accounts: set[tuple[str, str]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A repeat answers `changed: false`, the record of a repeated add says so, and a
+    repeated removal ends the account's org admin tokens again."""
+    from server.identity.api.models_org_admins import OrgAdminChangeInput
+    from server.identity.app import org_admin_changes as changes
+
+    ended: list[tuple[str, str]] = []
+
+    async def _cutoff(org: str, subject: str, actor: str) -> None:
+        ended.append((org, subject))
+
+    monkeypatch.setattr(changes, "end_tokens", _cutoff)
+    with acting_as(ADMIN):
+        await handlers.handle_create(OrgCreateInput(name="acme"))
+    await cell_writes.grant("acme", "ann")
+    bob = OrgAdminChangeInput(org="acme", subject="bob")
+    with acting_as(_org_admin()):
+        made, again = await changes.handle_add(bob), await changes.handle_add(bob)
+        assert (made.is_org_admin, made.changed) == (True, True)
+        assert (again.is_org_admin, again.changed) == (True, False)
+        removed, repeated = await changes.handle_remove(bob), await changes.handle_remove(bob)
+        assert (removed.is_org_admin, removed.changed) == (False, True)
+        assert (repeated.is_org_admin, repeated.changed) == (False, False)
+        # Removed, then made one again: a change.
+        assert (await changes.handle_add(bob)).changed is True
+        # An account that never was an org admin is no repeat: 404, and no token ends.
+        accounts.add(("acme", "cy"))
+        with pytest.raises(NotFoundError, match="is not an org admin"):
+            await changes.handle_remove(OrgAdminChangeInput(org="acme", subject="cy"))
+    granted = [kw["subject"] for e, kw in cell_writes.events if e == "org_admin.granted"]
+    assert granted == [
+        {"subject": "bob", "changed": True},
+        {"subject": "bob", "changed": False},
+        {"subject": "bob", "changed": True},
+    ]
+    revoked = [kw["subject"] for e, kw in cell_writes.events if e == "org_admin.revoked"]
+    assert revoked == [{"subject": "bob", "changed": True}, {"subject": "bob", "changed": False}]
+    assert ended == [("acme", "bob")] * 2
+    # The op's row records the answer's `changed` beside the org and the account.
+    for op in ops_org_admins.OPERATIONS:
+        assert op.audit_subject is not None
+        assert op.audit_subject(bob, repeated.model_dump(mode="json")) == {
+            "org": "acme",
+            "subject": "bob",
+            "changed": False,
+        }
+
+
+async def test_a_removal_ends_the_tokens_before_it_records_a_revocation_that_answered(
+    directory: _Directory,
+    cell_writes: _Cell,
+    accounts: set[tuple[str, str]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The cutoff is written before the record, which waits on the audit store. A removal
+    whose revocation answered is recorded also when ending the tokens raised; a revoke that
+    raised ends the tokens and records nothing, and a refused last org admin does neither."""
+    from server.identity.api.models_org_admins import OrgAdminChangeInput
+
+    changes = org_admin_changes
+    cutoff_fails: list[Exception] = []
+
+    async def _cutoff(org: str, subject: str, actor: str) -> None:
+        cell_writes.events.append(("cutoff", {"subject": subject}))
+        if cutoff_fails:
+            raise cutoff_fails.pop()
+
+    def steps() -> list[str]:
+        made = [e for e, _ in cell_writes.events if e in ("cutoff", "org_admin.revoked")]
+        cell_writes.events.clear()
+        return made
+
+    def remove(subject: str) -> Any:
+        return changes.handle_remove(OrgAdminChangeInput(org="acme", subject=subject))
+
+    monkeypatch.setattr(changes, "end_tokens", _cutoff)
+    with acting_as(ADMIN):
+        await handlers.handle_create(OrgCreateInput(name="acme"))
+    for subject in ("ann", "bob", "cy"):
+        await cell_writes.grant("acme", subject)
+    with acting_as(_org_admin()):
+        await remove("bob")
+        assert steps() == ["cutoff", "org_admin.revoked"]
+        # Ending the tokens raised: the row is revoked, so the removal is recorded.
+        cutoff_fails.append(RuntimeError("the revocation store is away"))
+        with pytest.raises(RuntimeError, match="revocation store"):
+            await remove("cy")
+        assert not cell_writes.admins[("acme", "cy")]
+        assert steps() == ["cutoff", "org_admin.revoked"]
+        # The revoke raised: it may have landed, so the tokens end, and nothing says it did.
+        await cell_writes.grant("acme", "bob")
+        cell_writes.fail_revoke = True
+        with pytest.raises(RuntimeError, match="the store is away"):
+            await remove("bob")
+        assert steps() == ["cutoff"]
+        cell_writes.fail_revoke = False
+        assert (await remove("bob")).changed is True
+        assert steps() == ["cutoff", "org_admin.revoked"]
+        # The org's last org admin is refused: nothing is revoked, ended or recorded.
+        with pytest.raises(PreconditionFailedError):
+            await remove("ann")
+        assert steps() == []
+
+
+@pytest.mark.parametrize("step", ["revoke", "cutoff", "record"])
+async def test_a_removal_cancelled_part_way_runs_to_its_end(
+    directory: _Directory,
+    cell_writes: _Cell,
+    accounts: set[tuple[str, str]],
+    monkeypatch: pytest.MonkeyPatch,
+    step: str,
+) -> None:
+    """A request cancelled at the revocation, at the cutoff or at the record hears of it
+    only once all three ended: no revocation is left without its cutoff."""
+    from server.identity.api.models_org_admins import OrgAdminChangeInput
+    from server.observability import audit
+
+    reached, go = asyncio.Event(), asyncio.Event()
+
+    async def held(name: str) -> None:
+        if name == step:
+            reached.set()
+            await go.wait()
+
+    revoke, emit = cell_writes.revoke, audit.emit
+
+    async def _revoke(org: str, subject: str, *, keep_one: bool = False) -> bool | None:
+        await held("revoke")
+        return await revoke(org, subject, keep_one=keep_one)
+
+    async def _cutoff(org: str, subject: str, actor: str) -> None:
+        await held("cutoff")
+        cell_writes.events.append(("cutoff", {"subject": subject}))
+
+    async def _emit(event_type: str, **kw: Any) -> str:
+        await held("record")
+        return await emit(event_type, **kw)
+
+    monkeypatch.setattr(org_admins, "revoke", _revoke)
+    monkeypatch.setattr(org_admin_changes, "end_tokens", _cutoff)
+    monkeypatch.setattr(audit, "emit", _emit)
+    with acting_as(ADMIN):
+        await handlers.handle_create(OrgCreateInput(name="acme"))
+    for subject in ("ann", "bob"):
+        await cell_writes.grant("acme", subject)
+    cell_writes.events.clear()
+    with acting_as(_org_admin()):
+        call = asyncio.ensure_future(
+            org_admin_changes.handle_remove(OrgAdminChangeInput(org="acme", subject="bob"))
+        )
+        await reached.wait()
+        call.cancel()
+        for _ in range(3):
+            await asyncio.sleep(0)
+        assert not call.done()  # held until the removal ended
+        go.set()
+        with pytest.raises(asyncio.CancelledError):
+            await call
+    assert not cell_writes.admins[("acme", "bob")]
+    made = [e for e, _ in cell_writes.events if e in ("cutoff", "org_admin.revoked")]
+    assert made == ["cutoff", "org_admin.revoked"]
+
+
+@pytest.mark.parametrize(
+    "caller",
+    ["another org", "every org", "third-party session", "scoped", "namespace admin"],
+)
+async def test_only_an_org_admin_of_the_org_signed_in_itself_changes_its_org_admins(
+    directory: _Directory, cell_writes: _Cell, accounts: set[tuple[str, str]], caller: str
+) -> None:
+    from server.core.errors import AuthInsufficientError
+    from server.identity.api.models_org_admins import OrgAdminChangeInput
+    from server.identity.app import org_admin_changes as changes
+
+    auth = {
+        "another org": _org_admin(org="globex"),
+        "every org": _org_admin(org="*"),
+        "third-party session": _org_admin(session_id="client-session"),
+        "scoped": _org_admin(ns_roles=(("ann", "admin"),)),
+        "namespace admin": _org_admin(roles=(Role.ADMIN,)),
+    }[caller]
+    with acting_as(ADMIN):
+        await handlers.handle_create(OrgCreateInput(name="acme"))
+    with acting_as(auth):
+        for handle in (changes.handle_add, changes.handle_remove):
+            with pytest.raises(AuthInsufficientError):
+                await handle(OrgAdminChangeInput(org="acme", subject="bob"))
+    # Nor does a platform admin, in an open org too: there it uses org.update.
+    with acting_as(ADMIN):
+        for handle in (changes.handle_add, changes.handle_remove):
+            with pytest.raises(AuthInsufficientError):
+                await handle(OrgAdminChangeInput(org="acme", subject="bob"))
+    assert cell_writes.admins == {}
+
+
+async def test_an_org_on_another_cell_has_its_org_admins_changed_there(
+    directory: _Directory, cell_writes: _Cell, accounts: set[tuple[str, str]]
+) -> None:
+    from server.identity.api.models_org_admins import OrgAdminChangeInput
+    from server.identity.app import org_admin_changes as changes
+
+    with acting_as(ADMIN):
+        await handlers.handle_create(OrgCreateInput(name="acme"))
+    directory.rows["acme"]["cell"] = "c2"
+    with acting_as(_org_admin()), pytest.raises(PreconditionFailedError) as refused:
+        await changes.handle_add(OrgAdminChangeInput(org="acme", subject="bob"))
+    assert refused.value.extra["reason"] == "cell"
+    assert cell_writes.admins == {}
+
+
+async def test_a_postgres_deployment_with_no_router_keeps_no_org_admins_to_change(
+    directory: _Directory, cell_writes: _Cell, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.identity.api.models_org_admins import OrgAdminChangeInput
+    from server.identity.app import org_admin_changes as changes
+
+    monkeypatch.setattr(settings, "cell", "")
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    with acting_as(_org_admin()), pytest.raises(OrgRegistryUnavailableError):
+        await changes.handle_add(OrgAdminChangeInput(org="acme", subject="bob"))
+    assert cell_writes.admins == {}
+
+
 async def test_an_org_admin_row_gives_org_admin_until_it_is_revoked(
     directory: _Directory,
     cell_writes: _Cell,
     revocations: _Revocations,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def _widen(subject: str, org: str, namespaces: list[str]) -> list[str]:
-        return namespaces
-
-    monkeypatch.setattr(login, "widen_with_restricted_grants", _widen)
     await cell_writes.grant("acme", "ann")
-    signed_in = await login._with_restricted_grants(("ann", "acme", ["ann"], ["writer"]))
+    signed_in = await login._with_org_admin(("ann", "acme", ["ann"], ["writer"]))
     assert signed_in[3] == ["org_admin"]
     # A platform admin keeps platform_admin.
-    kept = await login._with_restricted_grants(("ann", "acme", ["ann"], ["platform_admin"]))
+    kept = await login._with_org_admin(("ann", "acme", ["ann"], ["platform_admin"]))
     assert kept[3] == ["platform_admin"]
 
     class _CH:
@@ -1287,7 +1863,8 @@ async def test_an_org_admin_row_gives_org_admin_until_it_is_revoked(
     monkeypatch.setattr(login, "get_client", lambda: _CH())
     assert await login.refreshed_roles("ann", "acme", ["org_admin"]) == ["org_admin"]
     assert (await login.roles_at_issue("ann", "acme", ["org_admin"]))[0] == ["org_admin"]
-    first = await login._with_restricted_grants(("ann", "acme", ["ann"], ["writer"]))
+    first = await login._with_org_admin(("ann", "acme", ["ann"], ["writer"]))
+    await cell_writes.grant("acme", "cat")  # so ann is not the org's last org admin
     with acting_as(ADMIN):
         await handlers.handle_create(OrgCreateInput(name="acme"))
         await handlers.handle_update(OrgUpdateInput(name="acme", version=1, remove_org_admin="ann"))
@@ -1301,16 +1878,19 @@ async def test_an_org_admin_row_gives_org_admin_until_it_is_revoked(
     assert (await login.roles_at_issue("ann", "acme", ["writer"]))[0] == ["writer"]
 
 
-async def test_a_reissued_claim_on_a_claimed_org_adds_a_second_org_admin(
+async def test_a_reissued_claim_on_a_claimed_org_redeems_no_second_org_admin(
     directory: _Directory, cell_writes: _Cell
 ) -> None:
+    """Once the org has an admin, only a recovery claim redeems (`Claimable.opens_at`): a
+    plain reissue would make its holder admin of the org."""
     claim = await _made(directory)
     found = await directory.claimable("acme")
     await org_claims._redeem(found, claim, "", "ann", "ann@x.com", "h")  # type: ignore[arg-type]
     _row, again = await org_claims.reissue("acme", directory.rows["acme"]["version"], "actor")
     found = await directory.claimable("acme")
-    await org_claims._redeem(found, again, "", "bob", "bob@x.com", "h")  # type: ignore[arg-type]
-    assert cell_writes.admins == {("acme", "ann"): True, ("acme", "bob"): True}
+    page = await org_claims._redeem(found, again, "", "bob", "bob@x.com", "h")  # type: ignore[arg-type]
+    assert page.status_code == 409 and b"no longer opens the org" in page.body
+    assert cell_writes.admins == {("acme", "ann"): True}
 
 
 CELL_2 = ("eu-2", "eu-2.loom.example")
@@ -1367,13 +1947,14 @@ async def test_remove_org_admin_of_an_org_on_a_later_cell_names_that_cell_and_it
 ) -> None:
     directory.place_on = CELL_2
     await cell_writes.grant("acme", "ann")
+    await cell_writes.grant("acme", "bob")  # a platform admin never removes the last one
     with acting_as(ADMIN):
         await handlers.handle_create(OrgCreateInput(name="acme"))
         with pytest.raises(PreconditionFailedError, match="'eu-2'.* at eu-2.loom.example"):
             await handlers.handle_update(
                 OrgUpdateInput(name="acme", version=1, remove_org_admin="ann")
             )
-    assert cell_writes.admins == {("acme", "ann"): True}
+    assert cell_writes.admins == {("acme", "ann"): True, ("acme", "bob"): True}
     # Cell 2 serves it to its own platform admin, at the org's version.
     monkeypatch.setattr(settings, "cell", "eu-2")
     monkeypatch.setattr(cell, "is_first", lambda: False)
@@ -1387,7 +1968,8 @@ async def test_remove_org_admin_of_an_org_on_a_later_cell_names_that_cell_and_it
             await handlers.handle_update(
                 OrgUpdateInput(name="acme", version=1, reissue_owner_claim=True)
             )
-    assert removed.cell == "eu-2" and cell_writes.admins == {("acme", "ann"): False}
+    assert removed.cell == "eu-2"
+    assert cell_writes.admins == {("acme", "ann"): False, ("acme", "bob"): True}
 
 
 def test_a_cell_of_the_build_before_reads_a_row_carrying_host_unchanged() -> None:
@@ -1411,7 +1993,7 @@ def test_a_cell_of_the_build_before_reads_a_row_carrying_host_unchanged() -> Non
         "owner_claim_sha256": None,
     }
     with_host = {**row, "host": "eu-2.loom.example"}
-    assert handlers._org(with_host) == handlers._org(row)
+    assert handlers._fields(with_host) == handlers._fields(row)
     assert org_replica.stored(with_host) == org_replica.stored(row)
 
 
@@ -1475,13 +2057,15 @@ class _Attempts:
     def __init__(self) -> None:
         self.rows: list[tuple[str, str]] = []
 
-    async def tallies(self, gates: list[Any], *, released: bool) -> dict[tuple[str, str], int]:
+    async def tallies(
+        self, gates: list[Any], *, released: bool
+    ) -> tuple[dict[tuple[str, str], int], datetime]:
         windows = {g.window_s for g, _ in gates}
         if len(windows) != 1:
             raise ValueError("limits counted together share one window")
-        return {pair: self.rows.count(pair) for pair in set(self.rows)}
+        return {pair: self.rows.count(pair) for pair in set(self.rows)}, datetime.now(UTC)
 
-    async def insert(self, kinds_keys: list[tuple[str, str]], _at: Any) -> None:
+    async def insert(self, kinds_keys: list[tuple[str, str]], _at: Any = None) -> None:
         self.rows += [(kind, attempts._digest(key)) for kind, key in kinds_keys]
 
     async def insert_digests(self, pairs: list[tuple[str, str]], at: Any = None) -> datetime:
@@ -1508,7 +2092,6 @@ def signup(
         return True  # the process's new-key budget is not what these tests count
 
     monkeypatch.setattr(attempts, "admit_new", _admit_new)
-    monkeypatch.setattr(attempts, "_at", lambda: None)
     monkeypatch.setattr(attempts, "_known_over", attempts.TtlCache(1.0, name="t", maxsize=10))
     monkeypatch.setattr(settings, "self_signup_new_org", True)
     monkeypatch.setattr(settings, "self_signup", "off")
@@ -1598,10 +2181,13 @@ def test_a_verified_link_creates_the_org_once_and_its_replay_counts_nothing(
     # Only the POST that created the org shows the claim: a log reader's replay gets none.
     assert second.status_code == 200 and claim not in second.text
     assert counted.rows == counts and created == [1]
-    # No directory column holds the email or an unkeyed hash of it, and each write names
-    # the sign-up as its actor, never the person: the router audits the actor.
+    # The verified email is the org's owner address, and no other column holds it or an
+    # unkeyed hash of it; each write names the sign-up as its actor, never the person: the
+    # router audits the actor.
     row = directory.rows["acme"]
-    assert all("ann" not in value.lower() for value in row.values() if isinstance(value, str))
+    assert row["owner_email"] == "ann@x.com"
+    others = [v for k, v in row.items() if k != "owner_email" and isinstance(v, str)]
+    assert all("ann" not in value.lower() for value in others)
     assert hashlib.sha256(b"ann@x.com").digest() not in row.values()
     assert {b["actor"] for b in directory.bodies if "actor" in b} == {org_signup._ACTOR}
     found = asyncio.run(directory.claimable("acme"))
@@ -1832,6 +2418,12 @@ async def test_with_no_router_under_clickhouse_the_org_ops_and_claims_stay_local
                 "suspended_at": None,
                 "deleting_at": None,
                 "deleted_at": None,
+                "owner_email": kw.get("owner_email", ""),
+                "owner_claim_opens_at": None,
+                "delete_after": None,
+                "delete_requested_by": "",
+                "delete_reason": "",
+                "delete_receipt_sha256": "",
             }
         )
         return rows[name]
@@ -1994,6 +2586,17 @@ class _AdminTable:
         mine = [r for r in self.rows if (r["org"], r["subject"]) == key]
         return max(mine, key=lambda r: r["version"], default=None)
 
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
+        from server.core.ch import sequential_reads_active
+
+        assert "loom.org_admins FINAL" in sql and "revoked_at IS NULL" in sql and params
+        self.sequential_reads.append(sequential_reads_active())
+        heads: dict[str, dict[str, Any]] = {}
+        for r in self.rows:
+            if r["org"] == params["org"] and r["version"] >= heads.get(r["subject"], r)["version"]:
+                heads[r["subject"]] = r
+        return [r for r in heads.values() if r["revoked_at"] is None]
+
     async def insert(self, table: str, rows: list[dict[str, Any]], *_a: Any, **_k: Any) -> None:
         assert table == "loom.org_admins"
         self.held_at_insert.append(set(self.claims.held))
@@ -2029,11 +2632,11 @@ async def test_with_no_router_each_admin_write_is_the_rows_next_version_under_th
 ) -> None:
     """The row with the larger version wins: a revoke is the later write whatever the
     clocks say."""
-    await org_admins.grant("acme", "ann")
+    assert await org_admins.grant("acme", "ann") is True
     # A grant the build before wrote at its clock, on a replica 10 s ahead.
     ahead = time.time_ns() + 10**10
     admin_table.rows.append({**admin_table.rows[0], "version": ahead})
-    assert await org_admins.revoke("acme", "ann") is not None
+    assert await org_admins.revoke("acme", "ann") is True
     assert [r["version"] for r in admin_table.rows] == [1, ahead, ahead + 1]
     assert not await login._org_admin("ann", "acme")
     assert admin_table.held_at_insert == [{"org-directory:acme"}] * 2
@@ -2042,6 +2645,79 @@ async def test_with_no_router_each_admin_write_is_the_rows_next_version_under_th
     assert admin_table.sequential_reads == [True, True, True]
     # A subject that never held a row: nothing to revoke, nothing written.
     assert await org_admins.revoke("acme", "bob") is None and len(admin_table.rows) == 3
+
+
+async def test_with_no_router_a_write_says_whether_it_changed_the_row_and_a_repeat_writes_none(
+    admin_table: _AdminTable,
+) -> None:
+    """Each answer comes from the row read under the org's lease, which the write that
+    follows is made under."""
+
+    def stored() -> list[tuple[int, bool]]:
+        return [(r["version"], r["revoked_at"] is None) for r in admin_table.rows]
+
+    assert await org_admins.grant("acme", "ann") is True  # a new row
+    assert await org_admins.grant("acme", "ann") is False  # it was live: nothing written
+    assert stored() == [(1, True)]
+    assert await org_admins.revoke("acme", "ann") is True
+    assert await org_admins.revoke("acme", "ann") is False  # an earlier call revoked it
+    assert stored() == [(1, True), (2, False)]
+    assert await org_admins.grant("acme", "ann") is True  # revoked, made live again
+    assert stored() == [(1, True), (2, False), (3, True)]
+    # A subject that never held a row is no repeat, whatever `keep_one` says.
+    assert await org_admins.revoke("acme", "bob") is None
+    assert await org_admins.revoke("acme", "bob", keep_one=True) is None
+    # The last live row is refused, and a revoked one beside it answers as a repeat.
+    await org_admins.grant("acme", "cy")
+    assert await org_admins.revoke("acme", "cy", keep_one=True) is True
+    assert await org_admins.revoke("acme", "cy", keep_one=True) is False
+    with pytest.raises(PreconditionFailedError) as last:
+        await org_admins.revoke("acme", "ann", keep_one=True)
+    assert last.value.extra["reason"] == "last_org_admin"
+    assert stored() == [(1, True), (2, False), (3, True), (1, True), (2, False)]
+    # Every read was under the lease, as of every write that landed.
+    assert all(admin_table.sequential_reads)
+    assert set(map(frozenset, admin_table.held_at_insert)) == {frozenset({"org-directory:acme"})}
+
+
+async def test_with_no_router_two_writes_started_together_change_the_row_once(
+    admin_table: _AdminTable, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The second reads the first one's row under the lease, so one call says it changed
+    the row: with both reads before both writes, both would."""
+    read = admin_table.query_one
+
+    async def _read_then_wait(sql: str, params: dict[str, Any] | None = None) -> Any:
+        row = await read(sql, params)
+        await asyncio.sleep(0.02)  # the other call runs meanwhile
+        return row
+
+    monkeypatch.setattr(admin_table, "query_one", _read_then_wait)
+    made = await asyncio.gather(org_admins.grant("acme", "ann"), org_admins.grant("acme", "ann"))
+    assert sorted(made) == [False, True] and len(admin_table.rows) == 1
+    revoked = await asyncio.gather(
+        org_admins.revoke("acme", "ann"), org_admins.revoke("acme", "ann")
+    )
+    assert sorted(revoked) == [False, True] and len(admin_table.rows) == 2
+
+
+async def test_with_no_router_a_removal_keeping_one_refuses_the_last_live_row_under_the_lease(
+    admin_table: _AdminTable,
+) -> None:
+    await org_admins.grant("acme", "ann")
+    await org_admins.grant("acme", "bob")
+    assert await org_admins.admins("acme") == {"ann", "bob"}
+    assert await org_admins.revoke("acme", "ann", keep_one=True) is True
+    with pytest.raises(PreconditionFailedError) as last:
+        await org_admins.revoke("acme", "bob", keep_one=True)
+    assert last.value.extra["reason"] == "last_org_admin" and len(admin_table.rows) == 3
+    assert await org_admins.admins("acme") == {"bob"}
+    # Read under the lease the revoke holds, as of every write that landed.
+    assert admin_table.held_at_insert[-1] == {"org-directory:acme"}
+    assert all(admin_table.sequential_reads)
+    # Without keep_one, the org's last row is revoked.
+    assert await org_admins.revoke("acme", "bob") is True
+    assert await org_admins.admins("acme") == set()
 
 
 async def test_with_no_router_an_admin_write_that_has_not_the_lease_writes_nothing(
@@ -2070,6 +2746,62 @@ async def test_with_no_router_an_admin_write_that_has_not_the_lease_writes_nothi
     with pytest.raises(leases.ClaimExpired):
         await org_admins.grant("acme", "ann")
     assert len(admin_table.rows) == 1
+
+
+async def test_with_no_router_a_bind_says_the_grant_may_be_in_force_unless_its_lease_was_refused(
+    admin_table: _AdminTable, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An insert whose reply was lost raises an error nothing marks, and its row is live:
+    an audit event names the org and the account, and a refused lease writes none."""
+    import json
+
+    from server.observability import audit
+
+    class _Trail:
+        """`loom.audit_log`: the rows written, or a store that is away."""
+
+        def __init__(self) -> None:
+            self.rows: list[dict[str, Any]] = []
+            self.away = False
+
+        async def insert(self, table: str, rows: list[dict[str, Any]], **_: Any) -> None:
+            assert table == "loom.audit_log"
+            if self.away:
+                raise ConnectionError("the audit store is away")
+            self.rows += rows
+
+    async def _spent(*_a: Any) -> None:
+        return None
+
+    trail = _Trail()
+    monkeypatch.setattr(audit, "get_client", lambda: trail)
+    monkeypatch.setattr(audit, "_dropped", {})
+    monkeypatch.setattr(org_claims, "_spend", _spent)
+    monkeypatch.setattr(org_admins, "LEASE_WAIT_S", 0.0)
+    found: Any = SimpleNamespace(org="acme")
+    admin_table.claims.held.add(org_admins.lease_name("acme"))  # another change holds it
+    page = await org_claims._bind(found, "claim", "ann@x.com", "ann")
+    assert page.status_code == 503 and b"not made the org's admin" in page.body
+    assert not await org_admins.is_admin("acme", "ann") and trail.rows == []
+    admin_table.claims.held.clear()
+    admin_table.after_insert = ConnectionError("the reply was lost")
+    page = await org_claims._bind(found, "claim", "ann@x.com", "ann")
+    assert page.status_code == 503 and b"you may be the org's admin" in page.body
+    assert b"not made the org's admin" not in page.body
+    assert await org_admins.is_admin("acme", "ann")
+    [row] = trail.rows
+    assert (row["event_type"], row["org"]) == ("auth.org_owner_grant_unconfirmed", "acme")
+    assert (row["namespace"], row["actor"]) == ("ann", "ann")
+    assert json.loads(row["subject"]) == {"org": "acme", "namespace": "ann"}
+    assert "the reply was lost" not in str(row)  # names alone, never the error's text
+    # An audit write that fails is counted, and the page answers as before.
+    trail.away, admin_table.after_insert = True, None
+    assert await org_admins.revoke("acme", "ann") is True
+    admin_table.after_insert = ConnectionError("the reply was lost")
+    page = await org_claims._bind(found, "claim", "ann@x.com", "ann")
+    assert page.status_code == 503 and b"you may be the org's admin" in page.body
+    assert len(trail.rows) == 1
+    assert audit.stats()["by_event_type"] == {"auth.org_owner_grant_unconfirmed": 1}
 
 
 @pytest.mark.parametrize(
@@ -2104,9 +2836,6 @@ async def test_with_no_router_a_grant_cut_off_in_flight_keeps_the_lease_and_name
     async def _holds_nothing(*_a: Any) -> bool:
         return False
 
-    async def _row(org: str) -> dict[str, Any]:
-        return {"version": 1, "cell": ""}
-
     monkeypatch.setattr(org_claims, "_spend", _spent)
     monkeypatch.setattr(audit, "emit", _emit)
     monkeypatch.setattr(org_admins, "LEASE_WAIT_S", 0.0)
@@ -2123,15 +2852,15 @@ async def test_with_no_router_a_grant_cut_off_in_flight_keeps_the_lease_and_name
     monkeypatch.setattr(jit, "holds_state", _holds_nothing)
     assert await jit.free_name("acme", "ann@x.com", "ann") == (jit.Name.FREE, "ann-2")
 
-    monkeypatch.setattr(org_claims, "directory_row", _row)
-    monkeypatch.setattr(handlers, "_end_org_admin_tokens", _cutoff)
+    monkeypatch.setattr(org_admin_changes, "end_tokens", _cutoff)
     with pytest.raises(org_admins.LeaseRefused) as refused:
-        await handlers._remove_admin("acme", 1, "ann", "root")
-    assert refused.value.status_code == 503 and cutoffs == [("acme", "ann")]
+        await org_admin_changes.remove("acme", "ann", "root", keep_one=False)
+    # Refused before any read or write: no token ends.
+    assert refused.value.status_code == 503 and cutoffs == []
     admin_table.claims.held.clear()  # the TTL ran out
     admin_table.unanswered, admin_table.after_insert = False, None
-    await handlers._remove_admin("acme", 1, "ann", "root")
-    assert not await org_admins.is_admin("acme", "ann") and len(cutoffs) == 2
+    await org_admin_changes.remove("acme", "ann", "root", keep_one=False)
+    assert not await org_admins.is_admin("acme", "ann") and cutoffs == [("acme", "ann")]
 
 
 async def test_with_no_router_the_org_directory_takes_the_lease_the_admin_rows_take(
@@ -2153,26 +2882,90 @@ async def test_with_no_router_the_org_directory_takes_the_lease_the_admin_rows_t
             pass
 
 
+class _Absorbing:
+    """This deployment's ClickHouse, with no org directory row and the absorbs not landed
+    `unlanded` (record key -> orgs)."""
+
+    def __init__(self, unlanded: dict[str, list[str]]) -> None:
+        self.unlanded = unlanded
+
+    async def query_one(self, *_a: Any, **_k: Any) -> None:
+        return None
+
+    async def query_all(self, sql: str, *_a: Any, **_k: Any) -> list[dict[str, Any]]:
+        assert "loom.move_partitions" in sql and "loom.deployment_moves" in sql
+        return [
+            {"move_id": key, "orgs": json.dumps(orgs), "source": "http://b"}
+            for key, orgs in self.unlanded.items()
+        ]
+
+    async def insert(self, *_a: Any, **_k: Any) -> None:
+        raise AssertionError("no directory row is written")
+
+
+async def test_with_no_router_an_org_an_absorb_not_landed_brings_is_created_by_no_one(
+    admin_table: _AdminTable, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each pass of that absorb deletes the org's rows here as its own copies until it
+    lands, and its directory row lands last: a create under its name answers 409
+    `ORG_EXISTS`, a platform admin's too, and writes no row."""
+    from server.auth import local_orgs
+
+    monkeypatch.setattr(local_orgs, "get_client", lambda: _Absorbing({"absorb:d2:acme": ["acme"]}))
+    with pytest.raises(OrgExistsError) as refused:
+        await local_orgs.create(
+            "acme", "Acme", "admin", "root", nonce="", claim_hash=b"h" * 32, claim_ttl_s=60
+        )
+    assert refused.value.message == (
+        "org 'acme' exists: an absorb from deployment d2 brings it here and has not landed"
+    )
+
+
+async def test_with_no_router_a_sign_up_takes_no_org_an_absorb_not_landed_brings(
+    admin_table: _AdminTable, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The sign-up's first step refuses such an org (`org_signup._taken`), before it mails a
+    link whose create would be refused."""
+    from server.auth import local_orgs
+
+    class _Census:
+        async def org_in_use(self, org: str) -> bool:
+            return False
+
+    unlanded: dict[str, list[str]] = {}
+    monkeypatch.setattr(local_orgs, "get_client", lambda: _Absorbing(unlanded))
+    monkeypatch.setattr(local_orgs, "directory", _Census)
+    assert not await org_signup._taken("acme")
+    unlanded["absorb:d2:*"] = ["acme", "beta"]
+    assert await org_signup._taken("acme") and not await org_signup._taken("gamma")
+
+
 async def test_on_a_cell_an_admin_write_is_one_postgres_statement_and_takes_no_lease(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(settings, "cell", "eu-1")
     sent: list[str] = []
 
-    async def _execute(sql: str, *args: Any) -> None:
+    async def _fetchval(sql: str, *args: Any) -> bool:
         sent.append(sql)
+        return True
 
-    async def _fetchval(sql: str, *args: Any) -> datetime:
-        sent.append(sql)
-        return datetime.now(UTC)
+    class _Conn:
+        async def fetchrow(self, sql: str, *args: Any) -> dict[str, bool]:
+            sent.append(sql)
+            return {"revoked": True, "held": True}
+
+    @contextlib.asynccontextmanager
+    async def _transaction() -> AsyncIterator[_Conn]:
+        yield _Conn()
 
     def _none(*_a: Any, **_k: Any) -> Any:
         raise AssertionError("no lease and no ClickHouse statement on a cell")
 
-    monkeypatch.setattr(pg, "execute", _execute)
-    monkeypatch.setattr(pg, "fetchval", _fetchval)
+    monkeypatch.setattr(pg, "fetchval_in_transaction", _fetchval)
+    monkeypatch.setattr(pg, "transaction", _transaction)
     monkeypatch.setattr(leases, "holding", _none)
     monkeypatch.setattr(org_admins, "get_client", _none)
-    await org_admins.grant("acme", "ann")
-    assert await org_admins.revoke("acme", "ann") is not None
-    assert [s.split()[0] for s in sent] == ["INSERT", "UPDATE"]
+    assert await org_admins.grant("acme", "ann") is True
+    assert await org_admins.revoke("acme", "ann") is True
+    assert sent == [org_admins._GRANT, org_admins._REVOKE]

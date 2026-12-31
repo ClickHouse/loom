@@ -27,6 +27,7 @@ from server.core.errors import (
     PreconditionFailedError,
     ValidationError,
 )
+from server.core.listed_names import quoted_name
 from server.identity.api.models_grants import (
     GrantsCreateInput,
     GrantsRevokeInput,
@@ -35,7 +36,7 @@ from server.identity.api.models_grants import (
     GrantsUnshareAgentInput,
     GrantsUnshareAgentOutput,
 )
-from server.identity.app.grants import create_grant, revoke_grant
+from server.identity.app.grants import revoke_grant, store_grant
 from server.identity.domain.grants import GrantState
 
 
@@ -84,7 +85,8 @@ async def handle_grants_share_agent(input: GrantsShareAgentInput) -> GrantsShare
     if await may_be_restricted(input.org, input.namespace):
         # A restricted read needs a grant its admin gave, never a writer's.
         raise AuthInsufficientError(
-            f"{input.namespace} is restricted: only its admin grants it, with grants.create"
+            f"{quoted_name(input.namespace)} is restricted: only its admin grants it, with "
+            "grants.create"
         )
     # Counted as the grantee's token counts them (`agents.with_grants`).
     m = await machines.get(trust)
@@ -115,7 +117,7 @@ async def handle_grants_share_agent(input: GrantsShareAgentInput) -> GrantsShare
                     f"{input.namespace} holds a document source assigned to its agent; "
                     "remove the source before sharing the namespace"
                 )
-            out = await create_grant(
+            granted = await store_grant(
                 GrantsCreateInput(
                     org=input.org, namespace=input.namespace, subject=subject, role=input.role
                 ),
@@ -130,7 +132,7 @@ async def handle_grants_share_agent(input: GrantsShareAgentInput) -> GrantsShare
             requested_role=input.role,
         ) from None
     return GrantsShareAgentOutput(
-        namespace=input.namespace, subject=subject, role=input.role, granted_at=out.granted_at
+        namespace=input.namespace, subject=subject, role=input.role, granted_at=granted.at
     )
 
 

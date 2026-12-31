@@ -287,7 +287,7 @@ def _reranked(monkeypatch: Any, order: str, **kw: Any) -> Any:
         endpoint: str, query: str, units: list[Any], *, top: int, **k: Any
     ) -> Any:
         head = units[:top]
-        return [head[int(i)] for i in order] + units[top:], True
+        return [head[int(i)] for i in order] + units[top:], len(head)
 
     monkeypatch.setattr("server.code.app.search.rerank._rerank_units", model_order)
     monkeypatch.setattr(settings, "code_search_file_saturation", 0.5)

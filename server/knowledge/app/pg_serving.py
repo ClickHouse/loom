@@ -117,6 +117,11 @@ async def served_search[H: _Ranked](
         return kept, dropped, len(hits)
 
     kept, dropped, fetched = await once(k)
+    if not fetched and pg.enabled():
+        # A page that ranks no chunk names no head, and its answer rests on the heads as
+        # a full page's does: a search that cannot reach them answers 503
+        # POSTGRES_UNAVAILABLE whatever ClickHouse ranked, never an empty page.
+        await pg_documents.heads_answer(org)
     if len(kept) < fetched and fetched >= k:
         kept, dropped, _ = await once(2 * k)
     return kept, dropped

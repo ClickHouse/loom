@@ -38,6 +38,7 @@ from server.observability import event_args
 from server.observability.event_args import (
     IDENTIFIER_KEYS,
     IDENTITY_KEYS,
+    NAME_LIST_KEYS,
     UNPLACED_ROW_KEYS,
     project_result,
 )
@@ -200,9 +201,12 @@ def drafting(monkeypatch: pytest.MonkeyPatch, rules: _Rules) -> _Drafting:
     async def _no_targets(*_a: Any, **_k: Any) -> dict[str, Any]:
         return {}
 
-    async def _no_head(*_a: Any, **_k: Any) -> dict[str, Any]:
+    async def _no_block(*_a: Any, **_k: Any) -> dict[str, Any]:
         out.order.append("past the target check")
         return {}
+
+    async def _no_head(*_a: Any) -> str:
+        return ""
 
     async def _checked(auth: Any, role: Any, org: Any = None, namespace: Any = None) -> None:
         out.order.append(f"role check on {namespace}")
@@ -226,7 +230,9 @@ def drafting(monkeypatch: pytest.MonkeyPatch, rules: _Rules) -> _Drafting:
         repo_scope, "namespace_repo_tag", lambda _o, ns: "repo:r1" if ns == "trunk" else ""
     )
     monkeypatch.setattr(repo_scope, "anchor_targets", _no_targets)
-    monkeypatch.setattr(draft_doc, "index_as_of", _no_head)
+    monkeypatch.setattr(draft_doc, "index_as_of", _no_block)
+    monkeypatch.setattr("server.code.app.common.index_as_of", _no_block)
+    monkeypatch.setattr(draft_doc, "CodeRepo", lambda: SimpleNamespace(get_state=_no_head))
     monkeypatch.setattr(draft_doc.document_rules, "review_actor", lambda: "human:alice")
     monkeypatch.setattr(draft_doc, "_model", lambda: None)
     wired = wire(monkeypatch, [OPERATIONS_BY_NAME[_DRAFT]], rows)
@@ -345,9 +351,10 @@ def test_a_call_refused_before_the_gate_admitted_it_names_no_namespace(
     """Fails when the row of a call to an op that names a namespace the role gate does
     not check, refused before the gate admitted it (its body fails validation, or the
     role gate refuses it), is filed in the namespace its body names, or loses the agent
-    and user the call sent, the count it sent or the error's class and message, or holds
-    the key it sent; or when the row of such a call to an op whose namespace the gate
-    checks is filed outside the namespace it names."""
+    and user the call sent, the count it sent where its field takes it or the error's
+    class and message, or holds the key it sent or a count its field refused; or when the
+    row of such a call to an op whose namespace the gate checks is filed outside the
+    namespace it names."""
     body = {**_keyed("other"), "user_id": "u9"}
     code = "AUTH_INSUFFICIENT"
     if refused_by == "validation":
@@ -356,7 +363,10 @@ def test_a_call_refused_before_the_gate_admitted_it_names_no_namespace(
         _role_gate_refuses(monkeypatch)
     row = _refused(env, env.checks, body, transport, code)
     assert (_tenant(row), row.agent, row.user_id) == (("o", "-"), "a", "u9")
-    assert row.args["limit"] == str(body["limit"])
+    if refused_by == "validation":
+        assert "limit" not in row.args and "limit" in row.args["error"]
+    else:
+        assert row.args["limit"] == "7"
     assert row.args["error_class"] and row.args["error"]
     assert _names(row) == []
     gated = _refused(env, env.gated, body, transport, code)
@@ -379,18 +389,67 @@ def test_a_verify_whose_body_fails_validation_names_no_namespace(
     assert _names(row) == []
 
 
+_RENDER = "profile.render"
+_ADDRESS = "doc://made-up/one"
+
+
+def _served_on(op: str) -> list[str]:
+    """The transports that serve `op`: MCP serves no hidden op."""
+    return [t for t in _TRANSPORTS if t == "http" or not is_hidden(op)]
+
+
+@pytest.fixture
+def rendering(monkeypatch: pytest.MonkeyPatch, rules: _Rules) -> _Served:
+    """`profile.render` behind both transports with its own handler and no store: a call
+    its input model refuses reaches neither."""
+    rows: list[Any] = []
+    _authz_without_a_store(monkeypatch)
+    monkeypatch.setattr(event_args, "directory", lambda: _Directory())
+    monkeypatch.setattr(mentor, "call_hint", lambda *_a, **_k: None)
+    wired = wire(monkeypatch, [OPERATIONS_BY_NAME[_RENDER]], rows)
+    register_exception_handler(wired.app)
+    return _Served(wired=wired, rows=rows, held=None)
+
+
+@pytest.mark.parametrize("transport", _served_on(_RENDER))
+def test_a_render_that_names_another_format_is_refused_by_its_input_model_before_the_role_gate(
+    rendering: _Served, monkeypatch: pytest.MonkeyPatch, transport: str
+) -> None:
+    """Fails when `profile.render` with a `format` other than `xml` or `markdown` is not
+    refused with `VALIDATION_FAILED` naming the field, or is judged by the role gate
+    before its input model; or when the row of that call loses the agent and user the
+    call sent or the validation message, or holds a `format` entry or the value sent."""
+    _role_gate_refuses(monkeypatch)
+    body = {"org": "o", "namespace": "n", "agent": "a", "user_id": "u9", "format": _ADDRESS}
+    answer = rendering.send(transport, _RENDER, body)
+    assert answer.refused and answer.body["code"] == "VALIDATION_FAILED"
+    assert transport != "http" or answer.status == 422
+    assert [error["loc"] for error in answer.body["errors"]] == [["format"]]
+    assert _ADDRESS not in str(answer.body) + answer.text
+    row = rendering.row()
+    assert (row.agent, row.user_id, row.error_code) == ("a", "u9", "VALIDATION_FAILED")
+    assert row.args["error_class"] and "format" in row.args["error"]
+    assert "format" not in row.args
+    assert not any(_ADDRESS in value for value in row.args.values())
+
+
+def _canary(key: str) -> Any:
+    """A value `key` is recorded from: a list for a key kept only as a list of names."""
+    return ["canary"] if key in NAME_LIST_KEYS else "canary"
+
+
 def test_a_row_no_check_placed_keeps_no_name_of_its_answer() -> None:
     """Fails when `project_result` without names keeps an identifier entry of the answer
     under a key outside `UNPLACED_ROW_KEYS`, or drops one under a key of it; or when with
     names, the default, it keeps another set of entries than every identifier key."""
     for key in sorted(IDENTIFIER_KEYS - IDENTITY_KEYS):
-        answer = {key: "canary"}
+        answer = {key: _canary(key)}
         named = {k for k, v in project_result(answer, names=True).items() if v == "canary"}
         assert named == {f"out_{key}"}, key
         assert project_result(answer) == project_result(answer, names=True), key
         kept = {k for k, v in project_result(answer, names=False).items() if v == "canary"}
         assert kept == ({f"out_{key}"} if key in UNPLACED_ROW_KEYS else set()), key
-    whole = dict.fromkeys(IDENTIFIER_KEYS, "canary")
+    whole = {key: _canary(key) for key in IDENTIFIER_KEYS}
     held = {
         k.removeprefix("out_")
         for k, v in project_result(whole, names=False).items()
@@ -422,16 +481,17 @@ def test_a_row_a_check_placed_keeps_its_answers_identifiers(
     served: _Served, rules: _Rules, monkeypatch: pytest.MonkeyPatch, transport: str
 ) -> None:
     """Fails when the row of a served `memory.verify` by id, which its handler's check
-    placed in the namespace that holds the row, loses the id, the version or the content
-    hash its answer states."""
+    placed in the namespace that holds the row, loses the id or the version its answer
+    states, or keeps its content hash, which only `skill.get`'s row keeps."""
     _rules_on(rules)
     op, body = _by_id(served, monkeypatch, "memory.verify")
     answer = served.send(transport, op, body)
     assert not answer.refused
     row = served.row()
     assert (_tenant(row), row.success) == (("o", "n"), True)
-    for key in ("memory_id", "version", "content_sha256"):
+    for key in ("memory_id", "version"):
         assert row.args[f"out_{key}"] == str(answer.body[key]), key
+    assert "out_content_sha256" not in row.args
 
 
 @pytest.mark.parametrize("transport", _TRANSPORTS)
@@ -514,8 +574,9 @@ def test_a_document_check_of_the_audit_is_refused_by_the_namespaces_rule_before_
         return _read
 
     fields, read = _DOCUMENT_CHECKS[check]
+    day = (["0" * 64], [])
     monkeypatch.setattr(
-        audit_app.audit_repo, "removed_on_day", reads("removed documents read", ["0" * 64])
+        audit_app.audit_repo, "removed_on_day", reads("removed documents read", day)
     )
     monkeypatch.setattr(audit_app.sources, "slack_team_ids", reads("team ids read", ("T0123ABCD",)))
     body = {"org": "o", "namespace": "n", **fields}
@@ -531,11 +592,6 @@ _GET_RULES = "extraction_policy.get"
 _REGISTER = "namespace.register"
 _RULES_OF_N = {"org": "o", "scope": "namespace", "namespace": "n"}
 _REGISTER_N = {"org": "o", "namespace": "n", "owner_email": "alice"}
-
-
-def _served_on(op: str) -> list[str]:
-    """The transports that serve `op`: MCP serves no hidden op."""
-    return [t for t in _TRANSPORTS if t == "http" or not is_hidden(op)]
 
 
 @dataclasses.dataclass

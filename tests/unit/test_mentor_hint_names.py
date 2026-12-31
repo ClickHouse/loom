@@ -8,9 +8,9 @@ hint reaches carries one: a response's hint on both transports, the `mentor` sec
 `context.pack`, the mentor line of the MCP handshake, and `mentor.brief` as JSON and as
 the CLI's table.
 
-The tracker sources belong to the org `LOOM_TRACKER_ORG` names. A profile of that org
-lists the configured sources that have a credential. A profile of any other org, and
-every profile while the setting is empty, lists none: `tracker_unused` stays quiet, the
+The tracker sources belong to the org their namespace entries name. A profile of that
+org lists the configured sources that have a credential. A profile of any other org, and
+every profile while no entry names an org, lists none: `tracker_unused` stays quiet, the
 `tracker` plane is not available and the per-call rules name no tracker op.
 
 Profiles are read through the fake store of `tests.unit.test_mentor`; the tracker
@@ -19,6 +19,8 @@ registry is the real one, fed by settings. No ClickHouse."""
 from __future__ import annotations
 
 import asyncio
+import contextvars
+import json
 from collections.abc import Iterator
 from types import SimpleNamespace
 from typing import Any
@@ -29,6 +31,7 @@ from fastapi import Response
 import tests.unit.test_mentor as tm
 from server.code.domain.index import repos as code_repos
 from server.core import ch as core_ch
+from server.core import ttl_cache
 from server.insights.api.models_mentor import MentorBriefInput, MentorBriefOutput
 from server.insights.app import mentor as m
 from server.insights.app import mentor_brief as handler
@@ -63,26 +66,27 @@ def _fresh(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setattr(settings, "mentor_ttl_seconds", 3600, raising=False)
     monkeypatch.setattr(settings, "mentor_max_hints_per_session", 6, raising=False)
     # No tracker source until a case configures one.
-    for name in ("tracker_org", "tracker_sources_json", "tracker_credentials_json"):
+    for name in ("tracker_sources_json", "tracker_credentials_json"):
         monkeypatch.setattr(settings, name, "", raising=False)
     monkeypatch.setattr(settings, "tracker_self_service_enabled", False, raising=False)
     yield
     m.reset_cache()
-    ledger.set_hint_context("")
 
 
 def _wired(monkeypatch: pytest.MonkeyPatch, store: dict[str, Any], *entries: Any) -> None:
     """One fake store behind the profile read and the reads `mentor.brief` makes, and
-    the code entries the server is configured with."""
+    the code entries the server is configured with, each listed to the caller as
+    readable."""
     ch = tm._CH({**tm._EVIDENCE_ROWS, tm.M_RETENTION: [{"retention_days": 0}], **store})
     monkeypatch.setattr(core_ch, "get_client", lambda: ch)
     monkeypatch.setattr(handler, "get_client", lambda: ch)
     monkeypatch.setattr(code_repos, "configured_repos", lambda: list(entries))
+    tm.gate_lists(monkeypatch)
 
 
 def _profile(org: str = "acme") -> mentor_rules.MentorProfile:
     """The profile of the agent in `org`, read and cached."""
-    profile = asyncio.run(m.mentor_profile(org, _NAMESPACE, _AGENT))
+    profile = asyncio.run(m.mentor_profile(org, _NAMESPACE, _AGENT, auth=None))
     assert profile is not None
     return profile
 
@@ -113,17 +117,12 @@ def _planes(out: MentorBriefOutput) -> dict[str, bool | None]:
 
 @pytest.fixture
 def code_profile(monkeypatch: pytest.MonkeyPatch) -> mentor_rules.MentorProfile:
-    """The cached profile of an agent two subjects called under. The org has one indexed
-    repository, in a code namespace that is not org-readable and that one of the two
-    subjects holds a grant on."""
+    """The cached profile of an agent. The org has one indexed repository, in a code
+    namespace that is not org-readable and that the gate lists to the caller as
+    readable."""
     _wired(
         monkeypatch,
-        tm._store(
-            tm._usage(memory__set=40, memory__search=30),
-            5,
-            subjects=["subject-a@acme.test", "subject-b@acme.test"],
-            granted=[_CODE_NAMESPACE],
-        ),
+        tm._store(tm._usage(memory__set=40, memory__search=30), 5),
         SimpleNamespace(
             org="acme",
             namespace=_CODE_NAMESPACE,
@@ -143,8 +142,8 @@ def test_a_profile_holds_no_repository_name_and_no_code_namespace_name(
     held = repr(code_profile)
     assert _REPO not in held and _CODE_NAMESPACE not in held and _NAMED not in held, held
     assert "repo_names" not in code_profile.facts
-    counted = {k: code_profile.facts[k] for k in ("repos", "repo_entries", "repos_total")}
-    assert counted == {"repos": 1, "repo_entries": 1, "repos_total": 1}
+    counted = {k: code_profile.facts[k] for k in ("repos", "repo_entries")}
+    assert counted == {"repos": 1, "repo_entries": 1}
 
 
 def test_the_code_index_hint_counts_the_repositories_and_points_at_code_repos(
@@ -187,18 +186,22 @@ def test_a_call_under_the_agent_is_told_the_count_and_code_repos(
 def test_a_response_hint_names_no_repository(
     code_profile: mentor_rules.MentorProfile, transport: str
 ) -> None:
-    if transport == "mcp":
-        told = mcp_outcome._mentor_hint(
-            "memory.list", _here(), {"items": []}, "mcp-session-1", mcp_tools.mentor_namer(None)
-        )
-        assert told is not None
-        code, text = told
-    else:
+    def told() -> tuple[str, str, str]:
+        if transport == "mcp":
+            hint = mcp_outcome._mentor_hint(
+                "memory.list", _here(), {"items": []}, "mcp-session-1", mcp_tools.mentor_namer(None)
+            )
+            assert hint is not None
+            return *hint, ledger.current_hint_code()
         response = Response()
         asked = {**_here(), "session_id": "s1"}
         http._mentor_headers(OPERATIONS_BY_NAME["memory.list"], asked, {"items": []}, response)
-        code, text = response.headers["X-Loom-Hint-Code"], response.headers["X-Loom-Hint"]
-    assert code == "code_index_unused" and ledger.current_hint_code() == code
+        headers = response.headers
+        return headers["X-Loom-Hint-Code"], headers["X-Loom-Hint"], ledger.current_hint_code()
+
+    # In a copy of the context, as a request runs: the code it publishes ends with it.
+    code, text, published = contextvars.copy_context().run(told)
+    assert code == "code_index_unused" and published == code
     assert "code.repos" in text and _NAMED not in text
 
 
@@ -221,7 +224,7 @@ def test_the_mentor_section_of_a_pack_names_no_repository(
 def test_the_handshake_mentor_line_names_no_repository(
     code_profile: mentor_rules.MentorProfile,
 ) -> None:
-    line = m.top_hint_line("acme", _NAMESPACE, _AGENT)
+    line = m.top_hint_line("acme", _NAMESPACE, _AGENT, auth=None)
     assert "`code_index_unused`: 1 indexed repo and 0 code.* calls" in line
     assert "code.repos" in line and _NAMED not in line
 
@@ -256,7 +259,7 @@ def test_a_registry_that_could_not_be_read_leaves_the_code_index_unknown(
     assert _planes(out)["code index"] is None
     assert out.skipped == ["repos: RegistryUnread"]
     assert "code_index_unused" not in {h.code for h in out.hints}
-    profile = m.cached_profile("acme", _NAMESPACE, _AGENT)
+    profile = m.cached_profile("acme", _NAMESPACE, _AGENT, auth=None)
     assert profile is not None and "repos" not in profile.facts
     # A search that abstains on an identifier is not pointed at the code index either.
     code, _text = _call("memory.search", {"query": "Ledger::merge"}, {"abstain": True})
@@ -270,15 +273,18 @@ def test_a_registry_that_could_not_be_read_leaves_the_code_index_unknown(
 def tracker_of_acme(monkeypatch: pytest.MonkeyPatch) -> None:
     """The tracker sources belong to org `acme`: one source with a credential. The agent
     made 40 writes, 12 of them tagged as test results, in an org with no code entry."""
-    monkeypatch.setattr(settings, "tracker_org", "acme", raising=False)
-    monkeypatch.setattr(settings, "tracker_sources_json", tracker_sources_json(source=_SOURCE))
+    monkeypatch.setattr(
+        settings,
+        "tracker_sources_json",
+        tracker_sources_json({"acme/widgets": "tracker-acme"}, org="acme", source=_SOURCE),
+    )
     monkeypatch.setattr(
         settings, "tracker_credentials_json", tracker_credentials_json(source=_SOURCE)
     )
     _wired(monkeypatch, tm._store(tm._usage(memory__set=40), 5, tracker_tagged_sets=12))
 
 
-def test_a_profile_of_the_tracker_org_lists_its_sources(tracker_of_acme: None) -> None:
+def test_a_profile_of_the_sources_org_lists_its_sources(tracker_of_acme: None) -> None:
     profile = _profile("acme")
     assert profile.facts["tracker_sources"] == [_SOURCE]
     hint = profile.hint("tracker_unused")
@@ -296,10 +302,13 @@ def test_a_profile_of_another_org_lists_no_tracker_source(tracker_of_acme: None)
     assert [s for s in profile.skipped if s.startswith("tracker_sources")] == []
 
 
-def test_no_profile_lists_a_tracker_source_while_no_org_is_the_tracker_org(
+def test_no_profile_lists_a_tracker_source_whose_entries_name_no_org(
     tracker_of_acme: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(settings, "tracker_org", "", raising=False)
+    unowned = json.loads(settings.tracker_sources_json)
+    for entry in unowned["namespaces"].values():
+        del entry["org"]
+    monkeypatch.setattr(settings, "tracker_sources_json", json.dumps(unowned))
     profile = _profile("acme")
     assert profile.facts["tracker_sources"] == []
     assert "tracker_unused" not in tm._codes(profile)
@@ -324,7 +333,7 @@ def test_a_write_in_another_org_is_pointed_at_no_tracker_op(tracker_of_acme: Non
     assert "memory_schema.register" in text and "tracker." not in text
 
 
-def test_a_stack_trace_written_in_the_tracker_org_is_pointed_at_tracker_similar(
+def test_a_stack_trace_written_in_the_sources_org_is_pointed_at_tracker_similar(
     tracker_of_acme: None,
 ) -> None:
     _profile("acme")
@@ -342,3 +351,24 @@ def test_the_brief_of_another_org_names_no_tracker_source_and_reports_no_tracker
     assert _SOURCE not in out.model_dump_json()
     assert _SOURCE not in handler.render_table(out)
     assert _planes(out)["tracker"] is False
+
+
+def test_a_removed_tracker_source_leaves_the_profile_when_the_profile_is_read_again(
+    tracker_of_acme: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A profile is kept for `LOOM_MENTOR_TTL_SECONDS`: until then it lists a source the
+    configuration no longer holds and sends no statement, and the next read lists none."""
+    clock = [1000.0]
+    frozen = SimpleNamespace(monotonic=lambda: clock[0])
+    monkeypatch.setattr(ttl_cache, "time", frozen)
+    monkeypatch.setattr(m, "time", frozen)
+    assert _profile().facts["tracker_sources"] == [_SOURCE]
+    monkeypatch.setattr(settings, "tracker_sources_json", "", raising=False)
+    monkeypatch.setattr(settings, "tracker_credentials_json", "", raising=False)
+    sent = len(core_ch.get_client().sqls)
+    clock[0] += settings.mentor_ttl_seconds - 1
+    assert _profile().facts["tracker_sources"] == [_SOURCE]
+    assert len(core_ch.get_client().sqls) == sent
+    clock[0] += 2
+    assert _profile().facts["tracker_sources"] == []
+    assert len(core_ch.get_client().sqls) > sent

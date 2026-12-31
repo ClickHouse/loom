@@ -1,5 +1,5 @@
 """knowledge.move: a document goes to another namespace whole (chunks, original,
-metadata), is deleted where it was, and comes back there with knowledge.restore."""
+metadata) and is deleted where it was, where knowledge.restore answers where it went."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 
+from server.core.datetimes import naive_utc_now_seconds
 from server.knowledge.domain.live_chunks import live_chunk_sql
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -120,10 +121,15 @@ async def test_a_moved_document_keeps_its_chunks_original_and_metadata(
         )
         assert uri in {h["source_uri"] for h in hits["results"]}
 
-        # Deleted where it was, so a restore there brings it back.
-        restored = await a.knowledge.restore(uri)
-        assert restored["restored"] is True
-        assert _live(ch_client, src, uri) == before
+        # Deleted where it was; a restore there says where it went and brings nothing back,
+        # which would leave it live in both places.
+        refused = await a.knowledge.restore(uri)
+        assert (refused["restored"], refused["reason"], refused["moved_to"]) == (
+            False,
+            "moved",
+            dst,
+        )
+        assert _live(ch_client, src, uri) == []
 
 
 @pytest.mark.asyncio
@@ -438,10 +444,12 @@ def _row(ch_client: Any, ns: str, uri: str) -> dict[str, Any]:
 
 
 def _vectors(ch_client: Any, ns: str, uri: str, version: int) -> list[tuple[Any, ...]]:
+    """The version's chunk vectors, from their copy rows: a chunk outside a mirror stores
+    none of its own once every replica stores it there alone."""
     return [
         tuple(r)
         for r in ch_client.query(
-            "SELECT chunk_idx, embedding_model, embed_input_sha256, embedding FROM loom.chunks"
+            "SELECT chunk_idx, embedding_model, embed_input_sha256, embedding FROM loom.chunk_ivf"
             " WHERE org = {org:String} AND namespace = {ns:String} AND source_uri = {uri:String}"
             " AND doc_version = {v:UInt64} ORDER BY chunk_idx, embedding_model",
             parameters={"org": ORG, "ns": ns, "uri": uri, "v": version},
@@ -511,6 +519,7 @@ async def test_a_copy_that_lands_after_its_take_back_does_not_serve(
                 to_version=copy.version,
                 to_revision=1,
                 stamp=(0, 0, 0),
+                created_at=naive_utc_now_seconds(),
             )
         )
 

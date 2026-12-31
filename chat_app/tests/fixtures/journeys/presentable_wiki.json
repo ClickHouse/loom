@@ -1,0 +1,20 @@
+{
+  "op": "knowledge.source.list",
+  "answer": {
+    "presentable": [
+      {
+        "id": "src-team-spaces",
+        "name": "team-spaces",
+        "kind": "notion",
+        "namespace": "handbook",
+        "presenter_state": "presenting",
+        "notice_version": 1,
+        "first_listing_state": "complete",
+        "readable_from": "2026-05-04T08:00:00Z",
+        "readable_count": 40
+      }
+    ],
+    "presenter_notice": "Loom lists what your account opens in this source.",
+    "enabled": true
+  }
+}

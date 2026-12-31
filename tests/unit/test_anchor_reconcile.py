@@ -516,6 +516,44 @@ async def test_a_scope_item_reads_with_sequential_consistency_and_another_kind_w
     assert await code.worker_cursors(f"focus/{ORG}/x/", namespace="code_doc_anchors")
 
 
+async def test_an_org_serves_and_deletes_its_own_focus_items_alone(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an org's turn takes an item whose key is not exactly its own: the item
+    of an org whose name is this one's followed by a `/` and more stays, as written, for
+    that org's turn."""
+
+    async def rows(org: str, ks: Any, **_: Any) -> list[dict[str, Any]]:
+        return [_row(ns, uri) for ns, uri in ks]
+
+    monkeypatch.setattr(documents, "reconcile_rows", rows)
+    await anchor_reconcile.focus("a/b", documents=[("docs", "doc://b.md")])
+    await anchor_reconcile.focus("a", documents=[("docs", "doc://a.md")])
+    await anchor_reconcile._focused("a", AnchorPassResult(), until=float("inf"))
+    assert world["reparsed"] == world["observed"] == [[("docs", "doc://a.md")]]
+    left = await code.worker_cursors("focus/", namespace="code_doc_anchors")
+    assert [json.loads(v) for v in left.values()] == [{"docs": [["docs", "doc://b.md"]]}]
+    await anchor_reconcile._focused("a/b", AnchorPassResult(), until=float("inf"))
+    assert world["reparsed"][1:] == world["observed"][1:] == [[("docs", "doc://b.md")]]
+    assert await code.worker_cursors("focus/", namespace="code_doc_anchors") == {}
+
+
+async def test_an_org_takes_its_own_decisions_items_alone(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an org reads an item whose key is not exactly its own as its pending
+    decisions item: it queues its own, and the other org's item stays as written."""
+    _gate(monkeypatch, {"open": True})
+    monkeypatch.setattr(anchor_reconcile, "_DECISIONS_QUEUED", set())
+    theirs = {"namespace": "docs", "after": ["docs", "doc://m.md"]}
+    await anchor_reconcile._focus_item("a/c", "n", theirs)
+    await anchor_reconcile._queue_decisions_behind("a")
+    items = await code.worker_cursors("focus/a/c/", namespace="code_doc_anchors")
+    # the key of the org's own decisions item is the shorter: it holds no further part
+    stored = [json.loads(items[name]) for name in sorted(items, key=len)]
+    assert stored == [{"decisions_behind": True, "after": None}, theirs]
+
+
 async def test_an_erasures_focus_names_only_live_documents_a_form_field_at_a_time(
     world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -956,15 +994,15 @@ async def test_needs_reparses_version_6_only_once_the_gate_opens() -> None:
 
 
 @pytest.mark.usefixtures("no_rules")
-async def test_version_6_without_decisions_stays_current() -> None:
-    """Fails when the gate opening re-parses every document an org holds, not only those
-    naming decisions."""
+@pytest.mark.parametrize("version", [6, 7])
+async def test_old_link_records_need_one_new_parse_even_without_decisions(version: int) -> None:
     cur, doc = _v6(names_decisions=False)
+    cur["parse_version"] = version
     rules = anchor_reconcile._Rules(ORG)
-    assert await anchor_reconcile.needs(ORG, cur, doc, rules, links_open=True) is False
-    assert anchor_reconcile.anchor_grammar.parse_current(
-        cur["parse_version"], names_decisions=False, links_open=True
-    )
+    assert not await anchor_reconcile.needs(ORG, cur, doc, rules, links_open=False)
+    assert await anchor_reconcile.needs(ORG, cur, doc, rules, links_open=True)
+    cur["parse_version"] = anchor_reconcile.anchor_grammar.PARSE_VERSION
+    assert not await anchor_reconcile.needs(ORG, cur, doc, rules, links_open=True)
 
 
 @pytest.mark.usefixtures("no_rules")

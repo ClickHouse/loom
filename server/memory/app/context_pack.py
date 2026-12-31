@@ -12,22 +12,42 @@ import asyncio
 import copy
 import json
 import logging
+import math
 import string
-from collections.abc import Awaitable, Callable
+import sys
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
+from functools import partial
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Final, cast
 
-from server.core import bm25, request_work, scan_slots
+from server.auth import namespace_labels, reach
+from server.core import bm25, cut_deadline, per_item_scope, request_work, scan_slots
 from server.core.background import gather_or_cancel
+from server.core.ch import stops_when_cut
 from server.core.datetimes import to_naive_utc
 from server.core.diagnostics import private_work
+from server.core.errors import error_code
 from server.core.hashing import served_content_sha256
+from server.core.ifc import UNKNOWN
 from server.core.naming import SENTINEL as _WM_SENTINEL
 from server.core.naming import named
+from server.core.read_envelope import (
+    SERVED_STATES,
+    Coverage,
+    LegCoverage,
+    audience_marked,
+    present_coverage,
+)
+from server.identity.app import vocabulary
 from server.identity.app.request_scope import request_scope
+from server.identity.app.vocabulary import VocabularyPlan, VocabularyUnread
+from server.identity.domain import vocabulary_render
 from server.identity.domain.read_scope import effective_read_scope
+from server.identity.domain.vocabulary_fold import key_text
+from server.knowledge.app import coverage_tally
+from server.knowledge.app.coverage_sources import Sources, SourcesUnread, beside
 from server.knowledge.domain.session_refs import (
     CONVERSATIONS_HEADER,
     HISTORY_CUE_WORDS,
@@ -40,6 +60,7 @@ from server.memory.api.models_context import (
     ContextPackInput,
     ContextPackOutput,
     ContextUseGuidance,
+    KeptCount,
     OutOfDateSlot,
     ScopedEnded,
 )
@@ -50,15 +71,20 @@ from server.memory.api.models_profile import ProfileRenderInput
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput
 from server.memory.api.models_trust import QuoteOut
 from server.memory.api.models_working_memory import WorkingMemoryRenderInput
+from server.memory.app import private_notes
 from server.memory.app.decision_trust import TrustFields, apply_trust, trust_fields
 from server.memory.app.instruction_hide import drop_stated
+from server.memory.app.kept_count import kept_count
 from server.memory.app.provenance import writer_actor
 from server.memory.app.read_receipts import document_item, hit_item, note_row, other_claims
 from server.memory.app.scope_ended import scoped_ended
+from server.memory.app.scratchpad import carried, note_served_blocks
 from server.memory.app.search import taken_up
 from server.memory.app.search.guidance import hit_trust_row
-from server.memory.app.search.payload import _get_call
+from server.memory.app.search.payload import _apply_bodies, _apply_snippets, _get_call
 from server.memory.app.serve_line import (
+    OUT_OF_LINE_SLACK,
+    UNSETTLED_SLACK,
     current_serve_line,
     line_scope_label,
     pack_hits,
@@ -69,6 +95,7 @@ from server.memory.domain import (
     code_change,
     memory_stage,
     record_kinds,
+    replaced_names,
     served_label,
     session_change,
 )
@@ -77,8 +104,11 @@ from server.memory.domain.context_layout import (
     _BLOCK_LABELS,
     _DEFAULT_SECTION_TOKENS,
     ADDED_SECTIONS,
+    DATA_NOTE,
     RECALLED_SECTIONS,
     STACK_ROW_LAYERS,
+    DisputeItem,
+    ListedDispute,
     _ordered_section_names,
     _own_bookmark,
     _procedure_line,
@@ -86,39 +116,49 @@ from server.memory.domain.context_layout import (
     _section_budget,
     _stable_prefix,
     _tokens_estimate,
-    _trim,
     added_chars,
     author_label,
+    dispute_item_line,
+    dispute_of,
     disputed,
     escape_data,
+    fence_room,
     guide_item,
     home_tokens,
     label_part,
+    listed_disputes,
     one_item,
     place_dispute_items,
     served_item_counts,
     served_rows,
+    trim_kept,
 )
 from server.memory.domain.cut_mark import rest_call
 from server.memory.domain.decision_statement import memory_value, states_reason
+from server.memory.domain.definitions import written_names
 from server.memory.domain.entity_identity import hidden_name_line
 from server.memory.domain.evidence_pack import (
+    NAMES_LEGEND_CHARS,
     EvidenceItem,
     OtherDefinitions,
     PackedEvidence,
     cut_to_fit,
+    names_room,
     pack_evidence,
 )
 from server.memory.domain.fact_scope import ServeLine
+from server.memory.domain.lineage import DISCUSSION_ORIGINS
+from server.memory.domain.memory_kinds import served_whole
 from server.memory.domain.memory_types import excluded_from_unfiltered_search
+from server.memory.domain.provenance import copied_of, names_copied
 from server.memory.domain.quote_turns import turn_labels
 from server.memory.domain.read_receipts import MEMORY, Item
-from server.memory.domain.request_repo import current_request_repo
+from server.memory.domain.request_repo import current_request_repo, current_request_repos
 from server.memory.domain.search_types import SHARED_AGENT, hit_row, hit_row_key, names_row
 from server.memory.domain.transcript_rows import is_hint_key
 from server.memory.domain.trust import row_content_sha256
 from server.memory.domain.use_guidance import UseGuidance
-from server.observability import degradations
+from server.observability import degradations, metrics
 
 if TYPE_CHECKING:
     from server.knowledge.api.models_discussion import DiscussionHit
@@ -129,6 +169,7 @@ if TYPE_CHECKING:
     from server.knowledge.app.source_search_proofs import SearchProofs
     from server.memory.api.models_lifecycle import MemoryStackOutput
     from server.memory.app.stack import CheckedStack
+    from server.memory.store import MemoryRow
 
 log = logging.getLogger(__name__)
 
@@ -182,17 +223,87 @@ def _explore_this_pack(input: ContextPackInput, situation: str) -> bool:
     return draw < rate
 
 
+# The sections a request narrowed to one user or session does not run and is not told
+# of: each reads what every user of the namespace wrote or called.
+_NOT_NARROWED: frozenset[str] = frozenset(
+    {"skills", "other_namespaces", "namespace_health", "mentor"}
+)
+# The sections such a request asks for by flag and the pack does not run: their rows
+# carry no user or session bound the pack can apply (past conversations, the manifest of
+# a user's every session). Their legs read skipped for `identity`.
+_UNBOUNDED: frozenset[str] = frozenset({"conversations", "runs"})
+# The request flag a section is served under, for the sections that have one.
+_ASKED_BY_FLAG = {
+    "knowledge": "include_knowledge",
+    "conversations": "include_conversations",
+    "runs": "include_runs",
+}
+
+
+def _asked(wanted: Callable[[str], bool], input: ContextPackInput, name: str) -> bool:
+    """Whether the request asks for section `name`: `only_sections` (`wanted`), and the
+    flag of a section served under one."""
+    flag = _ASKED_BY_FLAG.get(name)
+    return wanted(name) and (flag is None or bool(getattr(input, flag)))
+
+
+def _listed(wanted: Callable[[str], bool], input: ContextPackInput, name: str) -> bool:
+    """Whether the pack's coverage lists section `name`: the request asks for it, and
+    it is none of `_NOT_NARROWED` under a request narrowed to one user or session."""
+    from server.identity.app.request_scope import request_narrowed
+
+    return _asked(wanted, input, name) and not (name in _NOT_NARROWED and request_narrowed())
+
+
+def _runs(wanted: Callable[[str], bool], input: ContextPackInput, name: str) -> bool:
+    """Whether the pack runs section `name`: its coverage lists it and nothing skips it
+    (`_skip_reason`). Every producer and the coverage ask here, so a leg never reads
+    searched for a section its producer did not run."""
+    return _listed(wanted, input, name) and _skip_reason(input, name) is None
+
+
+def _skip_reason(input: ContextPackInput, name: str) -> str | None:
+    """Why the pack does not run section `name`, as its coverage leg's reason: `identity`
+    for one of `_UNBOUNDED` under a request narrowed to one user or session (a scope that
+    does not resolve counts as narrowed), `no_query` for a section that searches by words
+    the request does not hold (`_has_words`). None when nothing skips it."""
+    from server.identity.app.request_scope import request_narrowed
+
+    if name in _UNBOUNDED and request_narrowed():
+        return "identity"
+    if not _has_words(input, name):
+        return "no_query"
+    return None
+
+
+def _has_words(input: ContextPackInput, name: str) -> bool:
+    """Whether the request holds the words section `name` searches by: the situation or
+    the query for procedures, the query for memories and knowledge, and the query's
+    indexable words for conversations (`_conversation_query`). True for a section that
+    searches by none, and for the memories of a startup pack, recalled by pins and
+    recency without a query."""
+    match name:
+        case "memories":
+            return bool(input.query) or input.mode == "startup"
+        case "procedures":
+            return bool(input.situation or input.query)
+        case "knowledge":
+            return bool(input.query)
+        case "conversations":
+            return bool(_conversation_query(input))
+    return True
+
+
 async def _advisory_health(
-    input: ContextPackInput, wanted: Callable[[str], bool], put: Callable[..., None]
+    input: ContextPackInput, wanted: Callable[[str], bool], put: Callable[..., object]
 ) -> None:
     """The store tells the agent when its namespace is being used as something other than a
     memory, at session start, without being asked. Cached per (org, namespace); nothing
     rendered when healthy; a failed lookup is an empty section, never an error. Nothing for
     a request narrowed to one user or session: the audit counts every user's rows and calls."""
-    from server.identity.app.request_scope import request_narrowed
     from server.memory.app import namespace_health as _nh
 
-    if not wanted("namespace_health") or request_narrowed():
+    if not _runs(wanted, input, "namespace_health"):
         return
     health = await _nh.namespace_health(input.org, input.namespace)
     if health is None:
@@ -247,18 +358,21 @@ async def _pack_namespace_guide(st: _PackState) -> None:
 
 
 async def _advisory_mentor(
-    input: ContextPackInput, wanted: Callable[[str], bool], put: Callable[..., None]
+    input: ContextPackInput, wanted: Callable[[str], bool], put: Callable[..., object]
 ) -> None:
     """The store names the plane this agent is not using, from its own ledger profile, at
-    session start. Cached per (org, namespace, agent); nothing rendered when no rule fires; a
-    failed read is an empty section, never an error. Nothing for a request narrowed to one
-    user or session: the profile counts every user's calls under the agent."""
-    from server.identity.app.request_scope import request_narrowed
+    session start. Cached per (org, namespace, agent) and calling token; nothing rendered
+    when no rule fires; a failed read is an empty section, never an error. Nothing for a
+    request narrowed to one user or session: the profile counts every user's calls under
+    the agent."""
+    from server.auth.context import current_auth
     from server.insights.app import mentor as _mentor_svc
 
-    if not wanted("mentor") or request_narrowed():
+    if not _runs(wanted, input, "mentor"):
         return
-    profile = await _mentor_svc.mentor_profile(input.org, input.namespace, input.agent or "-")
+    profile = await _mentor_svc.mentor_profile(
+        input.org, input.namespace, input.agent or "-", auth=current_auth()
+    )
     # The section's budget, as `_PackState.put` reads it: a hint the budget has no room
     # for is left out whole, so `shown` names the hints the pack's section holds.
     budget = _section_budget(
@@ -291,6 +405,9 @@ class _PackState:
     truncated: bool = False
     shown_procedures: list[str] = field(default_factory=list)
     withheld_procedures: list[str] = field(default_factory=list)
+    # Per section, the characters it holds past its budget (`put`'s `extra_chars`), such as
+    # the guides `other_namespaces` serves beside its share.
+    extra_chars: dict[str, int] = field(default_factory=dict)
     # Per section, the stored row (namespace, memory_key) behind each item line, in line
     # order; None for an item that is no stored row. The rows whose line the rendered pack
     # still holds are what the op records as served (`served_rows`).
@@ -305,6 +422,8 @@ class _PackState:
     item_discussion: dict[str, list[ContextDiscussion | None]] = field(default_factory=dict)
     # The sections the request's `deadline_ms` stopped (`ContextPackOutput.partial`).
     cut: list[str] = field(default_factory=list)
+    # The advisory sections still running when the others had finished (`_ADVISORY`).
+    not_ready: list[str] = field(default_factory=list)
     # The read behind `taken_up_others`, started by the first section that asks.
     taken_up: asyncio.Future[list[str]] | None = None
     # Whether the memories section's search is sent `namespace_scope: taken_up`.
@@ -314,12 +433,45 @@ class _PackState:
     # The weekly count of the caller's ended session and branch memories
     # (`ContextPackOutput.scoped_ended`).
     scoped_ended: ScopedEnded | None = None
+    # The count of the caller's kept rows, when the request sent `kept_count`
+    # (`ContextPackOutput.kept`).
+    kept: KeptCount | None = None
     # The read behind the startup slot (`_start_out_of_date`), running beside the
     # sections; None when the pack asked for no slot.
     out_of_date: asyncio.Task[OutOfDateSlot | None] | None = None
     # The slot as it resolved once the sections were gathered: the plain value the
     # renders read (`ContextPackOutput.out_of_date`).
     out_of_date_slot: OutOfDateSlot | None = None
+    # Per section, the error code of its producer or renderer that failed: the section's
+    # coverage leg is `unavailable` (`_pack_coverage`).
+    failed: dict[str, str] = field(default_factory=dict)
+    # The coverage sources of the namespaces the knowledge section searched, read beside
+    # its search; None when it did not search.
+    sources: Sources | None = None
+    # The copies the knowledge section's reads left out for their state, and its
+    # recheck's: no other section's read counts into the pack's coverage.
+    tally: coverage_tally.Tally = field(default_factory=coverage_tally.Tally)
+    # The vocabulary section's plan, running beside the sections (`_start_vocabulary`);
+    # None when the pack does not serve the section.
+    vocabulary_task: asyncio.Task[VocabularyPlan | None] | None = None
+    # The plan as it resolved once the sections were gathered, which the renders read.
+    vocabulary: VocabularyPlan | None = None
+    # The presence read answered yes: only then is a dropped plan noted as a degradation.
+    vocabulary_present: bool = False
+    # The plan failed or was cut: whether vocabulary is delivered here was not decided.
+    vocabulary_failed: bool = False
+    # Decided: nothing is delivered here (no deliverable entry, or delivery is off).
+    vocabulary_none: bool = False
+    # key_text of each name of a governed definition the memories section printed -> its
+    # citation; and that citation -> its item's place among the section's items.
+    governed_served: dict[str, str] = field(default_factory=dict)
+    governed_at: dict[str, int] = field(default_factory=dict)
+
+    def sections_left(self) -> float:
+        """Seconds left before the sections stop; `math.inf` without a deadline."""
+        if self.sections_until is None:
+            return math.inf
+        return self.sections_until - asyncio.get_running_loop().time()
 
     async def slot_result(self) -> OutOfDateSlot | None:
         """The startup slot: None when no slot was asked for or its read failed, which
@@ -332,6 +484,25 @@ class _PackState:
         except Exception as e:  # noqa: BLE001 — the slot is additive: a failed read keeps the pack's memories
             degradations.partial("context.pack", "out_of_date_unread", e)
             return None
+
+    async def vocabulary_plan(self, *, wait_s: float | None = None) -> VocabularyPlan | None:
+        """The vocabulary plan; None when the pack plans none or it failed. Every caller
+        waits for the one task, shielded, so a section the deadline cancels does not cancel
+        the plan for the others; with `wait_s`, a plan not ready by then answers None to
+        this caller only, and runs on for the render. A dropped plan is noted only for a
+        namespace whose presence read answered yes, so a pack of a namespace without
+        vocabulary stays the same when the read is slow."""
+        if self.vocabulary_task is None:
+            return None
+        try:
+            return await asyncio.wait_for(asyncio.shield(self.vocabulary_task), wait_s)
+        except TimeoutError as e:
+            if wait_s is not None and not self.vocabulary_task.done():
+                return None  # only this caller stopped waiting
+            _vocabulary_dropped(self, e)
+        except Exception as e:  # noqa: BLE001 — the section is additive: a dropped plan leaves the pack whole
+            _vocabulary_dropped(self, e)
+        return None
 
     async def taken_up_others(self) -> list[str]:
         """The other memory namespaces of the caller's fan-out that the caller took up
@@ -355,17 +526,27 @@ class _PackState:
         guidance: list[UseGuidance | None] | None = None,
         kinds: list[KindState | None] | None = None,
         discussion: list[DiscussionHit | None] | None = None,
-    ) -> None:
+        extra_chars: int = 0,
+        copied: bool = False,
+    ) -> int:
         """`receipts` names what a read receipt records for each item line, in line
         order: a row of `rows` at the version its line was printed from, or the document
         passage a line holds. A section that passes none names its rows by key, for the
         notes of its read. `kinds` names, beside `guidance`, the kind state of each line's
         row, by line and never by key: two rows of one key share a citation. `discussion`
-        names, in line order, who said each line cited from a meeting or chat."""
+        names, in line order, who said each line cited from a meeting or chat.
+        `extra_chars` is what the section holds past its budget: the section is cut to its
+        budget with them, and the pack to its own (`_added_budget`). `copied` says the
+        section prints copied text: a line of a class copied from outside Loom or read live
+        (`UNTRUSTED_CLASSES`), or a decision's check line, which keeps no class
+        (`_prints_copied`). Its body is escaped, cut to leave its fence the room it takes
+        (`fence_room`), and marked `copied` in its meta, so the rendered pack fences it
+        (`_render_pack`). Answers how many leading characters of `body`, escaped where the
+        section escapes it, the section keeps after its cut (`trim_kept`)."""
         input = self.input
         default_section_tokens = self.default_section_tokens
         if not body:
-            return
+            return 0
         self.item_rows[name] = list(rows or [])
         self.item_receipts[name] = (
             [Item(MEMORY, *row) if row else None for row in self.item_rows[name]]
@@ -397,33 +578,56 @@ class _PackState:
             ]
         if name in RECALLED_SECTIONS:
             body = escape_data(body)
-        trimmed, was_truncated = _trim(
-            body,
-            _section_budget(input, name, default_section_tokens.get(name, 300)),
+        _budget_chars = (
+            _section_budget(input, name, default_section_tokens.get(name, 300)) + extra_chars
         )
+        room = fence_room(name) if copied else 0
+        trimmed, kept = trim_kept(body, _budget_chars - room)
+        was_truncated = kept < len(body)
         self.sections[name] = trimmed
         self.truncated = self.truncated or was_truncated
-        _budget_chars = _section_budget(input, name, default_section_tokens.get(name, 300))
+        self.extra_chars[name] = extra_chars
         meta = {
             "source_count": source_count,
             "citations": citations or [],
             "truncated": was_truncated,
             "char_count": len(trimmed),
             # Per-section pressure: how much of this section's own budget the
-            # body used BEFORE trimming (>1.0 means it was cut).
+            # body used BEFORE trimming, its fence counted (>1.0 means it was cut).
             "tokens_budget": _budget_chars // 4,
-            "fill_ratio": round(len(body) / _budget_chars, 3) if _budget_chars else 0.0,
+            "fill_ratio": round((len(body) + room) / _budget_chars, 3) if _budget_chars else 0.0,
         }
+        if copied:
+            meta["copied"] = True
         if extra_meta:
             meta.update(extra_meta)
         self.section_meta[name] = meta
+        return kept
 
     def wanted(self, name: str) -> bool:
         return not self.input.only_sections or name in self.input.only_sections
 
 
-# How long the startup slot's read may take, when the request's deadline leaves more.
-_SLOT_TIMEOUT_S = 1.5  # not a setting: bounds what the slot adds to a session start
+def _vocabulary_dropped(st: _PackState, error: Exception) -> None:
+    """Note a vocabulary plan that failed or was cut: a degradation for a namespace whose
+    presence read answered yes, else a log line and a count only."""
+    if st.vocabulary_present and "vocabulary" not in st.failed:
+        degradations.partial("context.pack", "vocabulary_dropped", error)
+        st.failed["vocabulary"] = (
+            "vocabulary_unread" if isinstance(error, VocabularyUnread) else error_code(error)
+        )
+    elif not st.vocabulary_present and not st.vocabulary_failed:
+        log.info("context.pack: vocabulary plan dropped before its presence read: %s", error)
+        if not isinstance(error, VocabularyUnread):  # a failed presence read counted itself
+            metrics.record_vocabulary_read("presence", "failed")
+    st.vocabulary_failed = True
+
+
+# How long an optional read of a session start may take (the startup slot's, the count of
+# kept rows), when the request's deadline leaves more.
+# not a setting: the session-start pack sends no deadline, so this keeps either read from
+# holding the primer
+_START_READ_TIMEOUT_S = 1.5
 
 
 def _start_out_of_date(st: _PackState) -> None:
@@ -437,18 +641,83 @@ def _start_out_of_date(st: _PackState) -> None:
     tag = current_request_repo()
     if input.mode != "startup" or not input.attention_slot or not tag:
         return
-    seconds = _SLOT_TIMEOUT_S
-    if st.sections_until is not None:
-        left = st.sections_until - asyncio.get_running_loop().time()
-        seconds = max(0.0, min(seconds, left))
+    seconds = max(0.0, min(_START_READ_TIMEOUT_S, st.sections_left()))
     read = out_of_date_slot(input.org, input.namespace, repo_tag=f"repo:{tag}")
     st.out_of_date = asyncio.create_task(asyncio.wait_for(read, seconds))
 
 
+# not a setting: how long the vocabulary plan may take (a cache hit takes microseconds, a
+# cold build of the largest vocabulary about a second), bounding a pack with no deadline
+_VOCABULARY_PLAN_S = 2.0
+# not a setting: what waiting for the plan may add to the memories section
+_VOCABULARY_WAIT_S = 0.5
+
+
+def _start_vocabulary(st: _PackState) -> None:
+    """Start the vocabulary section's plan beside the sections, when the pack serves the
+    section: asked for (`include_vocabulary`), or wanted by the mode and `only_sections`.
+    `vocabulary_section_tokens` at 0 turns it off whatever a caller's override says. The
+    plan renders within what `put` trims the section to: the caller's
+    `section_token_budgets["vocabulary"]` when sent, never under 80 tokens, and the
+    startup index within its own 100."""
+    input = st.input
+    if input.include_vocabulary is False or not (
+        input.include_vocabulary or st.wanted("vocabulary")
+    ):
+        return
+    default = vocabulary.section_tokens("task")  # the budget try and the manifest report
+    if not default:
+        st.vocabulary_none = True
+        return
+    st.default_section_tokens["vocabulary"] = default
+    tokens = _section_budget(input, "vocabulary", default) // 4
+    if input.mode == "startup":
+        tokens = min(vocabulary_render.INDEX_TOKENS, tokens)
+    seconds = min(_VOCABULARY_PLAN_S, max(0.0, st.sections_left()))
+    st.vocabulary_task = asyncio.create_task(
+        asyncio.wait_for(_vocabulary_plan(st, tokens), seconds)
+    )
+
+
+async def _vocabulary_plan(st: _PackState, tokens: int) -> VocabularyPlan | None:
+    input = st.input
+    present = await vocabulary.has_vocabulary(input.org, input.namespace)
+    if present is None:
+        raise VocabularyUnread("the presence read failed")
+    if not present:
+        st.vocabulary_none = True
+        return None
+    st.vocabulary_present = True
+    # the build alone: the presence answer above is the plan's, read and counted once
+    v = await vocabulary.compiled_vocabulary(input.org, input.namespace)
+    if v is None:
+        st.vocabulary_none = True
+        return None
+    return await vocabulary.plan(
+        input.org,
+        input.namespace,
+        v,
+        mode=input.mode,
+        text=input.vocabulary_query if input.vocabulary_query is not None else input.query,
+        seen=input.vocabulary_seen,
+        tokens=tokens,
+        manifest=input.vocabulary_manifest,
+    )
+
+
+def _governed_names(hit: Any) -> frozenset[str]:
+    """The names of a governed definition hit in the vocabulary's space (`key_text`): its
+    term and aliases as written, or the name its key holds when its excerpt is cut short
+    of its value."""
+    names = written_names(_stored_value(hit)) or [str(hit.memory_key).removeprefix("definition/")]
+    return frozenset(key_text(n) for n in names)
+
+
 @dataclass(frozen=True)
 class _SlotMemories:
-    """The memories slot 1 prints, in the pack's namespace, by id and by key: they leave
-    the pack's own sections, so each prints once. Empty for no slot."""
+    """The memories slot 1 prints, in the pack's namespace, by id and by key: they are no
+    row of the pack's own sections, where one prints only as another claim of a
+    definition a section prints. Empty for no slot."""
 
     ids: frozenset[str]
     keys: frozenset[str]
@@ -472,14 +741,18 @@ async def _pack_working_memory(st: _PackState) -> None:
     input = st.input
     if not st.wanted("working_memory"):
         return
-    blocks, rendered = await _working_memory_layers(input)
-    if rendered:
-        st.put(
-            "working_memory",
-            rendered,
-            citations=[f"working_memory:{b.block_key}" for b in blocks],
-            source_count=len(blocks),
-        )
+    blocks, lines = await _working_memory_layers(input)
+    if not blocks:
+        return
+    kept = st.put(
+        "working_memory",
+        "\n".join(lines),
+        citations=[f"working_memory:{b.block_key}" for b in blocks],
+        source_count=len(blocks),
+    )
+    # A block the section's cut leaves out reached no reader, so its label stays out of
+    # the run's record and off the run's later writes.
+    note_served_blocks(b._row for b in carried(blocks, lines, kept, sep="\n"))
 
 
 async def _pack_memory_stack(st: _PackState, plan: ReadPlan) -> CheckedStack | None:
@@ -515,11 +788,83 @@ async def _pack_memory_stack(st: _PackState, plan: ReadPlan) -> CheckedStack | N
 _SLOT_STACK_LAYERS = frozenset({"pinned", "recent_recall"})
 
 
+def _claim_item(claim: DisputeItem, read: bool, writer: Callable[[Any], str] = author_label) -> str:
+    """Another claim of a disputed definition as a section that lists rows prints it: an
+    item of its own after its definition's, as the section of a search prints it. Its
+    body is whole, and `one_item` indents the body's later lines under the item, so a
+    line of a stored value, which is indented too, cannot pass as a claim. The body
+    loses the space it ends with: a line break there would put what ends the item, the
+    read or the closing note, on a line of its own. `writer` labels the claim's writer
+    as the section labels its rows'."""
+    whole = replace(claim, body=claim.body.rstrip())
+    return dispute_item_line(whole, body_chars=None, read=read, writer=writer)
+
+
+def _stored_item(text: str) -> int:
+    """The characters of `text`, an item or a part of an item's first line, as a section
+    stores it: escaped, with each later line indented (`one_item`)."""
+    return len(escape_data(one_item(text)))
+
+
+def _beside_claims[T](rows: list[T | None], listed: list[ListedDispute]) -> list[T | None]:
+    """`rows`, what a section keeps beside each row it lists, with None after each for
+    every other claim printed after that row (`ListedDispute.items`): a claim's item
+    is no row of the section and has no receipt, guidance or kind of its own. The
+    read's receipt names the claim through its definition's guidance."""
+    return [x for row, d in zip(rows, listed, strict=True) for x in (row, *[None] * len(d.items))]
+
+
+def _past_budget(plain: str, full: str, room: int) -> int:
+    """The characters a list of rows holds past its budget `room` for what its lines say
+    of their definitions' disputes: `full` is the list with that and `plain` without.
+    The other claims' lines are inside the budget (`listed_disputes`), so this is what
+    the leads and the notes need past what the rows left. The section holds it past
+    its own budget (`_PackState.put`), so a definition's dispute costs no row its
+    line."""
+    stored = len(escape_data(full))
+    return max(0, min(stored - len(escape_data(plain)), stored - room))
+
+
+def _stack_lines(
+    own: list[tuple[str, str]], disputes: list[tuple[str, Any, str]], room: int, fence: int
+) -> tuple[list[str], list[ListedDispute], int]:
+    """The stack section's item lines, each entry's with what it says of its
+    definition's dispute as a search text does and then the items of its other claims
+    (`listed_disputes`); what was printed for each entry; and what the lines hold past
+    `room` (`_past_budget`). `own` is each entry's line in two parts, up to its value
+    and the value, and `disputes`, beside it, the entry as `listed_disputes` takes a
+    row: its key, its dispute object and its memory id. `room` is what the section's
+    budget holds for these lines: the entries' own take it first, and the other claims'
+    items are printed in what they leave, the first that holds copied text with the
+    section's fence (`fence`)."""
+    plain = "\n".join(one_item(head + value) for head, value in own)
+    listed = listed_disputes(
+        [(key, detail) for key, detail, _ in disputes],
+        ids=[memory_id for _, _, memory_id in disputes],
+        room=room - len(escape_data(plain)),
+        line=_claim_item,
+        size=_stored_item,
+        fence=fence,
+    )
+    lines = [
+        one_item(line)
+        for (head, value), d in zip(own, listed, strict=True)
+        # A note ends the value on its last line: a line break before it prints none.
+        for line in (
+            f"{head}{f'{d.lead} ' if d.lead else ''}{value.rstrip() if d.note else value}{d.note}",
+            *d.items,
+        )
+    ]
+    return lines, listed, _past_budget(plain, "\n".join(lines), room)
+
+
 def _put_memory_stack(st: _PackState, out: MemoryStackOutput) -> None:
     input = st.input
     if not out.entries:
         return
-    lines: list[str] = []
+    own: list[tuple[str, str]] = []  # each entry's line: up to its value, and the value
+    # Beside `own`: the entry's key, its dispute object and its memory id (`_stack_lines`).
+    disputes: list[tuple[str, Any, str]] = []
     citations: list[str] = []
     rows: list[tuple[str, str] | None] = []
     # Beside `rows`: a stored row by its key, a knowledge entry by its document passage.
@@ -529,22 +874,35 @@ def _put_memory_stack(st: _PackState, out: MemoryStackOutput) -> None:
     kinds: list[KindState | None] = []
     labels: list[str] = []  # the label each line prints, "" for none
     writer_shown = False  # a labelled line is a teammate's (its flag names a writer)
-    printed = _slot_memories(st.out_of_date_slot)  # slot 1's memories print there alone
+    copied = False  # a line prints a row or passage copied from outside Loom
+    # A memory slot 1 prints is no entry here, but one that is another claim of an entry's
+    # definition still prints as that claim, as it does in the `memories` section.
+    printed = _slot_memories(st.out_of_date_slot)
     for entry in out.entries:
         layer = entry.section
-        if (
-            layer in _SLOT_STACK_LAYERS
-            and (entry.namespace or input.namespace) == input.namespace
-            and printed.holds(getattr(entry, "_memory_id", ""), entry.memory_key)
-        ):
+        # A memory the namespace lists: slot 1 may print it, and only it can be a claim
+        # of the namespace's definitions.
+        home_memory = (
+            layer in _SLOT_STACK_LAYERS and (entry.namespace or input.namespace) == input.namespace
+        )
+        if home_memory and printed.holds(getattr(entry, "_memory_id", ""), entry.memory_key):
             continue
         if layer not in layers:
             layers.append(layer)
         cite = f"stack:{layer}/{entry.memory_key or entry.memory_type}"
         citations.append(cite)
         use_guidance = getattr(entry, "use_guidance", None)
-        guidance.append(use_guidance)
+        entry_copied = _copied(entry)
+        guidance.append(_served_guidance(use_guidance, entry_copied))
+        disputes.append(
+            (
+                entry.memory_key if home_memory else "",
+                dispute_of(use_guidance),
+                getattr(entry, "_memory_id", ""),
+            )
+        )
         kinds.append(getattr(entry, "kind_state", None))
+        copied = copied or entry_copied
         stored = layer in STACK_ROW_LAYERS and entry.memory_key
         row = (entry.namespace or input.namespace, entry.memory_key) if stored else None
         rows.append(row)
@@ -553,7 +911,7 @@ def _put_memory_stack(st: _PackState, out: MemoryStackOutput) -> None:
         cited = label_part(f"{layer}/{entry.memory_key}")
         # A pinned or recent row is decided, and neither is refuted nor set aside (the stack
         # leaves both out): only an event, an upstream change, its scope or an unconfirmed
-        # meeting or chat decision labels it.
+        # discussion decision labels it.
         event = getattr(entry, "event", None)
         label = served_label.line_label(
             "",
@@ -569,18 +927,34 @@ def _put_memory_stack(st: _PackState, out: MemoryStackOutput) -> None:
         # Every stored line prints `by=`, the caller's own too: the flag says whose it is.
         writer_shown = writer_shown or bool(event and event.writer)
         lead = served_label.lead(label)
-        lines.append(one_item(f"- [{cited}{author}{gone}] {lead}{entry.value}"))
+        own.append((f"- [{cited}{author}{gone}] {lead}", str(entry.value)))
     legend = served_label.legend(labels, writer_shown=writer_shown)
+    # What the section's budget holds for its item lines, as `put` cuts it: beside the
+    # legend, and the fence when an entry's own line holds copied text.
+    room = _section_budget(
+        input, "memory_stack", st.default_section_tokens.get("memory_stack", 300)
+    )
+    room -= len(escape_data(legend)) + 1 if legend else 0
+    room -= fence_room("memory_stack") if copied else 0
+    lines, listed, past = _stack_lines(
+        own, disputes, room, 0 if copied else fence_room("memory_stack")
+    )
     st.put(
         "memory_stack",
         # The legend line is no item (no `- `), so the items stay aligned with `rows`.
         "\n".join([legend, *lines] if legend else lines),
-        citations=citations,
-        rows=rows,
-        receipts=receipts,
-        guidance=guidance,
-        kinds=kinds,
-        source_count=len(citations),
+        citations=[
+            cited
+            for cite, d in zip(citations, listed, strict=True)
+            for cited in (cite, *(f"memory:{input.namespace}/{key}" for key in d.keys))
+        ],
+        rows=_beside_claims(rows, listed),
+        receipts=_beside_claims(receipts, listed),
+        guidance=_beside_claims(guidance, listed),
+        kinds=_beside_claims(kinds, listed),
+        source_count=len(lines),
+        copied=copied or any(d.copied for d in listed),
+        extra_chars=past,
         extra_meta={
             "stack_layers": layers,
             "tokens_used": out.tokens_used,
@@ -591,6 +965,9 @@ def _put_memory_stack(st: _PackState, out: MemoryStackOutput) -> None:
 
 
 async def _pack_profile(st: _PackState) -> None:
+    """The profile section: the render serves, counts and names the sections that carry
+    per-item entries under the pack's per-item scope, so the answer's `include_per_item`
+    entry counts what it left out and names the caller's own such sections it served."""
     input = st.input
     if not st.wanted("profile"):
         return
@@ -648,9 +1025,8 @@ def _startup_listing(
         session_id=_own_session(input) or "*",
     )
     # Transcripts, the duplicate, superseded, proposed, lapsed, undecided, refuted and
-    # set-aside rows and the rows off the request's line leave in the statement, before the
-    # limit, or they would take listed rows' places: an undecided memory answers queries,
-    # never session start.
+    # set-aside rows, the rows off the request's line and another repository's leave in the
+    # statement, before the limit, or they would take listed rows' places.
     # Across sessions the recall also leaves out what an unfiltered memory.search does
     # (session replays, profiles, reflections).
     shape: dict[str, Any] = {
@@ -667,14 +1043,17 @@ def _startup_listing(
         "order_by": "created_at_desc",
         "scope": request_scope(),
         "line": line,
+        "repo_tags": current_request_repos(),
     }
     return ident, shape
 
 
-async def _listed_guidance(org: str, rows: list[Any]) -> RecallGuidance:
+async def _listed_guidance(org: str, rows: list[Any], namespace: str = "") -> RecallGuidance:
     """The use guidance of each listed row, built on the revision the listing read, the
     event flag of each row that is out of date, the newest change of each row a memory
-    it rests on changed, and each decision's trust fields."""
+    it rests on changed, and each decision's trust fields. `namespace`: the pack's own,
+    for the listing of its rows, whose definitions read their dispute; none for rows
+    listed from another namespace, which read `unknown`."""
     return await recall_guidance_with_events(
         org,
         [
@@ -683,7 +1062,56 @@ async def _listed_guidance(org: str, rows: list[Any]) -> RecallGuidance:
             else {}
             for row in rows
         ],
+        namespace=namespace,
     )
+
+
+def _with_disputes(
+    packed: PackedEvidence, home: str, row_of: dict[str, tuple[str, str]], room: int, fence: int
+) -> tuple[PackedEvidence, bool, int]:
+    """`packed`, the rows a pack with no query lists inside `room`, with what each line
+    says of its definition's dispute as a search text does and the items of its other
+    claims after it (`listed_disputes`); whether such an item holds text copied from
+    outside Loom; and what the list holds past `room` (`_past_budget`). `row_of` is each
+    row's key and memory id by its citation, in the pack's namespace `home`. The rows
+    are the ones the list prints with no dispute to show: the other claims' items are
+    printed in the room those rows left, the first that holds copied text with the
+    section's fence (`fence`). A claim's item follows its definition's in the list and
+    its citations (`EvidenceItem.follows`), labelled with its citation and its writer
+    as the section's item of a search is (`_writer_label`: no `by=` on the caller's own
+    write), with no guidance or kind of its own."""
+
+    def cited_item(claim: DisputeItem, read: bool) -> str:
+        cited = replace(claim, memory_key=f"memory:{home}/{claim.memory_key}")
+        return _claim_item(cited, read, writer=_writer_label)
+
+    rows = [row_of[item.citation] for item in packed.kept]
+    listed = listed_disputes(
+        [
+            (key, dispute_of(item.use_guidance))
+            for (key, _), item in zip(rows, packed.kept, strict=True)
+        ],
+        ids=[memory_id for _, memory_id in rows],
+        room=room - len(escape_data(packed.rendered)),
+        line=cited_item,
+        size=_stored_item,
+        fence=fence,
+    )
+    if all(d == ListedDispute() for d in listed):
+        return packed, False, 0
+    lines: list[EvidenceItem] = []
+    for item, d in zip(packed.kept, listed, strict=True):
+        # A note ends the text on its last line: a line break before it prints none.
+        text = (item.text.rstrip() if d.note else item.text) + d.note
+        lines.append(replace(item, text=f"{d.lead} {text}" if d.lead else text))
+        lines.extend(
+            EvidenceItem(f"memory:{home}/{key}", line, follows=item.citation, as_given=True)
+            for key, line in zip(d.keys, d.items, strict=True)
+        )
+    # The rows and the claims are chosen: this call prints each of them.
+    whole = replace(pack_evidence(lines, char_budget=sys.maxsize), truncated=packed.truncated)
+    past = _past_budget(packed.rendered, whole.rendered, room)
+    return whole, any(d.copied for d in listed), past
 
 
 async def _pack_startup_recall(st: _PackState) -> None:
@@ -692,7 +1120,8 @@ async def _pack_startup_recall(st: _PackState) -> None:
     then the most-recent active ones (recency-ordered), read their code links
     as a search does, dedup, and render the memories block — no embedding
     round-trip. Fires only for mode='startup' with no query; real queries still
-    go through search."""
+    go through search. A listed definition that is left in disagreement with another
+    of its name says so as a search text does (`_with_disputes`)."""
     input = st.input
     default_section_tokens = st.default_section_tokens
     import server.memory.store as memory_repo
@@ -704,7 +1133,11 @@ async def _pack_startup_recall(st: _PackState) -> None:
     k = input.top_k
     try:
         pinned = await memory_repo.list_by_namespace(ident, pinned_only=True, limit=k, **shape)
-        recent = await memory_repo.list_by_namespace(ident, limit=k * 2, **shape)
+        recent = (
+            []
+            if input.startup_pins_only
+            else await memory_repo.list_by_namespace(ident, limit=k * 2, **shape)
+        )
     except Exception as e:  # noqa: BLE001 — recall is best-effort
         degradations.partial("context.pack", "startup_recall_dropped", e)
         log.warning("context.pack startup recall failed: %s", e)
@@ -737,10 +1170,26 @@ async def _pack_startup_recall(st: _PackState) -> None:
     for h in hits:
         note_row(h.row)  # the revision this recall read
 
-    guidance, flags, upstream, trust = await _listed_guidance(input.org, [h.row for h in hits])
+    guidance, flags, upstream, trust = await _listed_guidance(
+        input.org, [h.row for h in hits], input.namespace
+    )
+    if input.startup_pins_only:
+        # A dispute warns the reader. Its other claims can include unpinned text.
+        guidance = [
+            g.model_copy(
+                update={
+                    "definition_dispute": detail.model_copy(
+                        update={"others": [], "incomplete": True}
+                    )
+                }
+            )
+            if (detail := g.definition_dispute) is not None and detail.others
+            else g
+            for g in guidance
+        ]
     labels = [
         # No undecided row is listed: a pinned idea prints the option alone, and only an
-        # event, an upstream change, the row's scope or an unconfirmed meeting or chat
+        # event, an upstream change, the row's scope or an unconfirmed discussion
         # decision labels a row. The listing leaves out refuted and set-aside rows too
         # (`standing_only`), so none prints that label.
         served_label.line_label(
@@ -781,23 +1230,32 @@ async def _pack_startup_recall(st: _PackState) -> None:
             changed_in=session_change.changed_in(getattr(r, "tags", None)),
             discussion_labels=_gone_label(use_guidance),
             skip_if_unfit=is_hint_key(r.memory_key),
+            copied=_row_copied(r),
         )
         for h, use_guidance, flag, changed, label in zip(
             hits, guidance, flags, upstream, labels, strict=True
         )
         for r in [h.row]
     ]
-    packed = pack_evidence(
-        evidence,
-        char_budget=_section_budget(
-            input,
-            "memories",
-            default_section_tokens.get("memories", 300),
-        ),
+    room = _section_budget(input, "memories", default_section_tokens.get("memories", 300))
+    room -= _fence_reserve("memories", evidence)
+    # Each listed row by its citation: its key and its memory id.
+    row_of = {
+        f"memory:{input.namespace}/{h.memory_key}": (
+            h.memory_key,
+            str(getattr(h.row, "memory_id", "") or ""),
+        )
+        for h in hits
+    }
+    packed, claims_copied, past = _with_disputes(
+        pack_evidence(evidence, char_budget=room),
+        input.namespace,
+        row_of,
+        room,
+        0 if _any_copied(evidence) else fence_room("memories"),
     )
-    row_of = {f"memory:{input.namespace}/{h.memory_key}": h.memory_key for h in hits}
     meta: dict[str, Any] = {
-        "recall_mode": "startup_pins_recency",
+        "recall_mode": "startup_pins" if input.startup_pins_only else "startup_pins_recency",
         "query_free": True,
         "evidence_groups": packed.groups,
         "evidence_truncated": packed.truncated,
@@ -808,17 +1266,24 @@ async def _pack_startup_recall(st: _PackState) -> None:
         "memories",
         packed.rendered,
         citations=packed.citations,
-        rows=[(input.namespace, row_of[c]) for c in packed.citations],
-        guidance=[item.use_guidance for item in packed.kept],
+        # Another claim's item is no row of the list (`_with_disputes`), whether or not
+        # the listing read the row it names.
+        rows=[
+            None if item.follows else (input.namespace, row_of[item.citation][0])
+            for item in packed.kept
+        ],
+        guidance=_served_guidances(packed.kept),
         kinds=[item.kind_state for item in packed.kept],
         source_count=packed.source_count,
+        copied=_any_copied(packed.kept) or claims_copied,
+        extra_chars=past,
         extra_meta=meta,
     )
 
 
 # The other namespaces one pack serves, and the pinned rows of each. The section's budget
 # is split between the namespaces served: one served alone has room for five one-line
-# rows beside its guide, and each of three that have a guide for about two.
+# rows, and each of three for about two.
 _OTHER_NAMESPACES = 3  # not a setting: the section's token budget is the caller's knob
 _OTHER_NAMESPACE_PINS = 5  # not a setting: the section's token budget is the caller's knob
 # The taken-up namespaces one pack reads to find the ones to serve, at a guide read and
@@ -826,6 +1291,9 @@ _OTHER_NAMESPACE_PINS = 5  # not a setting: the section's token budget is the ca
 _OTHER_NAMESPACES_READ = 9  # not a setting: bounds the guide and pin reads at eighteen statements
 # The namespaces the section's last line names of those it does not serve.
 _OTHER_NAMESPACES_NAMED = 5  # not a setting: keeps one line of the section short
+# The characters the section's guides share, head lines and joining newlines included
+# (`_other_guide_items`): a team's guide of a few sections whole when it is the only one.
+_OTHER_GUIDES_CHARS = 2_000  # not a setting: bounds the section at its budget plus this
 
 
 async def _taken_up_others(input: ContextPackInput) -> list[str]:
@@ -849,9 +1317,10 @@ async def _read_other_namespace(input: ContextPackInput, namespace: str) -> _Oth
     """The guide and the newest pinned rows of `namespace`, listed as the home namespace's
     startup recall lists its own (`_startup_listing`): no high-sensitivity row, no
     transcript, no duplicate, superseded, proposed, lapsed, undecided, refuted or set-aside
-    row, inside the request's read scope. The limit therefore counts `active` and
-    `conflicted` rows only. A pin the request's repository already carries in an
-    instruction file is left out after the limit (`drop_stated`)."""
+    row, none of another repository, no private note, inside the request's read scope. The
+    limit therefore counts `active` and `conflicted` rows only. A pin the request's
+    repository already carries in an instruction file is left out after the limit
+    (`drop_stated`)."""
     import server.memory.store as memory_repo
     from server.identity.app.namespace_guide import current_guide
 
@@ -863,6 +1332,7 @@ async def _read_other_namespace(input: ContextPackInput, namespace: str) -> _Oth
         ident,
         pinned_only=True,
         limit=_OTHER_NAMESPACE_PINS,
+        private_tag="",
         **shape,
     )
     listed = [SimpleNamespace(row=pin, memory_key=pin.memory_key) for pin in pins]
@@ -889,6 +1359,31 @@ async def _other_namespaces_to_serve(
     return found[:_OTHER_NAMESPACES], rest
 
 
+def _other_guide_items(served: list[_OtherNamespace]) -> list[str]:
+    """Each served namespace's guide item ('' for none), in served order, from the one
+    allowance the guides share (`_OTHER_GUIDES_CHARS`), split evenly between the guides
+    left from the shortest up: a guide that fits its share is served whole, what it leaves
+    goes to the longer ones, and one past its share is cut with the call that reads it
+    whole."""
+    whole = {
+        i: _other_guide_item(other.namespace, other.guide, sys.maxsize)
+        for i, other in enumerate(served)
+        if other.guide.found
+    }
+    items = [""] * len(served)
+    left, guides = _OTHER_GUIDES_CHARS, len(whole)
+    for i in sorted(whole, key=lambda i: len(whole[i])):
+        # A share ends with the newline that joins the item to the next part.
+        room = left // guides - 1
+        cut = len(whole[i]) > room
+        items[i] = (
+            _other_guide_item(served[i].namespace, served[i].guide, room) if cut else whole[i]
+        )
+        left -= len(items[i]) + 1 if items[i] else 0
+        guides -= 1
+    return items
+
+
 def _other_guide_item(namespace: str, guide: Any, room: int) -> str:
     """Another namespace's guide as one item of at most `room` characters: a head line
     naming the namespace, the revision, the writer and the summary, with the text
@@ -906,20 +1401,18 @@ def _other_guide_item(namespace: str, guide: Any, room: int) -> str:
     return item[:kept].rstrip() + pointer if kept >= len(escape_data(label)) else ""
 
 
-def _other_pins(
-    namespace: str, pins: list[Any], listed: RecallGuidance, room: int
-) -> PackedEvidence:
-    """Another namespace's pinned rows as evidence lines of at most `room` characters,
-    in the order listed (newest first), each with its use guidance and its label (out of
-    date, upstream changed, its scope, or an unconfirmed meeting or chat decision), from
-    `listed`, the guidance read of `pins`. Every line names its writer: none of them is
-    in the `memories` section, where a line with no `by=` is the reader's own."""
-    evidence = [
+def _listed_evidence(namespace: str, rows: list[Any], listed: RecallGuidance) -> list[EvidenceItem]:
+    """Another namespace's rows (its pins, or a person's private notes) as evidence, in the
+    order listed, each with its use guidance and its label (out of date, upstream changed,
+    its scope, or an unconfirmed discussion decision), from `listed`, the guidance read of
+    `rows`. Every line names its writer: none of them is in the `memories` section, where
+    a line with no `by=` is the reader's own."""
+    return [
         EvidenceItem(
             citation=f"memory:{namespace}/{r.memory_key}",
             text=memory_stage.decided_value(_value_text(r.value)),
-            # A pin is decided: only an event, an upstream change, its scope or an
-            # unconfirmed meeting or chat decision labels it. Listed as the startup recall
+            # A listed row is decided: only an event, an upstream change, its scope or an
+            # unconfirmed discussion decision labels it. Listed as the startup recall
             # lists, with no refuted or set-aside row.
             served_label=served_label.line_label(
                 "",
@@ -945,11 +1438,20 @@ def _other_pins(
             kind_state=kind_state(r.memory_type, r.tags),
             discussion_labels=_gone_label(use_guidance),
             skip_if_unfit=is_hint_key(r.memory_key),
+            copied=_row_copied(r),
         )
         for r, use_guidance, flag, changed, t in zip(
-            pins, listed.guidance, listed.flags, listed.upstream, listed.trust, strict=True
+            rows, listed.guidance, listed.flags, listed.upstream, listed.trust, strict=True
         )
     ]
+
+
+def _other_pins(
+    namespace: str, pins: list[Any], listed: RecallGuidance, room: int
+) -> PackedEvidence:
+    """Another namespace's pinned rows as evidence lines of at most `room` characters, in
+    the order listed (newest first)."""
+    evidence = _listed_evidence(namespace, pins, listed)
     return pack_evidence(evidence, char_budget=room, max_per_group=_OTHER_NAMESPACE_PINS)
 
 
@@ -969,21 +1471,25 @@ async def _pack_other_namespaces(st: _PackState) -> None:
     what a shared namespace's members agreed every session starts with. Pins only, never the
     newest rows, so the bytes change only when someone pins, unpins or edits a guide, a
     pin lapses, or a PR or issue a pin names merges or closes. The section's budget is
-    split evenly between the namespaces served, and a guide takes at most half of its
-    namespace's share; the namespaces whose pinned rows did not all fit are named in the
-    section's `pins_cut`. Nothing for a request narrowed to one user or session. A failed
-    guide or pin read raises, and the section is left out whole. A failed guidance read
-    leaves the pin's guidance `unknown` and is named in `degraded`."""
-    from server.identity.app.request_scope import request_narrowed
-
+    split evenly between the namespaces served for their pinned rows, and the guides are
+    served beside it from one allowance they share (`_other_guide_items`); the namespaces
+    whose pinned rows did not all fit are named in the section's `pins_cut`. Nothing for a
+    request narrowed to one user or session. A failed guide or pin read raises, and the
+    section is left out whole. A failed guidance read leaves the pin's guidance `unknown`
+    and is named in `degraded`."""
     input = st.input
-    if not st.wanted("other_namespaces") or request_narrowed():
+    if not _runs(st.wanted, input, "other_namespaces"):
         return
     served, rest = await _other_namespaces_to_serve(input, await st.taken_up_others())
     if not served:
         return
+    # A pin copied from outside Loom fences the section: its room is kept before the split.
     budget = _section_budget(
         input, "other_namespaces", st.default_section_tokens["other_namespaces"]
+    ) - (
+        fence_room("other_namespaces")
+        if any(_row_copied(pin) for other in served for pin in other.pins)
+        else 0
     )
     more = _more_namespaces(rest)
     # A share ends with the newline that joins it to the next part.
@@ -995,11 +1501,13 @@ async def _pack_other_namespaces(st: _PackState) -> None:
     kinds: list[KindState | None] = []
     shown: list[str] = []
     pins_cut: list[str] = []
+    copied = False  # a pin printed was copied from outside Loom
     # One guidance read for the pins of every namespace served.
     listed = await _listed_guidance(input.org, [pin for other in served for pin in other.pins])
     start = 0
-    for other in served:
-        guide = _other_guide_item(other.namespace, other.guide, (room + 1) // 2)
+    # The guide items and the newline after each, served beside the shares.
+    guides_chars = 0
+    for other, guide in zip(served, _other_guide_items(served), strict=True):
         end = start + len(other.pins)
         packed = _other_pins(
             other.namespace,
@@ -1010,10 +1518,11 @@ async def _pack_other_namespaces(st: _PackState) -> None:
                 listed.upstream[start:end],
                 listed.trust[start:end],
             ),
-            room - (len(guide) + 1 if guide else 0),
+            room,
         )
         start = end
         if guide:
+            guides_chars += len(guide) + 1
             parts.append(guide)
             citations.append(f"guide:{other.namespace}/{other.guide.revision}")
             rows.append(None)  # a guide is no memory row: it has no receipt
@@ -1021,8 +1530,9 @@ async def _pack_other_namespaces(st: _PackState) -> None:
             kinds.append(None)
         if packed.rendered:
             parts.append(packed.rendered)
+            copied = copied or _any_copied(packed.kept)
             citations.extend(packed.citations)
-            guidance.extend(item.use_guidance for item in packed.kept)
+            guidance.extend(_served_guidances(packed.kept))
             kinds.extend(item.kind_state for item in packed.kept)
             # Of two rows under one key the newer is printed (`pack_evidence`).
             row_of: dict[str, Any] = {}
@@ -1046,6 +1556,137 @@ async def _pack_other_namespaces(st: _PackState) -> None:
         kinds=kinds,
         source_count=len(rows),
         extra_meta={"namespaces": shown, "pins_cut": pins_cut},
+        extra_chars=guides_chars,
+        copied=copied,
+    )
+
+
+_PRIVATE_NOTES: Final = "private_notes"
+_PRIVATE_LISTED = 5  # not a setting: the section's token budget is the caller's knob
+# The section's default tokens in a pack with a query, whatever its mode: three lines at most.
+_PRIVATE_HITS_TOKENS = 150
+
+
+def _wants_private_notes(st: _PackState) -> bool:
+    """Whether the pack serves the caller's private notes: the request wants their section
+    or `memories`, which brings it, so a client that asks for `memories` alone gets them. No
+    other person can have reviewed one."""
+    asked = st.wanted(_PRIVATE_NOTES) or st.wanted("memories")
+    return asked and not st.input.reviewed_only
+
+
+async def _pack_private_notes(st: _PackState) -> None:
+    """The caller's own private notes about the pack's namespace, at a session start with no
+    query: the pinned ones, then the newest. A pack with a query prints the ones its memory
+    search found (`_put_private_hits`)."""
+    input = st.input
+    if input.query or input.mode != "startup" or not _wants_private_notes(st):
+        return
+    read = await private_notes.beside("context.pack", partial(_listed_private_notes, input), None)
+    if read is None:
+        return
+    home, rows, listed = read
+    # Shaped as a search's hits, for the call that reads a cut note whole (`_get_call`).
+    notes = [
+        SimpleNamespace(
+            row=r,
+            namespace=home,
+            memory_key=r.memory_key,
+            _row_identity=(r.agent, r.user_id, r.session_id),
+        )
+        for r in rows
+    ]
+    packed, printed, cut = _cut_lines(
+        input,
+        _PRIVATE_NOTES,
+        _listed_evidence(home, rows, listed),
+        notes,
+        st.default_section_tokens[_PRIVATE_NOTES],
+    )
+    for note in printed:
+        note_row(note.row)  # the revision this section read
+    _put_private_notes(
+        st, packed, [hit_row(n) for n in printed], extra_meta={"evidence_truncated": cut}
+    )
+
+
+async def _listed_private_notes(
+    input: ContextPackInput,
+) -> tuple[str, list[Any], RecallGuidance] | None:
+    """The caller's home, the notes about the pack's namespace it lists there and the use
+    guidance of each; None for a caller who has none. Listed as the namespace's own startup
+    recall lists (`_startup_listing`)."""
+    import server.memory.store as memory_repo
+
+    to = await private_notes.held(input.org, input.namespace)
+    if to is None:
+        return None
+    ident, shape = _startup_listing(
+        input, to.home, await current_serve_line(input.org, input.namespace)
+    )
+    shape |= {"private_tag": private_notes.tag(to.team), "limit": _PRIVATE_LISTED}
+    pins = memory_repo.list_by_namespace(ident, pinned_only=True, **shape)
+    newest: list[Any]
+    if input.startup_pins_only:
+        pinned, newest = await pins, []
+    else:
+        pinned, newest = await gather_or_cancel(pins, memory_repo.list_by_namespace(ident, **shape))
+    by_key: dict[str, Any] = {}
+    for r in [*pinned, *newest]:
+        by_key.setdefault(r.memory_key, r)
+    rows = list(by_key.values())[:_PRIVATE_LISTED]
+    return (to.home, rows, await _listed_guidance(input.org, rows)) if rows else None
+
+
+def _put_private_hits(st: _PackState, out: MemorySearchOutput) -> None:
+    """The private notes the pack's search found, with that search's own verdict: the team's
+    search can abstain beside them, and they beside it."""
+    input = st.input
+    hits = _without_transcript_rows(out.private_results)
+    if input.mode == "startup":
+        hits = _standing_only(hits)
+    if not hits:
+        return
+    abstain, confidence = out._private_verdict
+    packed, printed, cut = _hit_lines(input, _PRIVATE_NOTES, hits, _PRIVATE_HITS_TOKENS)
+    _put_private_notes(
+        st,
+        packed,
+        [hit_row(h, input.namespace) for h in printed],
+        receipts=[hit_item(h, input.namespace) for h in printed],
+        extra_meta={
+            "abstain": abstain,
+            "retrieval_confidence": confidence,
+            "evidence_truncated": cut,
+        },
+    )
+
+
+def _put_private_notes(
+    st: _PackState,
+    packed: PackedEvidence,
+    rows: list[tuple[str, str] | None],
+    *,
+    receipts: list[Item | None] | None = None,
+    extra_meta: dict[str, Any],
+) -> None:
+    """The `private_notes` section: `packed`'s lines, under the head line that names the one
+    person they are for, served beside the section's budget."""
+    if not packed.rendered:
+        return
+    head = f"{private_notes.head_line(st.input.org)}\n"
+    st.put(
+        _PRIVATE_NOTES,
+        head + packed.rendered,
+        citations=packed.citations,
+        rows=rows,
+        receipts=receipts,
+        guidance=_served_guidances(packed.kept),
+        kinds=[item.kind_state for item in packed.kept],
+        source_count=packed.source_count,
+        copied=_any_copied(packed.kept),
+        extra_chars=len(escape_data(head)) + packed.names_chars,
+        extra_meta=extra_meta,
     )
 
 
@@ -1057,11 +1698,10 @@ async def _pack_skills(st: _PackState) -> None:
     archived, a description changes or the caller takes up a namespace. A failed
     taken-up read lists the pack's namespace alone. Nothing for a request narrowed to
     one user or session. A failed listing read raises, and the section is left out."""
-    from server.identity.app.request_scope import request_narrowed
     from server.identity.app.skills import session_listing
 
     input = st.input
-    if not st.wanted("skills") or request_narrowed():
+    if not _runs(st.wanted, input, "skills"):
         return
     try:
         others = await st.taken_up_others()
@@ -1107,7 +1747,7 @@ def _hit_author(
     Rows under the hit's key are narrowed by the identity the hit carries (user, session,
     agent, where the leg read them); when the rows left were written by more than one
     actor the label says `unknown`, never a writer whose row this may not be."""
-    # Governed text is the approved shared copy, not a same-key private row.
+    # Governed text is the approved shared copy, not the namespace's own row of the key.
     if getattr(h, "governed", False):
         return author_label([])
     rows = actors.get(hit_row(h, input.namespace)) or []
@@ -1185,15 +1825,21 @@ def _line_text(hit: Any) -> str:
     return text.removesuffix(f" (#{key})") if label_part(key) == key else text
 
 
-def _stored_text(hit: Any) -> str | None:
-    """The text of a hit's stored value when its excerpt (`build_excerpt`) holds all of
-    it: the excerpt without the key it ends with, read as the JSON string it is. None for
-    an excerpt cut short of its value, and for a value that is no string."""
+def _stored_value(hit: Any) -> Any:
+    """A hit's stored value decoded when its excerpt (`build_excerpt`) holds all of it:
+    the excerpt without the key it ends with, read as JSON. None for an excerpt cut short
+    of its value."""
     text = str(hit.content_excerpt or "").removesuffix(f" (#{hit.memory_key})")
     try:
-        decoded = json.loads(text)
+        return json.loads(text)
     except ValueError:
         return None
+
+
+def _stored_text(hit: Any) -> str | None:
+    """The text of a hit's stored value when its excerpt holds all of it (`_stored_value`);
+    None for a value that is no string."""
+    decoded = _stored_value(hit)
     return decoded if isinstance(decoded, str) else None
 
 
@@ -1220,7 +1866,7 @@ _PLACES_PER_RECORD = 6
 def _code_places(served: list[tuple[str, Any]], namespace: str) -> dict[str, Any]:
     """`code_places` for the memories section's meta, absent when it lists nothing: by
     citation, the `path`, `name` and `code_namespace` of the code each record served is
-    linked to and was found at (`code_change.LOCATED`, read from the hit's `_code_links`),
+    linked to and was found at (`code_change.located`, read from the hit's `_code_links`),
     each place once, in path order. A client that holds the checkout reads from it which
     records `memory.for_file` gives it at the read of one of those files, so a place is
     listed only where that read reaches the record: `memory.for_file` reads the request's
@@ -1238,7 +1884,7 @@ def _code_places(served: list[tuple[str, Any]], namespace: str) -> dict[str, Any
                     str(link["code_namespace"]),
                 )
                 for link in getattr(hit, "_code_links", None) or ()
-                if link["state"] in code_change.LOCATED
+                if code_change.located(link)
                 and link["path"]
                 and home in (namespace, link["code_namespace"])
             }
@@ -1248,19 +1894,16 @@ def _code_places(served: list[tuple[str, Any]], namespace: str) -> dict[str, Any
     return {"code_places": places} if places else {}
 
 
-# A decision record's stage as the memory stage of its row.
-_RECORD_STAGES = {"proposed": "undecided", "decided": "decided"}
-
-
 async def _pack_decisions_from_hits(
-    st: _PackState, decision_hits: list[Any], actors: _KeyWriters, *, abstained: bool
+    st: _PackState, decision_hits: list[Any], actors: _KeyWriters, search: MemorySearchOutput
 ) -> None:
     """Decision-typed hits leave the memories block and render as their
     own tagged section with the structured record (scenario, outcome,
     realized outcome). One search, two planes on the wire: the reader
-    sees which plane each line came from. An undecided decision (a proposed record,
-    or an idea a coding session floated) is labelled before its text, the section opens
-    with the label legend, and its outcome is not called decided."""
+    sees which plane each line came from. An undecided hit was left out before
+    (`serve_line.pack_hits`). The section opens with the label legend, holds what its lines
+    say of a replaced decision past its budget (`names_room`), and its meta carries the
+    `search`'s verdict, as the memories section's does."""
     from server.memory.app.search.scoring import one_per_key
 
     input = st.input
@@ -1270,29 +1913,25 @@ async def _pack_decisions_from_hits(
         _pack_records(input, [str(h.memory_key) for h in decision_hits]),
         _decision_trust(input, decision_hits),
     )
+    # The record each line prints, then the one read that says which of them are copied.
+    recs = [
+        _line_record(records.get(str(h.memory_key)) or {}, h, input.namespace)
+        for h in decision_hits
+    ]
+    recs_copied = await _records_copied(input, decision_hits, recs)
     lines: list[str] = []
     citations: list[str] = []
     labels: list[str] = []  # the label each line prints, "" for none
-    for h, t in zip(decision_hits, trusts, strict=True):
+    names_leads = [replaced_names.lead(h) for h in decision_hits]
+    copied = any(recs_copied)  # a line prints copied text (`_prints_copied`, `_records_copied`)
+    for h, t, names_lead, rec in zip(decision_hits, trusts, names_leads, recs, strict=True):
         ns = getattr(h, "namespace", "") or input.namespace
-        rec = records.get(str(h.memory_key)) or {}
         excerpt = str(getattr(h, "content_excerpt", "") or "").strip()
-        if rec and getattr(h, "use_guidance", None) is not None:
-            # The record is read by key, so bind its statement to the guided revision. The
-            # stored excerpt is compared, never its served text.
-            statement = memory_value(rec, proposed=rec.get("stage") == "proposed")
-            digest = getattr(h, "_guidance_content_sha256", "")
-            matches = served_content_sha256(statement) == digest if digest else statement == excerpt
-            if ns != input.namespace or not matches:
-                rec = {}
-        # The hit's stage is read from its tags, so a hit with no record is labelled too;
-        # a hit whose tags were not read takes its record's.
-        record_stage = _RECORD_STAGES.get(str(rec.get("stage") or ""), "")
-        stage = str(getattr(h, "stage", "") or "") or record_stage
+        stage = str(getattr(h, "stage", "") or "")
         event = getattr(h, "event", None)
         label = served_label.line_label(
             stage,
-            str(getattr(h, "said_by", "") or ""),
+            "",  # who said it: read for an undecided row alone
             event,
             not_current=served_label.not_current_of(h),
             contradicted_on=str(getattr(h, "contradicted_by_user", "") or ""),
@@ -1305,9 +1944,13 @@ async def _pack_decisions_from_hits(
         turn = _turn_labels(t, quote)
         if t is not None and t.source_gone:
             turn += served_label.SOURCE_GONE_LABEL
-        labels.append(label + turn)
+        labels.append(label + names_lead + turn)
         served = served_label.text(
-            excerpt, stage, str(getattr(h, "memory_type", "") or ""), json_text=True
+            excerpt,
+            stage,
+            str(getattr(h, "memory_type", "") or ""),
+            json_text=True,
+            memory_key=str(h.memory_key),
         )
         scenario = str(rec.get("scenario") or "").strip() or served
         # One date per line: the said day in the bracket replaces the record's after it.
@@ -1319,10 +1962,11 @@ async def _pack_decisions_from_hits(
         # beside it.
         quiet = event or label.startswith(served_label.UPSTREAM_MARK)
         line += (f" {made}" if made else "") + ("" if quiet else code_change.hit_note(h))
-        line += f" {served_label.lead(label)}{scenario}{_record_tail(rec, stage)}"
+        line += f" {served_label.lead(label)}{names_lead}{scenario}{_record_tail(rec)}"
         # A cut of the section or the pack never leaves the line without its check lines
         # (`context_layout.item_safe_cut`).
         checks = check_lines(t.check_flags) if t is not None else []
+        copied = copied or _prints_copied(h, checks)
         lines.append("\n".join([one_item(line), *checks]))
         citations.append(f"decision:{ns}/{h.memory_key}")
     # Every decision line names its writer (`by=`), so the said part says whose that is.
@@ -1331,18 +1975,30 @@ async def _pack_decisions_from_hits(
         served_label.legend(labels, writer_shown=True),
     ]
     lines[:0] = [sentence for sentence in opening if sentence]
+    hits_copied = [_copied(h) for h in decision_hits]
     st.put(
         "decisions",
         "\n".join(lines),
         citations=citations,
-        # An abstaining search's rows are no answer: the answer marks them so, and a
-        # client drops them (the prompt-recall hook does), so none counts as served. The
+        # An abstaining search's rows are no answer: the verdict below marks them so, and
+        # a client drops them (the prompt-recall hook does), so none counts as served. The
         # text still prints them, so each has its receipt.
-        rows=None if abstained else [hit_row(h, input.namespace) for h in decision_hits],
+        rows=None if search.abstain else [hit_row(h, input.namespace) for h in decision_hits],
         receipts=[hit_item(h, input.namespace) for h in decision_hits],
-        guidance=[getattr(h, "use_guidance", None) for h in decision_hits],
+        guidance=[
+            _served_guidance(getattr(h, "use_guidance", None), is_copied)
+            for h, is_copied in zip(decision_hits, hits_copied, strict=True)
+        ],
         kinds=[getattr(h, "kind_state", None) for h in decision_hits],
         source_count=len(decision_hits),
+        copied=copied,
+        extra_chars=names_room(names_leads),
+        # When every hit is a decision there is no memories section to carry it.
+        extra_meta={
+            "abstain": search.abstain,
+            "retrieval_confidence": search.retrieval_confidence,
+            "retrieval_risk": search.retrieval_risk,
+        },
     )
     for entry, t in zip(st.item_guidance.get("decisions") or [], trusts, strict=False):
         if entry is not None:
@@ -1376,10 +2032,10 @@ async def _decision_trust(input: ContextPackInput, hits: list[Any]) -> list[Trus
 
 
 def _turn_quote(t: TrustFields | None) -> QuoteOut | None:
-    """The outcome quote of a meeting or chat decision, when it was located in a turn: the
-    quote its line labels; None for any other decision."""
+    """The outcome quote of a meeting's or a written thread's decision, when it was
+    located in a turn: the quote its line labels; None for any other decision."""
     q = t.quote if t is not None else None
-    if t is None or t.origin not in ("meeting", "chat") or q is None or q.turn_id is None:
+    if t is None or t.origin not in DISCUSSION_ORIGINS or q is None or q.turn_id is None:
         return None
     return q
 
@@ -1401,13 +2057,12 @@ def _turn_labels(t: TrustFields | None, q: QuoteOut | None) -> str:
     )
 
 
-def _record_tail(rec: dict[str, Any], stage: str) -> str:
-    """What a decisions line adds from its record: the outcome (` → decided: …` on a
-    decided line; an undecided line's label already says so, and "proposed" is never
-    printed), the reasoning it states and the realized outcome."""
+def _record_tail(rec: dict[str, Any]) -> str:
+    """What a decisions line adds from its record: the outcome, the reasoning it states and
+    the realized outcome."""
     tail = ""
     if outcome := str(rec.get("outcome") or "").strip():
-        tail += f" → decided: {outcome}" if stage == "decided" else f" → {outcome}"
+        tail += f" → decided: {outcome}"
     if states_reason(rec):
         tail += f" (because {str(rec.get('reasoning') or '').strip()[:160]})"
     if realized := str(rec.get("realized_outcome") or "").strip():
@@ -1415,6 +2070,140 @@ def _record_tail(rec: dict[str, Any], stage: str) -> str:
         verdict = " (succeeded)" if succ is True else " (failed)" if succ is False else ""
         tail += f"; realized: {realized}{verdict}"
     return tail
+
+
+def _line_record(rec: dict[str, Any], hit: Any, namespace: str) -> dict[str, Any]:
+    """The record a decisions line prints: `rec`, read at the hit's key, or none. The
+    record is read by key, so a hit that carries use guidance keeps it only where it is
+    bound to the guided revision: the hit is a row of the pack's `namespace` and the
+    record's statement is the guided content. The stored excerpt is compared, never its
+    served text."""
+    if not rec or getattr(hit, "use_guidance", None) is None:
+        return rec
+    statement = memory_value(rec, proposed=rec.get("stage") == "proposed")
+    digest = getattr(hit, "_guidance_content_sha256", "")
+    excerpt = str(getattr(hit, "content_excerpt", "") or "").strip()
+    matches = served_content_sha256(statement) == digest if digest else statement == excerpt
+    home = getattr(hit, "namespace", "") or namespace
+    return rec if home == namespace and matches else {}
+
+
+async def _records_copied(
+    input: ContextPackInput, hits: Sequence[Any], recs: Sequence[dict[str, Any]]
+) -> list[bool]:
+    """Whether the record each decisions line prints is read as copied from outside Loom:
+    `recs` holds the record of each of `hits` (`_line_record`), and a line with none
+    answers False. The record is read by key across writers in the pack's namespace
+    (`_pack_records`), so it may be another writer's than the hit's row, of a stricter
+    class than the hit names. One that stores a class is read by it: a copied class, or
+    one Loom does not know (`provenance.copied_of`). One that stores none is read by its
+    writer's live row at the key, as on every other read of a decision
+    (`decision.read_class`). Where the hit is that row (`_is_writers_row`) the hit's class
+    answers (`_prints_copied`) and no row is read. The writers' rows of the other such
+    records are read once for the section (`_writers_rows`): a row that stores a copied
+    class, none or one Loom does not know reads its record as copied, and so does a
+    writer with no row. When that read fails, each of those records is read as copied."""
+    from server.memory.app.decision import read_class
+
+    copied: list[bool] = []
+    unread: dict[int, str] = {}  # line -> the key of its record, whose writer's row is read
+    for i, (hit, rec) in enumerate(zip(hits, recs, strict=True)):
+        stored = str(rec.get("_source_class") or "")
+        copied.append(bool(stored and copied_of(stored)))
+        if rec and not stored and not _is_writers_row(hit, rec, input.namespace):
+            unread[i] = str(hit.memory_key)
+    if unread:
+        rows = await _writers_rows(input, {key: recs[i] for i, key in unread.items()})
+        for i, key in unread.items():
+            copied[i] = rows is None or bool(read_class("", rows.get(key)))
+    return copied
+
+
+def _is_writers_row(hit: Any, rec: dict[str, Any], namespace: str) -> bool:
+    """Whether `hit` is the live row of the writer of `rec`, a record read in the pack's
+    `namespace`: a row of that namespace under the record's agent, user and session."""
+    home = getattr(hit, "namespace", "") or namespace
+    writer = tuple(rec["_identity"])
+    return names_row(hit) and home == namespace and hit_row_key(hit)[1:4] == writer
+
+
+async def _writers_rows(
+    input: ContextPackInput, recs: Mapping[str, Mapping[str, Any]]
+) -> dict[str, MemoryRow] | None:
+    """The live row of the writer of each of `recs`, decision records a section prints, by
+    memory key, in one read, whatever the caller may see (`kind_records.writer_rows`): the
+    class alone is taken from them (`_records_copied`). None when the read fails, which
+    reads each of the records as copied."""
+    from server.memory.app import kind_records
+
+    try:
+        return await kind_records.writer_rows(input.org, input.namespace, recs)
+    except Exception as e:  # noqa: BLE001 — the pack is served: an unread row fences its record
+        degradations.partial("context.pack", "decision_writers_unread", e)
+        log.warning("context.pack: decision writers' rows unavailable: %s", e)
+        return None
+
+
+def _copied(item: Any) -> bool:
+    """Whether a search hit or a stack entry names a class of text copied from outside
+    Loom or read live (`provenance.names_copied`): one that names `''` shows text of
+    Loom's own, and one of a class this build does not know is copied."""
+    return names_copied(getattr(item, "source_class", None))
+
+
+def _row_copied(row: Any) -> bool:
+    """Whether a stored memory row or a knowledge passage is read as text copied from
+    outside Loom or read live: it stores a class of `UNTRUSTED_CLASSES`, none, or one Loom
+    does not know, as every read of such a row names it (`provenance.names_copied`). A
+    passage names the class its document is read by whenever it carries a row's text, so
+    one that names none is read as copied too."""
+    return names_copied(getattr(row, "source_class", None), unnamed=True)
+
+
+def _guidance_copied(guidance: UseGuidance | None) -> bool:
+    """Whether a use guidance says its row's text is read as copied: it names a class of
+    `UNTRUSTED_CLASSES`, or `unknown`, which it names for a row that stores no class or
+    one Loom does not know (`provenance.copied_of`). False with no guidance."""
+    return guidance is not None and bool(copied_of(guidance.source_class))
+
+
+def _served_guidance(guidance: UseGuidance | None, copied: bool) -> UseGuidance | None:
+    """`guidance` as the pack lists it (`use_guidance[]`), in a record of its own, under
+    no record that names its line's class. The fence reads a guidance of class `unknown`
+    by the record that holds it, and nothing holds this one, so on a line the pack reads
+    as `copied` it names `imported`, the class that line's row is read by: the scope of a
+    definition's dispute it carries is then fenced as the line's text is. On any other
+    line it is listed as it is."""
+    if guidance is None or not copied or guidance.source_class != UNKNOWN:
+        return guidance
+    return guidance.model_copy(update={"source_class": "imported"})
+
+
+def _served_guidances(items: list[EvidenceItem]) -> list[UseGuidance | None]:
+    """The use guidance of each evidence line, as the pack lists it (`_served_guidance`)."""
+    return [_served_guidance(item.use_guidance, item.copied) for item in items]
+
+
+def _prints_copied(row: Any, checks: Sequence[str]) -> bool:
+    """Whether the line of `row` with its check lines `checks` prints copied text, so the
+    pack fences its section: the row names a copied class (`_copied`), or a check line
+    prints (`check_flags.check_lines`), whatever the row's class. A check line quotes a
+    meeting's words and may suggest a glossary term that was copied, and the flag keeps no
+    class for either; the pack fences whole sections, and escapes any marker a line holds."""
+    return _copied(row) or bool(checks)
+
+
+def _any_copied(items: list[EvidenceItem]) -> bool:
+    """Whether a line of `items` prints copied text: its own of a copied class, or a check
+    line (`EvidenceItem.copied`)."""
+    return any(item.copied for item in items)
+
+
+def _fence_reserve(name: str, items: list[EvidenceItem]) -> int:
+    """The room a list of section `name` keeps for the section's fence
+    (`context_layout.fence_room`) when a line of `items` prints copied text
+    (`_any_copied`), whether or not the cut keeps that line; 0 otherwise."""
+    return fence_room(name) if _any_copied(items) else 0
 
 
 def _hit_citation(h: Any, home: str) -> str:
@@ -1435,11 +2224,15 @@ def _hit_evidence(
     stage = str(getattr(h, "stage", "") or "")
     event = getattr(h, "event", None)
     served = served_label.text(
-        _line_text(h), stage, str(getattr(h, "memory_type", "") or ""), json_text=True
+        _line_text(h),
+        stage,
+        str(getattr(h, "memory_type", "") or ""),
+        json_text=True,
+        memory_key=str(h.memory_key),
     )
     label = served_label.line_label(
         stage,
-        str(getattr(h, "said_by", "") or ""),
+        "",  # who said it: read for an undecided row alone
         event,
         not_current=served_label.not_current_of(h),
         contradicted_on=str(getattr(h, "contradicted_by_user", "") or ""),
@@ -1447,10 +2240,13 @@ def _hit_evidence(
         scope=printed_scope_label(h),
         unconfirmed=served_label.unconfirmed_of(h),
     )
+    checks = tuple(check_lines(getattr(h, "check_flags", None) or ()))
     return EvidenceItem(
         citation=_hit_citation(h, home),
+        whole=served_whole(h),
         text=_code_now(h, event or label.startswith(served_label.UPSTREAM_MARK)) + served,
         served_label=label,
+        names_lead=replaced_names.lead(h),
         source=getattr(h, "source", "fact") or "fact",
         group=group,
         score=score,
@@ -1471,8 +2267,9 @@ def _hit_evidence(
         rest_call=rest_call(h),
         discussion_labels=_gone_label(getattr(h, "use_guidance", None)),
         # A meeting decision's words to check, which the item drops with rather than lose.
-        after=tuple(check_lines(getattr(h, "check_flags", None) or ())),
+        after=checks,
         skip_if_unfit=is_hint_key(getattr(h, "memory_key", "")),
+        copied=_prints_copied(h, checks),
     )
 
 
@@ -1537,72 +2334,108 @@ def _put_taken_up(st: _PackState, taken: list[Any], out: Any) -> None:
     fills its share is left out and `evidence_truncated` is true; with every hit left
     out there is no section."""
     input = st.input
-    budget = _section_budget(
-        input, "taken_up_memories", st.default_section_tokens["taken_up_memories"]
+    packed, printed, cut = _hit_lines(
+        input, "taken_up_memories", taken, st.default_section_tokens["taken_up_memories"]
     )
-    whole = [
-        _hit_evidence(
-            h,
-            input.namespace,
-            group=f"taken_up:{h.namespace}",
-            score=float(h.similarity or 0.0),
-            author=author_label([getattr(h, "author", "")]),
-        )
-        for h in taken
-    ]
-    evidence = cut_to_fit(whole, [_get_call(h, input) for h in taken], char_budget=budget)
-    packed = pack_evidence(evidence, char_budget=budget)
-    hit_behind = {id(item): h for item, h in zip(evidence, taken, strict=True)}
-    printed = [hit_behind[id(item)] for item in packed.kept]
     st.put(
         "taken_up_memories",
         packed.rendered,
         citations=packed.citations,
         rows=[hit_row(h, input.namespace) for h in printed],
         receipts=[hit_item(h, input.namespace) for h in printed],
-        guidance=[item.use_guidance for item in packed.kept],
+        guidance=_served_guidances(packed.kept),
         kinds=[item.kind_state for item in packed.kept],
         source_count=packed.source_count,
+        copied=_any_copied(packed.kept),
         extra_meta={
             "namespaces": list(dict.fromkeys(str(h.namespace) for h in printed)),
             "namespaces_skipped": list(out.namespaces_skipped),
-            # also when a hit's label filled its share and the hit has no line
-            "evidence_truncated": packed.truncated or not all(item.text for item in evidence),
+            "evidence_truncated": cut,
         },
     )
 
 
-# The hits a startup pack's search asks for beyond `top_k`, so the undecided, refuted and
-# set-aside hits it drops (`_standing_only`) do not leave the primer short.
-STARTUP_SLACK = 5  # not a setting: a few more rows scored by the same search
-# The hits every pack's search asks for beyond `top_k`, so the hits off the request's line
-# it drops (`serve_line.pack_hits`) do not leave the section short.
-OUT_OF_LINE_SLACK = 5  # not a setting: room for scoped hits a pack drops
+def _hit_lines(
+    input: ContextPackInput, name: str, hits: list[Any], tokens: int
+) -> tuple[PackedEvidence, list[Any], bool]:
+    """`_cut_lines` of hits of namespaces other than the pack's, each line naming its
+    writer."""
+    whole = [
+        _hit_evidence(
+            h,
+            input.namespace,
+            group=f"{name}:{h.namespace}",
+            score=float(h.similarity or 0.0),
+            author=author_label([getattr(h, "author", "")]),
+        )
+        for h in hits
+    ]
+    return _cut_lines(input, name, whole, hits, tokens)
+
+
+def _cut_lines(
+    input: ContextPackInput, name: str, whole: list[EvidenceItem], hits: list[Any], tokens: int
+) -> tuple[PackedEvidence, list[Any], bool]:
+    """`whole`, the evidence of `hits`, as the lines of section `name`, `tokens` its default
+    budget, each cut to its share of it; the hits printed; and whether one was left out, also
+    when its label filled its share and it has no line."""
+    budget = _section_budget(input, name, tokens) - _fence_reserve(name, whole)
+    evidence = cut_to_fit(
+        whole,
+        [_get_call(h, input) for h in hits],
+        char_budget=budget,
+        query=input.query if input.snippet_chars is not None else "",
+    )
+    packed = pack_evidence(evidence, char_budget=budget)
+    hit_behind = {id(item): h for item, h in zip(evidence, hits, strict=True)}
+    printed = [hit_behind[id(item)] for item in packed.kept]
+    return packed, printed, packed.truncated or not all(item.text for item in evidence)
 
 
 def _standing_only(hits: list[Any]) -> list[Any]:
-    """`hits` without the undecided (`memory_stage`), refuted and set-aside
-    (`record_kinds.pursuit`) ones, as the startup listing leaves them out."""
-    return [
-        h
-        for h in hits
-        if getattr(h, "stage", "") != "undecided"
-        and not record_kinds.pursuit(getattr(h, "kind_state", None))
-    ]
+    """`hits` without the refuted and set-aside ones (`record_kinds.pursuit`), as the
+    startup listing leaves them out."""
+    return [h for h in hits if not record_kinds.pursuit(getattr(h, "kind_state", None))]
+
+
+def _split_decision_hits(st: _PackState, hits: list[Any]) -> tuple[list[Any], list[Any]]:
+    """Keep decisions whole when the pack gives them their own section."""
+    if not (st.input.include_decisions and st.wanted("decisions")):
+        return hits, []
+    memories, decisions = [], []
+    for hit in hits:
+        if str(getattr(hit, "memory_type", "") or "") == "decision":
+            decisions.append(hit)
+        else:
+            memories.append(hit)
+    return memories, decisions
+
+
+async def _pack_snippets(
+    hits: list[Any], search: MemorySearchInput, chars: int | None, *, read_clipped: bool
+) -> None:
+    """Find the matching part of a summary before applying its shorter body limit."""
+    if chars is None or not hits:
+        return
+    request = search.model_copy(update={"snippet_chars": chars, "short_summaries": True})
+    # Home excerpts have already had their dates resolved by the search.
+    await _apply_snippets(hits, request, read_clipped=read_clipped, dates_resolved=read_clipped)
+    _apply_bodies(hits, request)
 
 
 async def _pack_memories(st: _PackState) -> None:
     input = st.input
-    default_section_tokens = st.default_section_tokens
-    if not st.wanted("memories"):
+    memories = _runs(st.wanted, input, "memories")
+    notes = _wants_private_notes(st)
+    if not memories and not (notes and input.query):
         return
     if not input.query:
         # Zero-query startup pack: opinionated pins+recency recall so a
         # session bootstrap gets useful memories without a paid search.
-        # Other modes stay query-driven (no query → no memories section). The recall is
+        # Other modes stay query-driven (`_has_words`). The recall is
         # a listing, which no review check filters: a `reviewed_only` pack leaves the
         # section out and names it (`_name_left_out`). A listing takes no scan slot.
-        if input.mode == "startup" and not input.reviewed_only:
+        if not input.reviewed_only:
             await _as_listing(_pack_startup_recall(st))
         return
     from server.memory.app.search import handle_memory_search
@@ -1610,9 +2443,7 @@ async def _pack_memories(st: _PackState) -> None:
     # The block assembler runs inside memory.search, so thread pack's
     # per-section budget down in TOKENS to match it. _section_budget
     # returns chars (tokens*4); convert back.
-    _memories_token_budget = (
-        _section_budget(input, "memories", default_section_tokens.get("memories", 300)) // 4
-    )
+    room = _section_budget(input, "memories", st.default_section_tokens.get("memories", 300))
     others = await _taken_up_scope(st)
     st.asked_taken_up = bool(others)
     # The user SENTINEL ("-") means unset; memory.search reads None as "no filter", so
@@ -1626,15 +2457,17 @@ async def _pack_memories(st: _PackState) -> None:
         session_id=_own_session(input),
         read_scope=input.read_scope,
         query=input.query,
-        # The hits off the request's line, and at session start the undecided, refuted and
-        # set-aside hits, are dropped below, so the search asks for a few more, and the
-        # section is not left short.
-        top_k=input.top_k + OUT_OF_LINE_SLACK + (STARTUP_SLACK if input.mode == "startup" else 0),
+        # A few more than the pack prints: the search drops the undecided hits after its cut,
+        # and the pack drops below the ones off the request's line and, at session start,
+        # the refuted and set-aside ones.
+        top_k=input.top_k + OUT_OF_LINE_SLACK + UNSETTLED_SLACK,
         exclude_keys=input.exclude_keys,
         auto_touch=False,
         quality_filter=True,  # facts, not junk
-        bodies="full",  # the pack budgets tokens itself, not the excerpt tier
-        short_summaries=True,  # a summary's head, so it leaves the budget to the rest
+        # The pack budgets the excerpts itself, independent of namespace defaults.
+        bodies="full",
+        # The assembler charges the summary head even when _pack_snippets cuts it later.
+        short_summaries=input.snippet_chars is None,
         recipe=(
             "quality"
             if input.mode == "debug"
@@ -1649,15 +2482,21 @@ async def _pack_memories(st: _PackState) -> None:
         # Unset, the search follows the deployment's default scope.
         namespace_scope="taken_up" if others else None,
     )
-    search_input._context_pack_block_tokens = int(_memories_token_budget)
+    search_input._context_pack_block_tokens = room // 4
     search_input._reader_session_id = named(input.session_id)
     # A pack runs on every chat turn: its read costs embeddings and ClickHouse reads,
     # and no LLM call in any mode, while the recipe keeps its recall width, less the
     # set-expansion legs. A caller that wants those or the recipe's LLM legs calls
     # memory.search.
     search_input._llm_free = True
-    # A taken-up hit off the line gives its place before the search cuts them.
+    # Marks a pack's search: its legs leave the caller's private notes to `private_results`,
+    # and it drops the undecided hits before its verdict, and a taken-up hit off the line
+    # before it cuts those.
     search_input._serve_line = line = await current_serve_line(input.org, input.namespace)
+    # A row of another repository leaves in each leg's statement, whatever its rank.
+    search_input._repo_tags = repo_tags = current_request_repos()
+    search_input._private_notes = notes
+    search_input._names_replaced = True
     # The search reads the list this pack resolved: one take-up read a pack. Its wait
     # for the taken-up hits ends while the sections have time left, so a home answer
     # that came in time is this section's whatever a taken-up namespace does.
@@ -1668,14 +2507,26 @@ async def _pack_memories(st: _PackState) -> None:
     )
     with scope:
         out = await handle_memory_search(search_input)
-    found = list(out.results or [])
+    # Reading another body after the side searches finish would bypass their deadline.
+    await _pack_snippets(
+        [*out.private_results, *out.taken_up_results],
+        search_input,
+        input.snippet_chars,
+        read_clipped=False,
+    )
+    _put_private_hits(st, out)
+    if not memories:
+        return
+    found = list(out.results)
     taken_up_found = list(out.taken_up_results)
     if input.mode == "startup":
-        # An undecided, refuted or set-aside memory answers queries, never the primer: the
-        # memories and decisions sections print none, as the listing without a query.
+        # A refuted or set-aside memory answers queries, never the primer: the memories and
+        # decisions sections print none, as the listing without a query.
         found = _standing_only(found)
         taken_up_found = _standing_only(taken_up_found)
-    found, taken_up_found = pack_hits(found, taken_up_found, line, top_k=input.top_k)
+    found, taken_up_found = pack_hits(
+        found, taken_up_found, line, repo_tags=repo_tags, top_k=input.top_k
+    )
     # read before the filter below takes the tags off the hits
     tags_of = {id(h): tuple(getattr(h, "tags", None) or ()) for h in found}
     hits = _without_transcript_rows(found)
@@ -1689,12 +2540,23 @@ async def _pack_memories(st: _PackState) -> None:
         or not printed.holds(getattr(h, "_memory_id", ""), h.memory_key)
     ]
     actors = await _hit_actors(input, hits) if hits else {}
-    if input.include_decisions and st.wanted("decisions"):
-        decision_hits = [h for h in hits if str(getattr(h, "memory_type", "") or "") == "decision"]
-        if decision_hits:
-            dec_ids = {id(h) for h in decision_hits}
-            hits = [h for h in hits if id(h) not in dec_ids]
-            await _pack_decisions_from_hits(st, decision_hits, actors, abstained=out.abstain)
+    if any(getattr(h, "governed", None) for h in hits):
+        # A governed definition of a term the vocabulary section serves with its code refs
+        # is left out (R3.8); a plan not ready in time shadows nothing here.
+        plan = await st.vocabulary_plan(wait_s=_VOCABULARY_WAIT_S)
+        if plan is not None and plan.shadow:
+            hits = [
+                h
+                for h in hits
+                if not (getattr(h, "governed", None) and _governed_names(h) & plan.shadow)
+            ]
+    hits, decision_hits = _split_decision_hits(st, hits)
+    # Read past the clip only for the rows the section kept. Decisions need their
+    # stored statement intact until the pack has matched it to its record.
+    await _pack_snippets(hits, search_input, input.snippet_chars, read_clipped=True)
+    # A deadline during the body read must leave both sections unpublished.
+    if decision_hits:
+        await _pack_decisions_from_hits(st, decision_hits, actors, out)
     # Put whatever the home search found: a taken-up row is the answer exactly when
     # the pack's own namespace has none. No await from here to the `memories` put, so
     # a deadline that stops this section leaves the taken-up one out with it.
@@ -1748,10 +2610,23 @@ def _put_memories(
         )
         section.add(item, h)
     room = _section_budget(input, "memories", st.default_section_tokens.get("memories", 300))
+    if input.snippet_chars is not None:
+        overhead = len(DATA_NOTE) + len("\n\n<memories>\n\n</memories>")
+        room = min(room, input.token_budget * 4 - overhead)
     if hidden:
         room -= len(hidden) + 1  # the lines and their newline lead the section
+    if input.snippet_chars is not None:
+        # Fit before attaching dispute labels and recording receipts by item identity.
+        section.items = cut_to_fit(
+            section.items,
+            [""] * len(hits),
+            char_budget=room - _fence_reserve("memories", section.items),
+            query=input.query,
+        )
+    lines = section.with_other_claims()
+    room -= _fence_reserve("memories", lines)
     packed = pack_evidence(
-        section.with_other_claims(),
+        lines,
         char_budget=room,
         # Keep relevance (rank) order in the packed block; the event
         # date rides each line as a label, not as a sort key.
@@ -1759,6 +2634,13 @@ def _put_memories(
     # The citations of the hits printed: another definition's line is no hit.
     hit_of = section.hit_of
     cited = [c for c in packed.citations if c in hit_of]
+    if st.vocabulary_task is not None:
+        for at, item in enumerate(packed.kept):
+            hit = hit_of.get(item.citation)
+            if hit is not None and getattr(hit, "governed", None):
+                st.governed_at.setdefault(item.citation, at)
+                for name in _governed_names(hit):
+                    st.governed_served.setdefault(name, item.citation)
     st.put(
         "memories",
         "\n".join(part for part in (hidden, packed.rendered) if part),
@@ -1768,12 +2650,15 @@ def _put_memories(
         # Two rows of one key share a citation and one is printed: the receipt names
         # that one, at its own version.
         receipts=[section.receipt_of[id(item)] for item in packed.kept],
-        guidance=[item.use_guidance for item in packed.kept],
+        guidance=_served_guidances(packed.kept),
         kinds=[item.kind_state for item in packed.kept],
         source_count=packed.source_count,
+        copied=_any_copied(packed.kept),
+        extra_chars=packed.names_chars,
         extra_meta={
             "evidence_groups": packed.groups,
-            "evidence_truncated": packed.truncated,
+            "evidence_truncated": packed.truncated
+            or (input.snippet_chars is not None and any(not i.text for i in section.items)),
             "abstain": out.abstain,
             "abstain_reason": out.abstain_reason,
             "retrieval_confidence": out.retrieval_confidence,
@@ -1818,9 +2703,7 @@ class _MemoryLines:
         home = self.home
         # Only a hit of the pack's namespace can be a claim of its definitions.
         keys = [h.memory_key if (h.namespace or home) == home else "" for h in self.hits]
-        details = [
-            getattr(getattr(h, "use_guidance", None), "definition_dispute", None) for h in self.hits
-        ]
+        details = [dispute_of(getattr(h, "use_guidance", None)) for h in self.hits]
         leads, under = place_dispute_items(list(zip(keys, details, strict=True)))
         cited: dict[str, str] = {}
         for key, item in zip(keys, self.items, strict=True):
@@ -1846,6 +2729,7 @@ class _MemoryLines:
                     text=f"{claim.lead} {claim.body}",
                     author=_writer_label([claim.actor]),
                     follows=item.citation,
+                    copied=claim.copied,
                 )
                 lines.append(other)
                 self.row_of[other.citation] = (home, claim.memory_key)
@@ -1855,11 +2739,9 @@ class _MemoryLines:
 
 async def _pack_procedures(st: _PackState) -> None:
     input = st.input
-    if not st.wanted("procedures"):
+    if not _runs(st.wanted, input, "procedures"):
         return
     situation = input.situation or input.query
-    if not situation:
-        return
     from server.memory.app.procedure import handle_procedure_match, own_procedures
 
     # Two-factor match when the caller separated the state it is in from
@@ -1881,8 +2763,9 @@ async def _pack_procedures(st: _PackState) -> None:
         top_k=min(input.top_k, 5),
     )
     match_input._serve_line = await current_serve_line(input.org, input.namespace)
+    match_input._repo_tags = current_request_repos()
     out = await handle_procedure_match(match_input)
-    matches = own_procedures(list(out.matches))
+    matches = own_procedures(list(out.matches), input.org)
     explore_meta: dict[str, Any] = {}
     if matches and _explore_this_pack(input, situation):
         # Exploration: withhold the top match so the ledger learns how the run goes without
@@ -1906,13 +2789,20 @@ async def _pack_procedures(st: _PackState) -> None:
             prone = list(getattr(m, "fail_prone_steps", []) or [])
             avoid = f" | pitfalls: {'; '.join(prone[:3])}" if prone else ""
             lines.append(_procedure_line(m, label, steps, avoid))
+        # A match's guidance names its row's class, `unknown` for a row that stores none.
+        guides = [getattr(m, "use_guidance", None) for m in matches]
+        guides_copied = [_guidance_copied(g) for g in guides]
         st.put(
             "procedures",
             "\n".join(lines),
             citations=citations,
             rows=[(str(m.namespace or input.namespace), str(m.memory_key)) for m in matches],
-            guidance=[getattr(m, "use_guidance", None) for m in matches],
+            guidance=[
+                _served_guidance(g, is_copied)
+                for g, is_copied in zip(guides, guides_copied, strict=True)
+            ],
             source_count=len(matches),
+            copied=any(guides_copied),
             extra_meta=explore_meta or None,
         )
 
@@ -1925,8 +2815,17 @@ async def _pack_knowledge(
     from server.knowledge.app.knowledge_search import not_noise
     from server.knowledge.app.source_passages import collect
 
-    # A worker copy's source state is read with the passages' marks (`CheckedPack._marked`).
-    return await collect(request, plan, st.input.agent, keep=not_noise())
+    # A worker copy's source state is read with the passages' marks (`CheckedPack._marked`);
+    # the source states of the coverage while the passages are searched.
+    with coverage_tally.collect(st.tally):
+        passages, st.sources = await beside(
+            collect(request, plan, st.input.agent, keep=not_noise()),
+            st.input.org,
+            request.namespaces,
+            mirrors=plan.searched_sources,
+            left=st.sections_left,
+        )
+    return passages
 
 
 def _knowledge_item(
@@ -1958,6 +2857,7 @@ def _knowledge_item(
         if said is not None
         else "",
         after=(unsure,) if unsure else (),
+        copied=_row_copied(h),
     )
 
 
@@ -1973,7 +2873,8 @@ def _put_knowledge(st: _PackState, results: list[_SearchHit]) -> None:
                 input,
                 "knowledge",
                 default_section_tokens.get("knowledge", 300),
-            ),
+            )
+            - _fence_reserve("knowledge", evidence),
         )
         # A passage is no stored row: the section names no served row, and a receipt
         # for the chunk each printed line came from.
@@ -1983,9 +2884,10 @@ def _put_knowledge(st: _PackState, results: list[_SearchHit]) -> None:
             packed.rendered,
             citations=packed.citations,
             receipts=[document_item(hit_behind[id(item)], input.namespace) for item in packed.kept],
-            guidance=[item.use_guidance for item in packed.kept],
+            guidance=_served_guidances(packed.kept),
             discussion=[hit_behind[id(item)].discussion for item in packed.kept],
             source_count=packed.source_count,
+            copied=_any_copied(packed.kept),
             extra_meta={
                 "evidence_groups": packed.groups,
                 "evidence_truncated": packed.truncated,
@@ -2003,15 +2905,9 @@ async def _pack_conversations(st: _PackState) -> None:
     from server.knowledge.app import session_search
 
     input = st.input
-    if not st.wanted("conversations"):
+    if not _runs(st.wanted, input, "conversations"):
         return
-    if not input.include_conversations or not input.query.strip():
-        return
-    if request_scope().narrowed:
-        return  # conversations carry no user bound this leg can apply
-    query = _without_cue_words(input.query) if input.history_cue else input.query
-    if not bm25.query_tokens(query, min_len=bm25.MIN_TERM_LEN):
-        return  # nothing but the cue, or words too short to index
+    query = _conversation_query(input)
     namespaces, _skipped = await namespaces_to_search(input.org, input.namespace, "all_mine")
     page = await session_search.search(
         session_search.SessionQuery(
@@ -2056,6 +2952,13 @@ async def _pack_conversations(st: _PackState) -> None:
     )
 
 
+def _conversation_query(input: ContextPackInput) -> str:
+    """The words the conversations section searches by: the query, less a history cue's
+    own words under `history_cue`; "" when no word is left long enough to index."""
+    query = _without_cue_words(input.query) if input.history_cue else input.query
+    return query if bm25.run_tokens(query, min_len=bm25.MIN_TERM_LEN) else ""
+
+
 def _without_cue_words(query: str) -> str:
     """`query` without the words of a history cue ("why did we", "last time"): under a cue
     they would count as rare words of a short prompt and match turns that merely hold
@@ -2069,10 +2972,8 @@ async def _pack_runs(st: _PackState) -> None:
     input = st.input
     # The manifest of recent sessions and runs, for the agent that reads its own history.
     # Opt-in; identity-scoped; fail-open inside runs_manifest.
-    if not st.wanted("runs") or not input.include_runs:
+    if not _runs(st.wanted, input, "runs"):
         return
-    if request_scope().narrowed:
-        return  # the manifest reads every session of a user, past a session bound
     from server.memory.app.runs_manifest import runs_manifest
 
     body, count = await runs_manifest(
@@ -2091,6 +2992,9 @@ async def _pack_runs(st: _PackState) -> None:
 # reads take no slot, as outside a pack; a search one runs (the stack's procedure match and
 # knowledge layer) counts on the pack's claim.
 _SEARCHES = frozenset({"memories", "procedures", "knowledge", "conversations"})
+# Sections a pack that runs others waits for only while those run: each is cached per
+# process, and a cold read goes on without the pack (`SingleFlight.run`).
+_ADVISORY = frozenset({"namespace_health", "mentor"})
 
 
 async def _as_listing[T](work: Awaitable[T]) -> T:
@@ -2100,12 +3004,18 @@ async def _as_listing[T](work: Awaitable[T]) -> T:
         return await work
 
 
-async def _optional_section(name: str, work: Awaitable[Any]) -> Any:
+async def _optional_section(
+    name: str, work: Awaitable[Any], failed: dict[str, str] | None = None
+) -> Any:
+    """`work`'s answer, or None when it raised, which is noted and, in `failed`, recorded
+    under `name` by its error code."""
     try:
         return await work
     except Exception as error:  # noqa: BLE001 — a failed optional section leaves other sections available
         degradations.partial("context.pack", f"{name}_dropped", error)
         log.warning("context.pack: section %s failed: %s", name, error)
+        if failed is not None:
+            failed[name] = error_code(error)
         return None
 
 
@@ -2123,18 +3033,35 @@ def _sections_until(input: ContextPackInput) -> float | None:
     return asyncio.get_running_loop().time() + left
 
 
-async def _sections_by(
-    until: float, sections: dict[str, Awaitable[Any]], cut: list[str]
-) -> list[Any]:
-    """Each section's result at loop time `until`, in the dict's order. A section still
-    running then yields None and is named in `cut`, and its task is cancelled; an inference
-    thread or a ClickHouse statement it started is not stopped with it."""
-    tasks = {name: asyncio.ensure_future(work) for name, work in sections.items()}
+async def _await_sections(
+    until: float | None, sections: dict[str, Awaitable[Any]], advisory: Collection[str]
+) -> tuple[list[Any], list[str], bool]:
+    """Each section's result, in the dict's order, once every section but the `advisory`
+    ones has finished, or at loop time `until`; the sections still running then, and whether
+    `until` came first. A section still running yields None and its task is cancelled; an
+    inference thread or a ClickHouse statement it started is not stopped with it. A section
+    the wait holds (one not `advisory`) that ends cancelled ends the wait: the others are
+    cancelled, then `CancelledError` is raised. With `until`, the sections are started with
+    that cut declared, a fixed one (`cut_deadline`): a search's wait for the local
+    reranker's slot ends before it, and no wait is taken for an inference that would end
+    past it."""
+    loop = asyncio.get_running_loop()
+    with cut_deadline.cut_at(until) if until is not None else nullcontext():
+        tasks = {name: asyncio.ensure_future(work) for name, work in sections.items()}
     try:
-        left = max(0.0, until - asyncio.get_running_loop().time())
-        done, _ = await asyncio.wait(tasks.values(), timeout=left)
-        cut.extend(name for name, task in tasks.items() if task not in done)
-        return [task.result() if task in done else None for task in tasks.values()]
+        held = {task for name, task in tasks.items() if name not in advisory}
+        timed_out = False
+        while held:
+            left = None if until is None else max(0.0, until - loop.time())
+            done, held = await asyncio.wait(held, timeout=left, return_when=asyncio.FIRST_COMPLETED)
+            if not done:
+                timed_out = True
+                break
+            if any(task.cancelled() for task in done):
+                raise asyncio.CancelledError
+        stopped = [name for name, task in tasks.items() if not task.done()]
+        answers = [task.result() if task.done() else None for task in tasks.values()]
+        return answers, stopped, timed_out
     finally:
         for task in tasks.values():
             task.cancel()
@@ -2145,7 +3072,7 @@ def _section_work(
     st: _PackState, request: SearchRequest | None, plan: ReadPlan
 ) -> dict[str, Awaitable[Any]]:
     """The producer of every section but `decisions` and `taken_up_memories`, which the
-    memories section writes from its hits."""
+    memories section writes from its hits, as it does `private_notes` for a query."""
     input = st.input
     return {
         "skills": _pack_skills(st),
@@ -2161,6 +3088,7 @@ def _section_work(
         "knowledge": _pack_knowledge(st, request, plan),
         "conversations": _pack_conversations(st),
         "runs": _pack_runs(st),
+        _PRIVATE_NOTES: _pack_private_notes(st),
     }
 
 
@@ -2179,9 +3107,35 @@ async def _pack_scoped_ended(st: _PackState) -> None:
         st.scoped_ended = await scoped_ended(input.org, input.namespace, since)
 
 
-# The sections a `reviewed_only` pack never serves: listings and other planes, which hold
-# no review by another person and are cut before a filter could run.
-_NEVER_REVIEWED: tuple[str, ...] = (
+# The count of the caller's kept rows runs beside the sections too, under this name; it is
+# no section and renders nothing. The pack waits for it as for a section, for at most
+# `_START_READ_TIMEOUT_S`.
+_KEPT = "kept"
+
+
+async def _pack_kept(st: _PackState) -> None:
+    """The count of the caller's kept rows a pack that sends `kept_count` answers. One that
+    fails is noted and leaves no count, as one the deadline cuts does, and none is named in
+    the pack's cut. One that runs past `_START_READ_TIMEOUT_S` or a bound on the label sets
+    it reads or their items does so again at each of the person's session starts: it is
+    noted all the same, and logged at debug rather than warned of each time. ClickHouse
+    stops the count's reads when the pack stops waiting for them."""
+    try:
+        with stops_when_cut():
+            async with asyncio.timeout(_START_READ_TIMEOUT_S):
+                st.kept = await kept_count(st.input.org)
+    except TimeoutError:
+        past = f"ran past {_START_READ_TIMEOUT_S}s"
+        degradations.partial("context.pack", f"{_KEPT}_dropped", past)
+        log.debug("context.pack: kept count %s", past)
+    except namespace_labels.LabelSetsPastBound as error:
+        degradations.partial("context.pack", f"{_KEPT}_dropped", error)
+        log.debug("context.pack: kept count refused: %s", error)
+
+
+# The sections a pack runs, in `_section_work`'s order: the order of its coverage legs. No
+# leg names `private_notes`: every caller's pack would say something of them.
+_PACK_SECTIONS: tuple[str, ...] = (
     "skills",
     "other_namespaces",
     "working_memory",
@@ -2190,17 +3144,18 @@ _NEVER_REVIEWED: tuple[str, ...] = (
     "namespace_guide",
     "mentor",
     "memory_stack",
+    "memories",
     "procedures",
     "knowledge",
     "conversations",
     "runs",
 )
-# The request flag a section is served under, for the sections that have one.
-_ASKED_BY_FLAG = {
-    "knowledge": "include_knowledge",
-    "conversations": "include_conversations",
-    "runs": "include_runs",
-}
+# The sections whose reads count what the request's per-item scope leaves out.
+_COUNTING_SECTIONS = ("profile", "memory_stack", "knowledge")
+# The sections a `reviewed_only` pack never serves: every one but the memory search, whose
+# check filters its rows. Listings and other planes hold no review by another person and
+# are cut before a filter could run.
+_NEVER_REVIEWED: tuple[str, ...] = tuple(name for name in _PACK_SECTIONS if name != "memories")
 _LEFT_OUT = {"skipped": "reviewed_only"}
 
 
@@ -2211,8 +3166,7 @@ def _name_left_out(st: _PackState) -> None:
     startup recall is a listing. A named section has no body and no block."""
     input = st.input
     for name in _NEVER_REVIEWED:
-        flag = _ASKED_BY_FLAG.get(name)
-        if st.wanted(name) and (flag is None or getattr(input, flag)):
+        if _asked(st.wanted, input, name):
             st.section_meta[name] = dict(_LEFT_OUT)
     if st.wanted("memories") and not input.query:
         st.section_meta["memories"] = dict(_LEFT_OUT)
@@ -2237,24 +3191,40 @@ async def _gather_sections(
     else:
         work = _section_work(st, request, plan)
     sections: dict[str, Awaitable[Any]] = {
-        name: _optional_section(name, task if name in _SEARCHES else _as_listing(task))
+        name: _optional_section(name, task if name in _SEARCHES else _as_listing(task), st.failed)
         for name, task in work.items()
     }
     if not input.reviewed_only:
         sections[_SCOPED_ENDED] = _as_listing(_pack_scoped_ended(st))
-    if until is None:
-        answers = await gather_or_cancel(*sections.values())
-    else:
-        cut: list[str] = []
-        answers = await _sections_by(until, sections, cut)
-        # an unfinished count leaves no section out: the pack answers no count
-        st.cut.extend(name for name in cut if name != _SCOPED_ENDED)
+    if input.kept_count:
+        sections[_KEPT] = _optional_section(_KEPT, _as_listing(_pack_kept(st)))
+    # A pack that runs no other section waits for the advisory ones like any section. A
+    # section whose scope already failed (`st.failed`) returns at once and does not count.
+    runs_others = any(
+        _runs(st.wanted, input, name) and name not in st.failed
+        for name in _PACK_SECTIONS
+        if name not in _ADVISORY
+    )
+    advisory = _ADVISORY if runs_others else ()
+    answers, stopped, timed_out = await _await_sections(until, sections, advisory)
+    if timed_out:
+        # an unfinished count leaves no section out: the pack answers no count. Nor do the
+        # private notes, whose read runs, and is cut, for a caller who has none too.
+        st.cut.extend(
+            name for name in stopped if name not in (_SCOPED_ENDED, _KEPT, _PRIVATE_NOTES)
+        )
         # the decisions section is written from the memories section's hits
         if "memories" in st.cut and input.include_decisions and st.wanted("decisions"):
             st.cut.append("decisions")
         # and so is the taken-up section, for a request the scope applied to
         if "memories" in st.cut and st.asked_taken_up:
             st.cut.append("taken_up_memories")
+    else:
+        st.not_ready.extend(stopped)
+    # A section that counts what the request's per-item scope leaves out and did not finish
+    # leaves the count partial, which would read as exact: the pack answers none.
+    if any(name in st.cut or name in st.failed for name in _COUNTING_SECTIONS):
+        per_item_scope.note_uncounted()
     # Read by name: a section added to `work` moves no other section's answer.
     results = dict(zip(sections, answers, strict=True))
     return (
@@ -2316,15 +3286,36 @@ def _clone_pack(prefix: _PackState) -> _PackState:
         truncated=prefix.truncated,
         shown_procedures=list(prefix.shown_procedures),
         withheld_procedures=list(prefix.withheld_procedures),
+        extra_chars=dict(prefix.extra_chars),
         item_rows={name: list(rows) for name, rows in prefix.item_rows.items()},
         item_receipts={name: list(items) for name, items in prefix.item_receipts.items()},
         item_guidance={name: list(items) for name, items in prefix.item_guidance.items()},
         item_discussion={name: list(items) for name, items in prefix.item_discussion.items()},
         cut=list(prefix.cut),
+        not_ready=list(prefix.not_ready),
         scoped_ended=prefix.scoped_ended,
+        kept=prefix.kept,
         # the resolved value only: no render waits for the read
         out_of_date_slot=prefix.out_of_date_slot,
+        failed=dict(prefix.failed),
+        sources=prefix.sources,
+        tally=prefix.tally,
+        # the resolved plan only: no render waits for it
+        vocabulary=prefix.vocabulary,
+        vocabulary_present=prefix.vocabulary_present,
+        vocabulary_failed=prefix.vocabulary_failed,
+        vocabulary_none=prefix.vocabulary_none,
+        governed_served=dict(prefix.governed_served),
+        governed_at=dict(prefix.governed_at),
     )
+
+
+def _without_private_notes(prefix: _PackState) -> _PackState:
+    """The pack of `prefix` as the team's rows alone make it."""
+    st = _clone_pack(prefix)
+    for held in (st.sections, st.section_meta, st.item_rows, st.item_receipts, st.item_guidance):
+        held.pop(_PRIVATE_NOTES)
+    return st
 
 
 def _put_optional(
@@ -2339,10 +3330,133 @@ def _put_optional(
     except Exception as error:  # noqa: BLE001 — a failed optional renderer leaves its prefix intact
         degradations.partial("context.pack", f"{name}_dropped", error)
         log.warning("context.pack: section %s failed: %s", name, error)
+        st.failed[name] = error_code(error)
         return st
     if contributions is not None and staged != st:
         contributions.add(name)
     return staged
+
+
+def _put_vocabulary(st: _PackState) -> None:
+    """The vocabulary section: at startup the index, else the lines of the entries the
+    prompt names, less those a printed governed definition of the same term replaces
+    (an entry whose line shows the reader no code refs, R3.8). The meta is written
+    whenever the plan ran, the body empty or not; without a plan, only a request that
+    asked for vocabulary gets one (`dropped` when it could not be decided, `none` when
+    nothing is delivered here), so the pack of a namespace without vocabulary is
+    unchanged."""
+    plan = st.vocabulary
+    input = st.input
+    if plan is None:
+        explicit = input.include_vocabulary is True
+        if st.vocabulary_failed and (
+            st.vocabulary_present or explicit or input.vocabulary_manifest
+        ):
+            st.section_meta["vocabulary"] = {"dropped": True}
+        elif explicit and st.vocabulary_none:
+            st.section_meta["vocabulary"] = {
+                "served_ids": [],
+                "shadowed": [],
+                "matched": 0,
+                "complete": True,
+                "none": True,
+            }
+        return
+    shadowed: list[dict[str, str]] = []
+    if plan.block is None:
+        body, complete = vocabulary_render.index_body(plan.compiled, tokens=plan.tokens)
+        served: tuple[str, ...] = ()
+    else:
+        line_of = dict(zip(plan.block.served, plan.block.lines, strict=True))
+        for entry_id in plan.block.served:
+            e = plan.compiled.by_id[entry_id]
+            by = next(
+                (st.governed_served[k] for k in sorted(e.keys_text) if k in st.governed_served), ""
+            )
+            if by and not vocabulary_render.readable_refs(e, plan.view):
+                shadowed.append({"id": e.id, "by": by, "line": escape_data(line_of[e.id])})
+        gone = {s["id"] for s in shadowed}
+        served = tuple(i for i in plan.block.served if i not in gone)
+        # the block's own lines: no later match moves up into a shadowed line's room
+        body = vocabulary_render.joined([line_of[i] for i in served])
+        # every named term the session does not hold has its line in the block: none past
+        # the five a prompt delivers, none over the budget
+        complete = not plan.block.past_cap and not plan.block.left_out
+    meta: dict[str, Any] = {
+        "served_ids": list(served),
+        "shadowed": shadowed,
+        "matched": len(plan.matches),
+        "complete": complete,
+    }
+    if plan.compiled.capped:
+        meta["capped"] = plan.compiled.capped
+    if plan.stale_count:
+        meta["stale_count"] = plan.stale_count
+    st.put(
+        "vocabulary",
+        body,
+        citations=[f"vocabulary:{i}" for i in served],
+        source_count=len(served),
+        extra_meta=meta,
+    )
+    if not body:
+        st.section_meta["vocabulary"] = meta  # put writes nothing for an empty body
+
+
+def _give_back_shadowed(
+    st: _PackState, present: list[tuple[str, str]], parts: list[str], rendered: str
+) -> bool:
+    """Put back in the vocabulary section each line a governed definition shadowed when
+    the pack's cut dropped that definition, so the agent reads one of the two; whether
+    the section changed. Only when the cut left everything up to the section's place
+    whole: the section then grows, and the budget with it, ahead of every part the cut
+    reaches. The section is put again without the cut definitions, so its lines keep the
+    block's order and its meta is the one `put` writes."""
+    meta = st.section_meta.get("vocabulary")
+    if not meta or not meta.get("shadowed"):
+        return False
+    names = [name for name, _ in present]
+    kept = served_item_counts(rendered, names, require_citation=True).get("memories", 0)
+    if all(st.governed_at[s["by"]] < kept for s in meta["shadowed"]):
+        return False
+    order = _ordered_section_names(st.input.block_order)
+    place = order.index("vocabulary")
+    head = [part for name, part in zip(names, parts, strict=True) if order.index(name) <= place]
+    if not rendered.startswith("\n\n".join([DATA_NOTE, *head])):
+        return False
+    st.governed_served = {
+        k: by for k, by in st.governed_served.items() if st.governed_at[by] < kept
+    }
+    _put_vocabulary(st)
+    return True
+
+
+def _added_budget(
+    st: _PackState, ordered: list[tuple[str, str]], section_meta: dict[str, dict[str, Any]]
+) -> tuple[dict[str, int], int]:
+    """What each section served on top of `token_budget` adds (`added_chars`, fenced when
+    it holds copied text), noted in its meta, and the pack's character budget with them and
+    with what every other section holds past its own."""
+    added = added_chars(
+        ordered,
+        ADDED_SECTIONS,
+        st.default_section_tokens,
+        st.extra_chars,
+        _copied_sections(section_meta),
+    )
+    for name, chars in added.items():
+        section_meta[name]["added_chars"] = chars
+    past = sum(st.extra_chars.get(name, 0) for name, body in ordered if body and name not in added)
+    # Every section with a mark holds the legend of those words; the pack prints it once
+    # (`served_label.legend_once`).
+    repeated = max(0, sum(served_label.REPLACED_PART in body for _, body in ordered) - 1)
+    past -= repeated * NAMES_LEGEND_CHARS
+    return added, int(st.input.token_budget) * 4 + sum(added.values()) + past
+
+
+def _copied_sections(section_meta: dict[str, dict[str, Any]]) -> frozenset[str]:
+    """The sections `put` marked as holding copied text, which the rendered pack fences."""
+    return frozenset(name for name, meta in section_meta.items() if meta.get("copied"))
 
 
 def _render_checked_pack(
@@ -2361,20 +3475,30 @@ def _render_checked_pack(
         st = _put_optional(
             st, "knowledge", lambda target: _put_knowledge(target, hits), contributions
         )
+    st = _put_optional(st, "vocabulary", _put_vocabulary)
     input = st.input
     sections, section_meta, ordered = _in_block_order(st)
     blocks = _context_blocks(ordered, section_meta)
     # The sections served on top of `token_budget` lengthen the pack by what they hold,
     # so the home sections are cut where they are cut without them.
-    added = added_chars(ordered, ADDED_SECTIONS, st.default_section_tokens)
-    for name, chars in added.items():
-        section_meta[name]["added_chars"] = chars
-    char_budget = int(input.token_budget) * 4 + sum(added.values())
+    added, char_budget = _added_budget(st, ordered, section_meta)
     # The line that names the sections left out is reserved inside the budget before the
     # sections are fitted, so the cut never falls in it.
     left_out = _left_out_line(section_meta)
     reserved = len(left_out) + 2 if left_out else 0
-    present, rendered_parts, rendered, was_truncated = _render_pack(ordered, char_budget - reserved)
+    present, rendered_parts, rendered, was_truncated = _render_pack(
+        ordered, char_budget - reserved, _copied_sections(section_meta)
+    )
+    if _give_back_shadowed(st, present, rendered_parts, rendered):
+        # The vocabulary section grew by the lines a cut governed definition shadowed, and
+        # the budget by what the section now adds, as for a section served so from the
+        # start.
+        sections, section_meta, ordered = _in_block_order(st)
+        blocks = _context_blocks(ordered, section_meta)
+        added, char_budget = _added_budget(st, ordered, section_meta)
+        present, rendered_parts, rendered, was_truncated = _render_pack(
+            ordered, char_budget - reserved, _copied_sections(section_meta)
+        )
     truncated = st.truncated or was_truncated
     stable_sections, prefix_len, stable_hash = _stable_prefix(
         input, present, rendered_parts, rendered
@@ -2385,6 +3509,7 @@ def _render_checked_pack(
     guided = served_item_counts(rendered, shown, require_citation=True)
     # The line is the whole text when no section has any.
     text = "\n\n".join(part for part in (rendered, left_out) if part)
+    section_count = len([v for v in sections.values() if v])
     out = ContextPackOutput(
         procedure_keys=list(dict.fromkeys(st.shown_procedures)),
         procedure_keys_withheld=list(dict.fromkeys(st.withheld_procedures)),
@@ -2404,12 +3529,16 @@ def _render_checked_pack(
             if item is not None
         ],
         section_meta=section_meta,
-        section_count=len([v for v in sections.values() if v]),
+        section_count=section_count,
         truncated=truncated,
         token_budget=input.token_budget,
         mode=input.mode,
         tokens_estimate=_tokens_estimate(text),
-        fill_ratio=round(home_tokens(text, present, added) / input.token_budget, 3)
+        fill_ratio=round(
+            home_tokens(text, present, added, char_budget - input.token_budget * 4)
+            / input.token_budget,
+            3,
+        )
         if input.token_budget
         else 0.0,
         stable_sections=stable_sections,
@@ -2420,7 +3549,10 @@ def _render_checked_pack(
             f"deadline {input.deadline_ms} ms: {', '.join(st.cut)} not finished" if st.cut else ""
         ),
         scoped_ended=st.scoped_ended,
+        kept=st.kept,
         out_of_date=st.out_of_date_slot,
+        coverage=_pack_coverage(st, empty=section_count == 0),
+        vocabulary_manifest=st.vocabulary.manifest if st.vocabulary is not None else None,
     )
     out._served_rows = served_rows(rendered, shown, st.item_rows)
     # A listed guidance that holds a dispute mark serves the other definitions' text, so
@@ -2436,7 +3568,62 @@ def _render_checked_pack(
         if receipt is not None and item is not None
         for other in other_claims(item.use_guidance, receipt.namespace)
     ]
+    if _PRIVATE_NOTES in st.sections:
+        out._team_part = _render_checked_pack(_without_private_notes(prefix), stack, hits)
     return out
+
+
+def _pack_coverage(st: _PackState, *, empty: bool) -> Coverage:
+    """The pack's coverage in the summary view: one leg per section it lists
+    (`_listed`), in pack order (`_pack_leg`); the sources of the namespaces its knowledge
+    section searched; the copies that section's reads left out for their state and the
+    chunks they left out for the audience (`st.tally`); and the namespaces the request
+    withheld for their default label, counted apart from any copy
+    (`reach.withheld_counts`). `empty` says no section rendered anything. When the request
+    lost a namespace to its audience, every leg reads partly searched for it but the
+    knowledge leg, whose reads counted what the audience cost them: that one reads so when
+    part of it went uncounted."""
+    cut = reach.audience_cut()
+    legs = [
+        audience_marked(
+            _pack_leg(st, name),
+            st.tally.audience_uncounted if name == "knowledge" else cut,
+        )
+        for name in _PACK_SECTIONS
+        if _listed(st.wanted, st.input, name)
+    ]
+    served = any(leg.leg == "knowledge" and leg.state in SERVED_STATES for leg in legs)
+    sources = st.sources if served and isinstance(st.sources, list) else []
+    return present_coverage(
+        legs,
+        sources=sources,
+        withheld=(st.tally.counts() if served else {}) | reach.withheld_counts(),
+        empty=empty,
+        view="summary",
+        narrowed=reach.narrowed(),
+    )
+
+
+def _pack_leg(st: _PackState, name: str) -> LegCoverage:
+    """Section `name`'s leg: skipped when `reviewed_only` left it out (`filtered_out`) or
+    its producer did not run it (`_skip_reason`); cut off when the deadline stopped it, or
+    when it is advice the other sections finished before (`not_ready`); unavailable with
+    the code of the error its producer or renderer raised; partly searched when the
+    knowledge section's source states could not be read (`sources_unread`); else
+    searched."""
+    if st.section_meta.get(name, {}).get("skipped") == "reviewed_only":
+        return LegCoverage(leg=name, state="skipped", reason="filtered_out")
+    if (reason := _skip_reason(st.input, name)) is not None:
+        return LegCoverage(leg=name, state="skipped", reason=reason)
+    if name in st.cut:
+        return LegCoverage(leg=name, state="cut_off", reason="deadline")
+    if name in st.not_ready:
+        return LegCoverage(leg=name, state="cut_off", reason="not_ready")
+    if name in st.failed:
+        return LegCoverage(leg=name, state="unavailable", reason=st.failed[name])
+    if name == "knowledge" and isinstance(st.sources, SourcesUnread):
+        return LegCoverage(leg=name, state="partial", reason="sources_unread")
+    return LegCoverage(leg=name, state="searched")
 
 
 @dataclass
@@ -2493,9 +3680,11 @@ class CheckedPack:
             direct, stack = None, None
             if self._direct is not None:
                 try:
-                    direct = await self._marked(await self._direct.ordinary())
+                    with coverage_tally.collect(self._prefix.tally):
+                        direct = await self._marked(await self._direct.ordinary())
                 except Exception as exc:  # noqa: BLE001 — a failed ordinary section is omitted without retry
                     degradations.partial("context.pack", "knowledge_dropped", exc)
+                    self._prefix.failed["knowledge"] = error_code(exc)
                     self._direct.discard()
                     self._direct = None
             if self._stack is not None:
@@ -2503,6 +3692,7 @@ class CheckedPack:
                     stack = await self._stack.ordinary()
                 except Exception as exc:  # noqa: BLE001 — a failed ordinary section is omitted without retry
                     degradations.partial("context.pack", "memory_stack_dropped", exc)
+                    self._prefix.failed["memory_stack"] = error_code(exc)
                     self._stack.discard()
                     self._stack = None
             self._output = _render_checked_pack(self._prefix, stack, direct)
@@ -2530,9 +3720,11 @@ class CheckedPack:
                     direct, stack, failed = None, None, False
                     if self._direct is not None:
                         try:
-                            direct = await self._marked(await self._direct.current())
+                            with coverage_tally.collect(self._prefix.tally):
+                                direct = await self._marked(await self._direct.current())
                         except Exception as exc:  # noqa: BLE001 — a failed optional section cannot expose a partial mixed pack
                             degradations.partial("context.pack", "knowledge_dropped", exc)
+                            self._prefix.failed["knowledge"] = error_code(exc)
                             self._direct.discard()
                             self._direct, failed = None, True
                     if self._stack is not None:
@@ -2540,6 +3732,7 @@ class CheckedPack:
                             stack = await self._stack.current()
                         except Exception as exc:  # noqa: BLE001 — a failed optional section cannot expose a partial mixed pack
                             degradations.partial("context.pack", "memory_stack_dropped", exc)
+                            self._prefix.failed["memory_stack"] = error_code(exc)
                             self._stack.discard()
                             self._stack, failed = None, True
                     if failed or not self.fresh():
@@ -2570,7 +3763,7 @@ async def run_checked_pack(input: ContextPackInput) -> CheckedPack:
         # No knowledge scope is resolved and no source access prepared: the sections that
         # read documents are left out.
         _name_left_out(st)
-    elif input.include_knowledge and st.wanted("knowledge") and input.query:
+    elif _runs(st.wanted, input, "knowledge"):
         try:
             request = await knowledge_search.resolve_search(
                 KnowledgeSearchInput(
@@ -2586,15 +3779,20 @@ async def run_checked_pack(input: ContextPackInput) -> CheckedPack:
         except Exception as err:  # noqa: BLE001 — scope failure omits only the optional direct knowledge section
             degradations.partial("context.pack", "knowledge_scope_dropped", err)
             log.warning("context.pack: knowledge scope unavailable")
+            st.failed["knowledge"] = error_code(err)
     if input.include_knowledge and st.wanted("memory_stack") and not input.reviewed_only:
         scopes.add(input.namespace)
+    # The knowledge section counts the copies a stale list holds back (`ReadPlan.keeps_stale`).
     plan = (
-        await source_access.prepare(input.org, sorted(scopes))
+        await source_access.prepare(
+            input.org, sorted(scopes), keeps_stale=request is not None, counts_left_out=True
+        )
         if scopes
         else source_access.ReadPlan(input.org)
     )
     with private_work() if plan.marked else nullcontext():
         _start_out_of_date(st)
+        _start_vocabulary(st)
         # Under the Postgres authority the search sections' ClickHouse reads, and those of a
         # search a listing runs, count on one scan slot claim of the org for the whole pack,
         # not one a section (`_SEARCHES`).
@@ -2603,21 +3801,29 @@ async def run_checked_pack(input: ContextPackInput) -> CheckedPack:
         # Resolved once, before any render: the renders run on clones and never wait. The
         # read ran beside the sections, so it is done here in the normal case.
         st.out_of_date_slot = await st.slot_result()
+        st.vocabulary = await st.vocabulary_plan()
         return CheckedPack(st, stack, direct, plan.marked)
 
 
 async def handle_context_pack(input: ContextPackInput) -> ContextPackOutput:
     from server.knowledge.app import source_publication
 
-    checked = await run_checked_pack(input)
-    output = await checked.current()
+    # Its answer counts the per-item rows its label scopes leave out.
+    with per_item_scope.counting_rows():
+        checked = await run_checked_pack(input)
+        output = await checked.current()
     for proof in checked.publication_proofs():
         source_publication.retain(proof)
+    # Every render sets it (`_render_checked_pack`); the metric never fails the pack.
+    if output.coverage is not None:
+        metrics.record_coverage("context.pack", output.coverage)
     return output
 
 
-async def _working_memory_layers(input: Any) -> tuple[list[Any], str]:
-    """The pack's working memory, narrowest scope first, one block per key.
+async def _working_memory_layers(input: Any) -> tuple[list[Any], list[str]]:
+    """The pack's working-memory blocks, narrowest scope first, one per key, and the line
+    each renders as. None is noted for the run's record here: the section notes the blocks
+    its text carries (`_pack_working_memory`).
 
     A pack for a RUN also carries the session's blocks (run `-`). A pack for a SESSION also
     carries the agent's blocks (session `-`, run `-`), where the plugin's "where was I" note
@@ -2655,9 +3861,9 @@ async def _working_memory_layers(input: Any) -> tuple[list[Any], str]:
         blocks.extend(b for b in out.blocks if b.block_key not in seen and _own_bookmark(b, mine))
     # Each block is rendered whole, so a multi-line note (the plugin's session state) keeps
     # its body.
-    rendered = "\n".join(
+    lines = [
         f'<working-memory block="{_esc(b.block_key, quote=True)}">'
         f"{escape_data(b.content)}</working-memory>"
         for b in blocks
-    )
-    return blocks, rendered
+    ]
+    return blocks, lines

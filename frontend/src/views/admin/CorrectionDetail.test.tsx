@@ -169,7 +169,7 @@ describe("One correction", () => {
     expect(links()).toContainEqual(["run-7", "/runs", { run: "run-7", namespace: "team" }]);
     expect(factLabels()).toEqual([
       "Id",
-      "State",
+      "Investigation",
       "Reason",
       "Cancelled by",
       "Opened by",
@@ -206,7 +206,10 @@ describe("One correction", () => {
     expect(fact("Reason")).toHaveTextContent("The plan is ready for review.");
     expect(fact("Cancelled by")).toBeNull();
     expect(fact("Decided by")).toHaveTextContent("lead@example.com");
-    expect(factLabels().slice(0, 5)).toEqual(["Id", "State", "Result", "Reason", "Opened by"]);
+    expect(factLabels().slice(0, 5)).toEqual(["Id", "Investigation", "Proposed changes", "Reason", "Opened by"]);
+    expect(fact("Investigation")).toHaveTextContent("Closed");
+    expect(fact("Proposed changes")).toHaveTextContent("Rejected");
+    expect(fact("Result")).toBeNull();
     cleanup();
 
     // A canceller the server names with no person.
@@ -242,8 +245,9 @@ describe("One correction", () => {
   });
 
   // Fails if a report or a run the correction read is text, opens another page or another
-  // namespace, if a reference the server withheld or a record no page opens is a link, or
-  // if text the server never read (an output, an external address) becomes one.
+  // namespace, if a reference the server withheld or a record no page opens is a link, if
+  // text the server never read (an output, an external address) becomes one, or if a report
+  // with no name to hand is linked by its whole id.
   it("links a report and a run reference of an input and of a stage, and no withheld one", async () => {
     const report = "0123456789abcdef0123456789abcdef";
     await open(
@@ -267,14 +271,15 @@ describe("One correction", () => {
       }),
     );
     const reports = (id: string) => ({ tab: "reports", report: id, namespace: "team" });
+    // Opened outside the Corrections tab, no report has a name to hand: the head of its id.
     expect(links()).toEqual([
-      [`report:${report}`, "/admin/review_queue", reports(report)],
+      ["Report 0123456789ab", "/admin/review_queue", reports(report)],
       ["run:run-7", "/runs", { run: "run-7", namespace: "team" }],
-      ["report:rep-2", "/admin/review_queue", reports("rep-2")],
+      ["Report rep-2", "/admin/review_queue", reports("rep-2")],
       ["run:run-9", "/runs", { run: "run-9", namespace: "team" }],
     ]);
     // A linked reference keeps the revision that was read beside it.
-    expect(within(line(`report:${report}`)).getByText("revision 4")).toBeInTheDocument();
+    expect(within(line("Report 0123456789ab")).getByText("revision 4")).toBeInTheDocument();
     for (const text of ["A report that is not shown to you", "memory:mem-1", "report:rep-3", "run:run-1"])
       expect(screen.getByText(text).closest("a")).toBeNull();
   });
@@ -373,7 +378,26 @@ describe("One correction", () => {
     );
     expect(screen.queryByRole("button", { name: /Cancel/ })).toBeNull();
     // The plan's state and count.
-    expect(screen.getByText("Partly published, 1 of 3 published")).toBeInTheDocument();
+    expect(fact("Proposed changes")).toHaveTextContent("Partly published");
+    expect(screen.getByText("1 of 3 changes published")).toBeInTheDocument();
+  });
+
+  it.each([
+    ["partly_applied", 2, "All changes published. Report resolution pending."],
+    ["rejected", 1, "Rejected. Published 1 of 2 changes."],
+    ["stale", 1, "Stale. Published 1 of 2 changes."],
+  ] as const)("keeps the publication count in a %s decision", async (plan_state, applied_items, expected) => {
+    await open(
+      correction({
+        state: "closed",
+        result: "awaiting_review",
+        plan_state,
+        plan_items: 2,
+        applied_items,
+      }),
+    );
+    expect(fact("Proposed changes")).toHaveTextContent(expected);
+    expect(screen.queryByText(/Partly published, 2 of 2/)).toBeNull();
   });
 
   // Fails if a Cancel pressed on a correction that closed with a plan since the page read it
@@ -400,6 +424,8 @@ describe("One correction", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     // The correction as it is now, with no Cancel, which would reject its plan.
     expect(await screen.findByText("Awaiting review, 0 of 2 published")).toBeInTheDocument();
+    expect(fact("Investigation")).toHaveTextContent("Closed");
+    expect(fact("Proposed changes")).toHaveTextContent("Awaiting review");
     expect(screen.queryByRole("button", { name: /Cancel/ })).toBeNull();
     expect(fetchMock.mock.calls.map(([url]) => String(url).split("/v1/")[1])).toEqual([
       "knowledge.corrections.get",
@@ -501,12 +527,14 @@ describe("One correction", () => {
     expect(screen.getAllByText(markup)).toHaveLength(2);
     expect(fact("Reason")).toHaveTextContent(markup);
     expect(screen.getByText(`wiki ${markup}`)).toBeInTheDocument();
-    expect(screen.getByText(`report:${markup}`)).toBeInTheDocument();
+    // A report with no name to hand: the head of its id.
+    const named = `Report ${markup.slice(0, 12)}`;
+    expect(screen.getByText(named)).toBeInTheDocument();
     expect(screen.getByText(`https://example.com/${markup}`)).toBeInTheDocument();
     expect(screen.getByText(`document:${markup}`)).toBeInTheDocument();
     expect(container.querySelector("img, b")).toBeNull();
     // The one link is the report reference's, and its address holds the id as a query value.
-    const link = screen.getByRole("link", { name: `report:${markup}` });
+    const link = screen.getByRole("link", { name: named });
     expect([...container.querySelectorAll("a")]).toEqual([link]);
     expect(new URL(link.getAttribute("href") ?? "", window.location.origin).searchParams.get("report")).toBe(markup);
     // The idle limit the correction was opened with.

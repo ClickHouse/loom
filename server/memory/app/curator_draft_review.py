@@ -26,6 +26,7 @@ from server.memory.domain import curator
 from server.memory.domain.definitions import CURATOR_DRAFT_KIND, CURATOR_DRAFT_MIGRATION
 from server.memory.domain.delete_marks import trace_body
 from server.memory.domain.grounding import CITED
+from server.memory.domain.protection import MemoryProtectedError
 from server.tasks.domain.session_runs import PASS_AGENT
 
 # The `source_trace` of the fact an accepted draft becomes, before its candidate id.
@@ -278,10 +279,10 @@ def require_stored(answer: MemorySetOutput) -> None:
 def outcome_known(refusal: Exception) -> bool:
     """Whether a refused promotion left no insert on its way. `memory.set` raises its
     refusal codes before its insert and checks a text against the namespace's deletions
-    before each insert it sends, a required regression suite refuses at the commit
-    before any insert, and `require_stored` raises after the write's answer.
+    before each insert it sends, a required regression suite and the memory protection
+    refuse at the commit before any insert, and `require_stored` raises after the write's answer.
     Any other failure leaves the write's outcome unknown."""
-    if isinstance(refusal, PreconditionFailedError | ChecksRequiredError):
+    if isinstance(refusal, PreconditionFailedError | ChecksRequiredError | MemoryProtectedError):
         return True
     if isinstance(refusal, ValidationError):
         return refusal.extra.get("reason") == "forgotten"

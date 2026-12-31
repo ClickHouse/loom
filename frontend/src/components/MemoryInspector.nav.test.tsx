@@ -34,6 +34,7 @@ vi.mock("../api", async (importOriginal) => {
   return {
     ...actual,
     getMemory: vi.fn(),
+    getMemoryById: vi.fn(),
     memoryHistory: vi.fn(async () => ({ rows: [] })),
     // The server's shape: `results`, each with the entities it shares with this memory.
     memoryRelated: vi.fn(async () => ({
@@ -87,7 +88,7 @@ vi.mock("../api", async (importOriginal) => {
   };
 });
 vi.mock("./SessionBriefPanel", () => ({ SessionBriefPanel: () => null }));
-import { getConversationThread, getMemory, getProvenance, memoryRelated, relatedFacts } from "../api";
+import { getConversationThread, getMemory, getMemoryById, getProvenance, memoryRelated, relatedFacts } from "../api";
 
 const writer: WhoAmI = {
   authenticated: true,
@@ -233,11 +234,34 @@ describe("an entity on a memory opens in place", () => {
   });
 
   it("on the Graph, a redirect follows into the page's own drawer", async () => {
-    vi.mocked(getMemory).mockResolvedValue({ ...DETAIL, status: "duplicate", canonical_key: "api/limits" });
+    vi.mocked(getMemory).mockResolvedValue({
+      ...DETAIL,
+      status: "duplicate",
+      canonical_key: "api/limits",
+      duplicate_of: "original",
+    });
+    vi.mocked(getMemoryById).mockResolvedValue({
+      ...DETAIL,
+      memory_id: "original",
+      namespace: identity.namespace,
+      memory_key: "api/limits",
+      agent: "api",
+      user_id: "docs",
+      session_id: "usage",
+    });
     const onInspectMemory = vi.fn();
     await open({ onInspectMemory });
     await userEvent.click(screen.getByTestId("redirect-badge"));
-    expect(onInspectMemory).toHaveBeenCalledWith("api/limits");
+    expect(onInspectMemory).toHaveBeenCalledWith("api/limits", {
+      identity: {
+        org: identity.org,
+        namespace: identity.namespace,
+        agent: "api",
+        user_id: "docs",
+        session_id: "usage",
+      },
+      memoryId: "original",
+    });
     expect(useStore.getState().inspectedMemoryKey).not.toBe("api/limits");
   });
 
@@ -287,6 +311,46 @@ describe("an entity on a memory opens in place", () => {
     expect(await within(pop).findByText("Couldn't load neighbours: down")).toBeInTheDocument();
     expect(within(pop).queryByText("Mentioned only in this memory")).toBeNull();
     expect(within(pop).queryByText("None recorded")).toBeNull();
+  });
+
+  it("opens a writer’s own mentions after a redirect to the same key", async () => {
+    const source = { ...identity, agent: "copy", user_id: "one", session_id: "first" };
+    const target = { ...source, agent: "original", session_id: "other" };
+    const key = "api/rate-limit";
+    const panel = (writer: typeof source, id: string) => (
+      <MemoryInspector
+        identity={writer}
+        memoryKey={key}
+        expectedId={id}
+        verifyWriter
+        onClose={() => {}}
+        onChanged={() => {}}
+      />
+    );
+    vi.mocked(getMemory).mockResolvedValue({ ...DETAIL, ...source, memory_id: "copy-id" });
+    const drawer = render(panel(source, "copy-id"));
+    await screen.findByText("the public API allows 100 requests a minute");
+    await userEvent.click(chip("rate limiting"));
+    const first = await screen.findByRole("dialog", { name: "Entity rate limiting" });
+    expect(await within(first).findByText("api/quota")).toBeVisible();
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(first).not.toBeInTheDocument());
+    vi.mocked(getMemory).mockResolvedValue({
+      ...DETAIL,
+      ...target,
+      memory_id: "source-id",
+      value: "New cap on API requests",
+    });
+    vi.mocked(memoryRelated).mockResolvedValueOnce({
+      results: [{ memory_key: "limits/requests", shared_entities: ["rate limiting"], overlap_count: 1 }],
+    });
+    drawer.rerender(panel(target, "source-id"));
+    await screen.findByText("New cap on API requests");
+    await userEvent.click(chip("rate limiting"));
+    const second = await screen.findByRole("dialog", { name: "Entity rate limiting" });
+    expect(await within(second).findByRole("button", { name: "limits/requests" })).toBeVisible();
+    expect(within(second).queryByText("api/quota")).toBeNull();
+    expect(memoryRelated).toHaveBeenCalledWith(target, key, 100);
   });
 
   it("reads memory.related once for the memory, however many entity popovers open", async () => {
@@ -427,6 +491,128 @@ describe("the drawer's provenance and source conversation", () => {
     ).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "View source conversation" })).not.toBeInTheDocument();
   });
+
+  // A write that carries no source trace is `manual` whoever made it, an agent included.
+  const untraced = {
+    found: true,
+    source_kind: "manual",
+    source_label: "Added manually",
+    source_class: "asserted",
+    links: [],
+  } as unknown as Awaited<ReturnType<typeof getProvenance>>;
+
+  async function openProvenance(served: Awaited<ReturnType<typeof getProvenance>>) {
+    vi.mocked(getProvenance).mockResolvedValueOnce(served);
+    await open();
+    await userEvent.click(screen.getByRole("button", { name: /Provenance/ }));
+  }
+
+  // Fails when a memory with no source trace opens an empty Provenance, or says how it was
+  // added in place of who wrote it.
+  it.each([
+    ["a person and the class", "human:ana", "asserted", "ana · asserted", true],
+    ["a service account as its bot name", "process:sa:reporter-a1b2c3", "observed", "Reporter bot · observed", true],
+    ["a pipeline by the name its actor holds", "process:consolidation", "derived", "consolidation · derived", true],
+    ["an erased account as Someone", "human:<erased>", "asserted", "Someone · asserted", false],
+    ["an erased service account as Someone", "process:<erased>", "observed", "Someone · observed", false],
+    [
+      "a Loom worker by its name",
+      "worker:code-pr-decisions",
+      "extracted",
+      "Loom (code-pr-decisions) · extracted",
+      false,
+    ],
+    ["the name alone for a row with no class", "human:ana", "", "ana", true],
+  ])("a memory with no source trace shows who wrote it: %s", async (_case, actor, source_class, shown, badge) => {
+    await openProvenance({ ...untraced, actor, source_class });
+    const writer = (await screen.findByText("Written by", { selector: "dt" })).nextElementSibling;
+    expect(writer?.textContent).toBe(shown);
+    // An account's name sits in a badge; a worker and an erased writer are plain text.
+    expect(writer?.querySelector(".agent-badge") !== null).toBe(badge);
+    expect(screen.queryByText("Source", { selector: "dt" })).not.toBeInTheDocument();
+    expect(screen.queryByText("Nothing recorded about where this memory came from.")).not.toBeInTheDocument();
+  });
+
+  // Fails when the writer is drawn only for a memory with no source trace.
+  it("a memory with a source trace shows who wrote it beside its source", async () => {
+    const served = await getProvenance(identity, "api/rate-limit");
+    await openProvenance({ ...served, actor: "process:sa:reporter-a1b2c3", source_class: "extracted" });
+    const writer = (await screen.findByText("Written by", { selector: "dt" })).nextElementSibling;
+    expect(writer?.textContent).toBe("Reporter bot · extracted");
+    expect(screen.getByText("Source", { selector: "dt" })).toBeInTheDocument();
+  });
+
+  // The fixture holds a class and no writer. Fails when a class alone draws a Written by
+  // row, or when a found row with nothing to show draws an empty section.
+  it("a class with no writer draws no row, and a memory with nothing else says nothing is recorded", async () => {
+    await openProvenance(untraced);
+    expect(await screen.findByText("Nothing recorded about where this memory came from.")).toBeInTheDocument();
+    expect(screen.queryByText("Written by", { selector: "dt" })).not.toBeInTheDocument();
+  });
+
+  it("a memory the provenance read does not find says nothing is recorded", async () => {
+    await openProvenance({ ...untraced, found: false });
+    expect(await screen.findByText("Nothing recorded about where this memory came from.")).toBeInTheDocument();
+  });
+
+  // Fails when a provenance read that fails leaves the section loading or blank.
+  it("a provenance read that fails says nothing is recorded", async () => {
+    vi.mocked(getProvenance).mockRejectedValueOnce(new Error("provenance is unavailable"));
+    await open();
+    await userEvent.click(screen.getByRole("button", { name: /Provenance/ }));
+    expect(await screen.findByText("Nothing recorded about where this memory came from.")).toBeInTheDocument();
+    expect(screen.queryByRole("status", { name: "Loading provenance" })).not.toBeInTheDocument();
+    expect(screen.queryByText("Written by", { selector: "dt" })).not.toBeInTheDocument();
+  });
+
+  // A badge is taller than a line of text: without the alignment the label sits above the
+  // name it labels. The layout itself is seen in the docs capture of the drawer.
+  it("the section's list aligns its rows on the baseline", async () => {
+    await openProvenance({ ...untraced, actor: "human:ana" });
+    const label = await screen.findByText("Written by", { selector: "dt" });
+    expect(label.closest("dl")).toHaveClass("items-baseline");
+  });
+});
+
+describe("the provenance of a copy", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetNamespaceRoleCache();
+    sessionStorage.clear();
+    vi.mocked(getMemory).mockResolvedValue(DETAIL);
+    history.replaceState(null, "", "/memories?memory=api%2Frate-limit");
+    useStore.setState({ authed: true, whoami: writer, myNamespaces: mine, identity, view: "memories" });
+  });
+  afterEach(() => cleanup());
+
+  const copy = {
+    found: true,
+    source_kind: "manual",
+    source_label: "Added manually",
+    copied_from_namespace: "team-a",
+    copied_from_key: "release-process",
+    links: [],
+  } as unknown as Awaited<ReturnType<typeof getProvenance>>;
+
+  /** The value of the drawer's Key copied from row once Provenance is open. */
+  async function copiedFrom(): Promise<Element | null> {
+    await open();
+    await userEvent.click(screen.getByRole("button", { name: /Provenance/ }));
+    return (await screen.findByText("Key copied from", { selector: "dt" })).nextElementSibling;
+  }
+
+  // Fails when a copy of a memory added by hand shows an empty Provenance.
+  it("names the namespace and key a copy was made from", async () => {
+    vi.mocked(getProvenance).mockResolvedValueOnce(copy);
+    expect(await copiedFrom()).toHaveTextContent(/^team-a · release-process$/);
+    expect(screen.queryByText("Source", { selector: "dt" })).not.toBeInTheDocument();
+  });
+
+  // Fails when a key is drawn where the server named none (a source no longer live there).
+  it("names the namespace alone when the server names no key", async () => {
+    vi.mocked(getProvenance).mockResolvedValueOnce({ ...copy, copied_from_key: "" });
+    expect(await copiedFrom()).toHaveTextContent(/^team-a$/);
+  });
 });
 
 describe("a source conversation of a memory from another namespace", () => {
@@ -519,13 +705,14 @@ describe("the drawer footer: one row, two on a narrow drawer", () => {
     ).toEqual([
       "Pin",
       "Remove verification",
-      "Stewardship…",
-      "Copy to…",
+      "Owners & review dates…",
+      "Copy live to namespace…",
+      "Propose to namespace…",
       "Lock…",
-      "Share with every agent",
+      "Share with every agent here",
       "Stop sharing",
       "Rename",
-      "Copy",
+      "Copy as text",
       "Runs that read this",
       "This helped",
       "This misled",

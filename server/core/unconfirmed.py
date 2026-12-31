@@ -397,16 +397,3 @@ async def captured(
         *args,
     )
     return _stored(rows)
-
-
-async def delete(stored: Sequence[Stored]) -> None:
-    from server.core import pg
-
-    if stored:
-        await pg.execute(
-            f"DELETE FROM {TABLE} u USING unnest($1::text[], $2::text[], $3::bigint[]) AS "
-            "k(org, namespace, id) WHERE (u.org, u.namespace, u.id) = (k.org, k.namespace, k.id)",
-            [s.marker.org for s in stored],
-            [s.marker.namespace for s in stored],
-            [s.id for s in stored],
-        )

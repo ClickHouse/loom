@@ -25,8 +25,8 @@ import json
 import logging
 import time
 import uuid
-from datetime import UTC, datetime
-from typing import Any
+from datetime import UTC, datetime, timedelta
+from typing import Any, NamedTuple
 
 from server.core.datetimes import UNIX_EPOCH
 from server.core.errors import BackendTimeoutError
@@ -35,11 +35,16 @@ from server.workers import pass_context
 log = logging.getLogger(__name__)
 
 TABLE = "loom.worker_status"
+# How long the table keeps a pass (its TTL): the window of a reader that wants the newest
+# pass whatever its age.
+KEPT = timedelta(days=30)
 STATUSES = ("ok", "failed", "timeout", "partial", "cancelled", "idle")
-# `manual`: an operator ran the pass outside the supervisor (`loom code
-# backfill`, the scip-delta subcommand). `overdue`: the last pass is older than
-# the interval, so the first pass starts within the overdue spread of boot.
-TRIGGERS = ("interval", "first_pass", "overdue", "retry_backoff", "boot", "manual")
+# `manual`: an operator ran the pass outside the supervisor (`loom code backfill`, the
+# scip-delta subcommand). `overdue`: the last pass was older than the interval at boot,
+# so the first pass starts within the due spread. `rerun`: a stop cut the last pass, so
+# the first pass runs it again within that spread. `interval` also marks a first pass
+# held until the last pass's interval ended.
+TRIGGERS = ("interval", "first_pass", "overdue", "rerun", "retry_backoff", "boot", "manual")
 
 FLUSH_INTERVAL_S = 15.0
 FLUSH_ROWS = 200
@@ -489,19 +494,22 @@ GROUP BY worker, instance_label
 ORDER BY worker, instance_label
 """
 
-# The cursor a restarted pass reads: the latest non-empty one this worker
-# left, from any process (a new colour continues where the old one stopped).
+# The cursor a restarted pass reads: the non-empty cursor of this worker's newest-started
+# pass that left one, from any process (a new colour continues where the old one
+# stopped). By start, as `LAST_PASSES_SQL` takes the pass the due time counts from: a
+# stop slower than its drain writes the cut pass's row after the next holder's pass.
 RESUME_CURSOR_SQL = f"""
-SELECT argMax(resume_cursor, version) AS cursor
+SELECT argMax(resume_cursor, pass_started) AS cursor
 FROM {TABLE}
 WHERE worker = {{worker:String}} AND resume_cursor != ''
 """
 
-# The cursor a restarted pass of a sharded worker on a workers pod reads: the latest one
-# this host's processes left (`process` is `hostname:pid`), since each pod runs the entries
-# it owns and another pod's cursor names none of them (`WorkerSpec.sharded`).
+# The cursor a restarted pass of a sharded worker on a workers pod reads: that of this
+# host's newest-started pass that left one (`process` is `hostname:pid`), since each pod
+# runs the entries it owns and another pod's cursor names none of them
+# (`WorkerSpec.sharded`).
 HOST_RESUME_CURSOR_SQL = f"""
-SELECT argMax(resume_cursor, version) AS cursor
+SELECT argMax(resume_cursor, pass_started) AS cursor
 FROM {TABLE}
 WHERE worker = {{worker:String}} AND startsWith(process, {{host:String}})
   AND resume_cursor != ''
@@ -543,14 +551,40 @@ async def latest_rows(
     return out
 
 
-# When this worker last finished a pass in this process's
-# deployment family (every colour of `deploy:workers:*`, never an iso or a
-# bench server's rows), so a restart does not restart a long interval.
-LAST_PASS_SQL = f"""
-SELECT max(pass_finished) AS finished
+# When this worker's newest supervisor pass in this process's deployment family (every
+# colour of `deploy:workers:*`, never an iso or a bench server's rows) finished, how it
+# ended and why it ran, and when its newest pass that ended ok or idle finished. The
+# newest pass is the one that started last: a stop slower than its drain writes the cut
+# pass's row after the next holder's pass, stamped when it lands, and that row must not
+# pass for the newest. The `host_` columns are the same, limited to rows whose `process`
+# (`hostname:pid`) starts with `{host}` ('' matches every host). A manual pass carries the
+# label and process of the pod it ran in, for one scope, so it neither sets the due time
+# nor hides a cut pass; it still counts as a success. The first pass after a restart is
+# due an interval after the newest pass, or at once when a stop cut it and it was no
+# rerun; the success age starts at the last success.
+LAST_PASSES_SQL = f"""
+WITH trigger != 'manual' AS supervised,
+     supervised AND startsWith(process, {{host:String}}) AS on_host
+SELECT argMaxIf(pass_finished, pass_started, on_host) AS host_finished,
+       argMaxIf(status, pass_started, on_host) AS host_status,
+       argMaxIf(trigger, pass_started, on_host) AS host_trigger,
+       argMaxIf(pass_finished, pass_started, supervised) AS finished,
+       argMaxIf(status, pass_started, supervised) AS last_status,
+       argMaxIf(trigger, pass_started, supervised) AS last_trigger,
+       maxIf(pass_finished, status IN ('ok', 'idle')) AS succeeded
 FROM {TABLE}
 WHERE worker = {{worker:String}} AND startsWith(instance_label, {{family:String}})
 """
+
+
+class LastPasses(NamedTuple):
+    """When a worker's newest pass finished, and one that ended ok or idle; None for none.
+    `cut`: a stop cut the newest pass short (`cancelled`); `trigger`: why it ran."""
+
+    finished: datetime | None
+    succeeded: datetime | None
+    cut: bool = False
+    trigger: str = ""
 
 
 # The first `:` segment of a deployment process's label (`deploy:<role>[:<colour>]`); an
@@ -567,22 +601,78 @@ def label_family(label: str) -> str:
     return str(label or "")
 
 
-async def last_pass_finished(
-    worker: str, family: str, *, ch: Any = None, timeout_s: float = 5.0
-) -> datetime | None:
-    """The newest `pass_finished` of `worker` in `family`; None when there is
-    none or the store cannot answer (the caller then keeps the stagger)."""
+async def last_passes(
+    worker: str, family: str, *, this_host: bool = False, ch: Any = None, timeout_s: float = 5.0
+) -> LastPasses:
+    """When `worker`'s newest pass in `family` finished, whether a stop cut it and why it
+    ran, and when one last ended ok or idle, in one read; each None when there is none,
+    both when the store cannot answer (the caller then keeps the stagger and counts the
+    success age from its own start). With `this_host`, the newest pass is this host's, or
+    the family's when this host has none (a container whose host name changes at each
+    deploy, a pod a scale-up added)."""
+    params = {"worker": worker, "family": family, "host": _this_host() if this_host else ""}
     try:
         client = ch if ch is not None else _client()
         async with asyncio.timeout(timeout_s):
-            row = await client.query_one(LAST_PASS_SQL, {"worker": worker, "family": family})
-        value = (row or {}).get("finished")
-        if not isinstance(value, datetime) or value.year < 2000:
-            return None
-        return value if value.tzinfo else value.replace(tzinfo=UTC)
-    except Exception as e:  # noqa: BLE001 — unknown reads as "not overdue"
-        log.debug("%s: last pass not read (%s: %s)", worker, type(e).__name__, e)
+            row = await client.query_one(LAST_PASSES_SQL, params)
+    except Exception as e:  # noqa: BLE001 — unknown reads as no last pass and no success
+        log.debug("%s: last passes not read (%s: %s)", worker, type(e).__name__, e)
+        return LastPasses(None, None)
+    row = row or {}
+    finished = _finished(row.get("host_finished"))
+    status, trigger = row.get("host_status"), row.get("host_trigger")
+    if finished is None:
+        finished = _finished(row.get("finished"))
+        status, trigger = row.get("last_status"), row.get("last_trigger")
+    succeeded = _finished(row.get("succeeded"))
+    return LastPasses(finished, succeeded, cut=status == "cancelled", trigger=str(trigger or ""))
+
+
+def _finished(value: Any) -> datetime | None:
+    """A `pass_finished` value read back as an aware time; None for the zero time an
+    aggregate over no row answers."""
+    if not isinstance(value, datetime) or value.year < 2000:
         return None
+    return value if value.tzinfo else value.replace(tzinfo=UTC)
+
+
+# The newest pass of one worker among the deployment's processes (no label, or one whose
+# first segment is DEPLOY_SEGMENT: `is_deployment_label`) that started in the last
+# `within_s` seconds and declared the count `counted` ('' for any pass), with the detail it
+# left. The bound keeps a frequent worker's read to its recent passes. The detail is not
+# aliased to its column: `detail` is in the WHERE (code 184 ILLEGAL_AGGREGATION).
+NEWEST_PASS_SQL = f"""
+SELECT max(pass_finished) AS finished, argMax(detail, pass_finished) AS last_detail
+FROM {TABLE}
+WHERE worker = {{worker:String}}
+  AND (instance_label = '' OR splitByChar(':', instance_label)[1] = '{DEPLOY_SEGMENT}')
+  AND pass_started >= now64(3) - toIntervalSecond({{within_s:UInt32}})
+  AND ({{counted:String}} = '' OR JSONHas(detail, {{counted:String}}))
+"""
+
+
+async def newest_pass(
+    worker: str,
+    *,
+    within: timedelta,
+    counted: str = "",
+    ch: Any = None,
+    timeout_s: float = 5.0,
+) -> tuple[datetime | None, str]:
+    """The newest `pass_finished` of `worker` among the deployment's processes, of a pass
+    that started within `within`, so an isolated or bench server sharing the tables never
+    makes it look alive, and the detail that pass left (its public counts); (None, '') when
+    it has none. With `counted`, only a pass that declared that count: a pass that stood
+    aside for another process's lease declares none. Raises what the read raises, and
+    TimeoutError after `timeout_s`, so a caller tells "never ran" from "unread"."""
+    client = ch if ch is not None else _client()
+    params = {"worker": worker, "counted": counted, "within_s": int(within.total_seconds())}
+    async with asyncio.timeout(timeout_s):
+        row = await client.query_one(NEWEST_PASS_SQL, params)
+    finished = _finished((row or {}).get("finished"))
+    if finished is None:
+        return None, ""
+    return finished, str(row.get("last_detail") or "")
 
 
 async def read_resume_cursor(
@@ -593,8 +683,7 @@ async def read_resume_cursor(
     `timeout_s`: for a caller that must tell no cursor from a store that cannot answer."""
     client = ch if ch is not None else _client()
     if this_host:
-        host = _stamps().get("instance", "").rpartition(":")[0]
-        read = client.query_one(HOST_RESUME_CURSOR_SQL, {"worker": worker, "host": f"{host}:"})
+        read = client.query_one(HOST_RESUME_CURSOR_SQL, {"worker": worker, "host": _this_host()})
     else:
         read = client.query_one(RESUME_CURSOR_SQL, {"worker": worker})
     row = await _cursor_read(worker, read, timeout_s)
@@ -915,14 +1004,26 @@ def worker_state(row: dict[str, Any], now: datetime) -> str:
     last_run = _parse(row.get("last_run_at"))
     if last_run is None:
         return "waiting"
-    cadence = max(row.get("interval_seconds") or 0, row.get("idle_interval_seconds") or 0)
-    if cadence > 0:
-        # A worker reports when a pass ends, so one whose pass may outlast two waits is
-        # given one wait and one whole pass.
-        bound = max(3 * cadence, cadence + (row.get("max_pass_seconds") or 0))
-        if (_utc(now) - last_run).total_seconds() > bound:
-            return "stalled"
+    bound = stall_bound_s(
+        row.get("interval_seconds") or 0,
+        row.get("idle_interval_seconds") or 0,
+        row.get("max_pass_seconds") or 0,
+    )
+    if bound is not None and (_utc(now) - last_run).total_seconds() > bound:
+        return "stalled"
     return "healthy"
+
+
+def stall_bound_s(interval_s: float, idle_interval_s: float, max_pass_s: float) -> float | None:
+    """The longest a worker may go without finishing a pass: three waits, or one wait and
+    one whole pass when that is longer; None for a worker with no cadence. A wait is the
+    longer of the interval and the idle interval."""
+    cadence = max(interval_s, idle_interval_s)
+    if cadence <= 0:
+        return None
+    # A worker reports when a pass ends, so one whose pass may outlast two waits is given
+    # one wait and one whole pass.
+    return max(3 * cadence, cadence + max_pass_s)
 
 
 # --------------------------------------------------------------------------- helpers
@@ -943,6 +1044,11 @@ def _stamps() -> dict[str, str]:
         return stamps()
     except Exception:  # noqa: BLE001 — a stamp never raises
         return {"instance_label": "", "instance": "", "build_commit": ""}
+
+
+def _this_host() -> str:
+    """The `hostname:` prefix of this process's `process` stamp (`hostname:pid`)."""
+    return _stamps().get("instance", "").rpartition(":")[0] + ":"
 
 
 def _own_label() -> str:

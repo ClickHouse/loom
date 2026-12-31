@@ -17,6 +17,7 @@ restricted, so only the token decides. CH-free.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from datetime import datetime
 from typing import Any
@@ -59,6 +60,9 @@ PRINCIPALS: dict[str, AuthInfo] = {
     "org_admin": _flat(Role.ORG_ADMIN),
     "org_admin_other_org": _flat(Role.ORG_ADMIN, org="other"),
     "org_admin_wildcard_org": _flat(Role.ORG_ADMIN, org="*"),
+    "org_admin_wildcard_org_and_claim": _flat(Role.ORG_ADMIN, org="*", namespaces=("*",)),
+    # A third-party client's session of an org admin: its claim and grants, no org-wide view.
+    "org_admin_client_session": dataclasses.replace(_flat(Role.ORG_ADMIN), session_id="client"),
     "platform_admin": _flat(Role.PLATFORM_ADMIN, org="other"),
     # Flat ORG_ADMIN, but its authority is the per-namespace map: admin on A.
     "scoped": AuthInfo(
@@ -79,6 +83,7 @@ SCOPES: dict[str, tuple[str, str]] = {
     "ns_other": ("namespace", "B"),
     "user_id": ("user_id", "u1"),
     "ns_list": ("namespace_list", '["A"]'),
+    "ns_list_other": ("namespace_list", '["B"]'),
 }
 
 
@@ -115,7 +120,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Any:
     async def _none_hidden(org: str) -> list[str]:
         return []
 
-    async def _mine(org: str, subject: str | None = None) -> list[str]:
+    async def _mine(org: str, subject: str | None = None, **_: Any) -> list[str]:
         from server.auth.context import current_auth
 
         auth = current_auth()
@@ -129,7 +134,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Any:
         "export_memory",
         "export_knowledge",
         "export_agent_events",
-        "export_audit_namespace",
+        "export_audit_namespaces",
         "export_audit_by_subject_substring",
     ):
         monkeypatch.setattr(erasure_exports, name, _rows)
@@ -213,30 +218,109 @@ async def _list(ch: _ListCH) -> str:
     return "ns:*" if " AND (scope_type = 'namespace'" in sql else "org"
 
 
-# A namespace erasure needs admin on the target; user_id and namespace_list
-# need the org-wide view (a flat ORG_ADMIN of this org or of every org, or a
-# PLATFORM_ADMIN). An empty subject is checked like any other principal.
+# A namespace erasure needs admin on the target; user_id and namespace_list need the
+# org-wide view (a flat ORG_ADMIN on a token of this org, never of `*`). A PLATFORM_ADMIN is
+# an operations role and erases nothing. An empty subject is checked like any other
+# principal.
 REQUEST: dict[str, dict[str, str]] = {
-    "admin": {"ns_own": "ok", "ns_other": "403", "user_id": "403", "ns_list": "403"},
-    "empty_subject": {"ns_own": "403", "ns_other": "403", "user_id": "403", "ns_list": "403"},
-    "org_admin": {"ns_own": "ok", "ns_other": "ok", "user_id": "ok", "ns_list": "ok"},
-    "org_admin_other_org": {"ns_own": "403", "ns_other": "403", "user_id": "403", "ns_list": "403"},
-    "org_admin_wildcard_org": {"ns_own": "ok", "ns_other": "ok", "user_id": "ok", "ns_list": "ok"},
-    "platform_admin": {"ns_own": "ok", "ns_other": "ok", "user_id": "ok", "ns_list": "ok"},
-    "scoped": {"ns_own": "ok", "ns_other": "403", "user_id": "403", "ns_list": "403"},
-    "viewer": {"ns_own": "403", "ns_other": "403", "user_id": "403", "ns_list": "403"},
-    "wildcard_viewer": {"ns_own": "403", "ns_other": "403", "user_id": "403", "ns_list": "403"},
-    "writer": {"ns_own": "403", "ns_other": "403", "user_id": "403", "ns_list": "403"},
+    "admin": {
+        "ns_own": "ok",
+        "ns_other": "403",
+        "user_id": "403",
+        "ns_list": "403",
+        "ns_list_other": "403",
+    },
+    "empty_subject": {
+        "ns_own": "403",
+        "ns_other": "403",
+        "user_id": "403",
+        "ns_list": "403",
+        "ns_list_other": "403",
+    },
+    "org_admin": {
+        "ns_own": "ok",
+        "ns_other": "ok",
+        "user_id": "ok",
+        "ns_list": "ok",
+        "ns_list_other": "ok",
+    },
+    "org_admin_client_session": {
+        "ns_own": "ok",
+        "ns_other": "403",
+        "user_id": "403",
+        "ns_list": "403",
+        "ns_list_other": "403",
+    },
+    "org_admin_other_org": {
+        "ns_own": "403",
+        "ns_other": "403",
+        "user_id": "403",
+        "ns_list": "403",
+        "ns_list_other": "403",
+    },
+    # A token of `*` claims no org's namespaces: as a token of another org.
+    "org_admin_wildcard_org": {
+        "ns_own": "403",
+        "ns_other": "403",
+        "user_id": "403",
+        "ns_list": "403",
+        "ns_list_other": "403",
+    },
+    "org_admin_wildcard_org_and_claim": {
+        "ns_own": "403",
+        "ns_other": "403",
+        "user_id": "403",
+        "ns_list": "403",
+        "ns_list_other": "403",
+    },
+    "platform_admin": {
+        "ns_own": "403",
+        "ns_other": "403",
+        "user_id": "403",
+        "ns_list": "403",
+        "ns_list_other": "403",
+    },
+    "scoped": {
+        "ns_own": "ok",
+        "ns_other": "403",
+        "user_id": "403",
+        "ns_list": "403",
+        "ns_list_other": "403",
+    },
+    "viewer": {
+        "ns_own": "403",
+        "ns_other": "403",
+        "user_id": "403",
+        "ns_list": "403",
+        "ns_list_other": "403",
+    },
+    "wildcard_viewer": {
+        "ns_own": "403",
+        "ns_other": "403",
+        "user_id": "403",
+        "ns_list": "403",
+        "ns_list_other": "403",
+    },
+    "writer": {
+        "ns_own": "403",
+        "ns_other": "403",
+        "user_id": "403",
+        "ns_list": "403",
+        "ns_list_other": "403",
+    },
 }
-# A namespace export is checked against the namespace; a subject export needs
-# the org-wide view. A platform admin, of any org, reaches every standard namespace.
+# A namespace export is checked against the namespace; a subject export needs the org-wide
+# view. An org admin reaches every standard namespace of its own org (`authz.org_reach`),
+# never on a token of `*`; a platform admin none.
 EXPORT: dict[str, dict[str, str]] = {
     "admin": {"ns_own": "ok", "ns_other": "403", "user_id": "403"},
     "empty_subject": {"ns_own": "403", "ns_other": "403", "user_id": "403"},
-    "org_admin": {"ns_own": "ok", "ns_other": "403", "user_id": "ok"},
+    "org_admin": {"ns_own": "ok", "ns_other": "ok", "user_id": "ok"},
+    "org_admin_client_session": {"ns_own": "ok", "ns_other": "403", "user_id": "403"},
     "org_admin_other_org": {"ns_own": "403", "ns_other": "403", "user_id": "403"},
-    "org_admin_wildcard_org": {"ns_own": "ok", "ns_other": "403", "user_id": "ok"},
-    "platform_admin": {"ns_own": "ok", "ns_other": "ok", "user_id": "ok"},
+    "org_admin_wildcard_org": {"ns_own": "403", "ns_other": "403", "user_id": "403"},
+    "org_admin_wildcard_org_and_claim": {"ns_own": "403", "ns_other": "403", "user_id": "403"},
+    "platform_admin": {"ns_own": "403", "ns_other": "403", "user_id": "403"},
     "scoped": {"ns_own": "ok", "ns_other": "403", "user_id": "403"},
     "viewer": {"ns_own": "403", "ns_other": "403", "user_id": "403"},
     "wildcard_viewer": {"ns_own": "403", "ns_other": "403", "user_id": "403"},
@@ -244,44 +328,106 @@ EXPORT: dict[str, dict[str, str]] = {
 }
 # A namespace saga needs VIEWER on its namespace; a user_id saga names the
 # erased user, so it needs the org-wide view from a token of its org; a
-# namespace list needs flat membership of the saga's org. A refusal is
+# namespace list needs flat membership of the saga's org and, without the
+# org-wide view or a `*` claim, every name one the token reads. A refusal is
 # found=False.
 STATUS: dict[str, dict[str, str]] = {
-    "admin": {"ns_own": "ok", "ns_other": "hidden", "user_id": "hidden", "ns_list": "ok"},
-    "empty_subject": {"ns_own": "ok", "ns_other": "hidden", "user_id": "hidden", "ns_list": "ok"},
-    "org_admin": {"ns_own": "ok", "ns_other": "hidden", "user_id": "ok", "ns_list": "ok"},
+    "admin": {
+        "ns_own": "ok",
+        "ns_other": "hidden",
+        "user_id": "hidden",
+        "ns_list": "ok",
+        "ns_list_other": "hidden",
+    },
+    "empty_subject": {
+        "ns_own": "ok",
+        "ns_other": "hidden",
+        "user_id": "hidden",
+        "ns_list": "ok",
+        "ns_list_other": "hidden",
+    },
+    "org_admin": {
+        "ns_own": "ok",
+        "ns_other": "ok",
+        "user_id": "ok",
+        "ns_list": "ok",
+        "ns_list_other": "ok",
+    },
+    "org_admin_client_session": {
+        "ns_own": "ok",
+        "ns_other": "hidden",
+        "user_id": "hidden",
+        "ns_list": "ok",
+        "ns_list_other": "hidden",
+    },
     "org_admin_other_org": {
         "ns_own": "hidden",
         "ns_other": "hidden",
         "user_id": "hidden",
         "ns_list": "hidden",
+        "ns_list_other": "hidden",
     },
     "org_admin_wildcard_org": {
-        "ns_own": "ok",
+        "ns_own": "hidden",
         "ns_other": "hidden",
-        "user_id": "ok",
-        "ns_list": "ok",
+        "user_id": "hidden",
+        "ns_list": "hidden",
+        "ns_list_other": "hidden",
+    },
+    "org_admin_wildcard_org_and_claim": {
+        "ns_own": "hidden",
+        "ns_other": "hidden",
+        "user_id": "hidden",
+        "ns_list": "hidden",
+        "ns_list_other": "hidden",
     },
     "platform_admin": {
+        "ns_own": "hidden",
+        "ns_other": "hidden",
+        "user_id": "hidden",
+        "ns_list": "hidden",
+        "ns_list_other": "hidden",
+    },
+    "scoped": {
+        "ns_own": "ok",
+        "ns_other": "hidden",
+        "user_id": "hidden",
+        "ns_list": "hidden",
+        "ns_list_other": "hidden",
+    },
+    "viewer": {
+        "ns_own": "ok",
+        "ns_other": "hidden",
+        "user_id": "hidden",
+        "ns_list": "ok",
+        "ns_list_other": "hidden",
+    },
+    "wildcard_viewer": {
         "ns_own": "ok",
         "ns_other": "ok",
         "user_id": "hidden",
-        "ns_list": "hidden",
+        "ns_list": "ok",
+        "ns_list_other": "ok",
     },
-    "scoped": {"ns_own": "ok", "ns_other": "hidden", "user_id": "hidden", "ns_list": "hidden"},
-    "viewer": {"ns_own": "ok", "ns_other": "hidden", "user_id": "hidden", "ns_list": "ok"},
-    "wildcard_viewer": {"ns_own": "ok", "ns_other": "ok", "user_id": "hidden", "ns_list": "ok"},
-    "writer": {"ns_own": "ok", "ns_other": "hidden", "user_id": "hidden", "ns_list": "ok"},
+    "writer": {
+        "ns_own": "ok",
+        "ns_other": "hidden",
+        "user_id": "hidden",
+        "ns_list": "ok",
+        "ns_list_other": "hidden",
+    },
 }
-# The org-wide view is a flat ORG_ADMIN of this org or a PLATFORM_ADMIN; a
-# wildcard flat token sees every namespace saga; everyone else, their own.
+# The org-wide view is a flat ORG_ADMIN of this org; a wildcard flat token sees every
+# namespace saga; everyone else, their own.
 LIST: dict[str, str] = {
     "admin": "ns:['A']",
     "empty_subject": "ns:['A']",
     "org_admin": "org",
+    "org_admin_client_session": "ns:['A']",
     "org_admin_other_org": "ns:['A']",
-    "org_admin_wildcard_org": "org",
-    "platform_admin": "org",
+    "org_admin_wildcard_org": "ns:['A']",
+    "org_admin_wildcard_org_and_claim": "ns:*",
+    "platform_admin": "ns:['A']",
     "scoped": "ns:['A']",
     "viewer": "ns:['A']",
     "wildcard_viewer": "ns:*",
@@ -298,7 +444,7 @@ async def test_erasure_request_matrix(world: Any, who: str) -> None:
 @pytest.mark.parametrize("who", sorted(PRINCIPALS))
 async def test_erasure_export_matrix(world: Any, who: str) -> None:
     set_current_auth(PRINCIPALS[who])
-    scopes = [s for s in SCOPES if s != "ns_list"]
+    scopes = [s for s in SCOPES if not s.startswith("ns_list")]
     assert {s: await _export(s) for s in scopes} == EXPORT[who]
 
 
@@ -341,22 +487,29 @@ async def test_the_status_of_a_namespaces_erasure_notes_that_namespace_for_its_r
     assert request_work.row_namespace() == filed
 
 
-async def test_a_status_read_that_no_namespace_check_admitted_notes_none_for_its_row(
+async def test_a_status_read_notes_the_namespace_only_a_namespace_check_admitted_it_on(
     world: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when the status of a namespace's erasure notes that namespace for the call's
     ledger row although no check admitted the caller on it: an org admin reads the status
     of a collection's erasure as the org's admin, which admits to the org and not to the
-    collection, and a server that verifies no token checks no namespace."""
+    collection. Fails also when, on a server that verifies no token, the status of a
+    namespace's or a session's erasure is served without the row check, which notes the
+    erasure's namespace, or the status of a collection's erasure skips that check; or
+    when the status of a user's erasure or of a namespace list notes a namespace."""
     monkeypatch.setitem(SCOPES, "collection", ("namespace", f"{COLLECTION_PREFIX}handbook"))
+    monkeypatch.setitem(SCOPES, "session", ("session", '{"namespace": "A", "session_id": "s1"}'))
     set_current_auth(PRINCIPALS["org_admin"])
     request_work.begin()
     assert await _status("collection", monkeypatch) == "ok"
     assert request_work.row_namespace() is None
     set_current_auth(None)
-    request_work.begin()
-    assert await _status("ns_own", monkeypatch) == "ok"
-    assert request_work.row_namespace() is None
+    noted = {"ns_own": ("o", "A"), "session": ("o", "A"), "user_id": None, "ns_list": None}
+    noted["collection"] = ("o", f"{COLLECTION_PREFIX}handbook")
+    for scope, filed in noted.items():
+        request_work.begin()
+        assert await _status(scope, monkeypatch) == "ok", scope
+        assert request_work.row_namespace() == filed, scope
 
 
 async def test_no_auth_context_passes_every_handler(
@@ -377,7 +530,7 @@ MIRROR = "acl-0123456789abcdef01234567"
     ("scope_type", "scope_value"),
     [("namespace", MIRROR), ("namespace_list", json.dumps(["A", MIRROR]))],
 )
-async def test_only_a_platform_admin_names_a_mirror_in_an_erasure(
+async def test_no_caller_names_a_mirror_in_an_erasure(
     world: Any, scope_type: str, scope_value: str
 ) -> None:
     async def _request_as(auth: AuthInfo | None) -> str:
@@ -393,16 +546,21 @@ async def test_only_a_platform_admin_names_a_mirror_in_an_erasure(
     assert await _request_as(None) == "403"
     assert await _request_as(PRINCIPALS["org_admin"]) == "403"
     assert await _request_as(PRINCIPALS["scoped"]) == "403"
-    assert await _request_as(PRINCIPALS["platform_admin"]) == "ok"
+    assert await _request_as(PRINCIPALS["platform_admin"]) == "403"
 
 
-@pytest.mark.parametrize("scope_type", ["namespace", "namespace_list"])
+@pytest.mark.parametrize(
+    "scope", [("namespace", MIRROR), ("namespace_list", f'["team", "{MIRROR}"]')]
+)
 @pytest.mark.parametrize("principal", [None, "org_admin", "platform_admin"])
-async def test_no_export_names_a_mirror(world: Any, principal: str | None, scope_type: str) -> None:
-    # The export reads every scope but a user id as one namespace's name.
+async def test_no_export_names_a_mirror(
+    world: Any, principal: str | None, scope: tuple[str, str]
+) -> None:
+    # A namespace export, or a list one of whose names is a mirror, is refused for anyone.
     set_current_auth(PRINCIPALS[principal] if principal else None)
+    scope_type, scope_value = scope
     export = handlers.handle_erasure_export(
-        ErasureExportInput(org="o", scope_type=scope_type, scope_value=MIRROR, requester="r")
+        ErasureExportInput(org="o", scope_type=scope_type, scope_value=scope_value, requester="r")
     )
     assert await _outcome(export) == "403"
 
@@ -413,16 +571,15 @@ def test_an_export_never_shows_a_mirror() -> None:
 
 
 @pytest.mark.parametrize("scope", [("namespace", MIRROR), ("namespace_list", f'["{MIRROR}"]')])
-async def test_a_saga_naming_only_mirrors_shows_only_to_a_platform_admin(
+async def test_a_saga_naming_only_mirrors_shows_to_no_caller(
     world: Any, monkeypatch: pytest.MonkeyPatch, scope: tuple[str, str]
 ) -> None:
+    """Loom's own saga: a platform admin is no exception, its role counting at no tenant
+    view; the host's `loom erasure-re-verify` lists a failed one."""
     monkeypatch.setitem(SCOPES, "mirror", scope)
-    for who, shown in ((None, "hidden"), ("org_admin", "hidden"), ("platform_admin", "ok")):
+    for who in (None, "org_admin", "platform_admin"):
         set_current_auth(PRINCIPALS[who] if who else None)
-        assert await _status("mirror", monkeypatch) == shown, who
-    # The one reader of such a saga gets its scope whole.
-    out = await handlers.handle_erasure_status(ErasureStatusInput(erasure_id="e1"))
-    assert out.scope_value == scope[1]
+        assert await _status("mirror", monkeypatch) == "hidden", who
 
 
 async def test_an_org_admin_reads_a_mixed_saga_s_status_without_its_mirror(
@@ -466,7 +623,7 @@ async def test_the_list_leaves_out_exactly_the_sagas_naming_only_mirrors() -> No
     assert sorted(r["scope_value"] for r in rows) == sorted(v for _, v, kept in sagas if kept)
 
 
-async def test_a_listed_saga_is_answered_without_its_mirrors_but_to_a_platform_admin(
+async def test_a_listed_saga_is_answered_without_its_mirrors(
     world: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     stored = json.dumps({"namespaces": ["A", MIRROR], "purge": False, "external": True})
@@ -486,23 +643,23 @@ async def test_a_listed_saga_is_answered_without_its_mirrors_but_to_a_platform_a
         ]
 
     monkeypatch.setattr(erasure_ledger, "list_requests", _rows)
-    for who, names in (("org_admin", ["A"]), ("platform_admin", ["A", MIRROR])):
+    for who in ("org_admin", "platform_admin"):
         set_current_auth(PRINCIPALS[who])
         [row] = (await handlers.handle_erasure_list(ErasureListInput(org="o"))).rows
-        assert json.loads(row.scope_value)["namespaces"] == names, who
+        assert json.loads(row.scope_value)["namespaces"] == ["A"], who
 
 
-@pytest.mark.parametrize(
-    ("who", "filtered"),
-    [(None, True), ("org_admin", True), ("wildcard_viewer", True), ("platform_admin", False)],
-)
-async def test_the_list_leaves_out_mirror_only_sagas_but_for_a_platform_admin(
-    world: Any, who: str | None, filtered: bool
+@pytest.mark.parametrize("who", [None, "org_admin", "wildcard_viewer", "own_platform_admin"])
+async def test_the_list_leaves_out_mirror_only_sagas_for_every_caller(
+    world: Any, who: str | None
 ) -> None:
-    set_current_auth(PRINCIPALS[who] if who else None)
+    """Loom's own sagas, of reserved names alone, list to no one: a platform admin whose
+    `*` claim is of the saga's org included."""
+    own = _flat(Role.PLATFORM_ADMIN, namespaces=("*",))
+    set_current_auth(own if who == "own_platform_admin" else PRINCIPALS[who] if who else None)
     await handlers.handle_erasure_list(ErasureListInput(org="o"))
     sql, _ = world.calls[-1]
-    assert (erasure_ledger.NOT_ONLY_RESERVED in sql) is filtered
+    assert erasure_ledger.NOT_ONLY_RESERVED in sql
 
 
 # A platform-admin role on a scoped token: its authority is its namespaces, so it is no
@@ -586,28 +743,6 @@ def _speaker(namespaces: list[str]) -> str:
             "preview_turns": {ns: {} for ns in namespaces},
         }
     )
-
-
-async def test_a_speaker_erasure_waits_for_every_replica_to_know_the_scope(
-    world: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    async def _fleet_behind(*a: Any) -> bool:
-        return False
-
-    monkeypatch.setattr(handlers.machines, "fleet_at", _fleet_behind)
-    set_current_auth(PRINCIPALS["admin"])
-    with pytest.raises(LoomServerError) as refused:
-        await handlers.handle_erasure_request(
-            ErasureRequestInput(
-                org="o",
-                scope_type="speaker",
-                scope_value=_speaker(["A"]),
-                requester="r",
-                preview_sha256="a" * 64,
-            )
-        )
-    assert refused.value.status_code == 503
-    assert refused.value.code == "OVERLOADED"
 
 
 async def test_a_reference_waits_for_every_replica_to_store_it(
@@ -705,8 +840,8 @@ async def test_status_of_session_saga_requester_or_namespace_admin(
         ("org_admin", ["A", "col-board"], "hidden"),  # a collection it may not read
         ("org_admin", ["A", "B"], "ok"),
         ("org_admin_other_org", ["A"], "hidden"),
-        ("platform_admin", ["A", "col-board"], "ok"),  # it reads every collection
-        ("platform_admin", ["A", "R"], "hidden"),
+        ("platform_admin", ["A", "col-board"], "hidden"),  # it reads no namespace
+        ("platform_admin", ["A", "B"], "hidden"),
         ("admin", ["A"], "ok"),
         ("admin", ["A", "B"], "ok"),  # an admin of one scope namespace, all of them visible
         ("admin", ["A", "R"], "hidden"),
@@ -720,7 +855,7 @@ async def test_status_of_session_saga_requester_or_namespace_admin(
 async def test_erasure_status_of_a_speaker_saga(
     world: Any, monkeypatch: pytest.MonkeyPatch, who: str, namespaces: list[str], answer: str
 ) -> None:
-    """`speaker_authz.saga_visible` decides a speaker saga's status: an org-wide admin, or
+    """`speaker_authz.saga_view` decides a speaker saga's status: an org-wide admin, or
     an admin of a scope namespace, whose view reaches every scope namespace (R is a
     restricted namespace hidden from each caller here). A refusal is found=False."""
     from tests.unit import speaker_world as sw

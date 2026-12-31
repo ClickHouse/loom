@@ -52,6 +52,26 @@ The crate uses reqwest with Rustls and HTTP/2. It also depends on
 serde, serde_json, Tokio, rand, uuid, httpdate, log, derive_more, base64,
 unicode-general-category, tempfile, filetime, hostname and, on Unix, libc.
 
+## Upgrade from `0.1.2`
+
+The `0.2` crate includes changes to generated Rust APIs. Move required
+constructor arguments that became optional to the corresponding builder
+methods:
+
+| `0.1.2`                                                      | `0.2`                                                                  |
+| ------------------------------------------------------------ | ---------------------------------------------------------------------- |
+| `ConversationGetInput::new(thread_id)`                       | `ConversationGetInput::new().thread_id(thread_id)`                     |
+| `ConversationSearchInput::new(query)`                        | `ConversationSearchInput::new().query(query)`                          |
+| `ConversationDeleteInput::new(thread_id, confirm_thread_id)` | `ConversationDeleteInput::new(confirm_thread_id).thread_id(thread_id)` |
+| `KnowledgeIngestInput::new(upload_id, source_uri)`           | `KnowledgeIngestInput::new(source_uri).upload_id(upload_id)`           |
+
+Read `ConversationHit::said` instead of `role`, and
+`ConversationDeleteOutput::deleted_at` instead of `tombstoned_at`. Remove uses
+of `MemorySetFromMessagesInput::recalled_keys` and `RunGetOutput::memories_written`,
+which are no longer exposed. Match `MemoryImportResultReason` and
+`TuneProposalTarget` by variant name rather than casting to an integer. Read
+`ExtractionCoverage::lost` as a `Vec<String>`, empty where it was `None`.
+
 ## Use
 
 The example uses `#[tokio::main]`. If your application does not already enable
@@ -77,6 +97,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut write = SetRequest::new("deploy_window", "Deploy Tue/Thu, never Friday");
     write.memory_type = Some("semantic".into());
     write.tags = Some(vec!["deployment".into()]);
+    write.wait_for_verdict = Some(true); // answers once a search finds the memory
     bot.set(write).await?;
     let memory = bot.get("deploy_window").await?;
     let mut search = SearchRequest::new("when do we deploy");
@@ -174,8 +195,12 @@ an `@`. Match on the error variant, not on the text.
 
 On HTTP 401, the SDK asks the provider to replace the rejected token and resends
 only if it changed. An unchanged token or a second rejection ends authentication
-retries. Fixed API keys are not refreshed. These rules apply to the async and
-blocking clients and to routes outside the op registry.
+retries. After an attempt that may have run, a token for another principal, or one
+whose principal the SDK cannot read, ends the call with that attempt's error, since
+the server replays a key only to its principal; an operation the server keeps no
+answer of (a read, or one of kind `idempotent, no replay`) is resent. Fixed API keys
+are not refreshed. These rules apply to the async and blocking clients and
+to routes outside the op registry.
 
 ### Identity and request defaults
 
@@ -191,10 +216,11 @@ The server chooses its default namespace scope.
 Use `.agent_id(...)`, `.namespace_scope(...)`, `.user_id(...)` or `.session_id(...)` to
 filter a search explicitly. Org and the addressed namespace remain bound to the client.
 
-Set requests support JSON values, memory type, tags, TTL, confidence and
-`if_match_sha256`. Accepted JSON values are objects, arrays, strings, numbers
-and booleans. Top-level `null` is not accepted. Options are sent only when `Some`;
-zero, false and empty collections remain values. Unset options use server defaults.
+Set requests support JSON values, memory type, tags, TTL, confidence,
+`if_match_sha256` and `wait_for_verdict` (answer once a search finds the memory).
+Accepted JSON values are objects, arrays, strings, numbers and booleans. Top-level
+`null` is not accepted. Options are sent only when `Some`; zero, false and empty
+collections remain values. Unset options use server defaults.
 Search requests support top-k, tags, memory type and search mode.
 
 `set`, `get`, `search` and `delete` take those inputs only. The past-time inputs
@@ -356,6 +382,34 @@ or documented defaults. Missing required response fields produce
 Rows that support field projection use optional fields throughout: omitted
 fields remain `None`, and nullable fields retain omission, null and value.
 Fields marked `repr=False` by the server are excluded from Rust `Debug` output.
+
+## Cursor pagination
+
+Use `knowledge_list_pages`, `conversation_list_pages`, or `audit_list_pages`
+to fetch one typed page at a time. Each call to `next_page` keeps the request's
+filters and uses the preceding page's cursor. The paginator does not prefetch.
+
+```rust
+use clickhouse_loom::{KnowledgeListInput, KnowledgeListInputDelimiter};
+
+let request = KnowledgeListInput::new()
+    .delimiter(KnowledgeListInputDelimiter::Solidus)
+    .limit(50);
+let mut pages = bot.knowledge_list_pages(request);
+while let Some(page) = pages.next_page().await? {
+    for prefix in page.prefixes {
+        println!("{}", prefix.prefix);
+    }
+}
+```
+
+An empty page can have a continuation cursor. A complete page with no cursor,
+an empty cursor, or one already used ends the walk. A truncated page can
+continue only if `cut.next` confirms the operation and its `next_cursor`.
+Otherwise, `next_page` returns `Error::TruncatedPage` instead of ending the walk.
+Start a new paginator with a smaller `limit` or a larger `reply_chars` and
+the cursor returned by the last successful page (or the original starting
+cursor if no page succeeded). Errors do not advance the cursor.
 
 ## Generated contracts
 
@@ -558,10 +612,21 @@ final attempt. Missing or invalid headers stay absent. Without an echoed ID,
 
 `CallMetadata` also contains the answer's `degraded` and `ignored_args` notes:
 the fallbacks the answer was served from, and the request fields the server
-served the call without. Both are read from the body of a successful answer of
-any operation and are empty otherwise. Methods without options return the
-response alone: call the `*_with_options` method or `send` to read the notes.
-Routes outside the op registry carry none.
+served the call without. Both are read from the body of a 2xx answer of any
+operation that is returned or fails as not applied, and are empty otherwise.
+Methods without options return the response alone: call the `*_with_options`
+method or `send` to read the notes. Routes outside the op registry carry none.
+
+A 2xx answer that shows the server did not apply a request field the operation
+checks returns `Error::NotApplied { op, fields, stored }` in place of the
+response, and its `CallFailure` metadata keeps the notes. A server a release
+behind answers a call whose field it does not know without that field: it names
+the field in `ignored_args`, or answers without the field only a server that
+applied it sends. `fields` names the fields in the operation's order; `stored`
+is true when a write was stored without them, so sending it again writes it
+again. The error is `Dependency`, retryable only when nothing was stored. For an
+operation whose checked fields include `audience`, an answer that does not echo
+the audience the request sent is not applied either.
 
 `CallFailure.error` preserves the original `Error` classification and source.
 Its metadata is absent for validation and encoding failures. A network failure
@@ -578,7 +643,12 @@ incomplete responses, unless the answer shows nothing ran. HTTP 408 and
 `AUTH_UNAVAILABLE` are retried on any operation. `RetryTimeouts::Always` does
 not enable nonidempotent operations.
 
-Calls do not follow redirects. Retry and pacing defaults are:
+Calls do not follow redirects. An op call, `request_json`, a file upload or a
+file download answered with status 301, 302, 303, 307 or 308 returns
+`Error::Api` with that status, one fixed message that names `base_url`, the
+code `HTTP_ERROR` and `retryable` false. No code, category, retry hint or
+detail is read from that response's body, and no part of the body or of the
+`Location` header is in the error. Retry and pacing defaults are:
 
 - Up to 3 attempts on connection failures, HTTP 408 and HTTP 500–599.
   For a nonidempotent operation, only HTTP 408 and `AUTH_UNAVAILABLE`
@@ -716,9 +786,12 @@ before it. The body and query go out as given: no bound identity is added, and
 a route takes the org, namespace and other fields it needs from them.
 
 `request` returns the whole response of a status below 400 with its status and
-headers; a redirect is returned, not followed. `request_json` decodes the body
-as the requested type; an empty body decodes as an empty object and an invalid
-one is `Error::Protocol`. A status of 400 or higher is `Error::Api`. On a 429,
+headers; a redirect is returned, not followed, and is not the `Error::Api` an
+op call makes of one. A status of 400 or higher is `Error::Api`.
+`request_json` decodes the body of a 2xx response as the requested type; an
+empty body decodes as an empty object and an invalid one is `Error::Protocol`.
+Every other status is `Error::Api`, which for a redirect holds the fixed
+message described under [Retries and logging](#retries-and-logging). On a 429,
 the SDK resends after the server's hint and within the client's pacing budget.
 On a 401, it can resend once with a changed token as described in
 [Authentication](#authentication). The HTTP transport does not retry requests. A refused HTTP/2 stream
@@ -792,24 +865,50 @@ Construction and destruction are allowed inside Tokio, but blocking calls return
 `spawn_blocking` closures. Use the async client there or call from a separate
 OS thread. The default async feature set does not include the blocking client.
 
+## Agent workflows
+
+- **Ingest a local file.** Call `knowledge_start_file_ingest` to upload and
+  submit the file. Save the returned ingestion ID before calling
+  `knowledge_wait_for_ingest`, so a later process can resume waiting without
+  resubmitting the file.
+- **Stream an answer.** Use `client.assistant().stream(...)` for async
+  events, or the blocking client's assistant stream for a synchronous
+  iterator.
+- **Record one run.** Start with `client.start_run(...)`, use the handle's
+  bound client for the work, and finish the run explicitly. A run labels
+  calls without narrowing search to the run. `run.used(keys)` names the
+  memories it used, and `RunFinishOptions::memories_misled(keys)` those that
+  sent it the wrong way.
+- **Authenticate a workload.** Pass `MachineLogin` as the credential provider
+  to exchange a workload identity for a Loom token without a stored user login.
+- **Expose tools to a model.** Use `tool_definitions` to supply tool schemas
+  to the model and `client.tools()` to dispatch its calls through the
+  configured client. A memory `loom_recall` returns carries the marks that say
+  how far it holds, and the caller's private notes are among the memories
+  ([the fields](https://github.com/ClickHouse/loom/blob/main/docs/features/integrations/frameworks.md#what-loom_recall-returns)).
+
 ## Examples
 
 The [examples guide](examples/README.md) covers configuration, prerequisites,
 the call sequence, output and cleanup for each program:
 
-| Example                                                           | Demonstrates                                                                             |
-| ----------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| [memory.rs](examples/memory.rs)                                   | Save → read → lexical search → delete → confirm absence                                  |
-| [operations.rs](examples/operations.rs)                           | Async memory, knowledge and context calls, per-call options, metadata and request `send` |
-| [blocking.rs](examples/blocking.rs)                               | The memory, knowledge and context flow with the blocking client                          |
-| [renew_login.rs](examples/renew_login.rs)                         | Read memory using a stored login profile and its renewal credentials                     |
-| [agent_memory.rs](examples/agent_memory.rs)                       | Travel recall and grounded answers                                                       |
-| [document_search.rs](examples/document_search.rs)                 | Document citations and off-topic abstention                                              |
-| [code_lookup.rs](examples/code_lookup.rs)                         | Selected code lookup with bounded evidence                                               |
-| [fact_document_evidence.rs](examples/fact_document_evidence.rs)   | Identity-checked fact and document section reads                                         |
-| [multi_agent_handoff.rs](examples/multi_agent_handoff.rs)         | Task leases, result receipts and writer provenance                                       |
-| [support_agent_memory.rs](examples/support_agent_memory.rs)       | Customer isolation, revision and erasure                                                 |
-| [software_factory_memory.rs](examples/software_factory_memory.rs) | Derived source note and review-agent source recheck                                      |
+| Example                                                               | Demonstrates                                                                             |
+| --------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| [memory.rs](examples/memory.rs)                                       | Save → read → lexical search → delete → confirm absence                                  |
+| [operations.rs](examples/operations.rs)                               | Async memory, knowledge and context calls, per-call options, metadata and request `send` |
+| [blocking.rs](examples/blocking.rs)                                   | The memory, knowledge and context flow with the blocking client                          |
+| [renew_login.rs](examples/renew_login.rs)                             | Read memory using a stored login profile and its renewal credentials                     |
+| [ingest_file.rs](examples/ingest_file.rs)                             | Submit a local file, save the ingestion ID and wait for the job                          |
+| [assistant_stream.rs](examples/assistant_stream.rs)                   | Read assistant events from an async stream                                               |
+| [assistant_stream_blocking.rs](examples/assistant_stream_blocking.rs) | Read assistant events from a blocking iterator                                           |
+| [workload_auth.rs](examples/workload_auth.rs)                         | Read memory with workload identity credentials                                           |
+| [agent_memory.rs](examples/agent_memory.rs)                           | Travel recall and grounded answers                                                       |
+| [document_search.rs](examples/document_search.rs)                     | Document citations and off-topic abstention                                              |
+| [code_lookup.rs](examples/code_lookup.rs)                             | Selected code lookup with bounded evidence                                               |
+| [fact_document_evidence.rs](examples/fact_document_evidence.rs)       | Identity-checked fact and document section reads                                         |
+| [multi_agent_handoff.rs](examples/multi_agent_handoff.rs)             | Task leases, result receipts and writer provenance                                       |
+| [support_agent_memory.rs](examples/support_agent_memory.rs)           | Customer isolation, revision and erasure                                                 |
+| [software_factory_memory.rs](examples/software_factory_memory.rs)     | Derived source note and review-agent source recheck                                      |
 
 These seven scenarios correspond to the portable Python examples. The
 [parity table](examples/README.md#python-scenario-parity) also documents the
@@ -852,17 +951,20 @@ which every Loom client shares, and the sign-in command test reads
 `sdk/testdata/sign_in_commands.json`, which the Python, TypeScript, Go and Rust clients
 share, so the tests run from a repository checkout.
 
-The authenticated integration job runs `tests/live.rs` against a disposable
-Loom tenant. It checks memory persistence through the legacy and full wire APIs,
-namespace configuration, idempotency replay, and scope authorization. The test is
-ignored in ordinary Cargo runs. With an isolated authenticated server and its
-ClickHouse configured, run from the repository root:
+The authenticated integration job runs `tests/live.rs` and
+`tests/live_identity.rs` against a disposable Loom tenant. The first checks a run
+handle's stored identity, reliance and single finish, memory persistence through
+the legacy and full wire APIs, namespace configuration, idempotency replay, and
+scope authorization. The second checks which stored rows a call's identity
+targets and filters select, in both client configurations. The tests are ignored
+in ordinary Cargo runs. With an isolated authenticated server and its ClickHouse
+configured, run from the repository root:
 
 ```bash
 .venv/bin/python -m pytest -q tests/integration/_rust_sdk_ci.py
 ```
 
-The Python fixture mints the test's scoped tokens and runs the live Cargo test.
+The Python fixture mints the tests' scoped tokens and runs the live Cargo tests.
 
 The resolver setting selects dependencies compatible with your Rust version.
 A consuming application controls its own dependency lockfile.

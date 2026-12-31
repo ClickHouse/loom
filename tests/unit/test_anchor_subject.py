@@ -6,11 +6,14 @@ cite that marks the section, a rename that came with a docstring edit and marks 
 a cited member's edit that marks nothing, a signature edit read as a body edit, a
 companion row that raises the document-level part twice, a move written over a row a
 write replaced since it was read, a busy document's move lost instead of retried, a
-retry cut short that drops the documents it had not written yet, and rows checked past
-the pass's head (ahead rows) followed back to an older commit."""
+retry cut short that drops the documents it had not written yet, rows checked past the
+pass's head (ahead rows) followed back to an older commit, and a lost row a full recheck
+covers stamped with the pass's time, which restarts the days it is searched for in other
+files."""
 
 from __future__ import annotations
 
+import json
 from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
@@ -19,14 +22,17 @@ import pytest
 
 from server.code.app import anchor_follow
 from server.code.app import memory_links as code
+from server.code.app.anchor_reads import Range
 from server.code.app.index.gitrepo import CommitRef
 from server.code.domain.anchor import Definition, Link
 from server.code.domain.anchor_rows import Move
+from server.code.domain.declaration import fingerprint_version
 from server.knowledge.app import anchor_subject, mark_writes, source_claims
 from server.knowledge.app.anchor_pass import AnchorPassResult
 from server.knowledge.app.anchor_subject import DocumentAnchors
 from server.knowledge.app.mark_writes import WavePlan
-from server.knowledge.domain.anchor_rows import AnchorRow, anchor_row
+from server.knowledge.domain.anchor_check import CURSOR_NS
+from server.knowledge.domain.anchor_rows import AnchorRow, anchor_row, version_after
 from server.knowledge.domain.sections import SectionCol
 from server.knowledge.store import document_anchors, document_links, document_marks, document_parses
 from tests.unit.source_claims_fake import FakeLeases
@@ -40,12 +46,14 @@ HELD = [{"docs": [list(DOC), list(OTHER)]}, {"all": True}]
 
 
 class _Files:
-    """The mirror reads a pass makes: definitions by commit, ancestry, file commits."""
+    """The mirror reads a pass makes: definitions by commit, ancestry, ranges, file
+    commits."""
 
     def __init__(self) -> None:
         self.definitions: dict[tuple[str, str, str], Definition] = {}
         self.descends: set[tuple[str, str]] = set()
-        self.commits: dict[str, CommitRef] = {}
+        self.commits: dict[str, list[CommitRef]] = {}  # by path, newest first
+        self.ranges: dict[tuple[str, str], Range] = {}
         self.wide_ranges = 0
 
     async def defs(self, commit: str, path: str, name: str) -> list[Definition]:
@@ -55,7 +63,12 @@ class _Files:
     async def is_ancestor(self, ancestor: str, descendant: str) -> bool:
         return (ancestor, descendant) in self.descends
 
-    async def last_commits(self, base: str, head: str, paths: Sequence[str]) -> dict[str, Any]:
+    async def range(self, base: str, head: str) -> Range | None:
+        return self.ranges.get((base, head), Range(base, {}))
+
+    async def path_commits(
+        self, base: str, head: str, paths: Sequence[str]
+    ) -> dict[str, list[CommitRef]]:
         return {p: self.commits[p] for p in paths if p in self.commits}
 
 
@@ -168,9 +181,9 @@ def _subject(world: dict[str, Any]) -> DocumentAnchors:
     return world["subject"]  # type: ignore[no-any-return]
 
 
-async def _move(world: dict[str, Any], row: AnchorRow, link: Link) -> WavePlan:
+async def _move(world: dict[str, Any], row: AnchorRow, link: Link, *, latest: str = "") -> WavePlan:
     world["stored"][DOC] = [row]
-    await _subject(world).write_moves(ORG, CNS, [Move(row, link)], HEAD)
+    await _subject(world).write_moves(ORG, CNS, [Move(row, link, latest)], HEAD)
     (wave,) = world["waves"]
     return wave  # type: ignore[no-any-return]
 
@@ -248,11 +261,32 @@ async def test_change_kind_comes_from_the_signature_prints(world: dict[str, Any]
     assert row["change_kind"] == "signature" and row["mark_id"] == t.after.mark_id
 
 
-async def test_the_part_names_the_commit_and_author_that_changed_its_file(
+@pytest.mark.parametrize(
+    ("change", "row", "latest", "newest_first"),
+    [
+        # the follow named the commit that changed the code: a later one changed only
+        # other lines of its file
+        ({"changed_since": "c" * 40}, {}, "c" * 40, [("e" * 40, "bob"), ("c" * 40, "ada")]),
+        # changed again since it was marked: the newest one on its file
+        (
+            {"changed_since": BASE, "checked_hash": "body-2"},
+            {"state": "changed", "changed_since": BASE, "checked_hash": "body-1"},
+            "",
+            [("c" * 40, "ada"), ("e" * 40, "bob")],
+        ),
+    ],
+)
+async def test_the_part_names_the_commit_and_author_that_changed_its_code(
     world: dict[str, Any],
+    change: dict[str, Any],
+    row: dict[str, Any],
+    latest: str,
+    newest_first: list[tuple[str, str]],
 ) -> None:
-    world["files"].commits["src/billing.py"] = CommitRef(sha="c" * 40, author="ada", time=1)
-    wave = await _move(world, _row(), _changed())
+    world["files"].commits["src/billing.py"] = [
+        CommitRef(sha, author, time=1, rank=n) for n, (sha, author) in enumerate(newest_first)
+    ]
+    wave = await _move(world, _row(**row), _changed(**change), latest=latest)
     (t,) = wave.marks.transitions
     (part,) = t.after.parts
     assert (part["first_commit"], part["latest_author"]) == ("c" * 40, "ada")
@@ -289,6 +323,28 @@ async def test_a_move_of_a_row_a_write_replaced_is_dropped(world: dict[str, Any]
     assert wave.anchors == [] and not wave.marks
 
 
+async def test_a_covered_lost_row_keeps_the_time_it_was_lost_at(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A full recheck (a force-push) covers every row it finds unchanged. A lost one keeps
+    its `checked_at`, which `lost_rows` counts its search days from."""
+    lost_at, now = datetime(2025, 1, 1), datetime(2026, 1, 1)
+    missing, unresolved, fresh = rows = [
+        _row(anchor_key=key, state=state, checked_at=lost_at)
+        for key, state in (("k1", "missing"), ("k2", "unresolved"), ("k3", "fresh"))
+    ]
+    world["stored"][DOC] = rows
+    monkeypatch.setattr(anchor_subject, "naive_utc_now_ms", lambda: now)
+    await _subject(world).write_covered(ORG, CNS, rows, HEAD)
+    (wave,) = world["waves"]
+    version = version_after(100, now)
+    assert wave.anchors == [
+        anchor_row(missing, version=version, covered=1),
+        anchor_row(unresolved, version=version, covered=1),
+        anchor_row(fresh, version=version, covered=1, checked_commit=HEAD, checked_at=now),
+    ]
+
+
 async def test_a_busy_document_goes_to_the_retry_cursor(world: dict[str, Any]) -> None:
     world["claims"].busy.add(source_claims.claim_name(ORG, *DOC))
     world["stored"][DOC] = [_row()]
@@ -297,6 +353,20 @@ async def test_a_busy_document_goes_to_the_retry_cursor(world: dict[str, Any]) -
     assert world["result"].busy == 1
     held = await anchor_subject.retry_cursor(ORG, CNS).read()
     assert held == {"docs": [list(DOC)]}
+
+
+@pytest.mark.parametrize("cns", [CNS, "team/x", "50%", "a%2Fb", "a%25b"])
+def test_a_plain_orgs_retry_cursor_key_joins_its_names_as_they_are(cns: str) -> None:
+    """Fails when the key of an org whose name holds no `/` or `%` is not the two names
+    joined as they are, whatever the code namespace's name holds: the documents a
+    deployment holds under that key would not be retried."""
+    assert anchor_subject.retry_cursor(ORG, cns).name == f"retry/{ORG}/{cns}"
+
+
+def test_a_retry_cursors_key_names_one_repository() -> None:
+    """Fails when two repositories whose names join to one string share a key."""
+    assert anchor_subject.retry_cursor("a/b", "c").name == "retry/a%2Fb/c"
+    assert anchor_subject.retry_cursor("a", "b/c").name == "retry/a/b/c"
 
 
 def _busy_two(world: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
@@ -376,3 +446,52 @@ async def test_ahead_rows_and_owed_baselines_are_left_out(world: dict[str, Any])
     owed = _row(anchor_key="k4", fingerprint_version="")
     kept = await _subject(world)._ready([current, older, ahead, owed])
     assert [r["anchor_key"] for r in kept] == ["k1", "k2"]
+
+
+async def test_a_pass_with_no_deadline_writes_its_followed_and_parked_rows_in_path_order(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The follow of `BASE..HEAD`, then the retry of the paths that did not parse, with the
+    default `until`: each writes its rows in path order, one claim wave each, the head is
+    recorded checked and no parked path is left owed."""
+    version = fingerprint_version()
+    followed = [
+        _row(anchor_key=f"f{i}", path=f"src/f{i}.py", fingerprint_version=version)
+        for i in (2, 0, 1)
+    ]
+    parked = [
+        _row(anchor_key=f"p{i}", path=f"src/p{i}.py", fingerprint_version=version) for i in (1, 0)
+    ]
+    world["stored"][DOC] = followed + parked
+    world["files"].ranges[BASE, HEAD] = Range(BASE, {r["path"]: r["path"] for r in followed})
+    unparsed = anchor_follow.unparsed_cursor(CURSOR_NS, ORG, CNS).name
+    world["cursors"].values[unparsed] = json.dumps(sorted(r["path"] for r in parked))
+    checked: list[str] = []
+
+    async def rows_for_paths(org: str, cns: str, paths: Any) -> list[AnchorRow]:
+        return [r for r in followed + parked if r["path"] in paths]
+
+    async def none(*_: Any, **__: Any) -> list[Any]:
+        return []
+
+    async def set_checked_head(org: str, cns: str, head: str, *, mark: str) -> None:
+        checked.append(head)
+
+    async def recheck(subject: Any, org: str, cns: str, rows: list[AnchorRow], *_: Any) -> Any:
+        """Every row's definition was edited where it is."""
+        return [Move(r, _changed(path=r["path"])) for r in rows]
+
+    monkeypatch.setattr(document_anchors, "follow_rows_for_paths", rows_for_paths)
+    monkeypatch.setattr(document_anchors, "lost_rows", none)
+    monkeypatch.setattr(code, "commits_after", none)
+    monkeypatch.setattr(code, "set_checked_head", set_checked_head)
+    monkeypatch.setattr(anchor_follow, "_recheck", recheck)
+    subject, files, result = _subject(world), world["files"], world["result"]
+    await anchor_follow.follow_to(subject, ORG, CNS, BASE, HEAD, files, result)
+    await anchor_follow.retry_unparsed(subject, ORG, CNS, HEAD, files, result)
+    assert [[(r["anchor_key"], r["state"]) for r in w.anchors] for w in world["waves"]] == [
+        [("f0", "changed"), ("f1", "changed"), ("f2", "changed")],
+        [("p0", "changed"), ("p1", "changed")],
+    ]
+    assert checked == [HEAD] and world["cursors"].values[unparsed] == "[]"
+    assert world["result"].rechecked == 5

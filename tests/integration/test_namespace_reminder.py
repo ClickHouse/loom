@@ -60,6 +60,7 @@ from server.observability.budget_notifications import writer_lease_name
 from server.tasks.app import reminders as reminder_tasks
 from server.tasks.domain.reminders import REMINDER_AGENT, REMINDER_KIND, REMINDER_SUBJECT
 from server.tasks.store import repo as task_repo
+from server.tasks.store.rows import NONE_LEFT_OUT
 from server.workers import pass_context
 from tests.integration._resources import past_rate_limit, unique_org
 from tests.integration.test_worker_copy_withhold import _stamp_source
@@ -177,7 +178,9 @@ class _Api:
 @pytest.fixture
 async def api(control_plane_url: str, mint_test_token: Any) -> AsyncIterator[_Api]:
     org = unique_org("reminder")
-    token = mint_test_token(org=org, namespaces=["*"], roles=["org_admin", "admin", "writer"])
+    token = mint_test_token(
+        org=org, namespaces=["*"], roles=["org_admin", "admin", "writer"], subject=OWNER
+    )
     async with httpx.AsyncClient(
         base_url=control_plane_url,
         headers={"Authorization": f"Bearer {token}"},
@@ -1035,7 +1038,7 @@ async def test_a_proposal_posts_once_it_has_waited_14_whole_days(
 
 
 async def test_next_weeks_task_shows_the_proposal_the_report_and_the_draft(
-    api: _Api, ch_client: Any, own_passes: Pass
+    api: _Api, ch_client: Any, own_passes: Pass, mint_test_token: Any
 ) -> None:
     """Fails when a proposal that has waited 15 days, an open report or a pending
     definition draft is missing from the next week's task, when a proposal filed today
@@ -1049,8 +1052,13 @@ async def test_next_weeks_task_shows_the_proposal_the_report_and_the_draft(
 
     # This week: the item under stewardship posts for `main`, with the zeros beside it.
     proposal_key, proposal_text = "runbook/failover", f"Fail over by hand, note {uuid.uuid4().hex}."
+    # The setup account sees both teams. The proposal comes from a writer on this one.
+    author = mint_test_token(
+        org=org, namespaces=[main], roles=["writer"], subject="author", is_service_account=False
+    )
     filed = await api.post(
         "memory.set",
+        token=author,
         namespace=main,
         agent="-",
         memory_key=proposal_key,
@@ -1272,7 +1280,9 @@ async def test_a_pass_over_500_namespaces_stays_inside_its_budget(
 
     # Each reminder is dismissed, as a reader of the inbox would: the 50 namespaces then
     # hold the week's task and no open reminder.
-    posted = await task_repo.list_tasks(org, kinds=[REMINDER_KIND], limit=len(names))
+    posted = await task_repo.list_tasks(
+        org, kinds=[REMINDER_KIND], limit=len(names), left_out=NONE_LEFT_OUT
+    )
     assert len(posted) == 50
     for task in posted:
         assert await reminder_tasks.cancel_reminder(task, "read")
@@ -1487,24 +1497,28 @@ _ROUND_NAMESPACES, _ROUND_WITHHELD = 2000, 200
 _ROUND_START_SECONDS = 5
 
 
-def _stamp_reads(ch_client: Any, org: str, since: datetime) -> dict[tuple[str, str], int]:
+def _stamp_reads(ch_client: Any, org: str, since: datetime) -> dict[tuple[str, bool, str], int]:
     """The statements of the stamp read (query tag `knowledge.copy_stamps`) that named
-    the org since `since`, counted by the table read and the namespace named."""
+    the org since `since`, counted by the table read, whether it is the read of the
+    switches still retiring copies, and the namespace named."""
     ch_client.command("SYSTEM FLUSH LOGS query_log")
     rows = ch_client.query(
-        "SELECT tables[1] AS read, extract(query, {named:String}) AS namespace, count() AS n "
+        "SELECT tables[1] AS read, position(query, 'startsWith(state_key') > 0 AS switches, "
+        "extract(query, {named:String}) AS namespace, count() AS n "
         "FROM system.query_log "
         "WHERE type = 'QueryFinish' AND is_initial_query "
         "AND event_time >= {since:DateTime} "
         "AND startsWith(log_comment, 'knowledge.copy_stamps') "
-        "AND position(query, {org:String}) > 0 GROUP BY read, namespace",
+        "AND position(query, {org:String}) > 0 GROUP BY read, switches, namespace",
         parameters={
             "named": "(round-\\d{4})",
             "org": org,
             "since": since.replace(tzinfo=None, microsecond=0),
         },
     ).result_rows
-    return {(str(read), str(namespace)): int(n) for read, namespace, n in rows}
+    return {
+        (str(read), bool(switches), str(namespace)): int(n) for read, switches, namespace, n in rows
+    }
 
 
 @pytest.mark.slow
@@ -1518,12 +1532,12 @@ async def test_a_round_over_2000_namespaces_reads_each_namespaces_stamps_once(
     """2,000 namespaces that named an inbox, each with one assigned source, 200 of them
     withheld. A pass stops starting namespaces at its budget and the next continues
     after its cursor. Fails when, over one round, a namespace is derived twice or not
-    at all, its stamps are read by more than one registry statement and one state
-    statement, or another number of tasks than 200 carries the key. Then eight passes
-    at once over the 200 namespaces, the stamp read failing for the first: fails when
-    that pass posts or cancels a task (stamps read as no withheld source cancel the
-    week's task as `nothing waits`), or a namespace ends with another number of tasks
-    of the week than one."""
+    at all, its stamps are read by more than one registry statement, one state
+    statement and one statement of the switches, or another number of tasks than 200
+    carries the key. Then eight passes at once over the 200 namespaces, the stamp read
+    failing for the first: fails when that pass posts or cancels a task (stamps read as
+    no withheld source cancel the week's task as `nothing waits`), or a namespace ends
+    with another number of tasks of the week than one."""
     org = worker_source_org(api.org)
     names = [f"round-{i:04d}" for i in range(_ROUND_NAMESPACES)]
     withheld = names[:: _ROUND_NAMESPACES // _ROUND_WITHHELD]
@@ -1582,8 +1596,12 @@ async def test_a_round_over_2000_namespaces_reads_each_namespaces_stamps_once(
     assert derived == dict.fromkeys(names, 1)
     reads = _stamp_reads(ch_client, org, since)
     assert reads == {
-        (table, name): 1
-        for table in (sources_store.TABLE, sources_store.STATE_TABLE)
+        (table, switches, name): 1
+        for table, switches in (
+            (sources_store.TABLE, False),
+            (sources_store.STATE_TABLE, False),
+            (sources_store.STATE_TABLE, True),
+        )
         for name in names
     }, sorted(reads.items())[:5]
     carrying = ch_client.query(

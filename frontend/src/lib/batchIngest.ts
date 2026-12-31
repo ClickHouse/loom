@@ -12,6 +12,7 @@ import {
   cancelIngestion,
   type Identity,
   type KnowledgeFormats,
+  type KnowledgeIngestFields,
   type KnowledgeIngestStatus,
   listKnowledge,
 } from "../api";
@@ -25,11 +26,15 @@ import {
   ingestClock,
   ingestFile,
   ingestStep,
+  isMediaJob,
+  MAIL_FIELDS,
   stopFoundPublished,
   titleFromName,
+  transcribedLine,
 } from "./fileIngest";
 import { CREATE_ONLY } from "./guardedWrite";
 import { inTurn } from "./inTurn";
+import { NotAppliedError, notAppliedLine, requireApplied } from "./notApplied";
 
 /** A batch's jobs open at once (queued or running), across all its namespaces. */
 export const BATCH_OPEN = 3;
@@ -86,6 +91,8 @@ export interface BatchRow {
   kept?: KeptFields;
   /** Its job, while open, so Stop can cancel it. */
   ingestionId?: string;
+  /** Its job that failed, by its id: shown with Copy, and what retries it by that id. */
+  failedJob?: string;
 }
 
 /** What a replaced document keeps, as the one-file Replace does. */
@@ -101,9 +108,9 @@ export interface PickedEntry {
   path: string;
 }
 
-/** Why a folder is not read while the Library has not listed all its collections. */
+/** Why a folder is not read while the Documents page has not listed all its collections. */
 const FOLDERS_LATER =
-  "folders are taken once the Library has listed its collections, and not when it holds too many to list";
+  "folders are taken once the Documents page has listed its collections, and not when it holds too many to list";
 
 /** What a drop left unread, in words; "" for none. */
 export function foldersNotRead(folders: number, later = false): string {
@@ -344,8 +351,14 @@ export function skipRepeats(rows: BatchRow[], where: (r: BatchRow) => string): B
 /** The states of a file that went to its collection. */
 const SENT: ReadonlySet<RowState> = new Set(["done", "partial", "working", "goes_on"]);
 
+/** What one row's file takes over a batch's fields (`BatchOptions.fieldsOf`). */
+type RowFields = Pick<KnowledgeIngestFields, "mailbox" | "mail_source" | "own_mail" | "allow_partial">;
+
 export interface BatchOptions {
   fields: { tags: string[]; allow_partial: boolean };
+  /** What one row's file takes over `fields`: a mail file's mailbox and mail source, or
+   *  `own_mail`, and no `allow_partial`, which a mail job does not read. */
+  fieldsOf?: (row: BatchRow) => RowFields;
   /** Sends no more files. A job already queued goes on, unless `cancelling` says the
    *  person stopped the batch, when its row cancels it. */
   signal: AbortSignal;
@@ -371,8 +384,11 @@ async function sendRow(start: BatchRow, opts: BatchOptions): Promise<void> {
     opts.onRow(row);
   };
   const fresh = !!row.fresh;
+  const own: RowFields = opts.fieldsOf?.(row) ?? {};
+  // Who a mail file is for, which a server a release behind does not read (`cancelUnapplied`).
+  const required = MAIL_FIELDS.filter((f) => own[f]);
   // A row sent again (Retry failed) may carry the job of its last run: that one is over.
-  set({ state: "sending", line: "Uploading…", ingestionId: undefined });
+  set({ state: "sending", line: "Uploading…", ingestionId: undefined, failedJob: undefined });
   try {
     const status: KnowledgeIngestStatus = await ingestFile(
       row.target,
@@ -385,6 +401,7 @@ async function sendRow(start: BatchRow, opts: BatchOptions): Promise<void> {
         description: row.kept?.description ?? "",
         tags: [...new Set([...(row.kept?.tags ?? []), ...opts.fields.tags])],
         allow_partial: opts.fields.allow_partial,
+        ...own,
         // A new source publishes only while none is live: a second job for it (a retry
         // after a lost answer) fails instead of publishing twice. A replacement publishes
         // over whatever is live: the list serves no revision to guard it with (the one-file
@@ -397,7 +414,11 @@ async function sendRow(start: BatchRow, opts: BatchOptions): Promise<void> {
       },
       {
         signal: opts.signal,
-        onQueued: (ingestionId) => set({ ingestionId }),
+        onQueued: (ingestionId, ignored) => {
+          set({ ingestionId });
+          // Throws before the first poll when the server did not read them.
+          requireApplied("knowledge.ingest", { ignored_args: ignored }, required);
+        },
         // Into a collection made a moment ago, a refusal can mean another replica has not
         // learned of it yet.
         retry: (step) =>
@@ -412,6 +433,10 @@ async function sendRow(start: BatchRow, opts: BatchOptions): Promise<void> {
     );
     set({ ingestionId: undefined, ...ended(status, row) });
   } catch (e) {
+    if (e instanceof NotAppliedError && row.ingestionId) {
+      await cancelUnapplied(row.target, row.ingestionId, e.fields, set);
+      return;
+    }
     if (opts.signal.aborted && row.ingestionId) {
       if (opts.cancelling?.()) await cancelRow(row.target, row.ingestionId, set);
       else set({ state: "goes_on", line: STILL });
@@ -440,6 +465,26 @@ async function sendRow(start: BatchRow, opts: BatchOptions): Promise<void> {
 
 const STILL = "Loom stopped reporting on it; it appears once it publishes and the list is reloaded";
 
+/** Cancel a row's job that a server a release behind queued without `fields`, a mail
+ *  file's mailbox, as one text document every reader of the namespace reads: one that
+ *  published meanwhile is added without them, and the line says so. */
+async function cancelUnapplied(
+  target: BatchRow["target"],
+  ingestionId: string,
+  fields: readonly string[],
+  set: (patch: Partial<BatchRow>) => void,
+): Promise<void> {
+  try {
+    const out = await cancelIngestion(target, ingestionId);
+    if (stopFoundPublished(out)) set({ state: "done", line: notAppliedLine(fields, { stored: "Added" }) });
+    else
+      set({ state: "failed", line: notAppliedLine(fields, { then: "The upload was cancelled; nothing was stored." }) });
+  } catch (e) {
+    const line = notAppliedLine(fields, { then: "Cancelling the upload failed, so it may be added without them:" });
+    set({ state: "failed", line: `${line} ${errorLine(e)}` });
+  }
+}
+
 /** Cancel a stopped row's job (`knowledge.ingest_cancel`): one that published meanwhile
  *  is added, one that ended otherwise says how. Every open job is cancelled by its own
  *  row, also one whose ingest answered after Stop. */
@@ -465,6 +510,8 @@ async function cancelRow(
 /** A finished job's row state and line. */
 function ended(status: KnowledgeIngestStatus, row: BatchRow): Partial<BatchRow> {
   if (!status.found) return { state: "failed", line: "Loom no longer knows this job" };
+  if (isMediaJob(status) && (status.state === "ready" || status.state === "partial"))
+    return { state: "done", line: `Revision ${status.revision}, ${transcribedLine(status)}` };
   if (status.state === "ready") return { state: "done", line: `Revision ${status.revision}` };
   if (status.state === "partial") {
     const lost = status.coverage?.lost?.length ? status.coverage.lost.join(", ") : "part of it";
@@ -476,5 +523,9 @@ function ended(status: KnowledgeIngestStatus, row: BatchRow): Partial<BatchRow> 
   if (heldBySuite(status)) return { state: "suite_held", line: ingestStep(status) };
   if (status.error_code === "revision_conflict" && !row.replaces)
     return { state: "skipped", line: "A document with this source is already here" };
-  return { state: "failed", line: status.error_message || "The file could not be read" };
+  return {
+    state: "failed",
+    line: status.error_message || "The file could not be read",
+    failedJob: status.state === "failed" ? status.ingestion_id : undefined,
+  };
 }

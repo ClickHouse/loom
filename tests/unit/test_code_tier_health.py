@@ -118,10 +118,29 @@ FAILING_FULL = tier_health.failed(None, "clang_full", "harness exit 1: x", T0).t
             "./objects\nfatal: failed to write object",
             "permission",
         ),
+        # Loom's refusal of an entry's remote
+        (
+            "repository job refused: the entry's remote is not a path on the server or a "
+            "remote code.repo.add takes",
+            "egress",
+        ),
     ],
 )
 def test_an_error_is_classified_into_its_kind(text: str, kind: str) -> None:
     assert tier_health.classify(text) == kind
+
+
+def test_a_full_dependents_queue_is_its_own_kind_whose_fix_is_the_drain() -> None:
+    """The record keeps the error's class name (`caller_text`), so `ScanQueueFull`, which a
+    worker of the previous version raises on a full scan record, is what the kind's pattern
+    reads."""
+    error = f"commit {'c' * 12}: ScanQueueFull"
+    record = tier_health.failed(None, "ingest", error, T0)
+    assert record.kind == "dependents_backlog"
+    assert "LOOM_CODE_INGEST_DEPENDENTS_DRAIN_PER_PASS" in record.fix
+    assert tier_health.owner(record.kind) == "operator"
+    assert tier_health.reason(record.kind) == "repair queue full"
+    assert tier_health.error_line(record.kind, record.error) == error
 
 
 def test_an_egress_fix_names_the_proxy_that_refused(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -153,6 +172,34 @@ def test_an_egress_fix_names_the_proxy_that_refused(monkeypatch: pytest.MonkeyPa
         assert record.kind == "egress" and record.error.endswith(reason)
         assert record.fix.startswith("Loom refused the job")
         assert tier_health.error_line("egress", record.error).endswith(reason)
+
+
+def test_the_refusal_of_an_entrys_remote_has_a_fix_of_its_own(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the record of Loom's refusal of an entry's remote is another kind than
+    `egress`, when its error or error line is another text than the fixed sentence, or
+    when its fix is the allowlist's or a proxy's: it says what the entry's admin and the
+    operator do, with the git proxy set too, where every other `egress` text reads as
+    that proxy's refusal."""
+    from server.code.domain.index.state import UNREAD_REMOTE_REFUSAL
+    from server.settings import settings
+
+    for proxy in ("", "http://proxy.example:3128"):
+        monkeypatch.setattr(settings, "code_git_proxy_url", proxy)
+        record = tier_health.failed(None, "fetch", UNREAD_REMOTE_REFUSAL, T0)
+        assert (record.kind, record.error) == ("egress", UNREAD_REMOTE_REFUSAL)
+        assert tier_health.error_line("egress", record.error) == UNREAD_REMOTE_REFUSAL
+        for named in (
+            "code.repo.add",
+            "git_remote",
+            "github_token",
+            "a path on the server",
+            "does not print",
+        ):
+            assert named in record.fix
+        assert "outbound_hosts_allowlist" not in record.fix and "git proxy" not in record.fix
+        assert tier_health.fix_for("egress", record.error, name_where=False) == record.fix
 
 
 def test_a_harness_exit_that_names_a_network_error_is_a_network_failure() -> None:
@@ -266,7 +313,7 @@ def test_a_credential_fix_names_the_host_the_submodule_and_the_setting() -> None
 @pytest.mark.parametrize(
     "secret",
     [
-        "https://x-access-token:ghs_abcdefghijklmnopqrstuvwxyz0123@github.com/o/r",
+        "https://x-access-token:" + "ghs_abcdefghijklmnopqrstuvwxyz0123@github.com/o/r",
         "token ghp_abc" + "0" * 33,
         "Authorization: Basic eC1hY2Nlc3MtdG9rZW46c2VjcmV0",
         "github_pat_11ABCDEFG0123456789_abcdefghijklmnop",
@@ -649,7 +696,7 @@ async def test_a_lost_lease_records_nothing() -> None:
     repo = _StateRepo()
 
     async def lost(*_: Any) -> None:
-        raise EntryLockLost("entry lease lost")
+        raise EntryLockLost("scip_entry:o/n")
 
     await _run_tier("server.code.workers.scip_delta", repo, lost)
     assert repo.writes == []
@@ -810,7 +857,7 @@ def test_as_of_counts_a_compiler_tiers_lag_from_the_published_status() -> None:
 
 def test_a_remote_url_credential_is_redacted_from_a_fetch_error() -> None:
     health = tier_health.failed(
-        None, "fetch", "fetch https://bot:s3cretvalue@git.example.com/o/r.git: refused", T0
+        None, "fetch", "fetch https://bot:" + "s3cretvalue@git.example.com/o/r.git: refused", T0
     )
     assert "s3cretvalue" not in health.error
     assert "https://***@git.example.com/o/r.git" in health.error
@@ -860,7 +907,7 @@ async def test_an_entry_a_held_call_stopped_is_not_recorded_healthy() -> None:
 
     fresh = PassBudget(started=time.monotonic(), stop_after=time.monotonic() + 600)
     await ingest_pass._run_leg(result, fresh, [plan], "walk", held)
-    ingest_pass._ingest_served(plan.cfg, result)
+    await ingest_pass._ingest_served(_StateRepo(), plan.cfg, result)
     assert result.unserved == {("o", "code-x")}
     assert result.tier_outcomes == {}
     assert not result.partial
@@ -884,8 +931,8 @@ async def test_a_held_commit_is_not_recorded_healthy(monkeypatch: pytest.MonkeyP
     stream = pass_stream.CommitStream(_Cfg(), _StateRepo(), "b" * 40, "a" * 40, ["c" * 40], result)
     stream._ctx = {}
     assert await stream.step(None) is False
-    ingest_pass._ingest_served(_Cfg(), result)
-    assert result.tier_outcomes == {}
+    await ingest_pass._ingest_served(_StateRepo(), _Cfg(), result)
+    assert result.tier_outcomes == {} and result.unblocked == set()
 
 
 @pytest.mark.asyncio
@@ -943,7 +990,7 @@ async def test_scip_full_records_the_full_run(
             "4.0 GiB free at /cache, at or below the 5 GiB reserve (LOOM_CODE_MIN_FREE_DISK_GB)"
         ),
         "error": recorder.ToolOutputError("git submodule failed: Could not resolve host: h"),
-        "lease_lost": EntryLockLost("entry lease lost"),
+        "lease_lost": EntryLockLost("scip_entry:o/n"),
     }.get(outcome)
 
     async def full_index(*_: Any, **__: Any) -> Any:
@@ -1005,7 +1052,8 @@ def test_a_full_disk_is_disk_even_when_the_transfer_hung_up() -> None:
     assert tier_health.classify(text) == "disk"
 
 
-def test_an_ingest_pass_records_the_parser_tier_ok_only_for_an_entry_served_in_full() -> None:
+@pytest.mark.asyncio
+async def test_an_ingest_pass_records_the_parser_tier_ok_only_for_an_entry_served_in_full() -> None:
     from server.code.app.index import ingest_pass
     from server.code.app.index.pass_budget import CodeIngestResult
 
@@ -1014,9 +1062,85 @@ def test_an_ingest_pass_records_the_parser_tier_ok_only_for_an_entry_served_in_f
     result = CodeIngestResult()
     result.cut("code-y:walk", cfg=cut_cfg)
     for cfg in (_Cfg(), cut_cfg, other_org):
-        ingest_pass._ingest_served(cfg, result)
+        await ingest_pass._ingest_served(_StateRepo(), cfg, result)
     # another org's entry of the same namespace was served: the cut is not its
     assert result.tier_outcomes == {("o", "code-x", "ingest"): "", ("p", "code-y", "ingest"): ""}
+
+
+def _failing(kind: str, error: str) -> str:
+    """A failing ingest record of `kind`, as `recorder.record` stores it."""
+    return json.dumps(
+        {
+            "error": error,
+            "failed_passes": 148,
+            "failing_since": "2026-01-01T00:00:00+00:00",
+            "fix": "",
+            "kind": kind,
+            "last_failed_at": "2026-01-02T00:00:00+00:00",
+            "last_ok_at": "",
+            "state": "failing",
+        }
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("kind", "error", "unblocked", "readable", "cleared"),
+    [
+        ("dependents_backlog", "commit aaaaaaaaaaaa: ScanQueueFull", True, True, True),
+        ("unknown", "commit bbbbbbbbbbbb: a write timed out", True, True, False),
+        ("dependents_backlog", "commit aaaaaaaaaaaa: ScanQueueFull", False, True, False),
+        ("dependents_backlog", "commit aaaaaaaaaaaa: ScanQueueFull", True, False, False),
+    ],
+    ids=["dependents_backlog", "another kind", "commits waited", "record unreadable"],
+)
+async def test_a_cut_pass_whose_commits_did_not_wait_clears_only_a_dependents_backlog_record(
+    monkeypatch: pytest.MonkeyPatch,
+    kind: str,
+    error: str,
+    unblocked: bool,
+    readable: bool,
+    cleared: bool,
+) -> None:
+    """A budget cut leaves the entry unserved, so its parser tier is not known healthy. A
+    `dependents_backlog` record says the next commit waits for the drain: an entry whose
+    commits did not wait this pass (one landed, or none was left) shows it no longer does,
+    and the recovered record is written. A record of another kind stays, since a commit
+    that did not wait says nothing about it, and so does the backlog record of an entry
+    whose commits waited or whose record cannot be read."""
+    from server.code.app.index import ingest_pass
+    from server.code.app.index.pass_budget import CodeIngestResult
+
+    now = datetime(2026, 1, 3, tzinfo=UTC)
+    monkeypatch.setattr(recorder, "utc_now", lambda: now)
+    stored = _failing(kind, error)
+    repo = _StateRepo({"tier_health:ingest": stored})
+    if not readable:
+
+        async def unreadable(org: str, ns: str, key: str) -> str:
+            raise RuntimeError("the state read timed out")
+
+        monkeypatch.setattr(repo, "get_state", unreadable)
+    result = CodeIngestResult()
+    result.cut("code-x:walk", cfg=_Cfg())
+    if unblocked:
+        result.unblocked.add(("o", "code-x"))
+    await ingest_pass._ingest_served(repo, _Cfg(), result)
+    for (org, ns, tier), failure in result.tier_outcomes.items():
+        await recorder.record(repo, org, ns, tier, failure or None)
+    if not cleared:
+        assert result.tier_outcomes == {} and repo.writes == []
+        return
+    assert json.loads(repo.state["tier_health:ingest"]) == {
+        "error": "",
+        "failed_passes": 0,
+        "failing_since": "",
+        "fix": "",
+        "kind": "",
+        "last_failed_at": "",
+        "last_ok_at": "2026-01-03T00:00:00+00:00",
+        "state": "ok",
+    }
 
 
 @pytest.mark.asyncio
@@ -1039,6 +1163,34 @@ async def test_a_failed_clone_records_the_fetch_tier(
     assert await ingest_pass._run_repo(cfg, result) is None
     error = result.tier_outcomes[("o", "code-x", "fetch")]
     assert error.startswith("clone https://github.com/o/r.git: fatal: could not read Username")
+
+
+@pytest.mark.asyncio
+async def test_a_clone_refused_for_the_entrys_remote_records_the_sentence_alone(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Fails when the clone step of a pass records, for Loom's refusal of an entry's
+    remote, another text in the `fetch` tier than the fixed sentence: the record holds
+    no part of the remote."""
+    from server.code.app.index import bootstrap, ingest_pass
+    from server.code.app.index.pass_budget import CodeIngestResult
+    from server.code.domain.index.state import UNREAD_REMOTE_REFUSAL
+
+    async def refused_clone(*_: Any) -> tuple[bool, str]:
+        return False, UNREAD_REMOTE_REFUSAL
+
+    monkeypatch.setattr(bootstrap, "clone_in_background", refused_clone)
+    cfg = type(
+        "Refused",
+        (_Cfg,),
+        {
+            "git_dir": str(tmp_path / "none.git"),
+            "git_remote": "git+ssh://git@git.example/acme/api.git",
+        },
+    )()
+    result = CodeIngestResult()
+    assert await ingest_pass._run_repo(cfg, result) is None
+    assert result.tier_outcomes[("o", "code-x", "fetch")] == UNREAD_REMOTE_REFUSAL
 
 
 @pytest.mark.asyncio
@@ -1117,7 +1269,7 @@ async def test_a_walk_step_that_fails_in_its_own_handler_records_the_ingest_tier
     result = CodeIngestResult()
     run = ingest_pass._maybe_reconcile if step == "reconcile" else ingest_pass._maybe_rechunk
     await run(repo, _Cfg(), "a" * 40, result)  # logged, never raised
-    ingest_pass._ingest_served(_Cfg(), result)
+    await ingest_pass._ingest_served(_StateRepo(), _Cfg(), result)
     assert result.tier_outcomes[("o", "code-x", "ingest")] == f"{step}: RuntimeError"
 
 

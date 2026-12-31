@@ -94,6 +94,12 @@ def test_a_query_is_read_for_tests_and_documents_as_the_index_reads_it() -> None
     assert sorted(pointers.DOC_WORDS) == intent["doc_words"]
     assert pointers.LONG_QUERY_LEXEMES == intent["long_query_lexemes"]
     assert pointers.INTENT_HEAD_LEXEMES == intent["intent_head_lexemes"]
+    unit = {"path": "tests/probe.py", "kind": "function", "start_line": 1, "end_line": 3}
+    reply = {"retrieval_risk": "low", "results": [unit]}
+    for case in intent["intent"]:
+        query = case["query"]
+        block = pointers.block_for(query, {**SENT, "query": query}, reply)
+        assert bool(block) == case["tests"], query
 
 
 def test_the_cut_never_sends_half_a_character() -> None:
@@ -528,6 +534,7 @@ def serve_deployment(monkeypatch: pytest.MonkeyPatch) -> Deployment:
         return 0.30, 0.22, 0.62
 
     monkeypatch.setattr(handler, "index_as_of", as_of)
+    monkeypatch.setattr("server.code.app.common.index_as_of", as_of)
     monkeypatch.setattr(handler, "resolve_code_thresholds", uncalibrated)
     monkeypatch.setattr(embedding, "get_embedder", lambda: served.embedder)
     monkeypatch.setattr(llm_client, "get_llm_client", lambda *a, **k: served.llm)

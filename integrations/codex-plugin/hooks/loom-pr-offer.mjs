@@ -17,6 +17,9 @@
 //
 //   LOOM_PR_DECISIONS=off   no offers (or `pr_decisions` in ~/.loom/config.json, or the
 //                           `pr_decisions` install option)
+//   LOOM_NO_RECALL_AGENTS   no offers to the subagent types it names (lib/recall-gate.mjs)
+//   LOOM_RECALL_HOLDOUT     no offers in the percent of sessions it holds out
+//                           (lib/recall-labels.mjs)
 
 import { planeEnabled, readStdinJson, runHookMain, scheduleExit } from "../lib/loom-client.mjs";
 import { offerFor } from "../lib/pr-offer.mjs";

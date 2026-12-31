@@ -5,6 +5,7 @@ sentence an answer's `next` carries."""
 from __future__ import annotations
 
 import uuid
+from collections.abc import Iterator
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,6 +15,7 @@ import pytest
 
 from server.knowledge.app import resting_documents as rd
 from server.memory.api.models_decision import RestingDocumentOut
+from tests.unit import receipt_fakes
 
 _D = "decision:0123456789abcdef"
 _E = "decision:fedcba9876543210"
@@ -31,12 +33,13 @@ async def test_lists_twenty_readable_and_counts_readable_only(
     removed = ("docs", "page-07.md")
     untitled = ("docs", "page-03.md")  # deleted after its head was read
     asked: dict[str, Any] = {}
+    classes = {"page-01.md": "external", "page-02.md": "asserted"}
 
     async def resting_pages(org, namespace, keys, *, limit, ch=None):
         asked["pages"] = (org, namespace, list(keys), limit)
         return pages
 
-    async def readable(org, targets, *, verified=False):
+    async def readable(org, targets):
         return {t for t in targets if t[0] != "private"}
 
     async def document_heads(org, targets, *, deleted=False):
@@ -50,13 +53,17 @@ async def test_lists_twenty_readable_and_counts_readable_only(
                 "namespace": ns,
                 "source_uri": uri,
                 "title": "" if uri == "page-00.md" else uri.upper(),
+                "revision": 1,
+                # a synced page, one written in Loom, and the rest written before
+                # documents stored a class
+                "source_class": classes.get(uri, ""),
             }
             for ns, uri in addresses
             if (ns, uri) != untitled
         ]
 
     monkeypatch.setattr(document_links, "resting_pages", resting_pages)
-    monkeypatch.setattr(link_targets, "readable", readable)
+    monkeypatch.setattr(link_targets, "readable_rows", readable)
     monkeypatch.setattr(link_targets, "document_heads", document_heads)
     monkeypatch.setattr(documents, "page_documents", page_documents)
     out = await rd.resting_documents("o", "n", [_D])
@@ -73,6 +80,58 @@ async def test_lists_twenty_readable_and_counts_readable_only(
         namespace="docs", source_uri="page-00.md", title="page-00.md"
     )
     assert out.listed[1].title == "PAGE-01.MD" and out.listed[3].title == "page-03.md"
+    # A title names its document's copied class, so the fence reaches a synced page's
+    # title, and one of no stored class reads as copied; a source_uri names none.
+    assert [d.source_class for d in out.listed[:5]] == ["", "external", "", "", "imported"]
+
+
+@pytest.fixture
+def written(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[list[dict[str, Any]]]]:
+    yield from receipt_fakes.captured_inserts(monkeypatch)
+
+
+async def test_a_listed_document_is_receipted_at_the_revision_its_title_was_read_from(
+    monkeypatch: pytest.MonkeyPatch, written: list[list[dict[str, Any]]]
+) -> None:
+    """decision.record's receipts of the documents it lists: each at the revision of the
+    row its title was read from, and one the titles read missed at 0, not recorded, so
+    every listed document has one."""
+    from server.knowledge.app import link_targets
+    from server.knowledge.store import document_links, documents
+    from server.memory.app import after_write
+    from server.memory.app.read_receipts import records_receipts, resting_items
+    from server.memory.domain.read_receipts import DOCUMENT
+
+    pages = [("docs", "a.md"), ("docs", "gone.md")]
+
+    async def resting_pages(org, namespace, keys, *, limit, ch=None):
+        return pages
+
+    async def readable(org, targets):
+        return set(targets)
+
+    async def document_heads(org, targets, *, deleted=False):
+        return {t: object() for t in targets}
+
+    async def page_documents(org, addresses, **kw):
+        return [{"namespace": "docs", "source_uri": "a.md", "title": "A", "revision": 4}]
+
+    monkeypatch.setattr(document_links, "resting_pages", resting_pages)
+    monkeypatch.setattr(link_targets, "readable_rows", readable)
+    monkeypatch.setattr(link_targets, "document_heads", document_heads)
+    monkeypatch.setattr(documents, "page_documents", page_documents)
+
+    @records_receipts(resting_items)
+    async def record(_input: Any) -> Any:
+        resting = await rd.resting_documents("o", "n", [_D])
+        return SimpleNamespace(resting_documents=resting.listed)
+
+    await record(receipt_fakes.INPUT)
+    await after_write.drain()
+    assert sorted(receipt_fakes.receipts_of(written)) == [
+        receipt_fakes.receipt(DOCUMENT, "docs", "a.md", 4),
+        receipt_fakes.receipt(DOCUMENT, "docs", "gone.md", 0),
+    ]
 
 
 async def test_no_resting_page_reads_nothing_more(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -86,8 +145,207 @@ async def test_no_resting_page_reads_nothing_more(monkeypatch: pytest.MonkeyPatc
         raise AssertionError("no page, no further read")
 
     monkeypatch.setattr(document_links, "resting_pages", resting_pages)
-    monkeypatch.setattr(link_targets, "readable", never)
+    monkeypatch.setattr(link_targets, "readable_rows", never)
     assert await rd.resting_documents("o", "n", [_D]) == rd.NONE_RESTING
+
+
+async def test_a_namespace_whose_every_resting_page_is_withheld_counts_no_statement(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the check of the resting pages counts in the request: a page of `ops`
+    that a read of `ops` leaves out rests on the decision, and the gate's check of `ops`
+    and the read of its withheld copies would count in the request's `Server-Timing` and
+    ledger row, which a world without that page leaves alone."""
+    from server.auth import authz
+    from server.core import request_work
+    from server.knowledge.app import link_targets
+    from server.knowledge.store import document_links, documents
+    from server.observability.event_args import request_work_columns
+    from server.transport.http import server_timing_header
+
+    pages = [("docs", "a.md")]
+    withheld = ("ops", "withheld.md")
+
+    def statement() -> None:
+        request_work.note_ch_summary({"read_rows": 1, "read_bytes": 4096, "elapsed_ns": 10**6})
+
+    async def resting_pages(org, namespace, keys, *, limit, ch=None):
+        return list(pages)
+
+    async def claims(auth, role, org, namespace, **_):
+        statement()  # the gate's reads
+        return False
+
+    async def served(org, namespace, uris, **_):
+        statement()
+        return [u for u in uris if (namespace, u) != withheld]
+
+    async def document_heads(org, targets, *, deleted=False):
+        return {t: object() for t in targets}
+
+    async def page_documents(org, addresses, **kw):
+        return [
+            {"namespace": ns, "source_uri": uri, "title": uri, "revision": 1}
+            for ns, uri in addresses
+        ]
+
+    monkeypatch.setattr(document_links, "resting_pages", resting_pages)
+    monkeypatch.setattr(authz, "_check_authorized_claims", claims)
+    monkeypatch.setattr(link_targets.copy_freshness, "served", served)
+    monkeypatch.setattr(link_targets, "document_heads", document_heads)
+    monkeypatch.setattr(documents, "page_documents", page_documents)
+
+    async def figures() -> tuple[Any, str, dict[str, str]]:
+        with request_work.http_owner({}):
+            bag = request_work.begin()
+            out = await rd.resting_documents("o", "n", [_D])
+            header = server_timing_header(9, 8, narrowed=False)
+        return out, header, request_work_columns(bag)
+
+    without = await figures()
+    pages.append(withheld)
+    got = await figures()
+
+    assert [(d.namespace, d.source_uri) for d in got[0].listed] == [("docs", "a.md")]
+    assert got == without
+
+
+ORG, NS = "org-a", "a"
+ONE, TWO = "doc://made-up/one", "doc://made-up/two"
+STORED, SHOWN = "Call with ACME-7", "Call with masked"
+
+
+def _classed() -> list[Any]:
+    from server.core.field_classes import Declaration
+
+    return [Declaration(NS, "customer", "customer_id", "facet:plans/customer")]
+
+
+def _two_resting(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two live documents of namespace `a` that the caller reads rest on the decision: ONE
+    titled STORED, TWO with no title."""
+    from server.knowledge.app import link_targets
+    from server.knowledge.store import document_links, documents
+
+    pages = [(NS, ONE), (NS, TWO)]
+
+    async def resting_pages(org, namespace, keys, *, limit, ch=None):
+        return pages
+
+    async def readable(org, targets):
+        return set(targets)
+
+    async def document_heads(org, targets, *, deleted=False):
+        return {t: object() for t in targets}
+
+    async def page_documents(org, addresses, **kw):
+        return [
+            {"namespace": NS, "source_uri": ONE, "title": STORED, "revision": 3},
+            {"namespace": NS, "source_uri": TWO, "title": "", "revision": 1},
+        ]
+
+    monkeypatch.setattr(document_links, "resting_pages", resting_pages)
+    monkeypatch.setattr(link_targets, "readable_rows", readable)
+    monkeypatch.setattr(link_targets, "document_heads", document_heads)
+    monkeypatch.setattr(documents, "page_documents", page_documents)
+
+
+async def test_a_resting_documents_title_masks_the_values_of_a_class_the_request_does_not_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each listed title is masked under the document it names, as a list of the documents
+    serves it, counted under the surface `list`, and the sentence is built of the masked
+    titles. A document named by its address keeps the address, and its values are not
+    read. A request that reads the class is answered the stored title, with no values
+    read."""
+    from server.core.field_classes import EVERY
+    from tests.unit._field_class_world import classed_world
+
+    classed = classed_world(monkeypatch, _classed())
+    classed.value(ONE, "ACME-7", ns=NS)
+    _two_resting(monkeypatch)
+
+    masked = await rd.resting_documents(ORG, NS, [_D])
+    assert [d.title for d in masked.listed] == [SHOWN, TWO] and masked.total == 2
+    assert masked.sentence([_D]).startswith(
+        f"2 documents rest on {_D}, which this call changed: {SHOWN}; {TWO}. "
+    )
+    assert classed.counted == [("customer_id", "list", 1)]
+    assert [items for items, _, _ in classed.reads] == [[(NS, ONE)]]
+    classed.held[NS] = EVERY
+    whole = await rd.resting_documents(ORG, NS, [_D])
+    assert [d.title for d in whole.listed] == [STORED, TWO]
+    rest = [d.model_dump(exclude={"title"}) for d in masked.listed]
+    assert [d.model_dump(exclude={"title"}) for d in whole.listed] == rest
+    assert whole.total == 2 and len(classed.reads) == len(classed.counted) == 1
+
+
+async def test_resting_documents_whose_classes_cannot_be_read_raise_for_the_caller_to_leave_out(
+    monkeypatch: pytest.MonkeyPatch, written: list[list[dict[str, Any]]]
+) -> None:
+    """Declarations that cannot be read raise `FieldClassesUnavailable` out of
+    `resting_documents`, which its callers answer by listing no document, and no receipt
+    of a document is noted for an op that lists it."""
+    from server.knowledge.app import field_masking
+    from server.memory.app import after_write
+    from server.memory.app.read_receipts import records_receipts, resting_items
+
+    async def unread(org: str) -> Any:
+        raise field_masking.FieldClassesUnavailable()
+
+    monkeypatch.setattr(field_masking, "org_classes", unread)
+    _two_resting(monkeypatch)
+
+    @records_receipts(resting_items)
+    async def record(_input: Any) -> Any:
+        with pytest.raises(field_masking.FieldClassesUnavailable):
+            await rd.resting_documents(ORG, NS, [_D])
+        # The answer names both documents: a receipt is written for each one that was noted.
+        named = [SimpleNamespace(namespace=NS, source_uri=uri) for uri in (ONE, TWO)]
+        return SimpleNamespace(resting_documents=named)
+
+    await record(receipt_fakes.INPUT)
+    await after_write.drain()
+    assert receipt_fakes.receipts_of(written) == []
+
+
+async def test_resting_documents_read_through_another_party_mask_their_titles(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The classes a request reads are those every party of it reads: the documents
+    resting on a decision are listed with the title masked for an admin of the namespace
+    whose call of `memory.backlinks` or `decision.record` is narrowed to an audience or
+    runs through a bot or a trusted caller, and for an agent of a bot, where that party's
+    grant lists no class. The same person alone reads the stored title, with no values
+    read."""
+    from server.auth import reach
+    from server.knowledge.store import field_classes as store
+    from tests.unit._field_class_world import parties_world, requests_with_another_party
+    from tests.unit.principals import acting_as, principal
+
+    parties_world(monkeypatch, _classed())
+    reads: list[list[tuple[str, str]]] = []
+
+    async def item_values(org: str, items: Any, pairs: Any, *, limit: int, **_: Any) -> list[Any]:
+        reads.append(list(items))
+        return [store.ItemValue(NS, ONE, "customer", "ACME-7", "keyword")]
+
+    monkeypatch.setattr(store, "item_values", item_values)
+    _two_resting(monkeypatch)
+
+    async def served(auth: Any, bound: Any) -> list[str]:
+        with acting_as(auth), reach.bound(bound, metered=False):
+            return [d.title for d in (await rd.resting_documents(ORG, NS, [_D])).listed]
+
+    for op in ("memory.backlinks", "decision.record"):
+        requests = await requests_with_another_party(monkeypatch, op, org=ORG, namespace=NS)
+        assert len(requests) == 5
+        for auth, bound in requests:
+            assert await served(auth, bound) == [SHOWN, TWO], (op, auth)
+    assert reads == [[(NS, ONE)]] * 10
+    alone = principal("admin", org=ORG, namespaces=(NS,), subject="u1", service_account=False)
+    assert await served(alone, reach.for_token(alone, ORG)) == [STORED, TWO]
+    assert len(reads) == 10
 
 
 def _docs(n: int) -> list[RestingDocumentOut]:

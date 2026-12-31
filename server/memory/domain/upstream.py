@@ -9,13 +9,27 @@ edge's write, the first write of the dependent's current claim and the dependent
 current attestation (`reference_time`), so re-writing the edge, revising the row or
 verifying it settles the note.
 
-Every time is an event time (`event_times`): the running maximum, over a row's versions in
-version order, of the version stamp's time, `invalid_at`, `tombstoned_at` and
+A note also says when an upstream row is refuted or set aside (`state_changes`): its newest
+run of versions holding that state started after the dependent's state reference time
+(`state_reference`). The order of edge and state does not matter, so another person's edge
+to a row refuted before it was declared raises the note; an edge the dependent's own writer
+declared does not, nor do a row's state changes before the dependent's claim, attestation
+or own state run began, each counted only from the edge's declaration on. Setting the
+dependent aside, or its refutation, starts its own state run, which settles its notes of
+both kinds. A dependent set aside for its premise, the upstream's key as its note, hears
+when that upstream's refuted or set-aside run ends after `T` (`reinstated_changes`), which
+its set-aside moved; re-affirming the edge settles it, and the row stays set aside.
+
+Every claim time is an event time (`event_times`): the running maximum, over a row's
+versions in version order, of the version stamp's time, `invalid_at`, `tombstoned_at` and
 `redacted_at`. A status change copies the old version forward with its `updated_at`, and a
 judged supersede is stamped one above the version it retires, so neither dates a
 departure; the stamp, the retirement time, the delete time and the redaction time do. A
 `memory.amend` correction never held the key at a record time, so it is set aside before
-anything else; an upstream correction stamped after `T` still reads `revised`.
+anything else; an upstream correction stamped after `T` still reads `revised`. A state run
+is dated by its first version's stamp: `memory.redact` stamps `redacted_at` on an older
+version in place, which would move every later event time. A memory judged against a decision
+it declared no edge to (`still_changed`) leaves `redacted_at` out for that reason.
 
 A claim is a row's content (its hash, then the whitespace-collapsed decoded value) and
 whether it is live (`live`). A redaction or an anonymize marker is no new claim. On a
@@ -35,18 +49,21 @@ from __future__ import annotations
 import json
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime
-from typing import Final, Literal, NamedTuple
+from datetime import UTC, datetime, timedelta
+from typing import Final, Literal, NamedTuple, cast
 
 from server.core.datetimes import end_of_second
 from server.memory.domain.decision_schema import SCHEMA_NAME
 from server.memory.domain.decision_statement import collapse_ws, premise_text
 from server.memory.domain.expire_reasons import is_anonymized
+from server.memory.domain.record_kinds import WRITER, Pursuit, SetAsideReason
 from server.memory.domain.temporal_sql import SERVED_STATUSES
-from server.memory.domain.trust import CONFIRMED_STATES, verification_state
+from server.memory.domain.trust import CONFIRMED_STATES, subject_of, verification_state
 
 WATCHED: Final = frozenset({"depends_on", "derived_from"})
-ChangeKind = Literal["revised", "superseded", "retired", "expired"]
+ChangeKind = Literal[
+    "revised", "superseded", "retired", "expired", "refuted", "set_aside", "reinstated"
+]
 # The most source rows a moved row's history is followed through.
 LINEAGE_HOPS: Final = 5
 
@@ -75,7 +92,20 @@ class Version:
     time (`rows.version_time`); `at` its event time, set by `event_times`. `held`: a
     person holds the row (pinned, locked or verified by a human). `moved_from` names the
     source row `(memory_id, memory_key)` of a moved row's marker; `correction` is a
-    `memory.amend` correction."""
+    `memory.amend` correction, and `event` an event distilled from a run
+    (`memory_stage.is_distilled_event`). `state` and `state_cause` are the version's kind state
+    (`record_kinds.state_value`: refuted, set_aside or '') and its cause (`cause_value`),
+    '' unless a read filled them (`upstream_reads.version_states`). `namespace` is the name
+    the version is stored under, the target or its derived shadow ('' from a read that does
+    not say): a kept version and the shared one beside it can hold one memory id.
+    `text_of` is the stored version whose text, hash, number, writer and stamp the version
+    stands for, None for its own: a copy `standing_lines` puts in place of a version that
+    ended its name's line keeps that version's number, stamp and actor, which date and name
+    the change, and one it puts where a stated end or expiry passed (`lapse`) is numbered
+    and stamped at the end and names no actor; either stands for the alive version
+    (`text_source`). `lapse` marks that copy, and one put in place of a version that
+    ends a line after its newest version's expiry passed (the expiry sweep's tombstone):
+    neither is anyone's act, so a dependent's own claim is read without them."""
 
     memory_key: str
     memory_id: str
@@ -98,12 +128,24 @@ class Version:
     verified_by: str = ""
     verified_at: datetime | None = None
     verified_sha256: str = ""
+    confirmed_at: datetime | None = None
     redacted_at: datetime | None = None
     redaction_reason: str = ""
     moved_from: tuple[str, str] | None = None
     correction: bool = False
+    event: bool = False
     held: bool = False
+    pinned: bool = False
     at: datetime = EPOCH
+    state: Pursuit = ""
+    state_cause: str = ""
+    namespace: str = ""
+    # Its label columns, where the ladder's statement selected them: always for
+    # `ladder_versions_by_name`, for `ladder_versions` while the condition reads them.
+    label_set_id: int = 0
+    reach_removed: tuple[str, ...] = ()
+    text_of: Version | None = None
+    lapse: bool = False
 
     @property
     def identity(self) -> tuple[str, str, str, str]:
@@ -111,22 +153,45 @@ class Version:
         return (self.agent, self.user_id, self.session_id, self.memory_key)
 
 
+class VersionState(NamedTuple):
+    """A version's kind state and cause, as `Version.state` and `state_cause` hold them."""
+
+    state: Pursuit
+    cause: str
+
+
 class Successor(NamedTuple):
-    """The live row that replaced a superseded or retired upstream row."""
+    """The live row that replaced a superseded or retired upstream row, and the hash of its
+    text."""
 
     memory_key: str
     memory_id: str
     agent: str
     user_id: str
     session_id: str
+    content_sha256: str
+
+
+@dataclass(frozen=True, slots=True)
+class Cause:
+    """What made an upstream row refuted (an experiment's evidence, or its writer) or set
+    it aside (a reason and a note)."""
+
+    kind: Literal["experiment", "writer", "set_aside"]
+    experiment_key: str = ""
+    reason: SetAsideReason | None = None
+    note: str = ""
 
 
 @dataclass(frozen=True, slots=True)
 class Change:
     """One changed upstream row on one edge. `row` is the row's newest version, `then` the
     version the dependent stood behind (None for a row that was not live then).
-    `changed_by` is null for `retired` and `expired`, and for `superseded` until the
-    successor is read."""
+    `changed_by` is null for `retired` and `expired`, for `superseded` until the
+    successor is read, and for a change a lapse copy makes (`Version.lapse`), which
+    nobody wrote: `revised` there, or `refuted`, `set_aside` or `reinstated` whose run
+    starts or ends there. A `refuted` or `set_aside` change names its `cause` and its own
+    reference time `since` (`state_reference`); None takes the note's."""
 
     edge: Edge
     row: Version
@@ -136,6 +201,8 @@ class Change:
     then: Version | None
     successor_id: str = ""
     successor: Successor | None = None
+    cause: Cause | None = None
+    since: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -183,10 +250,14 @@ def counted(edge: Edge) -> bool:
     return not edge.tombstoned and watches_upstream(edge.relation, edge.from_key, edge.run_id)
 
 
-def event_times(versions: Sequence[Version]) -> tuple[list[Version], list[Version]]:
+def event_times(
+    versions: Sequence[Version], *, redactions: bool = True
+) -> tuple[list[Version], list[Version]]:
     """The states of `versions` (any rows, any order), each with its event time, in version
     order per row; and the `memory.amend` corrections. A correction and the stamp between
-    it and the head's copy two above it never held the key, so neither is a state."""
+    it and the head's copy two above it never held the key, so neither is a state. Without
+    `redactions` no `redacted_at` counts as a time: for when a text was written, whatever
+    was redacted before it since."""
     by_id: dict[str, list[Version]] = {}
     for v in sorted(versions, key=lambda v: v.version):
         by_id.setdefault(v.memory_id, []).append(v)
@@ -201,10 +272,131 @@ def event_times(versions: Sequence[Version]) -> tuple[list[Version], list[Versio
                 continue
             if v.version in between:
                 continue
-            stamps = (v.stamped_at, v.invalid_at, v.tombstoned_at, v.redacted_at)
+            stamps = [v.stamped_at, v.invalid_at, v.tombstoned_at]
+            if redactions:
+                stamps.append(v.redacted_at)
             at = max(at, *(s for s in stamps if s is not None))
             states.append(replace(v, at=at))
     return states, corrections
+
+
+def standing_lines(versions: Sequence[Version], now: datetime) -> list[Version]:
+    """`versions` (any rows, any order) in version order per row, each name's line of a row
+    ended under its own name alone, as the rule reads the row for a reader of both names
+    at `now`. A kept version and the shared one beside it hold one memory id, each name's
+    versions a line of their own. Walking a row's versions in order, a version that ends
+    its name's line (a delete, or a status no read serves, such as a same-key
+    supersession's or a move's) while the row's newest version under the other name is
+    alive at its stamp is replaced by a copy of that alive version: the copy keeps the
+    ending version's number, stamp and actor, which date and name the change, and stands
+    for the alive version (`text_of`), whose text, hash, number, writer and stamp it
+    serves. From then on the row holds that text, as a reader of both names is served it.
+    A person's delete of their kept version leaves them the shared one, a delete or a
+    supersession of the shared one leaves the kept one beside it, and the tombstone a
+    keyed write leaves under the other name (`labels.SUPERSEDED_TRACE`) leaves the row it
+    wrote. A dependent that stood behind the ended line's text hears the row's text change
+    to the alive one's at that version. A version written under the ended name later
+    starts its line again, and one that ends its line while no other name's line is alive
+    is kept: it ends the row, naming its successor if it has one.
+
+    A stated end or expiry writes no version, so its passing ends a line where no version
+    lands (`_lapses`): where the version the row serves reaches one, before the next
+    version's stamp or by `now`, while the other name's newest version is alive then, a
+    copy of that alive version follows it, numbered and stamped at the end, by no actor
+    (`Version.lapse`). That is the rule's own liveness, as search's live window drops a
+    version past its stated end or expiry; `memory.get` drops one past its expiry alone
+    and keeps serving one past its stated end. One that passes while no other name's line
+    is alive ends the row there, as the version's own end. A version that ends a line
+    after its newest version's expiry passed, the expiry sweep's tombstone, ends nothing
+    more: the copy put in its place is marked as a lapse too (`_swept`). A delete after a
+    stated end is its holder's act, since the sweep never acts on one."""
+    out: list[Version] = []
+    by_id: dict[str, list[Version]] = {}
+    for v in sorted(versions, key=lambda v: v.version):
+        by_id.setdefault(v.memory_id, []).append(v)
+    for rows in by_id.values():
+        line: list[Version] = []
+        # Each name's newest version walked so far, one that ended its line included.
+        heads: dict[str, Version] = {}
+        for v in rows:
+            line += _lapses(line, heads, now, v)
+            if v.correction:
+                line.append(v)
+                continue
+            before = heads.get(v.namespace)
+            heads[v.namespace] = v
+            others = [
+                h for name, h in heads.items() if name != v.namespace and alive(h, v.stamped_at)
+            ]
+            if standing(v) or not others:
+                line.append(v)
+                continue
+            h = max(others, key=lambda h: h.version)
+            lapsed = before is not None and _swept(before, v.stamped_at)
+            line.append(
+                replace(
+                    h,
+                    version=v.version,
+                    stamped_at=v.stamped_at,
+                    actor=v.actor,
+                    moved_from=None,
+                    text_of=h,
+                    lapse=lapsed,
+                )
+            )
+        out += line + _lapses(line, heads, now, None)
+    return out
+
+
+def _lapses(
+    line: Sequence[Version], heads: Mapping[str, Version], now: datetime, landing: Version | None
+) -> list[Version]:
+    """The copies that follow `line`, a row's versions walked so far, where a stated end or
+    expiry passes on the version the row serves (the last one that is no correction) before
+    `landing`, the version walked next, lands, or by `now` when none is: each a copy of the
+    other name's newest version in `heads` alive at that end, numbered and stamped at it.
+    The served version ends there at its stamp at the earliest, for one stored with an end
+    already past. A copy is numbered by its time as a version stamp, above the version
+    before it (two above a correction, the number after which `event_times` skips), and
+    only below `landing`'s number: an end that passes at `landing`'s stamp, or with no
+    number left between the version before and `landing`, is judged once `landing` has
+    landed. A copy can itself reach the end its alive version carries, so the walk goes on
+    from it."""
+    out: list[Version] = []
+    served = next((v for v in reversed(line) if not v.correction), None)
+    while served is not None and standing(served) and not anonymized(served):
+        ends = _ends(served)
+        if not ends:
+            break
+        at = max(min(ends), served.stamped_at)
+        if at > now or (landing is not None and at >= landing.stamped_at):
+            break
+        others = [h for name, h in heads.items() if name != served.namespace and alive(h, at)]
+        if not others:
+            break
+        last = (out or line)[-1]
+        number = max(_stamp_of(at), last.version + (2 if last.correction else 1))
+        if landing is not None and number >= landing.version:
+            break
+        h = max(others, key=lambda h: h.version)
+        served = replace(
+            h, version=number, stamped_at=at, actor="", moved_from=None, text_of=h, lapse=True
+        )
+        out.append(served)
+    return out
+
+
+def _swept(before: Version, at: datetime) -> bool:
+    """`before`, a name's newest version, stands but its expiry passed by `at` (one the
+    sweep does not demote): a version that ends the name's line at `at` is read as the
+    expiry sweep's tombstone, not a person's act. The sweep never acts on a stated end."""
+    expiry = before.expires_at
+    return standing(before) and expiry is not None and before.on_expire != "demote" and expiry <= at
+
+
+def _stamp_of(at: datetime) -> int:
+    """The version stamp taken at `at` (`rows.next_version`): epoch nanoseconds."""
+    return (at - EPOCH) // timedelta(microseconds=1) * 1000
 
 
 def standing(v: Version) -> bool:
@@ -238,12 +430,12 @@ def alive(v: Version | None, at: datetime) -> bool:
 
 def claim_text(value: str) -> str:
     """The text a stored value holds: a string decoded, any other JSON with sorted keys,
-    and text that is no JSON as it is."""
+    and text that is no JSON, or nests deeper than the parser reads, as it is."""
     try:
         decoded = json.loads(value)
-    except ValueError:
+        return decoded if isinstance(decoded, str) else json.dumps(decoded, sort_keys=True)
+    except (ValueError, RecursionError):
         return value
-    return decoded if isinstance(decoded, str) else json.dumps(decoded, sort_keys=True)
 
 
 def norm(value: str, memory_type: str, *, dependent: bool) -> str:
@@ -258,9 +450,17 @@ def norm(value: str, memory_type: str, *, dependent: bool) -> str:
 VersionRef = tuple[tuple[str, str, str, str], int]
 
 
+def text_source(v: Version) -> Version:
+    """The stored version whose text, writer and stamp `v` serves: the version a copy
+    stands for (`Version.text_of`), else `v` itself."""
+    return v.text_of or v
+
+
 def version_ref(v: Version) -> VersionRef:
-    """The identity, key and version that address one stored version."""
-    return (v.identity, v.version)
+    """The identity, key and version that address the stored version whose text `v`
+    serves (`text_source`)."""
+    source = text_source(v)
+    return (source.identity, source.version)
 
 
 @dataclass
@@ -358,24 +558,174 @@ def content_run(
     return None if cut else run
 
 
-def reference_time(edge: Edge, run: Sequence[Version]) -> datetime:
-    """`T`: the latest of the edge's write, the first write of the dependent's current
-    claim, and its current attestation (a confirmed one, over any version of that claim;
-    across a move, the source row's). The write and the attestation are each taken at the
-    end of their second."""
+def state_run_start(states: Sequence[Version], *, cut: bool = False) -> Version | None:
+    """The first of the newest states (in version order) that hold the head's kind state
+    without a break: when, and by whom, the row was refuted or set aside. None when the
+    head holds none, and when the run reaches the oldest state and the list was `cut`: an
+    older version may hold the same state."""
+    if not states or not states[-1].state:
+        return None
+    start = states[-1]
+    for v in reversed(states[:-1]):
+        if v.state != start.state:
+            return start
+        start = v
+    return None if cut else start
+
+
+def _attested(run: Sequence[Version]) -> datetime:
+    """The end of the second somebody last said the dependent is still true in: its
+    confirmation, or its current attestation when that is a confirmed one, over any version
+    of its current claim (`run`, newest first); across a move, the source row's. EPOCH with
+    none."""
     head = run[0]
     source = next((v for v in run if v.memory_id != head.memory_id), None)
     hashes = {v.content_sha256 for v in run}
     attested = EPOCH
     for v in (head, source):
-        if v is None or v.verified_at is None:
+        if v is None:
             continue
-        if any(
+        if v.confirmed_at is not None:
+            attested = max(attested, end_of_second(v.confirmed_at))
+        if v.verified_at is not None and any(
             verification_state(v.verified_by, v.verified_sha256, h) in CONFIRMED_STATES
             for h in hashes
         ):
             attested = max(attested, end_of_second(v.verified_at))
-    return max(end_of_second(edge.written_at), run[-1].at, attested)
+    return attested
+
+
+def stood_since(run: Sequence[Version], own_start: datetime = EPOCH) -> datetime:
+    """When a row last stood behind what it says: the latest of the first write of its
+    current claim (`run`, newest first), its current attestation (at the end of its second)
+    and `own_start`, the start of its own state run (set aside or refuted; EPOCH with
+    none)."""
+    return max(run[-1].at, _attested(run), own_start)
+
+
+def reference_time(edge: Edge, run: Sequence[Version], own_start: datetime = EPOCH) -> datetime:
+    """`T`: the latest of the edge's write, at the end of its second, and the time the
+    dependent last stood behind its claim (`stood_since`)."""
+    return max(end_of_second(edge.written_at), stood_since(run, own_start))
+
+
+def parse_cause(state: str, raw: str) -> Cause | None:
+    """The cause a version in `state` holds as `raw` (`record_kinds.cause_value`): what
+    refuted it, an experiment's key, or its writer for `writer` or no key, as
+    `served_label.kind_label` reads it; or the reason and note it was set aside for, on two
+    lines. None for no state."""
+    if state == "refuted":
+        if raw in ("", WRITER):
+            return Cause("writer")
+        return Cause("experiment", experiment_key=raw)
+    if state == "set_aside":
+        reason, _, note = raw.partition("\n")
+        return Cause("set_aside", reason=cast(SetAsideReason, reason), note=note)
+    return None
+
+
+def first_declared(edge: Edge) -> datetime | None:
+    """When the edge was declared, unless a write in a later second re-affirmed or re-linked
+    it since; None too for an edge an older build wrote without a declaration."""
+    declared = edge.declared
+    if declared is None or edge.written_at > declared.replace(microsecond=0):
+        return None
+    return declared
+
+
+def edge_term(edge: Edge, claim_writer: str) -> datetime:
+    """E: the end of the second of the edge's write once it was written again, or for one
+    with no declaration; its declaration when the dependent's own claim writer
+    (`claim_writer`, an actor) declared it; else EPOCH, since another person's edge to a row
+    refuted or set aside before it was declared still raises the note."""
+    declared = first_declared(edge)
+    if declared is None:
+        return end_of_second(edge.written_at)
+    if edge.author and edge.author == subject_of(claim_writer):
+        return declared
+    return EPOCH
+
+
+def state_reference(edge: Edge, run: Sequence[Version], own_start: datetime = EPOCH) -> datetime:
+    """`T_state`, the time after which an upstream's state run raises a note: the latest of
+    the edge term (`edge_term`) of the writer of the claim's text (`text_source`), and the
+    first write of the dependent's current claim (`run`, newest first), its attestation and
+    `own_start`, the start of its own state run, each counted only from the edge's
+    declaration on."""
+    declared = edge.declared or edge.written_at
+    terms = (run[-1].at, _attested(run), own_start)
+    writer = text_source(run[-1]).actor
+    return max([edge_term(edge, writer), *(t for t in terms if t >= declared)])
+
+
+def state_changes(
+    edge: Edge,
+    rows: Mapping[str, Sequence[Version]],
+    since: datetime,
+    now: datetime,
+    *,
+    cut: Collection[str] = (),
+) -> list[Change]:
+    """The upstream rows in `rows` (memory id → its states in version order) live, and
+    refuted or set aside now, whose run of that state started after `since`: each a change
+    dated by the stamp of, and naming the writer of, the run's first version, with its
+    cause. A row whose list was `cut` and whose run reaches its oldest version read raises
+    nothing: the run may have started before it."""
+    out: list[Change] = []
+    for mid, states in rows.items():
+        start = state_run_start(states, cut=mid in cut)
+        if start is None or not alive(states[-1], now) or start.stamped_at <= since:
+            continue
+        head = states[-1]
+        out.append(
+            Change(
+                edge,
+                head,
+                cast(ChangeKind, head.state),
+                start.stamped_at,
+                start.actor or None,
+                None,
+                cause=parse_cause(head.state, head.state_cause),
+                since=since,
+            )
+        )
+    return out
+
+
+def run_end(states: Sequence[Version]) -> Version | None:
+    """The version that ended the row's last refuted or set-aside run: the first of the
+    newest states (in version order) that hold no kind state, after one that held one.
+    None while the head holds a state, and when no state run was read."""
+    i = len(states) - 1
+    while i >= 0 and not states[i].state:
+        i -= 1
+    return states[i + 1] if 0 <= i < len(states) - 1 else None
+
+
+def reinstated_changes(
+    edge: Edge,
+    rows: Mapping[str, Sequence[Version]],
+    dependent: Version,
+    since: datetime,
+    now: datetime,
+) -> list[Change]:
+    """For a dependent (its newest state `dependent`) set aside with reason `premise` and
+    the edge's upstream key as its note, the upstream rows in `rows` live now whose refuted
+    or set-aside run ended after `since`, the note's reference time (`reference_time`,
+    which the set-aside moved): each a change dated by the stamp of, and naming the writer
+    of, the version that ended the run, with no cause. Re-affirming the edge, revising or
+    verifying the dependent settles it, and the dependent stays set aside."""
+    cause = parse_cause(dependent.state, dependent.state_cause)
+    if cause is None or (cause.reason, cause.note) != ("premise", edge.to_key):
+        return []
+    out: list[Change] = []
+    for states in rows.values():
+        end = run_end(states)
+        if end is not None and alive(states[-1], now) and end.stamped_at > since:
+            out.append(
+                Change(edge, states[-1], "reinstated", end.stamped_at, end.actor or None, None)
+            )
+    return out
 
 
 def _state_at(states: Sequence[Version], at: datetime) -> Version | None:
@@ -409,7 +759,9 @@ def changes(
     held its claim. A row live then and gone now is `expired`, `superseded` or `retired`
     by how it left: walking back from its last live span, a lapse inside that span is an
     expiry (the sweep's later tombstone or anonymize marker changes nothing), else the
-    next version is a supersession or a retirement, naming what replaced it."""
+    next version is a supersession or a retirement, naming what replaced it, or the
+    sweep's anonymize marker of a version under the other name whose expiry passed while
+    the span's line was served, an expiry dated by the marker."""
     rows = {mid: vs for mid, vs in rows.items() if vs}
     if not rows:
         return []
@@ -454,7 +806,10 @@ def _departure(
 ) -> Change:
     """How a row live at `t` and gone now left: the last span (a state from its event time,
     or from `t` for the first, to the next state's) whose state was live at its start
-    ended in a lapse (`expired`), else in the next state (`superseded` or `retired`)."""
+    ended in a lapse (`expired`), else in the next state (`superseded` or `retired`, or
+    `expired` for an anonymize marker). Where one name's line ended beside the other's
+    alive line, the copy that took its place (`standing_lines`) carries the alive
+    version's ends, so the row leaves when, and as, the line that left last left."""
     first = next(i for i, v in enumerate(states) if v is then)
     spans = [
         (v, max(v.at, t), states[i + 1].at if i + 1 < len(states) else now)
@@ -468,6 +823,10 @@ def _departure(
     if lapse is not None:
         return Change(edge, states[-1], "expired", lapse, None, then)
     leave = spans[last + 1][0]
+    if anonymized(leave):
+        # The sweep's marker of a version whose expiry passed while the other name's line
+        # was served: the row is served the marker, which holds no claim, from then on.
+        return Change(edge, states[-1], "expired", leave.at, None, then)
     return Change(
         edge,
         states[-1],

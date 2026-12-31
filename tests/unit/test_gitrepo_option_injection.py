@@ -50,6 +50,8 @@ def no_git(monkeypatch: pytest.MonkeyPatch) -> list[tuple]:
         lambda: gitrepo.release_containing("/g", EVIL),
         lambda: gitrepo.grep_paths("/g", EVIL, "x", ()),
         lambda: gitrepo.holds_commit("/g", EVIL),
+        lambda: gitrepo.first_commits("/g", EVIL, ["README.md"]),
+        lambda: gitrepo.ranked_commit("/g", EVIL, "a" * 40),
     ],
 )
 def test_a_non_revision_is_refused_before_git_runs(no_git, call) -> None:

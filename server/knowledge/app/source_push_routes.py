@@ -1,4 +1,10 @@
-"""Public provider ingress, authenticated by provider proof rather than a Loom token."""
+"""Public provider ingress, authenticated by provider proof rather than a Loom token.
+
+A delivery refused for its proof or its setup answers 403 with no body, or 401
+`PUSH_UNVERIFIED` where a Standard Webhooks setup refuses it as unproven or unreadable; a
+duplicate check that could not run answers 503 with no body. A refusal after the proof
+answers its error's status and JSON body, such as 409 `ERASURE_RUNNING` or 503
+`OVERLOADED`."""
 
 from __future__ import annotations
 
@@ -7,12 +13,14 @@ from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, Request, Response
+from fastapi.responses import JSONResponse
 
 from server.auth import tenancy
 from server.core import write_deadline
 from server.core.ch import set_query_tag
-from server.core.errors import ORG_REFUSED
-from server.knowledge.app.source_push import receive
+from server.core.errors import ORG_REFUSED, OverloadedError
+from server.core.naming import sent_name_refusal
+from server.knowledge.app.source_push import HintStoreUnavailable, receive
 from server.knowledge.domain.source_push import MAX_BODY_BYTES, DeliveryRefused
 
 router = APIRouter()
@@ -24,8 +32,13 @@ async def notification(
     request: Request, org: str, namespace: str, source_id: UUID, generation: UUID
 ) -> Response:
     set_query_tag("knowledge.source.push")
+    # A name past the bound a call may send is the name of no source a call registers:
+    # refused as any delivery no source takes, before a read is keyed by it.
+    if sent_name_refusal("org", org) or sent_name_refusal("namespace", namespace):
+        return Response(status_code=403)
+    deadline = asyncio.timeout(CALLBACK_TIMEOUT_S)
     try:
-        async with asyncio.timeout(CALLBACK_TIMEOUT_S):
+        async with deadline:
             # Public callbacks may use an existing placement, never create one, and
             # write nothing for an org the registry refuses.
             if not await tenancy.is_held(org):
@@ -43,8 +56,16 @@ async def notification(
             await receive(
                 org, namespace, str(source_id), str(generation), bytes(raw), dict(request.headers)
             )
-    except DeliveryRefused:
-        return Response(status_code=403)
+    except DeliveryRefused as refused:
+        if refused.status == 401:
+            return JSONResponse({"code": "PUSH_UNVERIFIED"}, status_code=401)
+        return Response(status_code=refused.status)
+    except HintStoreUnavailable:
+        return Response(status_code=503, headers={"Retry-After": "1"})
+    except TimeoutError as exc:
+        if not deadline.expired():
+            raise
+        raise OverloadedError("the provider callback did not finish in time; retry") from exc
     return Response(status_code=200)
 
 

@@ -12,6 +12,7 @@ import pytest
 
 from server.code.app.index.ingest_resolve import _LIVE_PATHS_CACHE, _resolve_lane_includes
 from server.code.domain.extract import jvm_imports
+from server.code.domain.extract.lane_units import dotted_scope
 from server.code.domain.extract.lang_java import (
     java_file_dialect,
     java_import_specs,
@@ -242,10 +243,12 @@ def test_scala_directory_scopes_read_as_written() -> None:
         [], {"B": [cand]}, {"app/src/main/scala-2.13/a/B.scala"}, path=path, packages=("a",)
     )
     assert origins.candidates("B", [cand]) == [cand]
-    # a file of the empty package reads the root's files
-    root = ("r", "root.B::B", "class")
-    top = _scala_origins([], {"B": [root]}, {"B.scala"}, path="Use.scala", packages=("",))
-    assert top.candidates("B", [root]) == [root]
+    # a file of the empty package reads the root's files, never those of a `root/` directory
+    root = ("r", dotted_scope("B.scala") + "::B", "class")
+    nested = ("n", dotted_scope("root/B.scala") + "::B", "class")
+    present = {"B.scala", "root/B.scala"}
+    top = _scala_origins([], {"B": [root, nested]}, present, path="Use.scala", packages=("",))
+    assert top.candidates("B", [root, nested]) == [root]
 
 
 def test_candidates_try_three_extensions_and_an_upper_case_parent() -> None:

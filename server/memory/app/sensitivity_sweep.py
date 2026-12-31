@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from collections import Counter
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
@@ -59,15 +60,18 @@ from server.memory.app.projection_failures import (
     facts_owed_payload,
     record_projection_failure,
 )
+from server.memory.domain import protection
 from server.memory.domain.sensitivity import (
     ASSIGNMENT_KEYS,
     ASSIGNMENT_WORDS,
     HIGH,
     KEYED_SECRET_WORDS,
     MEDIUM,
+    PASSWORD_CLIENTS,
     PIN_CODE_LABEL,
     PIN_LABEL,
     POSTCODE_LIKE_PIN_LABEL,
+    SPACED_PASSWORD_CLIENTS,
     SSN_KEYS,
     detect_sensitivity,
     detector_text,
@@ -140,12 +144,49 @@ _COARSE_KEYED = (
 # literal characters, since RE2's `\s` is ASCII and lacks `\v`; or a JSON escape.
 _UNICODE_SPACES = "".join(c for c in map(chr, range(0x3001)) if c.isspace())
 _ASSIGN_SPACE = rf"(?:[{_UNICODE_SPACES}]|\\[bfnrt]|\\u[0-9a-fA-F]{{4}})"
+# An `&` and an `=` as stored: an encoder that escapes them for HTML writes `\u0026` and
+# `\u003d`, which the detector reads decoded.
+_JSON_AMP = r"(?:&|\\u0026)"
+_JSON_EQ = r"(?:=|\\u003[dD])"
 # A `password=…` assignment, as the detector reads one: the word, `:` or `=`, then 8
 # characters of the value, which may start with a quote (`\"` in JSON text). So prose that
 # only names the word ("I forgot my password") is not selected.
 _COARSE_ASSIGNMENT = (
-    rf"(?i:{_JSON_BOUNDARY}(?:{ASSIGNMENT_WORDS})\b{_ASSIGN_SPACE}*[:=]{_ASSIGN_SPACE}*"
+    rf"(?i:{_JSON_BOUNDARY}(?:{ASSIGNMENT_WORDS})\b"
+    rf"{_ASSIGN_SPACE}*(?::|{_JSON_EQ}){_ASSIGN_SPACE}*"
     r"""(?:\\?"|')?[^\s"',;]{8})"""
+)
+
+# A space or a tab, as stored: a tab may be escaped (`\t`).
+_BLANK = r"(?:[ \t]|\\t)"
+_CLIENTS = "|".join(map(re.escape, PASSWORD_CLIENTS))
+_SPACED_CLIENTS = "|".join(map(re.escape, SPACED_PASSWORD_CLIENTS))
+
+# The detector's URL, command-line and link credentials, each by what starts it and the
+# first characters of its value. A `/` may be stored escaped (`\/`).
+_COARSE_LINKS = (
+    # a credentialed URL: `://user:` (the user may be empty), then a value with a digit
+    # before an `@`, neither holding a `/`, so a port and an `@` later in the path are not one
+    r":\\?/\\?/[^\s/@]*:[^\s/@]*[0-9][^\s/@]*@"
+    # a password argument: a client name, then on its line a password flag after a space or
+    # a tab, its value attached or, for a client that reads one there, after spaces, and 6
+    # characters of the value, quoted or not, that starts with no template marker, mask or
+    # flag (the mysql family's `--password <word>` prompts, then names a database)
+    rf"|(?:{_JSON_BOUNDARY}(?:{_CLIENTS})[^\n]*{_BLANK}(?:-p|--pass(?:word)?{_JSON_EQ})"
+    rf"|{_JSON_BOUNDARY}(?:{_SPACED_CLIENTS})[^\n]*{_BLANK}(?:-p|-a|--pass(?:word)?){_BLANK}{{1,8}})"
+    r"""(?:\\?"|')?[^\s"'$<{%\[-][^\s"']{5}"""
+    # or an environment name that ends in a password word, then such a value
+    rf"""|(?:PASSWORD|PASSWD|_PWD){_JSON_EQ}(?:\\?"|')?[^\s"'$<{{%\[-][^\s"']{{5}}"""
+    # a signed link and a capability URL: the query parameter, then its value, whose `+`
+    # and `=` may be stored escaped
+    rf"|(?i:(?:\?|{_JSON_AMP})(?:(?:[a-z0-9]{{1,16}}-){{0,3}}signature|sig){_JSON_EQ}"
+    r"(?:[A-Za-z0-9%+=_.-]|\\?/|\\u[0-9a-fA-F]{4}){16})"
+    rf"|(?i:(?:\?|{_JSON_AMP})(?:access_token|private_token|token|api_key|apikey|key|auth)"
+    rf"{_JSON_EQ}[A-Za-z0-9%_.~-]{{20}})"
+    # a webhook URL: a `hooks.` or `webhook(s).` host, or a `/hooks/` or `/webhook(s)/` path,
+    # then a digit (its last segment holds one)
+    r"|(?i:https:\\?/\\?/(?:[A-Za-z0-9-]{1,63}\.){0,3}(?:hooks|webhooks?)\.[^\s\"]*[0-9]"
+    r'|https:\\?/\\?/[^\s"]*\\?/(?:webhooks?|hooks)\\?/[^\s"]*[0-9])'
 )
 
 # RE2, for ClickHouse `match()`: a superset of the shapes in
@@ -155,8 +196,10 @@ _COARSE_ASSIGNMENT = (
 _COARSE_BY_SHAPE = {
     "credential": (
         # the detector reads these prefixes at a word boundary, so `task-` and `disk-` are not
-        rf"{_JSON_BOUNDARY}(?:sk-|pk-lf-|AKIA|gh[opusr]_|github_pat_|xox[abprs]-|eyJ|AIza)"
+        rf"{_JSON_BOUNDARY}(?:sk-|pk-lf-|AKIA|ASIA|gh[opusr]_|github_pat_|xox[abeoprs]-|xapp-"
+        r"|xoxe\.|eyJ|AIza)"
         r"|PRIVATE KEY"
+        rf"|{_COARSE_LINKS}"
         rf"|{_COARSE_ASSIGNMENT}"
         # A card number, as `_has_card` reads one: a lone 15- or 16-digit group, or a
         # printed grouping that starts with a 4-digit group, each with a network's leading
@@ -685,7 +728,11 @@ async def _commit_relabel(
                 answer.mark_committed()
                 on_commit()
 
-            await memory_repo.insert_versions_over_heads([row], [head], ch=ch, on_commit=committed)
+            # A secret leaves search whoever stands behind the memory.
+            with protection.exempt("sensitivity"):
+                await memory_repo.insert_versions_over_heads(
+                    [row], [head], ch=ch, on_commit=committed
+                )
     except pg_memory.AdmissionContendedError:
         return False
     return True
@@ -738,9 +785,10 @@ async def apply(candidates: list[SweepCandidate], *, ch: _CHClient | None = None
                         fence, ch=ch, bare=True
                     )
                     await fence_high(fence, ch=ch)
-                # Announced once in, so one that fails or is cancelled after is too.
-                announce = partial(relabelled.append, ("memory.revised", memory_change(c, version)))
                 row = _relabel_row(head, c.level, version, now)
+                # Announced once in, so one that fails or is cancelled after is too.
+                change = memory_change(c, version) | {"tags": row["tags"]}
+                announce = partial(relabelled.append, ("memory.revised", change))
                 owed = await _owe_facts(c, key, version, ch=ch) if c.level == HIGH else ""
                 if not await _commit_relabel(row, head, fence, ch=ch, on_commit=announce):
                     if owed:

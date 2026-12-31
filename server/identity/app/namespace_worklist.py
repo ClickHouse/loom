@@ -12,9 +12,13 @@ counted.
 
 from __future__ import annotations
 
+from contextlib import nullcontext
+
 from server.auth.context import current_auth
+from server.core.ch import sequential_reads
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import ValidationError
+from server.core.principals import subject_in
 from server.identity.api.models_worklist import (
     NamespaceWorklistInput,
     NamespaceWorklistOutput,
@@ -25,11 +29,12 @@ from server.identity.api.models_worklist import (
 )
 from server.identity.app.request_scope import request_scope
 from server.knowledge.app.drafts import open_draft_out
-from server.memory.app import worklist
+from server.memory.app import link_suggestions, worklist
 from server.memory.app.decision_trust import apply_page_trust
 from server.memory.app.search import pg_validation
 from server.memory.domain.worklist import (
     GRADED_COVERS,
+    LINK_SUGGESTION,
     SERVED_COVERS,
     UPSTREAM_CHANGED,
     Caller,
@@ -41,19 +46,19 @@ from server.settings import settings
 
 async def caller_on(org: str, namespace: str) -> Caller:
     """The highest of admin, writer and viewer the token holds on the namespace, asked
-    of the gate, with the token's subject. With no principal the role is admin where the
-    deployment requires no auth and viewer otherwise: a role that cannot be verified
-    withholds the kinds above it."""
+    of the gate, with who the token is in `org` (`subject_in`). With no principal the role
+    is admin where the deployment requires no auth and viewer otherwise: a role that
+    cannot be verified withholds the kinds above it."""
     from server.auth.authz import CachedGate
 
     auth = current_auth()
     if auth is None:
         return Caller("viewer" if settings.auth_actually_required() else "admin", "")
-    gate = CachedGate(auth, org)
+    gate, subject = CachedGate(auth, org), subject_in(auth, org)
     for role in (Role.ADMIN, Role.WRITER):
         if await gate.admits(namespace, role):
-            return Caller(role.name.lower(), auth.subject)
-    return Caller("viewer", auth.subject)
+            return Caller(role.name.lower(), subject)
+    return Caller("viewer", subject)
 
 
 async def handle_namespace_worklist(input: NamespaceWorklistInput) -> NamespaceWorklistOutput:
@@ -65,24 +70,32 @@ async def handle_namespace_worklist(input: NamespaceWorklistInput) -> NamespaceW
             field="upstream_key",
         )
     caller = await caller_on(input.org, input.namespace)
-    async with pg_validation.published_reads(input.org, [input.namespace]):
-        computed_at = naive_utc_now_seconds()
-        found = await worklist.waiting(
-            input.org,
-            input.namespace,
-            input.window_days,
-            input.limit,
-            request_scope(),
-            caller=caller,
-            kinds=input.kinds,
-            upstream_key=input.upstream_key,
-            count_only=input.count_only,
+    # A count asked right after a decision (`fresh`) reads sequentially, so whichever
+    # replica answers holds the decision.
+    with sequential_reads() if input.fresh else nullcontext():
+        async with pg_validation.published_reads(input.org, [input.namespace]):
+            computed_at = naive_utc_now_seconds()
+            found = await worklist.waiting(
+                input.org,
+                input.namespace,
+                input.window_days,
+                input.limit,
+                request_scope(),
+                caller=caller,
+                kinds=input.kinds,
+                upstream_key=input.upstream_key,
+                count_only=input.count_only,
+            )
+            items = [WorklistItem(**vars(item)) for item in found.items]
+            await worklist.apply_kind_states(input.org, input.namespace, items, request_scope())
+        # A decision's trust fields, one read for the page; the items are the namespace's.
+        await apply_page_trust(
+            input.org, [(i, {**vars(i), "namespace": input.namespace}) for i in items]
         )
-        items = [WorklistItem(**vars(item)) for item in found.items]
-        await worklist.apply_kind_states(input.org, input.namespace, items, request_scope())
-    # A decision's trust fields, one read for the page; the items are the namespace's.
-    await apply_page_trust(
-        input.org, [(i, {**vars(i), "namespace": input.namespace}) for i in items]
+    paused = (
+        await link_suggestions.paused_reason(input.org, input.namespace)
+        if any(c.kind.kind == LINK_SUGGESTION for c in found.kinds)
+        else None
     )
     return NamespaceWorklistOutput(
         org=input.org,
@@ -100,6 +113,9 @@ async def handle_namespace_worklist(input: NamespaceWorklistInput) -> NamespaceW
                 listing_role=c.kind.listing_role,
                 capped=c.capped,
                 groups_total=c.groups,
+                open_conflicts=c.open_conflicts,
+                open_total=c.open_total,
+                paused_reason=paused if c.kind.kind == LINK_SUGGESTION else None,
             )
             for c in found.kinds
         ],

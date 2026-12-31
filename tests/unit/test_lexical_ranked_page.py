@@ -2,10 +2,12 @@
 ranking statement names, which statements each case of the page rule sends, and that
 the page equals the one a single statement ordered by `(score DESC, distance ASC, key)`
 returns. The chunks here are hand-built `(key, score, distance)` rows behind a client
-that answers the leg's three statements as ClickHouse does."""
+that answers the leg's three statements, and the read of the rows' distances from their
+copy beside the rows', as ClickHouse does."""
 
 from __future__ import annotations
 
+import asyncio
 import random
 import re
 import struct
@@ -13,9 +15,12 @@ from typing import Any
 
 import pytest
 
+from server.core import bm25
 from server.knowledge.app import lexical_leg
 from server.knowledge.app.search import ChunkHit, HybridSearchQuery, lexical_search
 from server.knowledge.domain import ranked_page
+from server.knowledge.domain.vector_index import CANDIDATE_SPARE_KEYS
+from server.knowledge.store import lexical
 
 Key = tuple[str, str, int, int]
 Row = tuple[Key, float, float]  # key, score, distance
@@ -42,12 +47,29 @@ class Chunks:
         self.rows = rows
         self.retired = retired or set()
         self.calls: list[tuple[str, str, dict[str, Any]]] = []
+        self.settings: list[dict[str, Any]] = []
+        # The parameters of each read of the copy's distances.
+        self.measured: list[dict[str, Any]] = []
 
     async def query_all(
-        self, sql: str, params: dict[str, Any] | None = None
+        self,
+        sql: str,
+        params: dict[str, Any] | None = None,
+        settings: dict[str, Any] | None = None,
     ) -> list[dict[str, Any]]:
         params = dict(params or {})
         sql = " ".join(sql.split())
+        if "FROM loom.chunk_ivf" in sql and "keys" in params:
+            # The copy's distances at the keys, read beside the rows (`vector_copy.distances`):
+            # each key's first row's.
+            self.measured.append(params)
+            wanted = {tuple(key) for key in params["keys"]}
+            first: dict[Key, float] = {}
+            for key, _score, d in self.rows:
+                if key in wanted:
+                    first.setdefault(key, d)
+            return [{**self._named(key), "distance": d} for key, d in first.items()]
+        self.settings.append(dict(settings or {}))
         if "{keys:Array(Tuple(" in sql:
             self.calls.append(("rows", sql, params))
             wanted = {tuple(key) for key in params["keys"]}
@@ -122,11 +144,12 @@ async def test_the_ranking_statement_names_neither_embedding_nor_content() -> No
     assert kind == "ranking"
     assert not re.search(r"\b(embedding|content|context|cosineDistance)\b", sql)
     assert sql.startswith(
-        "WITH arrayConcat(splitByNonAlpha(context_lc), splitByNonAlpha(content_lc)) AS words "
+        f"WITH {lexical.WORDS} AS words "
         "SELECT namespace, source_uri, chunk_idx, doc_version, arraySum("
     )
     assert "AS lexical, reinterpretAsUInt64(lexical) AS lexical_bits FROM loom.chunks" in sql
-    assert "arrayMap(tok -> countEqual(words, tok), {toks:Array(String)})" in sql
+    assert bm25.token_counts_sql("words", "{toks:Array(String)}") in sql
+    assert "countEqual" not in sql
     assert "* length(words) / {avgdl:Float32}" in sql
     # A candidate holds a query token among the words the score counts, and has text.
     assert "AND hasAny(words, {toks:Array(String)}) AND content_lc != ''" in sql
@@ -140,16 +163,19 @@ async def test_the_ranking_statement_names_neither_embedding_nor_content() -> No
     assert params["idfs"] == [1.5] and params["avgdl"] == 120.0
 
 
-async def test_the_statement_carries_no_text_index_function_and_no_direct_read_setting() -> None:
-    """Fails when the ranking names a text-index function, whose tokens are not the
-    score's, or still sends the setting that only such a function needs."""
-    ch = Chunks([(_key(0), 1.0, 0.5)])
-    await lexical_search(_q(), ch=ch)
-    sql = ch.calls[0][1]
-    for name in ("hasAnyTokens", "hasAllTokens", "hasToken", "searchAny", "searchAll"):
-        assert name not in sql
-    assert "query_plan_direct_read_from_text_index" not in sql and "SETTINGS" not in sql
-    assert "PREWHERE" not in sql
+async def test_the_ranking_and_the_group_carry_the_token_guard_with_direct_read_off() -> None:
+    """Fails when the ranking or the group statement lacks the guard the text indexes
+    skip by, lets the guard decide in place of the score's candidate test, or reads
+    from the text index directly, which can drop rows under `ORDER BY ... LIMIT`."""
+    ch = Chunks([(_key(i), 1.0, 0.5) for i in range(12)])
+    await lexical_search(_q(top_k=3), ch=ch)
+    assert ch.sent() == ["ranking", "group", "rows"]
+    for (_kind, sql, params), settings in zip(ch.calls[:2], ch.settings[:2], strict=True):
+        assert lexical.TOKEN_GUARD in sql and lexical.CANDIDATE in sql
+        assert params["itoks"] == ["deploy"]
+        assert settings == {"query_plan_direct_read_from_text_index": 0}
+        for name in ("hasAllTokens", "hasToken", "searchAny", "searchAll", "PREWHERE"):
+            assert name not in sql
 
 
 def test_the_plan_names_the_tie_group_and_its_places() -> None:
@@ -231,12 +257,16 @@ async def test_a_group_that_overflows_the_window_issues_one_group_statement() ->
     page = await lexical_leg.rank(_q(top_k=4), ch=ch)
     assert ch.sent() == ["ranking", "group", "rows"] and page.shortlisted
     _kind, sql, params = ch.calls[1]
-    assert params["bits"] == _bits(5.0) and params["places"] == 3
+    assert params["bits"] == _bits(5.0) and params["places"] == 3 + CANDIDATE_SPARE_KEYS
+    # The group's copy rows are ranked, among the keys of the chunks the group selects.
     assert sql.startswith(
-        "WITH arrayConcat(splitByNonAlpha(context_lc), splitByNonAlpha(content_lc)) AS words "
         "SELECT namespace, source_uri, chunk_idx, doc_version, "
-        "cosineDistance(embedding, {q:Array(Float32)}) AS distance FROM loom.chunks WHERE"
+        "cosineDistance(embedding, {q:Array(Float32)}) AS distance FROM loom.chunk_ivf WHERE"
     )
+    assert (
+        f"IN (WITH {lexical.WORDS} AS words "
+        "SELECT namespace, source_uri, chunk_idx, doc_version FROM loom.chunks WHERE"
+    ) in sql
     assert "AND hasAny(words, {toks:Array(String)}) AND content_lc != ''" in sql
     assert "AND reinterpretAsUInt64(arraySum(" in sql and ") = {bits:UInt64}" in sql
     # One ascending sort key that is the bare distance: the shape the compact-code read
@@ -309,16 +339,17 @@ async def test_a_key_that_holds_several_rows_is_one_hit() -> None:
 
 
 async def test_a_key_repeated_in_an_overflowing_group_fills_its_places_once() -> None:
-    """Twelve keys of one score, two rows each, and a page of five: the group runs past
-    the ranked keys, and the statement that orders it returns rows. Fails when the page
-    repeats a key or holds a key that is not among the group's nearest."""
+    """Twelve keys of one score, two copy rows each, and a page of five: the group runs
+    past the ranked keys, and the statement that orders it returns rows. Fails when the
+    page repeats a key, holds a key that is not among the group's nearest, or comes back
+    short by the repeats: the statement reads spare rows, and each key keeps one."""
     rows = [(_key(i), 5.0, i / 100) for i in range(12) for _ in range(2)]
     ch = Chunks(rows)
     page = await lexical_leg.rank(_q(top_k=5), ch=ch)
     assert ch.sent() == ["ranking", "group", "rows"] and page.shortlisted
-    assert ch.ONE_A_KEY not in ch.calls[1][1] and ch.calls[1][2]["places"] == 5
-    # The five nearest rows are three keys.
-    assert _page(page.hits) == [(_key(i), 5.0, i / 100) for i in range(3)]
+    assert ch.ONE_A_KEY not in ch.calls[1][1]
+    assert ch.calls[1][2]["places"] == 5 + CANDIDATE_SPARE_KEYS
+    assert _page(page.hits) == [(_key(i), 5.0, i / 100) for i in range(5)]
 
 
 async def test_a_key_ranked_above_an_overflowing_group_keeps_its_score() -> None:
@@ -332,8 +363,8 @@ async def test_a_key_ranked_above_an_overflowing_group_keeps_its_score() -> None
     ch = Chunks(rows)
     page = await lexical_leg.rank(_q(top_k=4), ch=ch)
     assert ch.sent() == ["ranking", "group", "rows"] and page.shortlisted
-    # The key's second row is one of the three the group statement returns.
-    assert ch.calls[1][2]["places"] == 3
+    # The key's second row is the nearest the group statement returns.
+    assert ch.calls[1][2]["places"] == 3 + CANDIDATE_SPARE_KEYS
     assert _page(page.hits) == [(above, 9.0, 0.9), (_key(1), 5.0, 0.01), (_key(2), 5.0, 0.02)]
 
 
@@ -344,6 +375,34 @@ async def test_the_row_read_sends_at_most_64_keys_a_statement() -> None:
     assert ch.sent() == ["ranking", "rows", "rows", "rows"]
     assert [len(params["keys"]) for _k, _s, params in ch.calls[1:]] == [64, 64, 22]
     assert _page(hits) == _reference(rows, 150)
+
+
+async def test_the_copy_distances_are_read_one_statement_at_a_time() -> None:
+    """Fails when the copy's distances of a page past one batch are sent at once: a wide
+    window would take as many of the process's connections as it has batches, beside
+    the row read, which sends one statement at a time."""
+
+    class Counted(Chunks):
+        running = peak = 0
+
+        async def query_all(
+            self,
+            sql: str,
+            params: dict[str, Any] | None = None,
+            settings: dict[str, Any] | None = None,
+        ) -> list[dict[str, Any]]:
+            if "loom.chunk_ivf" not in sql or "keys" not in (params or {}):
+                return await super().query_all(sql, params, settings)
+            self.running += 1
+            self.peak = max(self.peak, self.running)
+            await asyncio.sleep(0)
+            self.running -= 1
+            return await super().query_all(sql, params, settings)
+
+    ch = Counted([(_key(i), 1000.0 - i, 0.5) for i in range(200)])
+    await lexical_search(_q(top_k=150), ch=ch)
+    assert [len(params["keys"]) for params in ch.measured] == [64, 64, 22]
+    assert ch.peak == 1
 
 
 async def test_no_statement_without_tokens_or_statistics() -> None:
@@ -374,7 +433,7 @@ async def test_every_statement_of_the_leg_carries_its_scope() -> None:
     ch = Chunks([(_key(i), 5.0, i / 100) for i in range(50)])
     await lexical_leg.rank(q, ch=ch)
     assert ch.sent() == ["ranking", "group", "rows"]
-    where, bound = _common_where(q)
+    where, bound = await _common_where(q)
     assert len(where) == 14 and "hidden = 0" in where  # a default search reads no hidden chunk
     for _kind, sql, params in ch.calls:
         for term in where:

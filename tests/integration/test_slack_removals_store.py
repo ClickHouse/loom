@@ -23,6 +23,7 @@ async def test_the_returns_probe_reads_the_retention_removed_days_of_its_source(
     from server.knowledge.app.document_removals import _new_row
     from server.knowledge.app.document_state import HeadFacts
     from server.knowledge.domain import slack
+    from server.knowledge.domain.removals import MECHANISM_OF_CAUSE, Decided
     from server.knowledge.store import document_removals as removals_store
     from server.knowledge.store import slack_removals
 
@@ -60,6 +61,7 @@ async def test_the_returns_probe_reads_the_retention_removed_days_of_its_source(
             hold_ids=[],
             pass_id="p",
             actor="system:source_governance",
+            decided=Decided(MECHANISM_OF_CAUSE[cause]),
         )
 
     rows = [

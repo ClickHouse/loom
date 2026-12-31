@@ -1,9 +1,9 @@
-// The Copy rules page, the Memories section's third tab: the rules that propose memories
+// The Copy rules page, the Memories section's fourth tab: the rules that propose memories
 // from another namespace to this one, each with what it selects in words. A rule's owner
 // adds, revises, enables, pauses, schedules and deletes it here, and an admin of the
 // namespace deletes any rule. A writer previews a rule, its owner runs it from the preview,
 // and Past runs lists the records previews and runs left. Every viewer reads each rule's
-// schedule, what its last unattended run did and when the next is due. Every name, owner,
+// schedule, what its last run did and when the next is due. Every name, owner,
 // revision, count and time shown is the server's.
 import { useEffect, useId, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
@@ -21,6 +21,7 @@ import { Alert, ListTime, Loading, PageHeader, SectionHeading, Unavailable } fro
 import { BusyButton } from "../components/ui/BusyButton";
 import { ListState } from "../components/ui/ListState";
 import { RowMenu } from "../components/ui/RowMenu";
+import { isProjectRule, ProjectSharing } from "../flows/ProjectSharing";
 import { CopyRuleDialog } from "../flows/CopyRuleDialog";
 import { CopyRulePreviewDialog } from "../flows/CopyRulePreviewDialog";
 import { PageContainer } from "../layout/PageContainer";
@@ -30,6 +31,7 @@ import {
   SCHEDULE_HINT,
   SCHEDULE_NEEDS_ENABLED,
   SCHEDULE_ON,
+  SOURCE_UNNAMED,
   UNREADABLE,
   WITHHELD,
   lastRunCounts,
@@ -56,9 +58,10 @@ import { useOpReason } from "../lib/useOpReason";
 
 const TAB = "Copy rules";
 
-/** What a copy rule is and is not: under the tabs, or in the empty state. */
-const DESCRIPTION =
-  "A copy rule proposes memories from another namespace to this one's reviewers. It approves nothing and gives nobody access to the source. To limit what agents may write here, use a guardrail policy.";
+/** What a copy rule is and is not, beside Copy live to namespace… which writes at once:
+ *  under the tabs, or in the empty state. */
+const description = (namespace: string) =>
+  `A copy rule proposes each new memory it selects in another namespace to ${namespace} for review. Team members get no new access to the source. Only eligible contributions can be published by a team rule. To write one memory's live copy here now, use Copy live to namespace… on the memory. To limit what agents may write here, use a guardrail policy.`;
 
 const HEADERS = [
   { label: "Rule" },
@@ -90,6 +93,8 @@ const PAST_HEADERS = [
 interface ListRead {
   rules: CopyRule[];
   /** False only when the answer says the deployment makes no scheduled run. */
+  project_rule_id?: string;
+  unattended_runs_enabled?: boolean;
   runsOn: boolean;
   error: unknown;
 }
@@ -111,7 +116,7 @@ interface PastRead {
 }
 
 /** What the open dialog edits: a new rule, or the one to revise. */
-type Editing = { rule: CopyRule | null };
+type Editing = { rule: CopyRule | null; guided?: boolean };
 
 const byId = (a: CopyRule, b: CopyRule) => (a.rule_id < b.rule_id ? -1 : a.rule_id > b.rule_id ? 1 : 0);
 
@@ -143,7 +148,12 @@ function RuleList() {
         const answer = await listCopyRules(identity, { signal });
         // An answer that leaves the switch out is one of a deployment that makes the runs.
         if (live())
-          setRead({ rules: answer.rules ?? [], runsOn: answer.unattended_runs_enabled !== false, error: null });
+          setRead({
+            ...answer,
+            rules: answer.rules ?? [],
+            runsOn: answer.unattended_runs_enabled !== false,
+            error: null,
+          });
       } catch (e) {
         if (live()) setRead({ rules: [], runsOn: true, error: e });
       }
@@ -158,7 +168,12 @@ function RuleList() {
       if (was === null || was.error != null) return was;
       const listed = was.rules.find((r) => r.rule_id === rule.rule_id);
       const row = { ...rule, last_run: rule.last_run ?? listed?.last_run };
-      return { ...was, rules: [...was.rules.filter((r) => r.rule_id !== rule.rule_id), row].sort(byId) };
+      return {
+        ...was,
+        rules: [...was.rules.filter((r) => r.rule_id !== rule.rule_id), row].sort(byId),
+        project_rule_id:
+          was.project_rule_id === row.rule_id && !isProjectRule(identity.namespace, row) ? "" : was.project_rule_id,
+      };
     });
 
   const toggle = async (rule: CopyRule, enabled: boolean) => {
@@ -217,7 +232,14 @@ function RuleList() {
     busy.current.add(rule.rule_id);
     try {
       await deleteCopyRule(identity, rule.rule_id);
-      setRead((was) => was && { ...was, rules: was.rules.filter((r) => r.rule_id !== rule.rule_id) });
+      setRead(
+        (was) =>
+          was && {
+            ...was,
+            rules: was.rules.filter((r) => r.rule_id !== rule.rule_id),
+            project_rule_id: was.project_rule_id === rule.rule_id ? "" : was.project_rule_id,
+          },
+      );
       toast(`Copy rule ${rule.rule_id} deleted`);
       // The row's menu left with the row.
       focusViewHeading();
@@ -228,12 +250,26 @@ function RuleList() {
     }
   };
 
+  const projectRules = read?.rules.filter((rule) => rule.owner === subject && isProjectRule(identity.namespace, rule));
+  const project = projectRules?.length === 1 ? projectRules[0] : null;
   const add = (
-    <Unavailable reason={saveReason}>
-      <Button type="primary" htmlType="button" iconLeft="plus" onClick={() => setEditing({ rule: null })}>
-        Add copy rule
-      </Button>
-    </Unavailable>
+    <div className="flex flex-wrap gap-2">
+      <Unavailable reason={saveReason}>
+        <Button
+          type="primary"
+          htmlType="button"
+          iconLeft="plus"
+          onClick={() => setEditing({ rule: null, guided: true })}
+        >
+          Share team lessons
+        </Button>
+      </Unavailable>
+      <Unavailable reason={saveReason}>
+        <Button type="secondary" htmlType="button" onClick={() => setEditing({ rule: null })}>
+          Add copy rule
+        </Button>
+      </Unavailable>
+    </div>
   );
   const absent = read?.error != null && isOpAbsent(read.error);
   const empty = read !== null && read.error == null && read.rules.length === 0;
@@ -249,13 +285,36 @@ function RuleList() {
         </span>
       </PageHeader>
       <MemoryTabs active="copy-rules" />
+      {!saveReason &&
+        read &&
+        read.error == null &&
+        read.runsOn &&
+        (project ? (
+          <section aria-label="Automatic sharing" className="mb-4 space-y-2 rounded-lg border border-border p-4">
+            <h2 className="m-0 text-base font-semibold">Your project lessons</h2>
+            <p className="text-sm">
+              {project.enabled && project.schedule?.live
+                ? `Loom checks for lessons marked for ${identity.namespace} every ${project.schedule.every_hours === 1 ? "hour" : project.schedule.every_hours + " hours"}. Pausing stops future copies. Existing proposals and published lessons stay.`
+                : "Automatic sharing is paused. Preview the rule below to check what will be shared before scheduling it."}
+            </p>
+            {project.enabled && project.schedule?.live && project.from_namespace && (
+              <Button htmlType="button" type="secondary" onClick={() => void toggle(project, false)}>
+                Pause sharing
+              </Button>
+            )}
+          </section>
+        ) : (
+          <ProjectSharing listed={read} onSaved={put} />
+        ))}
       {editing && (
         <CopyRuleDialog
           rule={editing.rule}
+          guided={editing.guided}
           rules={read?.rules ?? []}
           onClose={() => setEditing(null)}
           onSaved={(rule) => {
             put(rule);
+            if (editing.guided) setPreviewing({ rule, consent: true });
             setEditing(null);
           }}
         />
@@ -275,13 +334,19 @@ function RuleList() {
         <p className="m-0 text-sm text-text-muted">{COPY_RULES_ABSENT}</p>
       ) : empty ? (
         <>
-          <ListState kind="empty" icon="copy" title="No copy rules" description={DESCRIPTION} actions={add} />
+          <ListState
+            kind="empty"
+            icon="copy"
+            title="No copy rules"
+            description={description(identity.namespace)}
+            actions={add}
+          />
           {/* A deleted rule's records outlive it. */}
           <PastRuns />
         </>
       ) : (
         <>
-          <p className="mb-4 max-w-2xl text-sm text-text-muted">{DESCRIPTION}</p>
+          <p className="mb-4 max-w-2xl text-sm text-text-muted">{description(identity.namespace)}</p>
           {read?.error != null ? (
             <ListState
               kind="error"
@@ -310,8 +375,15 @@ function RuleList() {
                   const words = ruleWords(rule);
                   // Its owner changes a rule; an admin of the namespace may also delete it.
                   const owns = subject !== "" && subject === rule.owner;
+                  // A save sends the source back, so a rule whose source is withheld is not
+                  // saved from here.
                   const changeReason =
-                    saveReason ?? (owns ? null : `Only its owner, ${rule.owner}, changes this rule.`);
+                    saveReason ??
+                    (!owns
+                      ? `Only its owner, ${rule.owner}, changes this rule.`
+                      : rule.from_namespace === ""
+                        ? SOURCE_UNNAMED
+                        : null);
                   const removeReason =
                     deleteReason ??
                     (owns || role === "admin"
@@ -320,9 +392,21 @@ function RuleList() {
                   return {
                     id: rule.rule_id,
                     items: [
-                      { label: <span className="break-all font-mono">{rule.rule_id}</span>, overflowMode: "wrap" },
                       {
-                        label: <span className="break-all font-mono">{rule.from_namespace}</span>,
+                        label: isProjectRule(identity.namespace, rule) ? (
+                          <span title={rule.rule_id}>{owns ? "My project lessons" : "Project lessons"}</span>
+                        ) : (
+                          <span className="break-all font-mono">{rule.rule_id}</span>
+                        ),
+                        overflowMode: "wrap",
+                      },
+                      {
+                        label:
+                          rule.from_namespace === "" ? (
+                            <span className="text-text-muted">{WITHHELD}</span>
+                          ) : (
+                            <span className="break-all font-mono">{rule.from_namespace}</span>
+                          ),
                         overflowMode: "wrap",
                       },
                       {
@@ -407,7 +491,7 @@ function RuleList() {
 }
 
 /** A rule's Schedule cell: the owner's switch, or the schedule in words for anyone else,
- *  then what the last unattended run did and when the next is due. */
+ *  then what the last run did and when the next is due. */
 function ScheduleCell({
   rule,
   runsOn,
@@ -457,7 +541,7 @@ function ScheduleCell({
   );
 }
 
-/** What a rule's last unattended run did, in lines every viewer reads, and when the next
+/** What a rule's last run did, in lines every viewer reads, and when the next
  *  is due while its schedule is live on a deployment that makes the runs. */
 function ScheduleState({ rule, runsOn }: { rule: CopyRule; runsOn: boolean }) {
   const run = rule.last_run ?? null;
@@ -478,7 +562,8 @@ function ScheduleState({ rule, runsOn }: { rule: CopyRule; runsOn: boolean }) {
   return (
     <>
       <p className={STATE_LINE}>
-        Last run <ListTime time={run.finished_at} quiet />
+        {/* A run by hand says so: the next scheduled run can still stop, at a restricted source. */}
+        Last run{run.trigger === "manual" && " by hand"} <ListTime time={run.finished_at} quiet />
         {counted && `: ${lastRunCounts(run)}`}
       </p>
       {counted && <p className={STATE_LINE}>{undecidedWords(run)}</p>}

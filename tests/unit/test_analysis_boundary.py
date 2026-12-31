@@ -9,12 +9,16 @@ import hmac
 import re
 
 import pytest
+from pydantic import ValidationError as PydanticValidationError
 
 from server.core.sql_literal import sql_string
 from server.erasure.store import census
 from server.insights.domain import analysis as boundary
+from server.insights.domain import sql_surface as surface
 from server.insights.store import analysis as store
 from server.observability.store.event_reads import MASKED_EVENT_COLUMNS
+from server.settings import Settings
+from server.settings.catalog import LOOM_PROFILES
 from tests.unit import clickhouse_local
 
 CAPS = boundary.Caps(
@@ -53,16 +57,89 @@ def _policies(name: str) -> dict[str, str]:
 
 def test_grants_are_the_allowlist_and_the_canary() -> None:
     expected = {t.name: [c.name for c in t.columns] for t in boundary.TABLES}
+    expected["memory"].append("tombstoned_at")
+    expected["memory_record_conflicts"].append("tombstoned_at")
+    expected["documents"].append("superseded_at")
     expected[boundary.CANARY_TABLE] = ["id"]
     assert _grants() == expected
 
 
-def test_the_digest_is_pinned_at_version_8() -> None:
+def test_the_digest_is_pinned_at_version_15() -> None:
     # A change to a grant, policy, or view needs a new version and digest.
     assert (
         boundary.ENTITY_VERSION,
         boundary.structure_digest(MASKED_EVENT_COLUMNS),
-    ) == (8, "e040a2fb4c2be8c7c5d5eeac71b058dc")
+    ) == (15, "dfd9695331135599d69ff846a999fa1c")
+
+
+def _main_profile(sql: list[str]) -> list[str]:
+    """The SETTINGS list of each statement that writes the main profile: its CREATE, the
+    pins' ALTER and the stamp's ALTER."""
+    profile = rf"(?:CREATE|ALTER) SETTINGS PROFILE (?:IF NOT EXISTS )?`{boundary.ANALYST_USER}` "
+    return [m[1] for s in sql if (m := re.match(rf"{profile}SETTINGS (.*)", s))]
+
+
+def test_the_main_profile_inherits_the_operators_profile_first() -> None:
+    # Every later element wins, so Loom's pins and caps override the operator's profile;
+    # each ALTER replaces the whole list, so each one carries it.
+    inheriting = boundary.entity_sql(
+        "`loom`", NAMES, "pw", KEY, CAPS, event_columns=MASKED_EVENT_COLUMNS, inherit="work"
+    )
+    written = _main_profile(inheriting)
+    assert len(written) == 3
+    assert all(s.startswith("INHERIT 'work', readonly = 2 CONST") for s in written)
+    assert not any("INHERIT" in s for s in _main_profile(SQL))
+    # The caps profile still inherits Loom's main profile alone.
+    assert boundary.caps_sql(NAMES, CAPS) == [
+        s for s in inheriting if f"`{boundary.CAPS_PROFILE}`" in s
+    ]
+
+
+def test_a_changed_operator_profile_rewrites_the_entities_at_the_same_version() -> None:
+    digest = boundary.entity_digest(NAMES, SQL)
+    inheriting = boundary.entity_digest(
+        NAMES,
+        boundary.entity_sql(
+            "`loom`", NAMES, "pw", KEY, CAPS, event_columns=MASKED_EVENT_COLUMNS, inherit="work"
+        ),
+    )
+    v = boundary.ENTITY_VERSION
+    assert inheriting != digest
+    assert boundary.needs_rewrite(boundary.Stored(v, digest), inheriting)
+    # A newer build's entities stay, whatever they inherit.
+    assert not boundary.needs_rewrite(boundary.Stored(v + 1, "other"), inheriting)
+
+
+def test_a_missing_operator_profile_is_named_by_its_setting() -> None:
+    text = "There is no settings profile `work` in `user directories`."
+    cause, fix = boundary.error_cause(180, "THERE_IS_NO_PROFILE", text, profile="work")
+    assert cause == (
+        "Code 180 (THERE_IS_NO_PROFILE): the settings profile named by "
+        "LOOM_CH_PROFILE_ANALYST does not exist in ClickHouse"
+    )
+    assert fix == ""
+    # Another profile missing (Loom's own caps profile) is not the operator's, nor is a
+    # profile named like a word of the message.
+    caps = "There is no settings profile `work_caps` in `user directories`."
+    for missing, profile in ((caps, "work"), (caps, "user"), (caps, "profile"), (text, "")):
+        assert boundary.error_cause(180, "THERE_IS_NO_PROFILE", missing, profile=profile) == (
+            "Code 180 (THERE_IS_NO_PROFILE)",
+            "",
+        )
+
+
+def test_the_settings_refuse_every_profile_loom_writes() -> None:
+    # Settings may not import the insights domain, so they list the names themselves.
+    assert LOOM_PROFILES == {boundary.ANALYST_USER, boundary.CAPS_PROFILE, *surface.PROFILES}
+    for field in ("ch_profile_analyst", "ch_profile_live"):
+        assert getattr(Settings(_env_file=None, **{field: "analyst_work"}), field) == "analyst_work"  # type: ignore[call-arg]
+        for name in sorted(LOOM_PROFILES):
+            with pytest.raises(PydanticValidationError, match=f"{field} names a settings profile"):
+                Settings(_env_file=None, **{field: name})  # type: ignore[call-arg]
+        # The name goes into SQL as a string literal: a plain identifier only.
+        for name in ("a b", "x'y", "a" * 65):
+            with pytest.raises(PydanticValidationError, match="should match pattern"):
+                Settings(_env_file=None, **{field: name})  # type: ignore[call-arg]
 
 
 def test_documents_grants_name_no_text_column() -> None:
@@ -75,7 +152,8 @@ def test_documents_grants_name_no_text_column() -> None:
 
 
 def test_the_pins_come_after_every_policy_and_before_every_grant() -> None:
-    # An older profile keeps the log off while a policy may still hold the pads in clear.
+    # A pin this build drops holds until no older policy is left, and a new pin is in
+    # force before the grant it guards.
     pins = next(
         i for i, s in enumerate(SQL) if s.startswith("ALTER SETTINGS PROFILE `loom_analyst`")
     )
@@ -393,18 +471,31 @@ def test_an_error_that_quotes_the_policy_quotes_no_key() -> None:
         assert spelling.lower() not in error.lower(), spelling
 
 
-def test_policy_spellings_reads_the_key_out_of_a_filter_escaped_or_not() -> None:
+def test_a_key_literal_is_cut_out_of_a_policy_escaped_or_not() -> None:
+    # Health and the refusal check cut the key out of ClickHouse's error text, which can
+    # quote a policy with its quotes escaped.
     plain = boundary.policy_filter(NAMES, KEY)
-    escaped = plain.replace("'", "\\'")
-    for text in (plain, escaped):
-        assert boundary.policy_spellings(text) == boundary.key_spellings(KEY)
-    with pytest.raises(ValueError):
-        boundary.policy_spellings("org = 'acme'")
+    for text in (plain, plain.replace("'", "\\'")):
+        cut = boundary.KEY_LITERAL.sub("unhex(…)", text).lower()
+        for spelling in boundary.key_spellings(KEY):
+            assert spelling.lower() not in cut, spelling
+
+
+def test_a_key_literal_a_syntax_error_cuts_short_is_cut_out() -> None:
+    # ClickHouse quotes 160 characters of a statement it cannot parse, then "...".
+    pad = boundary.key_spellings(KEY)[1]
+    text = (
+        "Code: 62. DB::Exception: Syntax error: failed at position 36 (=): = hex(SHA256("
+        f"concat(decrypt('aes-256-ecb', encrypt('aes-256-ecb', unhex('{pad[:87]}... "
+        "Expected one of: CAST operator. (SYNTAX_ERROR)"
+    )
+    cut = boundary.KEY_LITERAL.sub("unhex(…)", text)
+    assert pad[:16] not in cut and "unhex(…)... Expected one of" in cut
 
 
 def test_policy_reads_every_setting_as_a_string() -> None:
-    # A typed override (SQL_loom_ns = 5) would make the policy throw, and the
-    # error would quote the policy, key included.
+    # A typed override (SQL_loom_ns = 5) reads nothing, as a changed scope does,
+    # rather than make the policy throw an error that quotes it.
     policy = _policies(boundary.POLICY_NAME)["memory"]
     assert policy.count("getSetting(") == policy.count("toString(getSetting(")
 
@@ -480,6 +571,42 @@ def test_a_clickhouse_error_reads_as_its_code_name_and_known_cause(
     shown, fix = boundary.error_cause(code, name, text)
     assert cause in shown and text not in shown
     assert bool(fix) is own_fix
+
+
+@pytest.mark.parametrize(
+    ("code", "text", "setting"),
+    [
+        (452, "Code: 452. DB::Exception: Setting SQL_loom_org should not be changed.", NAMES.org),
+        (
+            452,
+            "Code: 452. DB::Exception: loom_analyst: Setting max_threads shouldn't be greater "
+            "than 8: SELECT 1 SETTINGS SQL_loom_sig = 'x'",
+            "max_threads",
+        ),
+        (
+            164,
+            "Code: 164. DB::Exception: Cannot modify 'SQL_loom_ns' setting in readonly mode.",
+            NAMES.ns,
+        ),
+        # The statement ClickHouse quotes says nothing of what it refused.
+        (62, "Code: 62. DB::Exception: Syntax error: Setting SQL_loom_org should not be ", ""),
+        (
+            452,
+            "Code: 452. DB::Exception: x: Unknown: SELECT 'Setting SQL_loom_org should not be '",
+            "",
+        ),
+        (
+            164,
+            "Code: 164. DB::Exception: Cannot modify 'readonly' setting in readonly mode",
+            "readonly",
+        ),
+        (None, "Setting SQL_loom_org should not be changed", ""),
+    ],
+)
+def test_a_refused_setting_is_the_one_the_message_head_names(
+    code: int | None, text: str, setting: str
+) -> None:
+    assert boundary.refused_setting(code, text) == setting
 
 
 def test_insights_event_grants_need_only_the_loom_policy_catalog() -> None:

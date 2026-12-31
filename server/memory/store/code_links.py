@@ -9,10 +9,10 @@ from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from datetime import datetime
-from typing import Any, cast, get_origin, get_type_hints
+from typing import Any, TypedDict, cast, get_origin, get_type_hints
 
 from server.code.domain.anchor_rows import FollowRow
-from server.core import pg
+from server.core import governance_journal, label_scope, pg, pg_registry
 from server.core.ch_params import chunks, fitting
 from server.core.datetimes import naive_utc_now
 from server.core.final_reads import keyed_by_index
@@ -21,11 +21,12 @@ from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.schema import link_queue_view
 from server.core.tombstone_purge import purge_tombstones
 from server.identity.domain.read_scope import ReadFilters, scope_and
+from server.memory.domain import code_change
 from server.memory.domain.code_link_keys import IDENTITY, LINK_KEY, REF_KEY, QueuePosition
 from server.memory.domain.temporal_sql import served_status_sql
 from server.memory.store import pg_memory
 from server.memory.store.rows import IdentityKey
-from server.memory.store.sql import FILE_LISTING_VISIBLE
+from server.memory.store.sql import FILE_LISTING_VISIBLE, attested_sql
 from server.settings import settings
 
 TABLE = "loom.memory_code_links"
@@ -33,6 +34,16 @@ TABLE = "loom.memory_code_links"
 # erased memories' rows and the queue's heads read too; named here so the two stores stay
 # apart.
 REFS_TABLE = "loom.memory_event_refs"
+
+
+class ChangedCallee(TypedDict):
+    """A function, method or constant the linked code calls or reads whose own code changed
+    since the memory was written, the commit that changed it and when Loom recorded that."""
+
+    path: str
+    name: str
+    commit: str
+    at: datetime
 
 
 class LinkRow(FollowRow):
@@ -51,11 +62,25 @@ class LinkRow(FollowRow):
     suggestion: str
     judged_hash: str
     checked_at: datetime
+    changed_at: datetime  # when the stale mark was made (`code_change.marked_at`)
+    deps_changed: list[ChangedCallee]  # the newest; `deps_more` counts the rest
+    deps_more: int
+    deps_checked_commit: str  # the commit the two were computed at; '' for not computed
     tombstoned_at: datetime | None
 
 
+# a link, its changed callees and how many more there are
+type DepsWrite = tuple[LinkRow, list[ChangedCallee], int]
+
+
 # the columns whose default is not their type's empty value
-_DEFAULTS: dict[str, Any] = {"user_id": "-", "session_id": "-", "complete": 1, "state": "fresh"}
+_DEFAULTS: dict[str, Any] = {
+    "user_id": "-",
+    "session_id": "-",
+    "complete": 1,
+    "state": "fresh",
+    "changed_at": code_change.NO_MARK,
+}
 
 
 def _empty(hint: Any) -> Any:
@@ -83,12 +108,18 @@ _LIVE = f"FROM {TABLE} FINAL WHERE tombstoned_at IS NULL"
 
 def link_row(base: LinkRow | None = None, *, follows: int | None = None, **fields: Any) -> LinkRow:
     """A full link row: `base` (a row read back) with `fields` over it, a fresh version;
-    with `follows`, the version right after that one, so any write made since it wins."""
+    with `follows`, the version right after that one, so any write made since it wins.
+    `changed_at`, unless given, is `code_change.mark_time`'s: a mark with no stored time
+    keeps the check it reads as before `checked_at` moves."""
     if unknown := fields.keys() - LINK_COLS.keys():
         raise TypeError(f"no such link column: {', '.join(sorted(unknown))}")
     read: Mapping[str, object] = base or {}
-    row = {k: read.get(k, d) for k, d in LINK_COLS.items()} | fields
-    row["checked_at"] = row["checked_at"] or naive_utc_now()
+    was = {k: read.get(k, d) for k, d in LINK_COLS.items()}
+    row = was | fields
+    now = naive_utc_now()
+    if "changed_at" not in fields:
+        row["changed_at"] = code_change.mark_time(was, row, now)
+    row["checked_at"] = row["checked_at"] or now
     row["version"] = time.time_ns() if follows is None else follows + 1
     return cast(LinkRow, row)
 
@@ -110,9 +141,10 @@ async def drop_rows_of_erased(ch: _CHClient, table: str, rows: Sequence[Mapping[
     for r in rows:
         by_org[r["org"]].add(r["memory_id"])
     erasing = await erasing_orgs(ch, sorted(by_org))
-    await _drop_unlinkable(
-        ch, {org: ids for org, ids in by_org.items() if org in erasing}, table=table
-    )
+    with governance_journal.not_journalled("erasure.fence"):
+        await _drop_unlinkable(
+            ch, {org: ids for org, ids in by_org.items() if org in erasing}, table=table
+        )
 
 
 async def erasing_orgs(ch: _CHClient, orgs: list[str]) -> set[str]:
@@ -171,9 +203,10 @@ async def sweep_page(
     by_org: dict[str, set[str]] = defaultdict(set)
     for r in rows:
         by_org[str(r["org"])].add(str(r["memory_id"]))
-    dropped = await _drop_unlinkable(ch, by_org, table=table)
-    keys = [tuple(r[c] for c in key) for r in rows]
-    await purge_tombstones(ch, table, tuple(zip(key, _key_types(key), strict=True)), keys)
+    with governance_journal.not_journalled("store.derived"):
+        dropped = await _drop_unlinkable(ch, by_org, table=table)
+        keys = [tuple(r[c] for c in key) for r in rows]
+        await purge_tombstones(ch, table, tuple(zip(key, _key_types(key), strict=True)), keys)
     full = len(rows) == rows_per_page
     last = tuple(str(rows[-1][c]) for c in key) if full else None
     return last, dropped
@@ -231,7 +264,7 @@ async def _drop_unlinkable_pg(ch: _CHClient, by_org: dict[str, set[str]], *, tab
 def tombstones(rows: Sequence[LinkRow]) -> list[LinkRow]:
     """`rows` deleted, each one version above the row read (`link_row`): a write made
     since it was read is newer and stays. A tombstone keeps no suggestion, a rewrite of
-    the memory's text."""
+    the memory's text, and no changed callee."""
     now = naive_utc_now()
     return [
         link_row(
@@ -241,6 +274,8 @@ def tombstones(rows: Sequence[LinkRow]) -> list[LinkRow]:
             checked_at=now,
             suggestion="",
             judged_hash="",
+            deps_changed=[],
+            deps_more=0,
         )
         for r in rows
     ]
@@ -337,18 +372,21 @@ async def path_hint_links(
     *,
     until: float,
 ) -> list[dict[str, Any]]:
-    """Current-revision link metadata for the files in one source response."""
+    """Current-revision metadata of the links at a definition in the files of one source
+    response, with what `code_change.standing` reads, of the memories of `namespaces`, the
+    names their rows live in (a shadow row's links carry the shadow's)."""
     if not revisions or fitting(revisions) != revisions:
         return []
     return await _path_hint_rows(
         f"""
         SELECT path, qualified_name, namespace, toString(memory_id) AS mid, inputs_hash,
-               checked_commit, start_line, end_line
+               checked_commit, start_line, end_line, state, changed_at, checked_at,
+               deps_changed, deps_more
         {_LIVE} AND org = {{org:String}} AND code_namespace = {{trunk:String}}
           AND path IN {{paths:Array(String)}}
           AND (path, checked_commit) IN {{revisions:Array(Tuple(String, String))}}
           AND namespace IN {{nss:Array(String)}}
-          AND complete AND qualified_name != '' AND state IN ('fresh', 'moved')
+          AND complete AND qualified_name != '' AND state IN {{located:Array(String)}}
         LIMIT {{lim:UInt32}}
         """,
         {
@@ -357,6 +395,7 @@ async def path_hint_links(
             "paths": [path for path, _ in revisions],
             "revisions": revisions,
             "nss": list(namespaces),
+            "located": list(code_change.LOCATED),
         },
         until,
     )
@@ -365,20 +404,33 @@ async def path_hint_links(
 async def path_hint_heads(
     org: str, candidates: list[tuple[str, str]], *, until: float
 ) -> list[dict[str, Any]]:
-    """Eligible memory heads for the hint, without reading their values."""
+    """Eligible memory heads for the hint, without reading their values: those of
+    `candidates`, each a (namespace, memory_id) under the name its row lives in, that the
+    request's label scope of their targets serves on loom.memory (a shadow row the caller
+    wrote included), no version an open publication request lets in among them, as the
+    lesson read beside the code answer reads them."""
     if not candidates or fitting(candidates) != candidates:
         return []
+    params: dict[str, Any] = {"org": org, "candidates": candidates}
+    names = await label_scope.where_stored(
+        params,
+        org=org,
+        stored=[ns for ns, _ in candidates],
+        table="loom.memory",
+        requested=False,
+    )
     return await _path_hint_rows(
         f"""
         SELECT namespace, user_id, toString(memory_id) AS mid,
-               toString(content_sha256) AS sha, tags, files
+               toString(content_sha256) AS sha, tags, files,
+               confirmed_at, verified_by, verified_at, verified_sha256
         FROM loom.memory FINAL
-        WHERE org = {{org:String}} AND namespace IN {{nss:Array(String)}}
+        WHERE org = {{org:String}} AND {names}
           AND (namespace, memory_id) IN {{candidates:Array(Tuple(String, UUID))}}
           AND ({FILE_LISTING_VISIBLE}) AND {served_status_sql()}
         LIMIT {{lim:UInt32}}
         """,
-        {"org": org, "nss": sorted({ns for ns, _ in candidates}), "candidates": candidates},
+        params,
         until,
     )
 
@@ -465,6 +517,47 @@ async def uncovered(
         )
     )
     return rows, key_of(rows[-1]) if len(rows) == int(limit) else None
+
+
+async def deps_unchecked(
+    org: str, code_namespace: str, *, after: str, limit: int, ch: _CHClient | None = None
+) -> list[LinkRow]:
+    """The live links at a definition whose changed callees are not computed: never yet,
+    dropped by a build without their columns, or no longer known. `limit` of them in path
+    order after the path `after`, and the rest of those on the last path, so that a path
+    resumes the read."""
+    return _links(
+        await (ch or _default_client()).query_all(
+            f"SELECT * {_LIVE} AND org = {{org:String}} AND code_namespace = {{cns:String}} "
+            "AND path > {after:String} AND qualified_name != '' "
+            "AND state IN {located:Array(String)} AND deps_checked_commit = '' "
+            "ORDER BY path LIMIT {lim:UInt32} WITH TIES",
+            params={
+                "org": org,
+                "cns": code_namespace,
+                "after": after,
+                "located": list(code_change.LOCATED),
+                "lim": int(limit),
+            },
+        )
+    )
+
+
+async def write_deps(links: Sequence[DepsWrite], commit: str) -> None:
+    """`links` as computed at `commit`, each right above the version read: a write made
+    since wins."""
+    await insert(
+        [
+            link_row(
+                a,
+                follows=a["version"],
+                deps_changed=callees,
+                deps_more=more,
+                deps_checked_commit=commit,
+            )
+            for a, callees, more in links
+        ]
+    )
 
 
 async def stale_fingerprints(
@@ -594,15 +687,15 @@ SELECT org, namespace, agent, user_id, session_id, memory_key, actor,
        toString(content_sha256) AS sha,
        CAST(status AS String) AS status, tombstoned_at,
        pinned, lock_mode, lock_until, verified_by, verified_sha256, verified_at,
-       sensitivity, updated_at, memory_type, valid_to, invalid_at, temporal_anchor
+       confirmed_at, sensitivity, updated_at, memory_type, valid_to, invalid_at, temporal_anchor
 FROM loom.memory FINAL
 """
 # The `_HEADS` columns a stored row holds under the same name.
 _HEAD_FIELDS = (
     "org", "namespace", "agent", "user_id", "session_id", "memory_key", "actor", "value",
     "tags", "files", "tombstoned_at", "pinned", "lock_mode", "lock_until", "verified_by",
-    "verified_sha256", "verified_at", "sensitivity", "updated_at", "memory_type", "valid_to",
-    "invalid_at", "temporal_anchor",
+    "verified_sha256", "verified_at", "confirmed_at", "sensitivity", "updated_at", "memory_type",
+    "valid_to", "invalid_at", "temporal_anchor",
 )  # fmt: skip
 
 
@@ -615,24 +708,45 @@ def _pg_head(row: Mapping[str, Any]) -> dict[str, Any]:
     return head
 
 
+# What a hit's code state reads of its memory's head: the identity, the id, what its links
+# and a person's hold are judged by, and its clear times (`code_change.clear_times`). No `value`.
+_SERVED_HEADS = """
+SELECT namespace, agent, user_id, session_id, memory_key, toString(memory_id) AS mid,
+       tags, files, toString(content_sha256) AS sha,
+       pinned, lock_mode, lock_until, verified_by, verified_sha256, verified_at, confirmed_at
+FROM loom.memory FINAL
+"""
+
+
 async def served_heads(
     org: str,
-    keys: Sequence[tuple[str, str]],
+    idents: Sequence[tuple[str, str, str, str, str]],
     *,
     scope: ReadFilters,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """The served memories stored under these (namespace, memory_key) pairs that lie
-    inside the read scope `scope`, every identity inside it holding one."""
-    if not keys:
+    """The served memories at these (namespace, agent, user_id, session_id, memory_key)
+    that lie inside the read scope `scope`, in `_SERVED_HEADS`' columns: read by the
+    identity, the table's sort key, a slice of the list at a time, under the request's
+    label scope of the targets of the names they are stored under
+    (`label_scope.where_stored`), the caller's own rows of a set it reads on its own rows
+    alone included and no version an open publication request lets in
+    (`label_scope.without_requested`)."""
+    if not idents:
         return []
-    params: dict[str, Any] = {"org": org, "keys": sorted(set(keys))}
-    return await (ch or _default_client()).query_all(
-        _HEADS + "WHERE org = {org:String} AND (namespace, memory_key) "
-        "IN {keys:Array(Tuple(String, String))} "
+    params: dict[str, Any] = {"org": org, "idents": sorted(set(idents))}
+    names = await label_scope.where_stored(
+        params, org=org, stored=[i[0] for i in idents], table="loom.memory", requested=False
+    )
+    return await query_all_sliced(
+        ch or _default_client(),
+        _SERVED_HEADS + f"WHERE org = {{org:String}} AND {names} "
+        "AND (namespace, agent, user_id, session_id, memory_key) "
+        "IN {idents:Array(Tuple(String, String, String, String, String))} "
         "AND tombstoned_at IS NULL AND status IN ('active', 'conflicted')"
         + scope_and(scope, params),
-        params=params,
+        params,
+        "idents",
     )
 
 
@@ -883,14 +997,19 @@ async def memory_heads(
 ) -> list[dict[str, Any]]:
     """The head rows of these memories, in the shape `queued_memories` returns: every
     head that holds one, a deleted one included. Under Postgres, its heads, read durably:
-    the link worker writes ClickHouse links from them."""
+    the link worker writes ClickHouse links from them. Under ClickHouse the ids go through
+    the `memory_id` skip index without FINAL and FINAL reads only the keys they sit at: with
+    a plain `memory_id IN` it reads most of the table (`final_reads.keyed_by_index`)."""
     if not memory_ids:
         return []
     if pg.enabled():
         return [_pg_head(h) for h in await pg_memory.heads_holding_ids(org, memory_ids)]
+    held = keyed_by_index(
+        "loom.memory", ", ".join(IDENTITY), "org = {org:String} AND memory_id IN {ids:Array(UUID)}"
+    )
     return await query_all_sliced(
         ch or _default_client(),
-        _HEADS + "WHERE org = {org:String} AND memory_id IN {ids:Array(UUID)}",
+        _HEADS + "WHERE 1" + held,
         {"org": org, "ids": sorted(set(memory_ids))},
         "ids",
     )
@@ -935,14 +1054,19 @@ async def heads_by_identity(
 ) -> list[dict[str, Any]]:
     """The head rows of these memories that lie inside the read scope `scope`, each named
     by its identity without the org and then its memory_id, as `memory_heads` returns
-    them: read by the identity, the table's sort key, and kept only while it still holds
-    that memory_id."""
+    them: read by the identity, the table's sort key, under the request's label scope of
+    the targets of the names they are stored under (`label_scope.where_stored`, the
+    caller's own rows of a set it reads on its own rows alone included, no version an open
+    publication request lets in), and kept only while it still holds that memory_id."""
     if not memories:
         return []
     params: dict[str, Any] = {"org": org, "memories": sorted(set(memories))}
+    names = await label_scope.where_stored(
+        params, org=org, stored=[m[0] for m in memories], table="loom.memory", requested=False
+    )
     return await query_all_sliced(
         ch or _default_client(),
-        _HEADS + "WHERE org = {org:String} "
+        _HEADS + f"WHERE org = {{org:String}} AND {names} "
         "AND (namespace, agent, user_id, session_id, memory_key, memory_id) "
         "IN {memories:Array(Tuple(String, String, String, String, String, UUID))}"
         + scope_and(scope, params),
@@ -957,13 +1081,21 @@ async def code_change_policies(
     """namespace -> its `code_change_policy` as stored ('' = the default)."""
     if not namespaces:
         return {}
-    rows = await (ch or _default_client()).query_all(
-        """
-        SELECT namespace, code_change_policy FROM loom.namespaces FINAL
-        WHERE org = {org:String} AND namespace IN {nss:Array(String)}
-        """,
-        params={"org": org, "nss": sorted(set(namespaces))},
-    )
+    if pg.enabled():
+        rows = await pg_registry.select(
+            ("namespace", "code_change_policy"),
+            "org = $1 AND namespace = ANY($2::text[])",
+            org,
+            sorted(set(namespaces)),
+        )
+    else:
+        rows = await (ch or _default_client()).query_all(
+            """
+            SELECT namespace, code_change_policy FROM loom.namespaces FINAL
+            WHERE org = {org:String} AND namespace IN {nss:Array(String)}
+            """,
+            params={"org": org, "nss": sorted(set(namespaces))},
+        )
     return {str(r["namespace"]): str(r["code_change_policy"] or "") for r in rows}
 
 
@@ -988,13 +1120,29 @@ async def stale_of_served(
     """Up to `limit` (at least one) of the namespace's live links in `states` made from
     their served memory as it is now (under `memory_keys` when given), into `readable`
     code, the newest checked of each memory, newest first; `total` counts their memories.
+    A stale mark is left out once cleared: `code_change.standing`'s rule in SQL.
     A memory's code namespace is `trunk`, else that of the first (repo tag, namespace) of
-    `tag_namespaces` it is tagged."""
+    `tag_namespaces` it is tagged. A report of the namespace's rows: the caller's own are
+    read (`own`), and no version an open publication request lets in
+    (`label_scope.without_requested`)."""
     keys = "AND memory_key IN {mks:Array(String)}" if memory_keys is not None else ""
-    narrow = (
-        f"org = {{org:String}} AND namespace = {{ns:String}} "
-        f"AND state IN {{states:Array(String)}} {keys}"
+    params: dict[str, Any] = {
+        "org": org,
+        "states": list(states),
+        "stale": list(code_change.STALE),
+        "mks": list(memory_keys or []),
+        "trunk": trunk,
+        "repo_tags": [t for t, _ in tag_namespaces],
+        "tag_cns": [c for _, c in tag_namespaces],
+        "readable": sorted(readable),
+        "lim": max(int(limit), 1),
+    }
+    # The links hold no label column: they are read by the namespace's names, and each
+    # is served only with its memory, whose read takes the whole condition after FINAL.
+    names, key = await label_scope.terms(
+        params, org=org, targets=[namespace], table="loom.memory", requested=False
     )
+    narrow = f"org = {{org:String}} AND {key} AND state IN {{states:Array(String)}} {keys}"
     cns_now = (
         "if({trunk:String} != '', {trunk:String}, arrayElement({tag_cns:Array(String)}, "
         "arrayFirstIndex(t -> has(tags, t), {repo_tags:Array(String)})))"
@@ -1002,40 +1150,40 @@ async def stale_of_served(
     return await (ch or _default_client()).query_all(
         f"""
         SELECT l.memory_key AS memory_key, toString(l.memory_id) AS memory_id,
+               m.agent AS agent, m.user_id AS user_id, m.session_id AS session_id,
+               m.version AS version, m.namespace AS stored_namespace,
                l.code_namespace AS code_namespace,
                l.path AS path, l.qualified_name AS qualified_name, l.state AS state,
                l.changed_since AS changed_since, l.checked_at AS checked_at,
                uniqExact(l.memory_id) OVER () AS total
         FROM (
-            SELECT memory_id, memory_key, code_namespace, path, qualified_name, state,
-                   changed_since, checked_at, inputs_hash
+            SELECT memory_id, memory_key, namespace, agent, user_id, session_id,
+                   code_namespace, path, qualified_name, state,
+                   changed_since, checked_at, changed_at, inputs_hash
             {_LIVE} AND {narrow} AND code_namespace IN {{readable:Array(String)}}
         ) AS l
         INNER JOIN (
-            SELECT memory_id,
+            SELECT memory_id, memory_key, namespace, agent, user_id, session_id, version,
                    {inputs_hash_sql("toString(content_sha256)", "files", cns_now, "user_id")}
-                   AS inputs_now
+                   AS inputs_now,
+                   greatest(ifNull(confirmed_at, toDateTime(0)),
+                            if({attested_sql()}, ifNull(verified_at, toDateTime(0)),
+                               toDateTime(0))) AS cleared_until
             FROM loom.memory FINAL
-            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+            WHERE org = {{org:String}} AND {names}
               AND memory_id IN (SELECT memory_id FROM {TABLE} WHERE {narrow})
               AND tombstoned_at IS NULL AND status IN ('active', 'conflicted')
-        ) AS m ON m.memory_id = l.memory_id
+        ) AS m ON m.memory_id = l.memory_id AND m.memory_key = l.memory_key
+            AND m.namespace = l.namespace AND m.agent = l.agent
+            AND m.user_id = l.user_id AND m.session_id = l.session_id
         WHERE l.inputs_hash = m.inputs_now
+          AND (l.state NOT IN {{stale:Array(String)}}
+               OR if(l.changed_at > toDateTime(0), l.changed_at, l.checked_at) > m.cleared_until)
         ORDER BY l.checked_at DESC, l.memory_key, l.path, l.qualified_name
         LIMIT 1 BY l.memory_id
         LIMIT {{lim:UInt32}}
         """,
-        params={
-            "org": org,
-            "ns": namespace,
-            "states": list(states),
-            "mks": list(memory_keys or []),
-            "trunk": trunk,
-            "repo_tags": [t for t, _ in tag_namespaces],
-            "tag_cns": [c for _, c in tag_namespaces],
-            "readable": sorted(readable),
-            "lim": max(int(limit), 1),
-        },
+        params=params,
     )
 
 
@@ -1050,23 +1198,33 @@ async def linkable_of_namespace(
     """Up to `limit` of the namespace's served memories the link pass may link (no raw
     tool observation: a key that starts `obs:`), those under `memory_keys` when given,
     the last written first: each one's identity, `mid`, value, tags, files, `sha` and
-    version."""
+    version. A report of the namespace's rows: the caller's own are read (`own`), and no
+    version an open publication request lets in (`label_scope.without_requested`)."""
     keys = "AND memory_key IN {mks:Array(String)} " if memory_keys is not None else ""
+    params: dict[str, Any] = {"org": org, "mks": list(memory_keys or []), "lim": int(limit)}
+    names = await label_scope.where(
+        params, org=org, targets=[namespace], table="loom.memory", requested=False
+    )
     return await (ch or _default_client()).query_all(
         "SELECT namespace, agent, user_id, session_id, memory_key, "
         "toString(memory_id) AS mid, value, tags, files, "
         "toString(content_sha256) AS sha, version "
-        "FROM loom.memory FINAL WHERE org = {org:String} AND namespace = {ns:String} "
+        f"FROM loom.memory FINAL WHERE org = {{org:String}} AND {names} "
         f"{keys}AND tombstoned_at IS NULL AND status IN ('active', 'conflicted') "
         "AND NOT startsWith(memory_key, 'obs:') ORDER BY version DESC LIMIT {lim:UInt32}",
-        params={"org": org, "ns": namespace, "mks": list(memory_keys or []), "lim": int(limit)},
+        params=params,
     )
 
 
 async def link_states(
-    org: str, namespace: str, memory_ids: Sequence[str], *, ch: _CHClient | None = None
+    org: str,
+    namespaces: Sequence[str],
+    memory_ids: Sequence[str],
+    *,
+    ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """The live links of these memories of `namespace`, each as its `mid`, code_namespace,
+    """The live links of these memories of `namespaces`, the names their rows live in (a
+    shadow row's links carry the shadow's), each as its `mid`, code_namespace,
     qualified_name, state and inputs_hash."""
     if not memory_ids:
         return []
@@ -1076,9 +1234,10 @@ async def link_states(
         "SELECT toString(memory_id) AS mid, code_namespace, qualified_name, "
         f"CAST(state AS String) AS state, inputs_hash {_LIVE}"
         + _by_index(
-            "org = {org:String} AND namespace = {ns:String} AND memory_id IN {ids:Array(UUID)}"
+            "org = {org:String} AND namespace IN {ns:Array(String)}"
+            " AND memory_id IN {ids:Array(UUID)}"
         ),
-        {"org": org, "ns": namespace, "ids": sorted(set(memory_ids))},
+        {"org": org, "ns": sorted(set(namespaces)), "ids": sorted(set(memory_ids))},
         "ids",
     )
 
@@ -1087,14 +1246,20 @@ async def live_links(
     org: str, idents: Sequence[tuple[str, str, str, str, str]], *, ch: _CHClient | None = None
 ) -> list[LinkRow]:
     """Live links of the memories at these (namespace, agent, user_id, session_id,
-    memory_key), read through the memory_key index."""
+    memory_key), read through the memory_key index, a slice of the list at a time."""
     if not idents:
         return []
-    rows = await (ch or _default_client()).query_all(
+    ch = ch or _default_client()
+    sql = (
         f"SELECT * {_LIVE}"
         + _by_index("org = {org:String} AND memory_key IN {mks:Array(String)}")
         + " AND (namespace, agent, user_id, session_id, memory_key) "
-        "IN {ids:Array(Tuple(String, String, String, String, String))}",
-        params={"org": org, "ids": sorted(set(idents)), "mks": sorted({i[4] for i in idents})},
+        "IN {ids:Array(Tuple(String, String, String, String, String))}"
     )
+    rows: list[dict[str, Any]] = []
+    # Not `query_all_sliced`, which slices one parameter: this statement binds two from
+    # one list. A slice's keys are inside its identities, so `mks` fits where `ids` does.
+    for part in chunks(sorted(set(idents))):
+        mks = sorted({i[4] for i in part})
+        rows += await ch.query_all(sql, params={"org": org, "ids": part, "mks": mks})
     return _links(rows)

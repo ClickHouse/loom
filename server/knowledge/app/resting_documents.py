@@ -8,18 +8,20 @@ from __future__ import annotations
 
 import json
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Final
 
 from server.core.repo_base import _CHClient
-from server.knowledge.app import link_targets, links_read
+from server.knowledge.app import field_masking, item_links_read, link_targets, links_read
 from server.knowledge.domain import marks
 from server.knowledge.domain.decision_links import join_address, split_address
 from server.knowledge.domain.decision_marks import addresses_in, namespace_needles
 from server.knowledge.store import document_links, document_marks
 from server.memory.api.models_decision import RestingDocumentOut
 from server.memory.app import decision_targets
+from server.memory.app.read_receipts import note_document
+from server.memory.domain.provenance import copied_of
 
 RESTING_LISTED: Final = 20  # not a setting: the documents an answer lists
 # Not a setting: the resting documents an answer reads, readable or not.
@@ -61,24 +63,55 @@ async def resting_documents(
 ) -> RestingDocuments:
     """Of the first RESTING_COUNTED documents in (namespace, source_uri) order that rest on
     any of the decisions `keys` of `namespace`, the live ones the caller may know of
-    (`link_targets.readable`): at most `cap` listed, and their count. A document is its
-    namespace's under any read scope, as `knowledge.*` reads it."""
+    (`link_targets.readable_rows`): at most `cap` listed, each by its title as a list of
+    the documents serves it (`_masked`), and their count. A document is its namespace's
+    under any read scope, as `knowledge.*` reads it. The pages' checks and
+    withheld-copies reads count in no part of the request (`item_links_read.uncounted`):
+    a page the caller may not read runs them. Field classes that cannot be read raise
+    `FieldClassesUnavailable`, with no document listed and no receipt noted."""
     pages = await document_links.resting_pages(org, namespace, keys, limit=RESTING_COUNTED)
     if not pages:
         return NONE_RESTING
-    known = await link_targets.readable(org, pages)
+    known = await item_links_read.uncounted(link_targets.readable_rows(org, pages))
     # Liveness and the count from the heads, which follow the Postgres document authority
     # and read no title or text; titles only for the documents listed.
     heads = await link_targets.document_heads(org, [p for p in pages if p in known])
     live = [p for p in pages if p in heads]
-    titles = await links_read.titles(org, live[:cap])
-    listed = [
-        # One the titles read misses (deleted since, or a commit ClickHouse lacks yet) is
-        # named by its source_uri, so the list and the count agree.
-        RestingDocumentOut(namespace=ns, source_uri=uri, title=titles.get((ns, uri)) or uri)
-        for ns, uri in live[:cap]
-    ]
+    # Masked before a receipt is noted: a masking that cannot be read lists no document.
+    titled = await _masked(org, await links_read.titled(org, live[:cap]))
+    listed: list[RestingDocumentOut] = []
+    for ns, uri in live[:cap]:
+        read = titled.get((ns, uri))
+        # The revision of the row its title was read from, for the read receipts of an op
+        # that lists it (`decision.record`); 0, not recorded, for one the read missed.
+        note_document(ns, uri, revision=read.revision if read else 0)
+        listed.append(_listed(ns, uri, read))
     return RestingDocuments(listed, len(live))
+
+
+async def _masked(
+    org: str, titled: Mapping[link_targets.Address, links_read.Titled]
+) -> dict[link_targets.Address, links_read.Titled]:
+    """`titled` with each title masked under the document it names, as `knowledge.list`
+    serves it (`field_masking.mask_texts`, surface `list`): the values of a field class
+    the request does not read there read `masked`."""
+    rows = [(at, read) for at, read in titled.items() if read.title]
+    texts = await field_masking.mask_texts(org, [(at, (r.title,)) for at, r in rows], "list")
+    masked = {at: r._replace(title=t) for (at, r), (t,) in zip(rows, texts, strict=True)}
+    return {**titled, **masked}
+
+
+def _listed(ns: str, uri: str, read: links_read.Titled | None) -> RestingDocumentOut:
+    """The document at `ns`/`uri` as listed: by its title, with the class of the row it
+    was read from when that row was copied (`provenance.copied_of`), so the fence reaches
+    a synced or mirrored document's title. One with no title, or that the titles read
+    misses (deleted since, or a commit ClickHouse lacks yet), is named by its source_uri,
+    so the list and the count agree."""
+    if read is None or not read.title:
+        return RestingDocumentOut(namespace=ns, source_uri=uri, title=uri)
+    return RestingDocumentOut(
+        namespace=ns, source_uri=uri, title=read.title, source_class=copied_of(read.source_class)
+    )
 
 
 # not a setting: pages one purge group focuses; past it, the sweep

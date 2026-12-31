@@ -122,9 +122,9 @@ def _linked_memories(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
         return links
 
     async def served_heads(
-        org: str, keys: list[tuple[str, str]], *, scope: ReadFilters
+        org: str, idents: list[tuple[str, str, str, str, str]], *, scope: ReadFilters
     ) -> list[dict[str, Any]]:
-        return [heads[key] for _, key in keys]
+        return [heads[key] for *_, key in idents]
 
     async def policies(org: str, namespaces: list[str]) -> dict[str, str]:
         return {}
@@ -451,6 +451,7 @@ async def _link_pass(monkeypatch: pytest.MonkeyPatch) -> tuple[list[Any], list[A
     monkeypatch.setattr(code_links.code, "link_cursor", link_cursor)
     monkeypatch.setattr(code_links.code, "set_link_cursor", set_link_cursor)
     monkeypatch.setattr(code_link_pass.repository_locks, "lease", lease)
+    monkeypatch.setattr(code_links, "queue_lease", lambda: lease("code_links/queue"))
     monkeypatch.setattr(code_links.store, "queue_horizon", queue_horizon)
     monkeypatch.setattr(code_links.store, "queued_memories", queued)
     monkeypatch.setattr(code_links.store, "for_memories", for_memories)

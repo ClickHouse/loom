@@ -5,6 +5,7 @@ them (`server.auth.org_issuers`) over an in-memory Postgres table, and the token
 from __future__ import annotations
 
 import json
+import logging
 import random
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -14,17 +15,18 @@ import jwt as pyjwt
 import pytest
 from cryptography.hazmat.primitives.serialization import load_pem_public_key
 
-from server.auth import issuer_keys, org_host, org_issuers
+from server.auth import bearer, issuer_keys, machines, org_host, org_issuers, revocation
 from server.auth.authz import Role, check_authorized
 from server.auth.jwt import (
     AuthInfo,
     AuthUnavailable,
+    OrgIssuersUnavailable,
     TokenError,
     _read_ahead,
     authenticate_token,
 )
-from server.core import hosts, pg, webhooks
-from server.core.errors import NotFoundError, PreconditionFailedError
+from server.core import hosts, idempotency, pg, webhooks
+from server.core.errors import NotFoundError, OverloadedError, PreconditionFailedError
 from server.identity.api.models_org_issuers import (
     OrgIssuersDeleteInput,
     OrgIssuersGetInput,
@@ -34,12 +36,27 @@ from server.identity.app import org_issuers as handlers
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 from tests import end_user_issuer
+from tests.unit.principals import acting_as, principal
 
 ISSUER = "https://chat.acme.example"
 JWKS = "https://chat.acme.example/.well-known/jwks.json"
 GLOBEX_JWKS = "https://keys.globex.example/jwks"
 _PRIVATE, _PUBLIC = end_user_issuer.new_key()
 _GLOBEX_PRIVATE, _GLOBEX_PUBLIC = end_user_issuer.new_key()
+
+
+@pytest.fixture(autouse=True)
+def _org_admin():
+    """These ops change how the org's people sign in: an org admin of the org, signed in
+    itself, calls them here (`org_admin.own_authority`)."""
+    with acting_as(principal("ORG_ADMIN", service_account=False)):
+        yield
+
+
+def _admin_of(org: str) -> Any:
+    """An org admin of `org`, signed in itself, for a call in another org than the one the
+    fixture acts in."""
+    return acting_as(principal("ORG_ADMIN", org=org, service_account=False))
 
 
 def _jwk(public_pem: str) -> dict[str, Any]:
@@ -81,7 +98,7 @@ class _Table:
     async def fetchrow(self, sql: str, *args: Any) -> dict[str, Any] | None:
         self._sent(sql)
         if sql == org_issuers._UPDATE:
-            org, issuer, audiences, enabled = args
+            org, issuer, audiences, enabled, conditions = args
             held = self.rows.get((org, issuer))
             if held is None:
                 return None
@@ -89,18 +106,22 @@ class _Table:
         else:
             assert sql == org_issuers._UPSERT
             assert self.statements[-2] == org_issuers._LOCK  # counted under the org's lock
-            org, issuer, jwks_url, audiences, enabled, most = args
+            org, issuer, jwks_url, audiences, enabled, most, conditions = args
             held = self.rows.get((org, issuer))
             others = [k for k in self.rows if k[0] == org and k[1] != issuer]
             if len(others) >= most:
                 return None
+        kept = held or {}
         row = {
             "org": org,
             "issuer": issuer,
             "jwks_url": jwks_url,
-            "audiences": audiences if audiences is not None else (held or {}).get("audiences", []),
-            "enabled": enabled if enabled is not None else (held or {}).get("enabled", True),
+            "audiences": audiences if audiences is not None else kept.get("audiences", []),
+            "enabled": enabled if enabled is not None else kept.get("enabled", True),
             "version": held["version"] + 1 if held else 1,
+            "required_claims": (
+                conditions if conditions is not None else kept.get("required_claims", {})
+            ),
         }
         self.rows[(org, issuer)] = row
         return dict(row)
@@ -124,8 +145,7 @@ def table(monkeypatch: pytest.MonkeyPatch) -> Any:
     t = _Table()
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg, "fetch", t.fetch)
-    monkeypatch.setattr(pg, "fetchrow", t.fetchrow)
-    monkeypatch.setattr(pg, "execute", t.execute)
+    monkeypatch.setattr(pg, "execute_in_transaction", t.execute)
     monkeypatch.setattr(pg, "transaction", t.transaction)
     monkeypatch.setattr(settings, "jwt_end_user_issuers_json", "")
 
@@ -196,6 +216,62 @@ async def test_an_issuer_is_registered_read_changed_and_removed(table: _Table) -
     assert not again.deleted
 
 
+async def test_a_sets_audit_row_holds_what_that_set_wrote_whatever_its_answer_lists(
+    table: _Table, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two sets of one issuer, the second committed before the first's answer is read: the
+    first's row is the create at version 1, though its answer lists the second's change."""
+    subject = OPERATIONS_BY_NAME["org.issuers.set"].audit_subject
+    assert subject is handlers.set_audit_subject
+    first = _set(audiences=["chat"])
+    second = OrgIssuersSetInput(org="acme", issuer=ISSUER, enabled=False)
+    answers: list[dict[str, Any]] = []
+
+    async def after_the_second_set(sql: str, *args: Any) -> list[dict[str, Any]]:
+        if sql == org_issuers._ROWS and not answers:
+            answers.append({})  # the second set's own read goes to the table
+            answers[0] = (await handlers.handle_set(second)).model_dump(mode="json")
+        return await table.fetch(sql, *args)
+
+    monkeypatch.setattr(pg, "fetch", after_the_second_set)
+    answer = (await handlers.handle_set(first)).model_dump(mode="json")
+    assert answer == answers[0] and answer["issuers"][0]["version"] == 2
+    row = {
+        "org": "acme",
+        "issuer": ISSUER,
+        "jwks_url": JWKS,
+        "audiences": ["chat"],
+        "required_claims": None,
+    }
+    assert subject(first, answer) == row | {"enabled": True, "version": 1, "created": True}
+    assert subject(second, answer) == row | {"enabled": False, "version": 2, "created": False}
+    # The row a set keeps for its subject is on no wire: not in the input's dump, which the
+    # replay hash is taken of.
+    assert first.model_dump() == _set(audiences=["chat"]).model_dump()
+    assert idempotency.request_hash(first) == idempotency.request_hash(_set(audiences=["chat"]))
+
+
+@pytest.mark.parametrize(
+    "unread",
+    [
+        pg.PostgresUnavailableError("Postgres did not answer"),
+        pg.PgPoolBusyError("every pooled Postgres connection of this process is in use"),
+    ],
+)
+async def test_a_set_whose_answer_cannot_be_read_is_reported_as_in_force(
+    table: _Table, monkeypatch: pytest.MonkeyPatch, unread: Exception
+) -> None:
+    async def no_answer(sql: str, *args: Any) -> Any:
+        raise unread
+
+    monkeypatch.setattr(pg, "fetch", no_answer)
+    with pytest.raises(type(unread)) as raised:
+        await handlers.handle_set(_set())
+    # The read's own error, with its code and retry hint, marked as a write that landed.
+    assert raised.value is unread and unread.extra["outcome_unknown"] is True
+    assert ("acme", ISSUER) in table.rows
+
+
 async def test_a_new_issuer_needs_its_jwks_url(table: _Table) -> None:
     with pytest.raises(NotFoundError, match="jwks_url is required"):
         await handlers.handle_set(OrgIssuersSetInput(org="acme", issuer=ISSUER, enabled=True))
@@ -249,7 +325,8 @@ async def test_an_org_registers_at_most_twenty_issuers(table: _Table) -> None:
     # A change of one it has is no new issuer, and another org has its own count.
     out = await handlers.handle_set(_set(issuer="https://chat-0.acme.example", enabled=False))
     assert len(out.issuers) == org_issuers.MAX_PER_ORG
-    assert (await handlers.handle_set(_set(org="globex"))).issuers[0].issuer == ISSUER
+    with _admin_of("globex"):
+        assert (await handlers.handle_set(_set(org="globex"))).issuers[0].issuer == ISSUER
 
 
 @pytest.mark.parametrize("issuer", ["\u804a" * 1024, "https://chat .example", "x" * 1025])
@@ -263,12 +340,13 @@ def test_an_issuer_is_printable_ascii_that_fits_the_key(issuer: str) -> None:
 async def test_clickhouse_alone_has_no_issuer_rows_and_reads_no_store(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def no_store(*_: Any) -> Any:
+    # Raised by the call itself, which `async with pg.transaction()` never awaits.
+    def no_store(*_: Any) -> Any:
         raise AssertionError("ClickHouse alone reads no issuer row")
 
     monkeypatch.setattr(pg, "enabled", lambda: False)
-    monkeypatch.setattr(pg, "fetch", no_store)
-    monkeypatch.setattr(pg, "fetchrow", no_store)
+    for name in ("fetch", "fetchrow", "execute", "execute_in_transaction", "transaction"):
+        monkeypatch.setattr(pg, name, no_store)
     monkeypatch.setattr(settings, "jwt_end_user_issuers_json", "")
     for call in (
         handlers.handle_set(_set()),
@@ -320,7 +398,8 @@ async def test_an_orgs_issuer_signs_its_users_tokens_for_that_org_alone(
         await authenticate_token(_token("globex"))
     assert org_issuers._ROWS not in table.statements[sent:]
     # globex registers the same issuer at its own keys: acme's key signs nothing there.
-    await handlers.handle_set(_set(org="globex", jwks_url=GLOBEX_JWKS))
+    with _admin_of("globex"):
+        await handlers.handle_set(_set(org="globex", jwks_url=GLOBEX_JWKS))
     with pytest.raises(TokenError, match="invalid token"):
         await authenticate_token(_token("globex"))
     assert (await authenticate_token(_token("globex", private=_GLOBEX_PRIVATE))).org == "globex"
@@ -428,3 +507,146 @@ async def test_an_index_that_cannot_be_read_answers_503_for_an_unknown_issuer(
     table.down = True
     with pytest.raises(AuthUnavailable):
         await authenticate_token(_token())
+
+
+# Required claim conditions.
+
+
+@pytest.fixture
+def fleet(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
+    """Whether every live process runs a build that enforces required claims: yes, until a
+    test says otherwise."""
+    ready = [True]
+
+    async def fleet_at(_ch: Any, migration: int) -> bool:
+        assert migration == org_issuers.ISSUER_CONDITIONS_MIGRATION
+        return ready[0]
+
+    monkeypatch.setattr(machines, "fleet_at", fleet_at)
+    return ready
+
+
+async def test_conditions_are_stored_kept_by_a_change_and_cleared(
+    table: _Table, fleet: list[bool]
+) -> None:
+    (i,) = (await handlers.handle_set(_set())).issuers
+    assert i.required_claims == {} and table.rows[("acme", ISSUER)]["required_claims"] == {}
+    out = await handlers.handle_set(_set(required_claims={"azp": "app-1", "aud": "chat*"}))
+    assert out.issuers[0].required_claims == {"aud": "chat*", "azp": "app-1"}
+    # A change that leaves them out keeps them, with or without a jwks_url.
+    for change in (_set(enabled=False), OrgIssuersSetInput(org="acme", issuer=ISSUER)):
+        (i,) = (await handlers.handle_set(change)).issuers
+        assert i.required_claims == {"aud": "chat*", "azp": "app-1"}
+    out = await handlers.handle_set(
+        OrgIssuersSetInput(org="acme", issuer=ISSUER, required_claims={})
+    )
+    assert out.issuers[0].required_claims == {}
+    assert table.rows[("acme", ISSUER)]["version"] == 5
+
+
+async def test_conditions_wait_until_every_replica_enforces_them(
+    table: _Table, fleet: list[bool]
+) -> None:
+    fleet[0] = False
+    with pytest.raises(OverloadedError) as refused:
+        await handlers.handle_set(_set(required_claims={"azp": "app-1"}))
+    assert refused.value.to_detail()["reason"] == "rollout_incomplete"
+    assert refused.value.headers() == {"Retry-After": "30"}
+    assert table.statements == []
+    # None and {} are what a previous build serves: written with the gate closed.
+    await handlers.handle_set(_set())
+    (i,) = (await handlers.handle_set(_set(required_claims={}))).issuers
+    assert (i.required_claims, i.version) == ({}, 2)
+
+
+async def test_an_orgs_conditions_refuse_a_token_issued_to_another_application(
+    table: _Table, keys: list[tuple[str, bool]], fleet: list[bool], caplog: Any
+) -> None:
+    caplog.set_level(logging.INFO, logger="server.auth.jwt")
+    await handlers.handle_set(_set(required_claims={"azp": "app-1"}))
+    assert (await authenticate_token(_token(azp="app-1"))).org == "acme"
+    for refused in (_token(azp="app-2-zq"), _token()):
+        with pytest.raises(TokenError) as e:
+            await authenticate_token(refused)
+        assert e.value.reason == "authorized_party" and "'azp'" in str(e.value)
+    assert "'azp'" in caplog.text and "app-2-zq" not in caplog.text
+    # The checks before them answer first.
+    with pytest.raises(TokenError) as e:
+        await authenticate_token(_token(azp="app-2", iat=1, exp=2))
+    assert e.value.reason == "expired"
+    revocation.revoked_here("jti-revoked")
+    with pytest.raises(TokenError) as e:
+        await authenticate_token(_token(azp="app-2", jti="jti-revoked"))
+    assert e.value.reason == "revoked"
+
+
+async def test_a_list_claim_meets_an_orgs_condition_when_one_element_does(
+    table: _Table, keys: list[tuple[str, bool]], fleet: list[bool]
+) -> None:
+    await handlers.handle_set(_set(audiences=["chat", "app-1"], required_claims={"aud": "app-1"}))
+    assert (await authenticate_token(_token(aud=["chat", "app-1"]))).org == "acme"
+    with pytest.raises(TokenError) as e:
+        await authenticate_token(_token(audience="chat"))
+    assert e.value.reason == "authorized_party"
+
+
+async def test_one_orgs_conditions_hold_for_its_issuer_alone(
+    table: _Table, keys: list[tuple[str, bool]], fleet: list[bool]
+) -> None:
+    await handlers.handle_set(_set(required_claims={"azp": "app-1"}))
+    with _admin_of("globex"):
+        await handlers.handle_set(_set(org="globex", jwks_url=GLOBEX_JWKS))
+    globex = _token("globex", private=_GLOBEX_PRIVATE)
+    assert (await authenticate_token(globex)).org == "globex"
+    with pytest.raises(TokenError) as e:
+        await authenticate_token(_token())
+    assert e.value.reason == "authorized_party"
+    (i,) = (await handlers.handle_get(OrgIssuersGetInput(org="globex"))).issuers
+    assert i.required_claims == {}
+
+
+async def test_conditions_that_cannot_be_read_refuse_every_token(
+    table: _Table, keys: list[tuple[str, bool]], fleet: list[bool]
+) -> None:
+    await handlers.handle_set(_set(required_claims={"azp": "app-1"}))
+    _changed_elsewhere(table, "acme", required_claims={"azp": 5})
+    _bound_passed()
+    with pytest.raises(OrgIssuersUnavailable):
+        await authenticate_token(_token(azp="app-1"))
+    (i,) = (await handlers.handle_get(OrgIssuersGetInput(org="acme"))).issuers
+    assert i.required_claims is None
+    # A set that names them again is read.
+    await handlers.handle_set(_set(required_claims={"azp": "app-1"}))
+    assert (await authenticate_token(_token(azp="app-1"))).org == "acme"
+
+
+async def test_a_condition_set_from_the_cli_refuses_alike_on_http_and_mcp(
+    table: _Table, keys: list[tuple[str, bool]], fleet: list[bool], monkeypatch: Any
+) -> None:
+    from fastapi import FastAPI, HTTPException
+    from fastapi.testclient import TestClient
+    from loom import cli_fields
+
+    from server.transport import mcp as mcp_mod
+
+    tokens = ["org=acme", f"issuer={ISSUER}", f"jwks_url={JWKS}", "required_claims.azp=app-1"]
+    body = cli_fields.build_body("org.issuers.set", tokens)
+    assert body["required_claims"] == {"azp": "app-1"}
+    await handlers.handle_set(OrgIssuersSetInput.model_validate(body))
+    token = _token()
+    with pytest.raises(HTTPException) as refused:
+        await bearer.verify_bearer(token)
+    assert refused.value.status_code == 401
+    assert refused.value.detail["reason"] == "authorized_party"
+    monkeypatch.setattr(settings, "auth_required", True)
+    monkeypatch.setattr(settings, "identity_provider", "")
+    monkeypatch.setattr(settings, "mcp_auth_mode", "required")
+    monkeypatch.setattr(settings, "oauth_enabled", False)
+    app = FastAPI()
+    mcp_mod.attach(app)
+    call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "loom_search"}}
+    with TestClient(app) as c:
+        r = c.post("/mcp", json=call, headers={"Authorization": f"Bearer {token}"})
+    assert r.status_code == 401, r.text
+    assert r.json()["error"]["data"]["reason"] == "authorized_party"
+    assert 'error_description="authorized_party: ' in r.headers["www-authenticate"]

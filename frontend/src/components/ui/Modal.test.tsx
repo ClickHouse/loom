@@ -78,6 +78,23 @@ describe("Modal", () => {
     await waitFor(() => expect(add).toHaveFocus());
   });
 
+  // Fails when a dialog waiting on its write offers a close button that looks pressable and
+  // does nothing, or closes on Escape or an overlay press unless its caller guards them too.
+  it("disables its close button and ignores Escape and the overlay with closeDisabled", async () => {
+    const onOpenChange = vi.fn();
+    const { rerender } = render(<Modal open onOpenChange={onOpenChange} title="Apply" closeDisabled />);
+    const close = screen.getByRole("button", { name: "Close" });
+    expect(close).toBeDisabled();
+    await userEvent.click(close);
+    await userEvent.keyboard("{Escape}");
+    fireEvent.pointerDown(document.body);
+    expect(onOpenChange).not.toHaveBeenCalled();
+    rerender(<Modal open onOpenChange={onOpenChange} title="Apply" />);
+    expect(close).toBeEnabled();
+    await userEvent.keyboard("{Escape}");
+    expect(onOpenChange).toHaveBeenCalledExactlyOnceWith(false);
+  });
+
   // styles.css pads the title clear of the close button by Click UI's test id; a Click UI
   // release that drops the id would let a long title run under the button.
   it("draws its title on the element styles.css pads", () => {
@@ -96,7 +113,7 @@ describe("Modal opened from the assistant panel", () => {
       return (
         <>
           <main id="main">
-            <h1>Library</h1>
+            <h1>Documents</h1>
           </main>
           <section data-assistant-panel="" data-open={panelOpen ? "" : undefined}>
             <button type="button" onClick={() => setOpen(true)}>
@@ -124,7 +141,7 @@ describe("Modal opened from the assistant panel", () => {
     await screen.findByRole("dialog");
     fireEvent.keyDown(screen.getByRole("button", { name: "Close" }), { key: "Escape" });
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    await waitFor(() => expect(screen.getByRole("heading", { name: "Library" })).toHaveFocus());
+    await waitFor(() => expect(screen.getByRole("heading", { name: "Documents" })).toHaveFocus());
   });
 });
 

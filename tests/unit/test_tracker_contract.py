@@ -1,8 +1,8 @@
 """The note `tracker.contract` serves beside `edges.rel_type`, the
 record-contract page and the mapping editor's fixed values name the contract's
-relations (an open list), and its backport relation is the name the backport
-readers filter on, so a source that writes what the contract says serves its
-backport lineage."""
+relations, and its backport relation is the name the backport readers filter
+on, so a source that writes what the contract says serves its backport
+lineage."""
 
 from __future__ import annotations
 
@@ -23,13 +23,13 @@ async def test_the_facts_filter_and_fact_of_read_the_same_backport_relation(monk
     edges = [
         {
             "src_ref": f"{REPO}#300",
-            "rel_type": rc.REL_BACKPORTS,
+            "rel_type": rc.REL_BACKPORT_OF,
             "dst_ref": f"{REPO}#200",
             "direction": "out",
         },
         {
             "src_ref": f"{REPO}#200",
-            "rel_type": rc.REL_BACKPORTS,
+            "rel_type": rc.REL_BACKPORT_OF,
             "dst_ref": f"{REPO}#300",
             "direction": "in",
         },
@@ -54,17 +54,19 @@ async def test_the_facts_filter_and_fact_of_read_the_same_backport_relation(monk
 
 
 def test_the_served_note_the_page_and_the_editor_name_the_contract_relations() -> None:
-    assert rc.REL_BACKPORTS in rc.REL_TYPES
+    assert rc.REL_BACKPORT_OF in rc.CONTRACT_RELATIONS
     (edges,) = [t for t in rc.catalogue()["tables"] if t["table"] == "edges"]
     (note,) = [c["note"] for c in edges["columns"] if c["name"] == "rel_type"]
-    assert re.findall(r"\w+", note) == list(rc.REL_TYPES)
+    assert note.split(", or ")[0].split(" / ") == list(rc.CONTRACT_RELATIONS)
 
     page = (REPO_ROOT / "docs/features/tracker/record-contract.md").read_text()
     (row,) = [line for line in page.splitlines() if line.startswith("| `rel_type`")]
-    assert re.findall(r"`(\w+)`", row.split("|")[3]) == list(rc.REL_TYPES)
+    assert re.findall(r"`(\w+)`", row.split("|")[3]) == list(rc.CONTRACT_RELATIONS)
 
     editor = (REPO_ROOT / "frontend/src/flows/TrackerMapping.tsx").read_text()
     values = re.search(r"const TYPE_VALUES = \[(.*?)\];", editor, re.S)
     assert values is not None
     offered = re.findall(r'"(\w+)"', values.group(1))
-    assert set(rc.REL_TYPES) <= set(offered) and "backport_of" not in offered
+    # the editor offers the names, never an alias
+    assert set(rc.CONTRACT_RELATIONS) <= set(offered)
+    assert not {"related_to", "backports"} & set(offered)

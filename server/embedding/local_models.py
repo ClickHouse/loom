@@ -1,39 +1,126 @@
-"""The files of each local embedding model, pinned to one Hugging Face revision of the
-export fastembed downloads for it and checked by sha256, so every install of a release
-embeds with the same weights.
+"""The files of each local embedding model and local reranker, pinned to one Hugging Face
+revision of the export fastembed downloads for it and checked by sha256, so every install
+of a release embeds and reranks with the same weights.
 
 `model_dir` returns a model's checked directory, fetching what is missing at the
-pinned revision. The image fetches the default model at build time
-(`python -m server.embedding.local_models fetch bge-small`), so a server started
-with no network still has it; a file whose hash does not match is refused, never
-loaded.
+pinned revision; `tokenizer_dir` checks and fetches only an embedder's tokenizer files.
+The image fetches the default embedding model and the default reranker at build time
+(`python -m server.embedding.local_models fetch bge-small` and `fetch-reranker
+jina-v1-tiny`), so a server started with no network still has them; a file whose hash does
+not match is refused, never loaded, and a pinned input limit above what its tokenizer
+files state fails the build, as does a reranker's below it. Any other alias is fetched on
+first use, or ahead of it with `fetch <alias>` or `fetch-reranker <alias>` (a server with
+no network). When a missing file's download fails, one logged line names the directory
+to copy in from a machine that has it (docs/operations/run-with-no-network.md).
+
+A model fastembed does not list is registered with it from its pin (`register`), once per
+process, before anything reads its description or loads it, under a name of Loom's own
+(`LOCAL_EMBEDDING_MODELS`) that no fastembed release lists.
 """
 
 from __future__ import annotations
 
 import hashlib
+import http.client
+import json
+import logging
+import os
+import ssl
 import sys
 import tempfile
+import threading
+import time
+import urllib.error
 import urllib.request
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
+from server.core import gcra, hosts
+from server.core.diagnostics import public_diagnostics
+from server.core.errors import EgressRefused
 from server.settings import settings
-from server.settings.catalog import LOCAL_EMBEDDING_MODELS
+from server.settings.catalog import LOCAL_EMBEDDING_MODELS, LOCAL_RERANK_MODELS, url_host
+
+log = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class Listing:
+    """How fastembed loads a model it does not list (`TextEmbedding.add_custom_model`,
+    with its vectors normalised)."""
+
+    # The Hugging Face repository the model's files are fetched from.
+    source: str
+    # The ONNX file, by its name in that repository.
+    model_file: str
+    # How the model's token outputs become one vector.
+    pooling: Literal["CLS", "MEAN"]
+
+
+@dataclass(frozen=True)
+class Footprint:
+    """The memory to count for a process embedding with a model, in bytes, from a measured one."""
+
+    # The process with the model loaded, plus what it grows by while it embeds, its
+    # streams aside.
+    loaded: int
+    # What each one-thread stream adds while it embeds a text at the input limit.
+    stream: int
 
 
 @dataclass(frozen=True)
 class PinnedModel:
     # The revision of the export fastembed downloads for the model (`_source`).
     revision: str
-    # file name -> sha256
+    # file name, relative to the revision's directory -> sha256
     files: dict[str, str]
+    # The most tokens one input may hold, special tokens included: at most the length its
+    # files state the runtime truncates at (`stated_input_limit`), which `fetch` checks. An
+    # embedder's pin below it says why beside it; a reranker's is that length
+    # (`Family.pin_below_stated`).
+    max_input_tokens: int
+    # Put before a query (`LocalEmbedder.embed`), never before a document, as the model's
+    # card prescribes; "" for a model that embeds both alike.
+    query_prefix: str = ""
+    # Set only for a model fastembed does not list (`register`).
+    listing: Listing | None = None
+    # The four fields below are how a process runs a large model. The token budget, the
+    # query lane and serial batches: their rules in docs/architecture/llm-architecture.md
+    # (Embedders, Selection), their measurements in docs/operations/deployment.md (Local
+    # embedding models). The footprint: docs/operations/code-index-operations.md (First
+    # index).
+    # The most padded tokens one inference may hold (its texts times its longest text's
+    # tokens); None: a batch is `local_embedding_batch_size` texts, whatever their length.
+    max_batch_tokens: int | None = None
+    # With `max_batch_tokens`: the most tokens, its prefix counted, a query may hold to run
+    # on a thread of its own, at most `max_input_tokens`; every search leg cuts its query to
+    # it (`LocalEmbedder.fit_search`). None: no lane.
+    query_lane_tokens: int | None = None
+    # The memory `loom code backfill` counts for each worker of a model that outgrows the
+    # GiB it counts by default (`code_backfill_workers.sized`). None: it fits that GiB, or
+    # it has a token budget, which gives a sized run one worker.
+    footprint: Footprint | None = None
+    # Whether a process runs the model's document batches one at a time, each on every
+    # thread it has, as for a large model whose batch of long texts holds its activations.
+    serial_batches: bool = False
+
+
+# The files the tokenizer is read from: enough to count an input's tokens without the
+# weights.
+TOKENIZER_FILES = (
+    "config.json",
+    "special_tokens_map.json",
+    "tokenizer.json",
+    "tokenizer_config.json",
+)
 
 
 # Each alias of LOOM_EMBEDDING_MODEL=local:<alias> (`LOCAL_EMBEDDING_MODELS`). The
-# tokenizer files are what fastembed reads beside the ONNX model. A new revision is a
-# new embedding space: it lands as a new alias, never as an edit to a pin here.
+# tokenizer files are what fastembed reads beside the ONNX model. A new revision, file or
+# query prefix is a new embedding space: it lands as a new alias, never as an edit to a
+# pin here.
 PINNED: dict[str, PinnedModel] = {
     "bge-small": PinnedModel(
         revision="aa8f8b060edb00e03bfdd08813a2949946c8ba55",
@@ -50,6 +137,7 @@ PINNED: dict[str, PinnedModel] = {
                 "0b29c7bfc889e53b36d9dd3e686dd4300f6525110eaa98c76a5dafceb2029f53"
             ),
         },
+        max_input_tokens=512,
     ),
     "bge-base": PinnedModel(
         revision="199291fdd1aa89faf9c20b722dc72ad5e17aa0d0",
@@ -66,6 +154,7 @@ PINNED: dict[str, PinnedModel] = {
                 "0b29c7bfc889e53b36d9dd3e686dd4300f6525110eaa98c76a5dafceb2029f53"
             ),
         },
+        max_input_tokens=512,
     ),
     "minilm": PinnedModel(
         revision="d13954661f83248295ba75c1ed411eef3b7b936e",
@@ -80,10 +169,203 @@ PINNED: dict[str, PinnedModel] = {
                 "abda01c8c14c5151ae498aceb30db406d6b91242c394fd88d3b6fd5a63a101e6"
             ),
         },
+        max_input_tokens=256,
+    ),
+    # The int8 file of the ONNX export fastembed downloads for it: only the weights are
+    # quantized, so a batch changes a padded text's vector by float rounding at most.
+    "qwen3-0.6b": PinnedModel(
+        revision="af95f2c416ffe9379369ad64f9113e865db6112c",
+        files={
+            "onnx/model_quantized.onnx": (
+                "b39d0623bfc7d2dfc2dcc0d32152c5c5b8d61e9e74679e8222dcce5cf32486b9"
+            ),
+            "config.json": "da2b52e46d1469b9f6ff3a45e2bec36b2bb667de5ea9dd5a076e8bfe3b30cc05",
+            "special_tokens_map.json": (
+                "76862e765266b85aa9459767e33cbaf13970f327a0e88d1c65846c2ddd3a1ecd"
+            ),
+            "tokenizer.json": "def76fb086971c7867b829c23a26261e38d9d74e02139253b38aeb9df8b4b50a",
+            "tokenizer_config.json": (
+                "1c45aaa97b2bec1d2e1ab0df53e1b2ed2f9568b871b25ca56095c0b83a5d4e93"
+            ),
+        },
+        # Its files state 32768. Attention memory grows with the square of the input:
+        # one text of 8192 tokens holds about 11 GB of activations on a CPU, so a longer
+        # input is cut to 2048 instead (the deployment guide sizes a process for it).
+        max_input_tokens=2048,
+        # The model card's default retrieval instruction: one newline, no space after
+        # "Query:".
+        query_prefix=(
+            "Instruct: Given a web search query, retrieve relevant passages that answer "
+            "the query\nQuery:"
+        ),
+        # One text at the input limit per inference, so a batch holds no more
+        # activations than that one text.
+        max_batch_tokens=2048,
+        # The longest query timed to answer beside a document at the input limit inside
+        # the bound a search gives each try at its vector (`memory_search_embed_bound_s`).
+        # Activations grow with the input and its square, so it holds a small share of the
+        # budget's.
+        query_lane_tokens=96,
+    ),
+    # The fp32 file: the repository's int8 and uint8 files quantize activations per
+    # batch, so a text's vector would depend on the texts embedded beside it.
+    "arctic-m-v2": PinnedModel(
+        revision="95c2741480856aa9666782eb4afe11959938017f",
+        files={
+            "onnx/model.onnx": "c0c53d7f49a2db60761b92b7bbf5be87a7b3cf5d92dbbd7f1b5028bd5a40aa39",
+            "config.json": "2e0b386e7a826903b06c301f8d4dde2ac6279f7ccd3ea11f3911019a1ee0bc05",
+            "special_tokens_map.json": (
+                "8c785abebea9ae3257b61681b4e6fd8365ceafde980c21970d001e834cf10835"
+            ),
+            "tokenizer.json": "f1cc44ad7faaeec47241864835473fd5403f2da94673f3f764a77ebcb0a803ec",
+            "tokenizer_config.json": (
+                "6f00514620aff01ba8b7291b2394e98daca5be264cb743805232d9ae27494b2a"
+            ),
+        },
+        max_input_tokens=512,
+        query_prefix="query: ",
+        # Measured in a backfill worker process on Arm, the process this sizes: 2.09 GB
+        # once loaded and up to 3.10 GB with 8 one-thread streams embedding 512-token
+        # chunks, about 106 MB a stream. A bare process holds about 2.0 GB loaded, on x86
+        # as on Arm, and its streams add 82 to 88 MB each. So a stream counts 110 MB, and
+        # the load that peak less 8 such streams, rounded up.
+        footprint=Footprint(loaded=2_250_000_000, stream=110_000_000),
+        # A batch of 16 texts near the input limit holds over a gigabyte of activations
+        # beside the model.
+        serial_batches=True,
+        listing=Listing(
+            source="Snowflake/snowflake-arctic-embed-m-v2.0",
+            model_file="onnx/model.onnx",
+            pooling="CLS",
+        ),
     ),
 }
 
+# Each alias of the rerank choice `builtin:local:<alias>` (`LOCAL_RERANK_MODELS`), pinned
+# as the embedders are; a new revision lands as a new alias. A reranker is pinned only when
+# its card's license allows redistribution and commercial use and the card names no training
+# data whose terms forbid commercial use, such as MS MARCO, whose terms allow non-commercial
+# research only.
+PINNED_RERANKERS: dict[str, PinnedModel] = {
+    "jina-v1-tiny": PinnedModel(
+        revision="aca45de6945b5dc6399abcd2a9c55ded5dc9111f",
+        files={
+            "onnx/model.onnx": "e0e743251c7566e2b1e4f5ad091c681a700d7d7a3d85541ea56ca3acf43d1afa",
+            "config.json": "dc70646aa6c9e75e3c513cc9c037f35ad54308001c3961d45c0f69749bcfb022",
+            "special_tokens_map.json": (
+                "06e405a36dfe4b9604f484f6a1e619af1a7f7d09e34a8555eb0b77b66318067f"
+            ),
+            "tokenizer.json": "0046da43cc8c424b317f56b092b0512aaaa65c4f925d2f16af9d9eeb4d0ef902",
+            "tokenizer_config.json": (
+                "d291c6652d96d56ffdbcf1ea19d9bae5ed79003f7648c627e725a619227ce8fa"
+            ),
+        },
+        max_input_tokens=512,
+    ),
+    "jina-v1-turbo": PinnedModel(
+        revision="b8c14f4e723d9e0aab4732a7b7b93741eeeb77c2",
+        files={
+            "onnx/model.onnx": "c1296c66c119de645fa9cdee536d8637740efe85224cfa270281e50f213aa565",
+            "config.json": "e050ff6a15ae9295e84882fa0e98051bd8754856cd5201395ebf00ce9f2d609b",
+            "special_tokens_map.json": (
+                "06e405a36dfe4b9604f484f6a1e619af1a7f7d09e34a8555eb0b77b66318067f"
+            ),
+            "tokenizer.json": "0046da43cc8c424b317f56b092b0512aaaa65c4f925d2f16af9d9eeb4d0ef902",
+            "tokenizer_config.json": (
+                "d291c6652d96d56ffdbcf1ea19d9bae5ed79003f7648c627e725a619227ce8fa"
+            ),
+        },
+        max_input_tokens=512,
+    ),
+}
+
+
+def _embedder_listing() -> list[dict[str, Any]]:
+    from fastembed import TextEmbedding
+
+    listed: list[dict[str, Any]] = TextEmbedding.list_supported_models()
+    return listed
+
+
+def _reranker_listing() -> list[dict[str, Any]]:
+    from fastembed.rerank.cross_encoder import TextCrossEncoder
+
+    listed: list[dict[str, Any]] = TextCrossEncoder.list_supported_models()
+    return listed
+
+
+@dataclass(frozen=True)
+class Family:
+    """One kind of local model: its pins, fastembed's name for each alias, the fastembed
+    listing that describes them, where under LOOM_LOCAL_EMBEDDING_MODEL_DIR their files
+    live, and whether a pin may sit below the input limit its files state."""
+
+    label: str
+    pins: dict[str, PinnedModel]
+    names: Mapping[str, str]
+    listing: Callable[[], list[dict[str, Any]]]
+    subdir: str
+    # Whether `check_input_limit` takes a pin below the stated limit: Loom cuts an
+    # embedder's input to its pin first (`LocalEmbedder`), while fastembed cuts a
+    # reranker's pair at the stated limit, which its pin must then be.
+    pin_below_stated: bool = False
+
+
+# Embedders keep the top of the directory, as the image lays it out (`/models/<alias>`).
+EMBEDDERS = Family(
+    "local",
+    PINNED,
+    {alias: model for alias, (model, _) in LOCAL_EMBEDDING_MODELS.items()},
+    _embedder_listing,
+    "",
+    pin_below_stated=True,
+)
+RERANKERS = Family(
+    "builtin:local", PINNED_RERANKERS, LOCAL_RERANK_MODELS, _reranker_listing, "rerank"
+)
+FAMILIES = (EMBEDDERS, RERANKERS)
+
+
 _DOWNLOAD_TIMEOUT_S = 120  # not a setting: bounds one read of a stalled download
+# not a setting: the requests for one file answered a status in `_RETRIED_STATUSES`
+_FETCH_ATTEMPTS = 3
+# A busy host answers 429 or 503 (image builds share addresses); its gateway answers 502 or
+# 504 when the host is busy or slow.
+_RETRIED_STATUSES = frozenset({429, 502, 503, 504})
+_RETRY_PAUSE_MAX_S = 10.0  # not a setting: the longest pause between those requests
+
+
+class _EgressChecked(urllib.request.BaseHandler):
+    """Runs the outbound host check on each request the download sends, the first and
+    each redirect's: a `resolve/` URL redirects to a file host on another domain."""
+
+    def https_request(self, req: urllib.request.Request) -> urllib.request.Request:
+        if refused := hosts.egress_check(url_host(req.full_url)):
+            raise EgressRefused(refused)
+        return req
+
+    http_request = https_request
+
+
+_OPENER = urllib.request.build_opener(_EgressChecked)
+
+
+def _open(url: str) -> Any:
+    """`url`'s response, asked for again after a status in `_RETRIED_STATUSES`,
+    `_FETCH_ATTEMPTS` requests in all: after its Retry-After (`gcra.parse_headers`), at most
+    `_RETRY_PAUSE_MAX_S`, else 1 s and then 2 s. Any other error is raised at once."""
+    attempt = 1
+    while True:
+        try:
+            return _OPENER.open(url, timeout=_DOWNLOAD_TIMEOUT_S)
+        except urllib.error.HTTPError as e:
+            if e.code not in _RETRIED_STATUSES or attempt >= _FETCH_ATTEMPTS:
+                raise
+            headers = dict(e.headers.items()) if e.headers is not None else {}
+            told = gcra.parse_headers(e.code, headers, now=time.time()).retry_after_s
+            e.close()
+        time.sleep(min(_RETRY_PAUSE_MAX_S, told if told is not None else 2.0 ** (attempt - 1)))
+        attempt += 1
 
 
 class ModelFileMismatch(RuntimeError):
@@ -98,94 +380,331 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _described(alias: str) -> dict[str, Any]:
-    """fastembed's description of the alias's model: its source and its files."""
-    from fastembed import TextEmbedding
+# The aliases this process registered with fastembed (`register`).
+_REGISTERED: set[str] = set()
+_REGISTERING = threading.Lock()
 
-    hf_id = LOCAL_EMBEDDING_MODELS[alias][0]
-    models: list[dict[str, Any]] = TextEmbedding.list_supported_models()
-    for described in models:
-        if described["model"] == hf_id:
+
+def register(alias: str) -> None:
+    """Registers embedder `alias`'s model with fastembed from its pin's `listing`, once per
+    process; nothing for a model fastembed lists itself. The name it registers is
+    Loom's (`loom/<alias>`), so fastembed's own description of the repository, which
+    could load other files or pool another way than the pin was measured with, is never
+    the one loaded."""
+    listing = PINNED[alias].listing
+    if listing is None:
+        return
+    with _REGISTERING:
+        if alias in _REGISTERED:
+            return
+        from fastembed import TextEmbedding
+        from fastembed.common.model_description import ModelSource, PoolingType
+
+        name, dim = LOCAL_EMBEDDING_MODELS[alias]
+        TextEmbedding.add_custom_model(
+            model=name,
+            pooling=PoolingType(listing.pooling),
+            normalization=True,
+            sources=ModelSource(hf=listing.source),
+            dim=dim,
+            model_file=listing.model_file,
+        )
+        _REGISTERED.add(alias)
+
+
+def _described(alias: str, family: Family = EMBEDDERS) -> dict[str, Any]:
+    """fastembed's description of the alias's model: its source and its files. An
+    embedder fastembed does not list is registered first (`register`)."""
+    if family is EMBEDDERS:
+        register(alias)
+    model = family.names[alias]
+    for described in family.listing():
+        if described["model"] == model:
             return described
-    raise LookupError(f"fastembed does not list {hf_id} (local:{alias})")
+    raise LookupError(f"fastembed does not list {model} ({family.label}:{alias})")
 
 
-def _source(alias: str) -> str:
+def _source(alias: str, family: Family = EMBEDDERS) -> str:
     """The Hugging Face repository fastembed downloads the alias's model from."""
-    return str(_described(alias)["sources"]["hf"])
+    return str(_described(alias, family)["sources"]["hf"])
 
 
 def check_listing() -> None:
-    """Every alias's pins name the model files fastembed's description lists for it (its
-    ONNX file and the files beside it), so an upgrade that changes those fails the image
-    build. The tokenizer files are checked by `fetch` loading the model."""
-    for alias, model in PINNED.items():
-        described = _described(alias)
-        needed = {described["model_file"], *described["additional_files"]}
-        if not needed <= set(model.files):
-            raise ModelFileMismatch(f"local:{alias} pins no {sorted(needed - set(model.files))}")
+    """Every alias's pins, embedders' and rerankers', name the model files fastembed's
+    description lists for it (its ONNX file and the files beside it), so an upgrade that
+    changes those fails the image build. The tokenizer files are checked by `fetch`
+    loading the model."""
+    for family in FAMILIES:
+        for alias, model in family.pins.items():
+            described = _described(alias, family)
+            needed = {described["model_file"], *described["additional_files"]}
+            if not needed <= set(model.files):
+                missing = sorted(needed - set(model.files))
+                raise ModelFileMismatch(f"{family.label}:{alias} pins no {missing}")
 
 
-def _fetch(repo: str, model: PinnedModel, name: str, dest: Path) -> None:
-    """Download one file at the pinned revision; it lands only once its hash matches."""
+def _fetch(repo: str, model: PinnedModel, name: str, dest: Path, staging: Path | None) -> None:
+    """Download one file at the pinned revision; it lands only once its hash matches. A
+    name may hold a directory (`onnx/model.onnx`), made as needed. Its URL and each
+    redirect's pass the outbound host check first (`_EgressChecked`); a status in
+    `_RETRIED_STATUSES` is asked again (`_open`)."""
     url = f"https://huggingface.co/{repo}/resolve/{model.revision}/{name}"
     digest = hashlib.sha256()
+    dest.parent.mkdir(parents=True, exist_ok=True)
     # Named so a fetch killed mid-download leaves a file plainly not the model.
-    with tempfile.NamedTemporaryFile(
-        dir=dest.parent, prefix=f".{name}.", suffix=".partial", delete=False
-    ) as tmp:
-        partial = Path(tmp.name)
-        try:
-            with urllib.request.urlopen(url, timeout=_DOWNLOAD_TIMEOUT_S) as resp:
-                for block in iter(lambda: resp.read(1 << 20), b""):
-                    digest.update(block)
-                    tmp.write(block)
-        except BaseException:
-            partial.unlink(missing_ok=True)
-            raise
-    if digest.hexdigest() != model.files[name]:
-        partial.unlink()
-        raise ModelFileMismatch(f"{url} is not the pinned file (sha256 differs)")
-    partial.chmod(0o644)  # a temp file is the owner's alone
-    partial.replace(dest)
+    tmp = tempfile.NamedTemporaryFile(
+        dir=staging or dest.parent, prefix=f".{dest.name}.", suffix=".partial", delete=False
+    )
+    partial = Path(tmp.name)
+    try:
+        with tmp, _open(url) as resp:
+            for block in iter(lambda: resp.read(1 << 20), b""):
+                digest.update(block)
+                tmp.write(block)
+        if digest.hexdigest() != model.files[name]:
+            raise ModelFileMismatch(f"{url} is not the pinned file (sha256 differs)")
+        partial.chmod(0o644)  # a temp file is the owner's alone
+        partial.replace(dest)
+    except BaseException:
+        # Windows needs the file closed before it can be removed.
+        partial.unlink(missing_ok=True)
+        raise
 
 
-def model_dir(alias: str) -> Path:
-    """The checked directory of `alias`'s files, fetching any that are missing.
-    Raises ModelFileMismatch for a file, on disk or fetched, that is not the pinned one."""
-    model = PINNED[alias]
-    where = Path(settings.local_embedding_model_dir).expanduser() / alias / model.revision
+def pinned_dir(alias: str, family: Family = EMBEDDERS) -> Path:
+    """Where `alias`'s files are kept: its pinned revision's directory under
+    `local_embedding_model_dir` (in `family`'s subdirectory), checked or not."""
+    root = Path(settings.local_embedding_model_dir).expanduser() / family.subdir
+    return root / alias / family.pins[alias].revision
+
+
+# What a request that fails or a response cut short raises: a refused or unanswered
+# connection and an HTTP status (`URLError`), a timeout, a reset after the request was
+# sent, a response that ends early, a TLS error in a read, and the outbound host check's
+# refusal. A full or unwritable disk raises another `OSError`, which is not among them.
+_DOWNLOAD_ERRORS = (
+    urllib.error.URLError,
+    TimeoutError,
+    ConnectionError,
+    http.client.HTTPException,
+    ssl.SSLError,
+    EgressRefused,
+)
+
+# The key of each failed download already logged (`_logged_key`): a load is tried again
+# at every embed and after each reranker cool-down. One entry per pinned alias and the
+# download's error type.
+_DOWNLOAD_FAILED_LOGGED: set[tuple[str, str, str]] = set()
+
+
+def _logged_key(family: Family, alias: str, cause: BaseException) -> tuple[str, str, str]:
+    return (family.label, alias, type(cause).__name__)
+
+
+def _note_download_failed(family: Family, alias: str, where: Path, cause: Exception) -> None:
+    """One error line, once per family, alias and error type, for a missing file whose
+    download failed: it names the directory a machine with no network copies in. With no
+    logging configured, as in the fetch command, it goes to stderr. Where diagnostics are
+    not public the handlers drop the line (`public_log`), so its key is not kept either:
+    the next public failure logs it."""
+    key = _logged_key(family, alias, cause)
+    if not public_diagnostics() or key in _DOWNLOAD_FAILED_LOGGED:
+        return
+    _DOWNLOAD_FAILED_LOGGED.add(key)
+    log.error(
+        "%s:%s: a model file is missing from %s and its download failed (%s: %s); with no "
+        "network, copy that directory in from a machine that has it "
+        "(docs/operations/run-with-no-network.md)",
+        family.label,
+        alias,
+        where,
+        type(cause).__name__,
+        cause,
+    )
+
+
+# (file, its pinned sha256) -> the file's stat (`_stat`) when this process last found it
+# pinned. A rebuild builds its target embedder for each page it embeds, and hashing a
+# model file of over a gigabyte for each page costs seconds. A file written or replaced
+# since has another change time or inode, and is hashed again; one whose stat cannot
+# show a write (`_stat`), as one changed just before the check, is hashed at every check.
+# A file this process downloaded is hashed once more at its next check.
+_VERIFIED: dict[tuple[Path, str], tuple[int, ...] | None] = {}
+
+# How long before a check a file's last change must be for its stat to show a later write.
+# not a setting: many ticks of the clock file times are stamped from, with room for skew
+# between this process's clock and a network filesystem's
+_SETTLED_NS = 2_000_000_000
+
+
+def _stat(path: Path) -> tuple[int, ...] | None:
+    """What changes whenever a file's bytes do, on POSIX: a write moves `st_ctime_ns`,
+    which `os.utime` cannot set back, and a replacement is another inode. None where it
+    may not: on Windows, where `st_ctime_ns` is the creation time; on a filesystem that
+    keeps change times in whole seconds, where a same-size rewrite within the second of
+    the last change keeps them (a fine-grained time is a whole second once in 10^9); and
+    for a file changed less than `_SETTLED_NS` before the check, since the kernel stamps
+    change times from a clock that ticks every few milliseconds, which a same-size
+    rewrite within the tick of the last change keeps. Read from an open descriptor: a
+    network filesystem's client can answer a plain stat from attributes it cached, and
+    revalidates them at an open."""
+    with path.open("rb") as f:
+        st = os.fstat(f.fileno())
+    if (
+        sys.platform == "win32"
+        or st.st_ctime_ns % 1_000_000_000 == 0
+        or time.time_ns() - st.st_ctime_ns < _SETTLED_NS
+    ):
+        return None
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+
+
+def _checked(
+    alias: str, names: Iterable[str], family: Family = EMBEDDERS, staging: Path | None = None
+) -> Path:
+    """The directory of `alias`'s files with `names` checked, fetching any that are missing.
+    Raises ModelFileMismatch for a file, on disk or fetched, that is not the pinned one. A
+    download that fails is logged (`_note_download_failed`) and raised unchanged. A file
+    this process checked is hashed again only once it changed (`_VERIFIED`), or at every
+    check where its stat cannot show a change (`_stat`)."""
+    model = family.pins[alias]
+    where = pinned_dir(alias, family)
     where.mkdir(parents=True, exist_ok=True)
-    for name, sha in model.files.items():
+    for name in names:
         path = where / name
         if not path.exists():
-            _fetch(_source(alias), model, name, path)
-        elif _sha256(path) != sha:
+            # Lands only once its hash matches. A download's failure is told by its type
+            # (`_DOWNLOAD_ERRORS`) and raised unchanged: the reranker's unready note tests
+            # for `EgressRefused`.
+            try:
+                _fetch(_source(alias, family), model, name, path, staging)
+            except _DOWNLOAD_ERRORS as e:
+                _note_download_failed(family, alias, where, e)
+                raise
+            continue
+        pinned = model.files[name]
+        seen = _stat(path)  # before the hash: a write during it moves the change time
+        if seen is not None and _VERIFIED.get((path, pinned)) == seen:
+            continue
+        if _sha256(path) != pinned:
             raise ModelFileMismatch(f"{path} is not the pinned file of {alias} (sha256 differs)")
+        _VERIFIED[path, pinned] = seen
     return where
 
 
+def model_dir(alias: str, family: Family = EMBEDDERS, *, staging: Path | None = None) -> Path:
+    """The checked directory of every one of `alias`'s files."""
+    return _checked(alias, family.pins[alias].files, family, staging)
+
+
+def tokenizer_dir(alias: str) -> Path:
+    """The checked directory of embedder `alias`'s tokenizer files (`TOKENIZER_FILES`)."""
+    return _checked(alias, TOKENIZER_FILES)
+
+
+def stated_input_limit(where: Path) -> int:
+    """The input length the files in `where` state, the one the runtime truncates at: the
+    least of the tokenizer's `model_max_length` and `max_length` and the model's
+    `max_position_embeddings`, of those present."""
+    tokenizer = json.loads((where / "tokenizer_config.json").read_text())
+    config = json.loads((where / "config.json").read_text())
+    stated = [
+        *(tokenizer[k] for k in ("model_max_length", "max_length") if k in tokenizer),
+        *(config[k] for k in ("max_position_embeddings",) if k in config),
+    ]
+    return min(int(n) for n in stated)
+
+
+def check_input_limit(alias: str, where: Path, family: Family = EMBEDDERS) -> None:
+    """Raises ModelFileMismatch when `alias`'s pinned input limit is above what its files
+    state: the runtime would cut an input that long silently. A lower pin is taken for a
+    family that cuts its inputs first (`Family.pin_below_stated`), and refused for any
+    other, whose runtime cuts at the stated limit."""
+    pinned, read = family.pins[alias].max_input_tokens, stated_input_limit(where)
+    if pinned > read:
+        raise ModelFileMismatch(
+            f"{family.label}:{alias} pins max_input_tokens {pinned} above the {read} its "
+            "files state: the runtime would cut an input silently"
+        )
+    if pinned < read and not family.pin_below_stated:
+        raise ModelFileMismatch(
+            f"{family.label}:{alias} pins max_input_tokens {pinned}; its files state {read}"
+        )
+
+
 def _embeds(alias: str, where: Path) -> None:
-    """Load the files in `where` as the server does and embed one sentence."""
+    """Load the files in `where` as the server does, registering a model fastembed does
+    not list first, and embed one sentence."""
     from fastembed import TextEmbedding
 
-    hf_id, dim = LOCAL_EMBEDDING_MODELS[alias]
-    model = TextEmbedding(model_name=hf_id, specific_model_path=str(where))
+    register(alias)
+    name, dim = LOCAL_EMBEDDING_MODELS[alias]
+    # The cache directory is named as in `local.LocalEmbedder`.
+    model = TextEmbedding(model_name=name, specific_model_path=str(where), cache_dir=str(where))
     (vector,) = list(model.embed(["The image carries this model."]))
     if len(vector) != dim:
         raise ModelFileMismatch(f"local:{alias} embeds {len(vector)} dimensions, not {dim}")
 
 
-def main(argv: list[str]) -> int:
-    """`fetch <alias>...`: check every alias's pins against fastembed, then fetch, check
-    and load each model named and embed one sentence with it, as the image build does."""
-    if len(argv) < 2 or argv[0] != "fetch":
-        print("usage: python -m server.embedding.local_models fetch <alias>...", file=sys.stderr)
+def _reranks(alias: str, where: Path) -> None:
+    """Load the files in `where` and score two passages through the server's own calls,
+    as a server on this host's thread count would (the image build runs it on the build
+    host's, not a pod's); the one that answers the query must score first."""
+    # imported here: the reranker imports this module
+    from server.embedding import local_rerank
+    from server.embedding.local import onnx_threads
+
+    threads = onnx_threads()
+    model = local_rerank.load_model(alias, where, threads)
+    query = "Which file does the image carry?"
+    answer, other = "The image carries this model file.", "Rain is forecast for Tuesday."
+    batch = local_rerank.batch_for(threads)
+    try:
+        scores = local_rerank.score(model, query, [other, answer], batch)
+    except local_rerank.ScoreCount as e:
+        # the counts stay on the chained ScoreCount: a handler quotes no caught error's text
+        raise ModelFileMismatch(f"builtin:local:{alias} does not answer one score per pair") from e
+    if not scores[1] > scores[0]:
+        raise ModelFileMismatch(f"builtin:local:{alias} does not rank the answer first: {scores}")
+
+
+_CHECKS: dict[str, tuple[Family, Callable[[str, Path], None]]] = {
+    "fetch": (EMBEDDERS, _embeds),
+    "fetch-reranker": (RERANKERS, _reranks),
+}
+
+
+def main(argv: list[str], *, staging: Path | None = None) -> int:
+    """`fetch <alias>...` (embedders) or `fetch-reranker <alias>...` (rerankers): check every
+    alias's pins against fastembed, then fetch, check and load each model named, check its
+    pinned input limit against its files and run it once, as the image build does. Returns
+    1 when a download failed, after the line that names the directory (`_checked`); any
+    other failure is raised."""
+    if len(argv) < 2 or argv[0] not in _CHECKS:
+        print(
+            "usage: python -m server.embedding.local_models fetch|fetch-reranker <alias>...",
+            file=sys.stderr,
+        )
         return 2
+    family, runs = _CHECKS[argv[0]]
     check_listing()
     for alias in argv[1:]:
-        where = model_dir(alias)
-        _embeds(alias, where)
+        if alias not in family.pins:
+            print(f"unknown {family.label} alias {alias!r}: {sorted(family.pins)}", file=sys.stderr)
+            return 2
+        try:
+            where = model_dir(alias, family, staging=staging)
+        except _DOWNLOAD_ERRORS as e:
+            # 1 only under the line `_checked` logged for this failure, which a traceback
+            # would bury: a process runs `main` once, and it ends at its first failure, so
+            # a key in the set is this failure's. An error of the same type from a step
+            # that is no download (a directory on a mount that timed out) logged nothing:
+            # it keeps its traceback.
+            if _logged_key(family, alias, e) not in _DOWNLOAD_FAILED_LOGGED:
+                raise
+            return 1
+        check_input_limit(alias, where, family)
+        runs(alias, where)
         print(where)
     return 0
 

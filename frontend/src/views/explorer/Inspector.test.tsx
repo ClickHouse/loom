@@ -1,10 +1,11 @@
-import { act, render, screen, waitFor } from "../../test/rtl";
+import { act, render, screen, waitFor, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { axeViolations } from "../../test/axe";
-import { listFacts, searchMemory } from "../../api";
+import { entityTypes, listFacts, searchMemory } from "../../api";
+import { NotAppliedError } from "../../lib/notApplied";
 import { Inspector } from "./Inspector";
-import { fromTraverse } from "./model";
+import { fromClosure, fromTraverse } from "./model";
 import { expandNotice } from "./notices";
 
 // The inspector carries one polite live region for the last expand's result. It is
@@ -19,6 +20,14 @@ vi.mock("../../api", async (importOriginal) => {
     ...actual,
     listFacts: vi.fn(async () => facts),
     searchMemory: vi.fn(async () => ({ results: [], embedding_model: "test" })),
+    entityTypes: vi.fn(async () => ({
+      types: [
+        { kind: "entity_type", name: "service", parent_type: "" },
+        { kind: "entity_type", name: "microservice", parent_type: "service" },
+      ],
+      counts: null,
+      countsApplied: true,
+    })),
   };
 });
 
@@ -47,6 +56,27 @@ const model = fromTraverse({
       via_direction: "",
       community_id: null,
       path: ["logical", "keeper"],
+    },
+  ],
+});
+
+// A walk over `owns` from acme: bob owns acme, stored as `acme owned_by bob`.
+const owned = fromTraverse({
+  seed: "acme",
+  seed_community_id: null,
+  truncated: false,
+  nodes: [
+    {
+      entity: "bob",
+      hop: 1,
+      cumulative_weight: 0,
+      via_co_occur: 5,
+      via_relation: "owns",
+      via_direction: "in",
+      via_inverse: true,
+      read_from: "owned_by",
+      community_id: null,
+      path: ["acme", "bob"],
     },
   ],
 });
@@ -181,6 +211,53 @@ describe("Inspector lists", () => {
   });
 });
 
+// A fact stored both ways, `bob owns acme` and `acme owned_by bob`, is one fact: each read
+// of the edge's ends finds one of its rows, and the server serves both as `bob owns acme`.
+describe("Inspector facts read from an inverse", () => {
+  const row = (fields: Record<string, unknown>) => ({
+    subject: "bob",
+    relation: "owns",
+    object: "acme",
+    co_occur: 2,
+    provenance: "extracted",
+    last_seen: "2026-11-01T00:00:00Z",
+    stale: false,
+    source_keys: [],
+    sources: [],
+    ...fields,
+  });
+
+  it("lists an edge's fact once, summed, and marks what it is read from", async () => {
+    vi.mocked(listFacts).mockImplementation(async (_id, opts = {}) =>
+      opts.subject === "bob"
+        ? ({ rows: [row({})], truncated: false } as never)
+        : ({
+            rows: [row({ co_occur: 3, via_inverse: true, read_from: "owned_by", relation_stored: "own_by" })],
+            truncated: false,
+          } as never),
+    );
+    mount({ selection: { kind: "edge", parent: "acme", child: "bob" }, model: owned });
+    await waitFor(() => expect(screen.getAllByText("read from owned by")).toHaveLength(1));
+    const listed = screen.getAllByRole("listitem").filter((li) => li.textContent?.includes("owns"));
+    expect(listed).toHaveLength(1);
+    expect(listed[0]).toHaveTextContent("5×");
+    // The stored verb is the API's alone.
+    expect(document.body).not.toHaveTextContent("own_by");
+    vi.mocked(listFacts).mockImplementation(async () => facts as never);
+  });
+
+  it("names the inverse an edge of the walk is read from", async () => {
+    mount({ selection: { kind: "edge", parent: "acme", child: "bob" }, model: owned, typed: true });
+    const detail = await screen.findByLabelText("Edge detail");
+    expect(detail).toHaveTextContent("owns (read from owned by)");
+  });
+
+  it("names the inverse the edge that reached a node is read from", () => {
+    mount({ selection: { kind: "node", entity: "bob" }, model: owned, typed: true });
+    expect(screen.getByLabelText("Node detail")).toHaveTextContent("owns (read from owned by) with acme");
+  });
+});
+
 // A source row of a deleted memory is named in words: the struck key alone reads the same
 // for a superseded row.
 describe("Inspector sources", () => {
@@ -197,6 +274,241 @@ describe("Inspector sources", () => {
   });
   const serve = (rows: unknown[]) =>
     vi.mocked(listFacts).mockImplementation(async () => ({ rows, truncated: false }) as never);
+
+  it("leaves blank sources and search hits readable without opening a wildcard memory", async () => {
+    vi.mocked(listFacts).mockResolvedValueOnce({
+      rows: [
+        fact(
+          [
+            { memory_key: "", status: "active" },
+            { memory_key: "notes/kept", status: "active" },
+          ],
+          false,
+        ),
+      ],
+      truncated: false,
+    });
+    const row = { memory_type: "semantic", distance: 0, similarity: 1, rank_score: 1, confidence: 1 };
+    vi.mocked(searchMemory).mockResolvedValueOnce({
+      embedding_model: "test",
+      results: [
+        { ...row, memory_key: "", content_excerpt: "Keep receipts" },
+        {
+          ...row,
+          memory_key: "team/terms",
+          agent: "ops",
+          user_id: "-",
+          session_id: "-",
+          content_excerpt: "Read the terms",
+        },
+      ],
+    });
+    const onOpenMemory = vi.fn();
+    const { container } = mount({ onOpenMemory });
+    const user = userEvent.setup();
+    const excerpt = await screen.findByText("Keep receipts");
+    expect(excerpt.closest("button")).toBeNull();
+    expect(screen.getAllByText("No key to open")).toHaveLength(2);
+    expect(screen.getByRole("button", { name: "Open in Memories (no memory key)" })).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "Open (active)" })).toBeNull();
+    await user.click(excerpt);
+    expect(onOpenMemory).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Open notes/kept (active)" }));
+    await user.click(screen.getByText("Read the terms"));
+    expect(onOpenMemory.mock.calls).toEqual([
+      ["notes/kept"],
+      ["team/terms", { identity: { ...identity, agent: "ops", user_id: "-", session_id: "-" } }],
+    ]);
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  it("shows a passage preview without opening it as a memory, even when it has a writer", async () => {
+    const passage = "chunk:handoff:evening:0";
+    vi.mocked(listFacts).mockResolvedValueOnce({
+      rows: [fact([{ memory_key: passage, status: "active" }], false)],
+      truncated: false,
+    });
+    const row = {
+      memory_type: "episodic",
+      distance: 0,
+      similarity: 1,
+      rank_score: 1,
+      confidence: 1,
+      agent: "dispatch",
+      user_id: "u",
+      session_id: "handoff:evening",
+    };
+    vi.mocked(searchMemory).mockResolvedValueOnce({
+      embedding_model: "test",
+      results: [
+        {
+          ...row,
+          source: "chunk",
+          namespace: "field",
+          memory_key: passage,
+          content_excerpt: "The truck has left the gate",
+        },
+        { ...row, source: "fact", memory_key: "yard/truck", content_excerpt: "Check the next truck" },
+      ],
+    });
+    const onOpenMemory = vi.fn();
+    const { container } = mount({ onOpenMemory });
+    const user = userEvent.setup();
+    const excerpt = await screen.findByText("The truck has left the gate");
+    expect(excerpt.closest("button")).toBeNull();
+    expect(screen.getByText("Passage preview")).toBeVisible();
+    expect(screen.getByText("field")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Open " + passage + " (active)" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Open in Memories (passage preview only)" })).toBeDisabled();
+    await user.click(excerpt);
+    expect(onOpenMemory).not.toHaveBeenCalled();
+    await user.click(screen.getByText("Check the next truck"));
+    expect(onOpenMemory.mock.calls).toEqual([
+      ["yard/truck", { identity: { ...identity, agent: "dispatch", user_id: "u", session_id: "handoff:evening" } }],
+    ]);
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  it.each([
+    ["summary", "Session summary"],
+    ["entity_summary", "Entity summary"],
+    ["observation", "Observation preview"],
+    ["record", "Record preview"],
+    ["computed", "Calculated result"],
+    ["derived", "Calculated result"],
+  ])("keeps the %s excerpt separate from a saved memory with the same key", async (source, label) => {
+    const row = {
+      memory_key: "summary:s1",
+      memory_type: "semantic",
+      distance: 0,
+      similarity: 1,
+      rank_score: 1,
+      confidence: 1,
+    };
+    vi.mocked(searchMemory).mockResolvedValueOnce({
+      embedding_model: "test",
+      results: [
+        { ...row, source, content_excerpt: "Combined results" },
+        { ...row, source: "fact", agent: "notes", user_id: "-", session_id: "-", content_excerpt: "Meeting plan" },
+      ],
+    });
+    const onOpenMemory = vi.fn();
+    mount({ onOpenMemory });
+    const user = userEvent.setup();
+    const excerpt = await screen.findByText("Combined results");
+    expect(excerpt.closest("button")).toBeNull();
+    expect(screen.getByText(label)).toBeVisible();
+    expect(screen.getByRole("button", { name: /Open in Memories/ })).toBeDisabled();
+    await user.click(excerpt);
+    expect(onOpenMemory).not.toHaveBeenCalled();
+    await user.click(screen.getByText("Meeting plan"));
+    expect(onOpenMemory).toHaveBeenCalledExactlyOnceWith("summary:s1", {
+      identity: { ...identity, agent: "notes", user_id: "-", session_id: "-" },
+    });
+  });
+
+  it.each([
+    { agent: "", user_id: "", session_id: "" },
+    { agent: "*", user_id: "-", session_id: "-" },
+    { agent: "ops", user_id: "owner", session_id: "" },
+    { agent: "_shared", user_id: "-", session_id: "-" },
+  ])("keeps an unverified writer in preview for $agent and $user_id", async (writer) => {
+    const row = {
+      memory_key: "shared",
+      memory_type: "semantic",
+      distance: 0,
+      similarity: 1,
+      rank_score: 1,
+      confidence: 1,
+    };
+    vi.mocked(searchMemory).mockResolvedValueOnce({
+      embedding_model: "test",
+      results: [
+        { ...row, ...writer, content_excerpt: "Writer missing" },
+        { ...row, agent: "", user_id: "-", session_id: "-", content_excerpt: "Known unnamed writer" },
+      ],
+    });
+    const onOpenMemory = vi.fn();
+    mount({ onOpenMemory });
+    const user = userEvent.setup();
+    const excerpt = await screen.findByText("Writer missing");
+    expect(excerpt.closest("button")).toBeNull();
+    expect(
+      screen.getByText(writer.agent === "_shared" ? "Shared memory preview" : /Couldn’t verify the writer/),
+    ).toBeVisible();
+    expect(screen.getByRole("button", { name: /Open in Memories/ })).toBeDisabled();
+    await user.click(excerpt);
+    expect(onOpenMemory).not.toHaveBeenCalled();
+    await user.click(screen.getByText("Known unnamed writer"));
+    expect(onOpenMemory).toHaveBeenCalledExactlyOnceWith("shared", {
+      identity: { ...identity, agent: "", user_id: "-", session_id: "-" },
+    });
+  });
+
+  it("opens a team-wide result under the recorded namespace identity", async () => {
+    const writer = { agent: "-", user_id: "-", session_id: "-" };
+    vi.mocked(searchMemory).mockResolvedValueOnce({
+      embedding_model: "test",
+      results: [
+        {
+          ...writer,
+          memory_key: "tips/queues",
+          memory_type: "semantic",
+          distance: 0,
+          similarity: 1,
+          rank_score: 1,
+          confidence: 1,
+          content_excerpt: "Check the queue before a rollout",
+        },
+      ],
+    });
+    const onOpenMemory = vi.fn();
+    mount({ onOpenMemory });
+    const user = userEvent.setup();
+    const excerpt = await screen.findByText("Check the queue before a rollout");
+    await user.click(excerpt);
+    await user.click(screen.getByRole("button", { name: /Open in Memories/ }));
+    const target = { identity: { ...identity, ...writer } };
+    expect(onOpenMemory.mock.calls).toEqual([
+      ["tips/queues", target],
+      ["tips/queues", target],
+    ]);
+  });
+
+  it("opens each Graph search result with its writer, including the first result", async () => {
+    const row = {
+      memory_type: "semantic",
+      memory_key: "shared",
+      distance: 0,
+      similarity: 1,
+      rank_score: 1,
+      confidence: 1,
+    };
+    vi.mocked(searchMemory).mockResolvedValueOnce({
+      embedding_model: "test",
+      results: [
+        { ...row, agent: "ops", user_id: "owner", session_id: "week", content_excerpt: "Call the carrier" },
+        {
+          ...row,
+          namespace: "planning",
+          agent: "",
+          user_id: "-",
+          session_id: "-",
+          content_excerpt: "Check the calendar",
+        },
+      ],
+    });
+    const onOpenMemory = vi.fn();
+    mount({ onOpenMemory });
+    const user = userEvent.setup();
+    const second = await screen.findByText("Check the calendar");
+    await user.click(screen.getByRole("button", { name: "Open in Memories: shared" }));
+    await user.click(second);
+    expect(onOpenMemory.mock.calls).toEqual([
+      ["shared", { identity: { ...identity, agent: "ops", user_id: "owner", session_id: "week" } }],
+      ["shared", { identity: { ...identity, namespace: "planning", agent: "", user_id: "-", session_id: "-" } }],
+    ]);
+  });
 
   it("labels a deleted source beside its key, and no other source", async () => {
     serve([
@@ -406,5 +718,155 @@ describe("Inspector entity types", () => {
     expect(mergetree.closest("li")).not.toHaveTextContent("(");
     expect(heading("keeper")).toHaveTextContent(/^keeper$/);
     vi.mocked(listFacts).mockImplementation(async () => facts as never);
+  });
+});
+
+// The node section's "Other end's type": the accepted types, read on the first open; a
+// type reads the node as subject and as object, each with the other end's type, merged.
+describe("Inspector other end's type", () => {
+  const fact = (subject: string, object: string, type: { subject_type?: string; object_type?: string }) => ({
+    subject,
+    relation: "uses",
+    object,
+    co_occur: 1,
+    provenance: "",
+    last_seen: "",
+    stale: false,
+    source_keys: [],
+    sources: [],
+    ...type,
+  });
+  // Click UI's Select items carry no option role; they are addressed by value.
+  const item = (value: string) => document.querySelector<HTMLElement>(`[cui-select-item][data-value="${value}"]`);
+
+  async function pick(value: string) {
+    await userEvent.click(screen.getByRole("button", { name: "Other end's type" }));
+    await waitFor(() => expect(item(value)).not.toBeNull());
+    await userEvent.click(item(value) as HTMLElement);
+  }
+
+  it("reads the types on the first open and the node's facts on each side with the type, merged", async () => {
+    vi.mocked(listFacts).mockImplementation(async (_id, opts = {}) => {
+      if (opts.object_type) return { rows: [fact("mergetree", "keeper", { object_type: "service" })] } as never;
+      if (opts.subject_type) return { rows: [fact("zookeeper", "mergetree", { subject_type: "service" })] } as never;
+      return facts as never;
+    });
+    const before = vi.mocked(entityTypes).mock.calls.length;
+    const { container } = mount();
+    await screen.findByText(/No typed fact names this entity/);
+    expect(entityTypes).toHaveBeenCalledTimes(before);
+    await pick("microservice");
+    expect(item("microservice")).toBeNull();
+    expect(entityTypes).toHaveBeenCalledTimes(before + 1);
+    // The select shows no count, so it asks for none.
+    expect(vi.mocked(entityTypes).mock.lastCall?.[1]).toMatchObject({ counts: false });
+    expect(await screen.findByRole("button", { name: "keeper" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "zookeeper" })).toBeInTheDocument();
+    const reads = vi.mocked(listFacts).mock.calls.map(([, opts]) => opts);
+    expect(reads).toContainEqual(expect.objectContaining({ subject: "mergetree", object_type: "microservice" }));
+    expect(reads).toContainEqual(expect.objectContaining({ object: "mergetree", subject_type: "microservice" }));
+    expect(await axeViolations(container)).toEqual([]);
+    vi.mocked(listFacts).mockImplementation(async () => facts as never);
+  });
+
+  it("names an option by its parent type and says when nothing links to the type", async () => {
+    mount();
+    await screen.findByText(/No typed fact names this entity/);
+    await userEvent.click(screen.getByRole("button", { name: "Other end's type" }));
+    await waitFor(() => expect(item("microservice")).toHaveTextContent("microservice, a kind of service"));
+    await userEvent.click(item("service") as HTMLElement);
+    expect(
+      await screen.findByText("No typed fact links this entity to an entity of type service."),
+    ).toBeInTheDocument();
+  });
+
+  it("shows the not-applied line in place of the list and keeps the type", async () => {
+    vi.mocked(listFacts).mockImplementation(async (_id, opts = {}) => {
+      if (opts.object_type || opts.subject_type)
+        throw new NotAppliedError("facts.list", ["object_type"], { labels: { object_type: "entity type" } });
+      return facts as never;
+    });
+    mount();
+    await screen.findByText(/No typed fact names this entity/);
+    await pick("service");
+    expect(
+      await screen.findByText("Not applied by this server: entity type. Try again after the upgrade."),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Other end's type" })).toHaveTextContent("service");
+    vi.mocked(listFacts).mockImplementation(async () => facts as never);
+  });
+});
+
+// A closure node's Inspector lists the chain of facts behind it, in order, each as the
+// closure serves it (subject -relation-> object), whichever direction the closure followed.
+describe("Inspector of a closure node", () => {
+  const edge = (a: string, b: string, direction: "out" | "in", read: object = {}) => ({
+    entity_a: a,
+    entity_b: b,
+    relation: "depend_on",
+    direction,
+    co_occur: 1,
+    valid_from: null,
+    valid_to: null,
+    ...read,
+  });
+
+  function closureOf(direction: "out" | "in", read: object = {}) {
+    const model = fromClosure(
+      {
+        seed: "checkout",
+        seed_community_id: null,
+        truncated: false,
+        nodes: [
+          {
+            entity: "pricing",
+            hop: 2,
+            cumulative_weight: 0.5,
+            via_co_occur: 1,
+            via_relation: "depend_on",
+            via_direction: direction,
+            community_id: null,
+            path: ["checkout", "cart", "pricing"],
+            chain: [edge("checkout", "cart", direction), edge("cart", "pricing", direction, read)],
+          },
+        ],
+      },
+      "depends_on",
+      direction,
+    );
+    return mount({ model, selection: { kind: "node", entity: "pricing" } });
+  }
+
+  it("shows the chain as an ordered list of facts", async () => {
+    const { container } = closureOf("out");
+    const list = screen.getByRole("list", { name: "Chain of facts to pricing" });
+    expect(list.tagName).toBe("OL");
+    expect(
+      within(list)
+        .getAllByRole("listitem")
+        .map((li) => li.textContent),
+    ).toEqual(["checkout -depends_on-> cart", "cart -depends_on-> pricing"]);
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  it("states each fact of an in closure subject first", () => {
+    closureOf("in");
+    const list = screen.getByRole("list", { name: "Chain of facts to pricing" });
+    expect(
+      within(list)
+        .getAllByRole("listitem")
+        .map((li) => li.textContent),
+    ).toEqual(["cart -depends_on-> checkout", "pricing -depends_on-> cart"]);
+  });
+
+  it("marks a fact the closure read from the relation's inverse", () => {
+    // `cart needed_by pricing` is stored; the closure serves it as `pricing depends_on cart`.
+    closureOf("in", { via_inverse: true, read_from: "needed_by" });
+    const list = screen.getByRole("list", { name: "Chain of facts to pricing" });
+    expect(
+      within(list)
+        .getAllByRole("listitem")
+        .map((li) => li.textContent),
+    ).toEqual(["cart -depends_on-> checkout", "pricing -depends_on (read from needed_by)-> cart"]);
   });
 });

@@ -698,6 +698,8 @@ async def _proof(
 
 
 async def _preflight(args: argparse.Namespace, fixture: Fixture) -> None:
+    from server.core import pg
+
     conn = ch = None
     failure: BaseException | None = None
     try:
@@ -721,6 +723,14 @@ async def _preflight(args: argparse.Namespace, fixture: Fixture) -> None:
     try:
         if conn is not None:
             await _close_pg(conn)
+    except BaseException as error:  # noqa: BLE001 — preserve the first work or close failure.
+        if failure is None:
+            failure = error
+    try:
+        # The proof's reads of the live processes open the process's pool on this loop. The
+        # driver runs on a loop of its own, whose close refuses while another holds one.
+        async with asyncio.timeout(IO_S):
+            await pg.close_pool()
     except BaseException as error:  # noqa: BLE001 — preserve the first work or close failure.
         if failure is None:
             failure = error
@@ -923,6 +933,7 @@ async def _memory_set(
                         "memory_key": key,
                         "memory_type": "semantic",
                         "value": value,
+                        "labels": [],  # a bot's write declares its derivation
                     },
                 )
                 _require(response.status_code == 200, "memory.set HTTP status")
@@ -1005,8 +1016,8 @@ class Block:
     audits: list[dict[str, Any]]
     documents: list[dict[str, Any]]
     seqs: list[tuple[str, str, int]] = field(default_factory=list)
-    # The `time.perf_counter_ns()` from which a lane can claim the deliveries (`_stage`).
-    due_ns: int = 0
+    # The `time.monotonic()` from which a lane can claim the deliveries (`_stage`).
+    due: float = 0.0
 
 
 async def _build_block(args: argparse.Namespace, batch: int) -> Block:
@@ -1097,20 +1108,19 @@ async def _stage(conn: Any, ch: Any, block: Block) -> Any:
         )
         _require(fresh == 0, "fresh absent authority identity")
     await _absent(ch, block)
-    began = time.perf_counter_ns()
     committed = await pg_memory.commit_versions(
         block.rows,
         block.audits,
         writer=SUBJECT,
-        # The fixture's namespace is the run's own and holds no review rule, so none is read.
+        # The fixture's namespace is the run's own and holds no rule, so none is read.
         rules={(str(row["org"]), str(row["namespace"])): "" for row in block.rows},
+        protection=frozenset(),
         targets=pg_memory.MEMORY_ROW | pg_memory.SEARCH_DOC | pg_memory.AUDIT_ROW,
         # Staged as a writer stages them: the lanes build each document from its vectors.
         documents=block.documents,
     )
-    # A lane claims a delivery once it is visible, when the commit returns, and due,
-    # `DUE_AFTER_S` after the commit's transaction began (after `began`).
-    block.due_ns = max(time.perf_counter_ns(), began + round(pg_memory.DUE_AFTER_S * 1e9))
+    # A lane claims a delivery once it is visible, when the commit returns, and due.
+    block.due = max(time.monotonic(), committed.due)
     _require(
         len(committed.seqs) == len(block.rows) and all(t == 7 for t in committed.targets),
         "staged delivery count/targets",
@@ -1136,7 +1146,7 @@ async def _delivery(
 ) -> float:
     """Time the cell's publication lanes, which the fixture's server runs as every serving
     process does, draining the staged block: from when a lane can first claim its
-    deliveries (`Block.due_ns`) until none of them owes a target. The time still holds the
+    deliveries (`Block.due`) until none of them owes a target. The time still holds the
     wait for a lane's next pass, up to one `LOOM_PG_PUBLISH_INTERVAL_MS`, and the last
     `DRAIN_POLL_S`, the same in both arms."""
     from server.settings import settings
@@ -1144,7 +1154,7 @@ async def _delivery(
     _require(settings.pg_delivery_batch_rows == batch, "unchanged delivery batch")
     org, namespace = block.seqs[0][0], block.seqs[0][1]
     seqs = [seq for _, _, seq in block.seqs]
-    await asyncio.sleep(max(0, block.due_ns - time.perf_counter_ns()) / 1_000_000_000)
+    await asyncio.sleep(max(0.0, block.due - time.monotonic()))
     end = time.monotonic() + SETTLE_S
     while await conn.fetchval(
         "SELECT count(*) FROM loom.memory_deliveries WHERE org=$1 AND namespace=$2 "
@@ -1155,7 +1165,7 @@ async def _delivery(
     ):
         _require(time.monotonic() < end, "lanes drained the delivery block")
         await asyncio.sleep(DRAIN_POLL_S)
-    elapsed = (time.perf_counter_ns() - block.due_ns) / 1_000_000_000
+    elapsed = time.monotonic() - block.due
     _require(math.isfinite(elapsed) and elapsed > 0, "positive delivery block elapsed")
     rps = len(block.rows) / elapsed
     emit("delivery_block", arm=arm, elapsed_seconds=elapsed, rows=len(block.rows), rps=rps)
@@ -1250,22 +1260,28 @@ async def _absent(ch: Any, block: Block) -> None:
 async def _verify(
     conn: Any, ch: Any, args: argparse.Namespace, identities: Sequence[RequestRow] | Block
 ) -> None:
+    from server.memory.domain.head_row import TYPED_HEAD_FIELDS
     from server.memory.store import pg_memory
 
     block = identities if isinstance(identities, Block) else None
     wanted = identities.rows if isinstance(identities, Block) else [asdict(r) for r in identities]
+    typed = ", ".join(f"'{col}', j.{col}" for col in TYPED_HEAD_FIELDS)
     for offset in range(0, len(wanted), 100):
         group = wanted[offset : offset + 100]
         ids = [uuid.UUID(str(r["memory_id"])) for r in group]
-        # The head as its readers read it: the typed columns laid over the stored row.
+        # The head as its readers read it: the typed columns laid over the stored row; its
+        # revision likewise, from the newest copy of its journal row (a partition drop
+        # carries a row forward under its seq).
         stored = await conn.fetch(
-            f"SELECT {pg_memory.HEAD_COLUMNS}, r.row::text AS revision, "
+            f"SELECT {pg_memory.HEAD_COLUMNS}, r.revision::text AS revision, "
             "r.audit::text AS audit, r.seq, d.targets, d.attempts, "
-            "d.last_error FROM loom.memory_current c JOIN "
-            "loom.memory_revisions r ON "
-            "(r.org,r.namespace,r.seq)=(c.org,c.namespace,c.seq) LEFT JOIN "
+            "d.last_error FROM loom.memory_current c JOIN LATERAL (SELECT j.seq, "
+            f"(j.payload->'row') || jsonb_build_object({typed}) AS revision, "
+            "j.payload->'audit' AS audit FROM loom.memory_journal j WHERE "
+            "(j.org,j.namespace,j.seq)=(c.org,c.namespace,c.seq) "
+            "ORDER BY j.committed_at DESC LIMIT 1) r ON true LEFT JOIN "
             "loom.memory_deliveries d ON "
-            "(d.org,d.namespace,d.seq)=(r.org,r.namespace,r.seq) WHERE "
+            "(d.org,d.namespace,d.seq)=(c.org,c.namespace,c.seq) WHERE "
             "c.org=$1 AND c.namespace=$2 AND c.memory_id=ANY($3::uuid[])",
             args.org,
             args.namespace,
@@ -1302,10 +1318,14 @@ async def _verify(
                 record["targets"] in (None, 0)
                 and record["attempts"] in (None, 0)
                 and record["last_error"] in (None, ""),
-                "delivery settled without failure",
+                # `last_error` is an error's type and code, never its text (`record_failure`).
+                f"delivery settled without failure: targets={record['targets']}, "
+                f"attempts={record['attempts']}, last_error={record['last_error']!r}",
             )
             head = pg_memory.decode_head({**record, "row": json.loads(record["row"])})
-            revision = pg_memory.decode_row(json.loads(record["revision"]))
+            revision = pg_memory.decode_stored(
+                json.loads(record["revision"]), record["content_key"]
+            )
             audit = json.loads(record["audit"])
             _compare(head, revision, tuple(head), "authority full row")
             if block:
@@ -1469,11 +1489,13 @@ async def _query_costs(ch: Any, dbs: list[str]) -> dict[str, Any]:
 async def _physical(conn: Any, ch: Any, *, query_costs: dict[str, Any]) -> dict[str, Any]:
     from server.core.ch_names import database, telemetry_database
 
+    # The tables with live or dead rows: an entry for every table of the schema would
+    # exceed the size of one record.
     pg = await conn.fetch(
         "SELECT relname, n_live_tup AS estimated_rows, "
         "pg_total_relation_size(relid) AS bytes, seq_scan, seq_tup_read, idx_scan, "
         "idx_tup_fetch, n_dead_tup, n_mod_since_analyze FROM pg_stat_user_tables WHERE "
-        "schemaname='loom' ORDER BY relname"
+        "schemaname='loom' AND n_live_tup + n_dead_tup > 0 ORDER BY relname"
     )
     parts = await ch.query_all(
         "SELECT database, table, sum(rows) AS rows, sum(bytes_on_disk) AS "
@@ -1482,7 +1504,7 @@ async def _physical(conn: Any, ch: Any, *, query_costs: dict[str, Any]) -> dict[
         {"dbs": [database(), telemetry_database()]},
     )
     exact = {}
-    for table in ("memory_current", "memory_revisions", "memory_deliveries", "audit_outbox"):
+    for table in ("memory_current", "memory_journal", "memory_deliveries", "audit_outbox"):
         exact[table] = await conn.fetchval(f"SELECT count(*) FROM loom.{table}")
     return {
         "postgres_rows": exact,

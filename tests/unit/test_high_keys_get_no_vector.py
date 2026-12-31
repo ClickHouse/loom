@@ -45,21 +45,19 @@ async def test_a_merged_row_that_reads_as_high_gets_no_vector(
         async def embed(self, text: str) -> list[float]:
             raise AssertionError("a high merged row is never embedded")
 
-    async def _mem(rows: Any, **_: Any) -> None:
-        inserted.append("loom.memory")
-
     async def _fence(items: Any, **_: Any) -> None:
         fenced.extend(items)
 
     async def _links(**_: Any) -> None:
         return None
 
-    monkeypatch.setattr(memory_repo, "insert_memory_versions", _mem)
     monkeypatch.setattr(high_fence, "fence_high", _fence)
     monkeypatch.setattr("server.memory.app.evidence.link_belief_sources", _links)
     cluster = [
         {
             "memory_id": "m-a",
+            "content_sha256": "a" * 64,
+            "namespace": "n",
             "version": 1,
             "memory_key": "a",
             "memory_type": "semantic",
@@ -68,6 +66,8 @@ async def test_a_merged_row_that_reads_as_high_gets_no_vector(
         },
         {
             "memory_id": "m-b",
+            "content_sha256": "b" * 64,
+            "namespace": "n",
             "version": 1,
             "memory_key": "b",
             "memory_type": "semantic",
@@ -76,10 +76,36 @@ async def test_a_merged_row_that_reads_as_high_gets_no_vector(
         },
     ]
 
-    async def _no_head(*_a: Any, **_k: Any) -> None:
-        return None
+    async def _no_heads(*_a: Any, **_k: Any) -> list[Any]:
+        return []
 
-    monkeypatch.setattr("server.memory.store.get_by_key", _no_head)
+    members = [
+        memory_repo.MemoryRow.model_validate(
+            dict(
+                r,
+                org="o",
+                agent="a",
+                user_id="-",
+                session_id="-",
+                value=r["memory_key"],
+                confidence=1,
+                pinned=False,
+                created_at=datetime(2026, 9, 1),
+                expires_at=None,
+            )
+        )
+        for r in cluster
+    ]
+
+    async def _sources(*_a: Any, **_k: Any) -> dict[str, Any]:
+        return {row.memory_id: row for row in members}
+
+    async def _heads(*_a: Any, **_k: Any) -> dict[Any, Any]:
+        return {memory_repo.identity_key(row): row for row in members}
+
+    monkeypatch.setattr("server.memory.store.lifecycle.heads_by_ids_for_write", _sources)
+    monkeypatch.setattr("server.memory.store.write_fence.memory_rows_by_identity_keys", _heads)
+    monkeypatch.setattr("server.memory.store.live_heads_of_key", _no_heads)
     row = await consolidate._write_canonical(
         _CH(),
         MemoryConsolidateInput(org="o", namespace="n", agent="a"),
@@ -106,6 +132,8 @@ async def test_reindex_stamps_its_rows_above_the_keys_newest_row() -> None:
             self.calls = 0
 
         async def query_all(self, sql: str, params: Any = None) -> list[Any]:
+            if "AS stored_excerpt" in sql or "OFFSET {last:UInt32}" in sql:
+                return []  # no vector whose excerpt holds an escape
             self.calls += 1
             if self.calls == 1:
                 return [
@@ -137,7 +165,12 @@ async def test_restoring_a_high_row_writes_no_embedding_row() -> None:
             raise AssertionError("no embeddings row for a high row")
 
     await restore._restore_embedding_mirror(
-        _CH(), SimpleNamespace(), SimpleNamespace(sensitivity="high"), "semantic", version=1
+        _CH(),
+        SimpleNamespace(),
+        SimpleNamespace(sensitivity="high"),
+        "semantic",
+        version=1,
+        status="active",
     )
 
 

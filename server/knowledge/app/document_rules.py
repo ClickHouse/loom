@@ -15,8 +15,9 @@ setter's name.
 A person is a `human:` actor (`review_actor`, `document_review.is_person`): protection
 holds agents' writes only. The acts only a person may take (changing protection, Agent
 drafts or a collection's document rules, deciding a draft, reading hidden text with
-`include_hidden`, choosing the hidden passages agents read with `hidden_visible`) pass
-one test, `require_person`: the acting actor is a person and the call came over HTTP.
+`include_hidden`, choosing the hidden passages agents read with `hidden_visible`,
+drawing and labelling link-audit samples) pass one test, `require_person`: the acting
+actor is a person and the call came over HTTP.
 """
 
 from __future__ import annotations
@@ -29,12 +30,12 @@ from datetime import datetime
 from typing import Any, Literal
 
 from server.auth import authz
-from server.auth.machines import fleet_at
+from server.auth.machines import ROLLOUT_INCOMPLETE, fleet_at
 from server.auth.single_user import single_user_person
-from server.code.app.repo_scope import repositories_by_id
+from server.code.app.repo_scope import repositories_by_id, shown_reference
 from server.code.domain.index.remote import written_ref
-from server.code.domain.index.repos import RegistryUnread
-from server.core import ch_params, leases
+from server.code.domain.index.repos import RegistryUnread, derived_once
+from server.core import ch_params, collection_tree, leases
 from server.core.ch import get_client, sequential_reads
 from server.core.datetimes import as_aware_utc, naive_utc_now_ms
 from server.core.errors import (
@@ -44,6 +45,7 @@ from server.core.errors import (
     OverloadedError,
     ValidationError,
 )
+from server.core.principals import HUMAN_PREFIX
 from server.knowledge.api.models_anchors import DocumentRulesOut, ProtectedPrefixOut
 from server.knowledge.app import link_targets
 from server.knowledge.app.code_readers import CodeReaders, readable_repo, repo_display_names
@@ -70,6 +72,10 @@ from server.settings import settings
 
 log = logging.getLogger(__name__)
 
+# The content leases this module takes (the fault gate's census reads it): none. Its rules
+# lease guards a namespace's rules row, which no content shard holds.
+LEASE_KINDS: tuple[str, ...] = ()
+
 RULES_LEASE_TTL_S = 30  # not a setting: one read and one insert
 RULES_LEASE_WAIT_S = 5  # not a setting: another setter of the same namespace
 RULES_UNREAD_RETRY_S = 5  # not a setting: the wait an unread rules row answers
@@ -78,7 +84,20 @@ ROLLOUT_RETRY_S = 30  # not a setting: the wait while a replica runs an older bu
 # The acts only a person may take, and the reason and text (a `mark_notes.REFUSALS` key)
 # each act's refusal answers; a `person_only` refusal names its act in `refused_action`.
 PersonAct = Literal[
-    "protection", "prefixes", "include_hidden", "hidden_visible", "policy", "draft", "rules"
+    "protection",
+    "prefixes",
+    "include_hidden",
+    "hidden_visible",
+    "policy",
+    "draft",
+    "rules",
+    "link_audit",
+    "composite",
+    "link_confirm",
+    "mailbox_attestation",
+    "collection_wide_ack",
+    "consolidation",
+    "upstream_rights",
 ]
 PersonRefusal = Literal["person_only", "include_hidden_person_only"]
 _PERSON_REFUSALS: Mapping[PersonAct, tuple[PersonRefusal, str]] = {
@@ -89,6 +108,13 @@ _PERSON_REFUSALS: Mapping[PersonAct, tuple[PersonRefusal, str]] = {
     "policy": ("person_only", "policy_person_only"),
     "draft": ("person_only", "draft_person_only"),
     "rules": ("person_only", "rules_person_only"),
+    "link_audit": ("person_only", "link_audit_person_only"),
+    "composite": ("person_only", "composite_person_only"),
+    "link_confirm": ("person_only", "link_confirm_person_only"),
+    "mailbox_attestation": ("person_only", "attestation_person_only"),
+    "collection_wide_ack": ("person_only", "acknowledgement_person_only"),
+    "consolidation": ("person_only", "consolidation_person_only"),
+    "upstream_rights": ("person_only", "declaration_person_only"),
 }
 
 
@@ -101,7 +127,8 @@ class NamespaceAnchorRules:
     set_by: str = ""  # who last switched `auto_anchors`
     set_at: datetime | None = None
     channel: str = ""
-    document_repo_ref: str = ""  # `document_repo` as the administrator wrote it
+    # the name of `document_repo` the administrator used, as the registry holds it; ''
+    document_repo_ref: str = ""
 
     @classmethod
     def of(cls, row: RulesRow | None) -> NamespaceAnchorRules:
@@ -113,8 +140,15 @@ class NamespaceAnchorRules:
             set_by=row["auto_anchors_set_by"],
             set_at=row["auto_anchors_set_at"],
             channel=row["auto_anchors_channel"],
-            document_repo_ref=row["document_repo_ref"],
+            document_repo_ref=_reference_of(row),
         )
+
+
+def _reference_of(row: RulesRow) -> str:
+    """The row's `document_repo_ref` as it is answered, handed to a parse or carried into
+    a new row: a name the registry holds for its `document_repo`
+    (`repo_scope.shown_reference`), '' for a stored text that is none."""
+    return shown_reference(row["org"], row["document_repo"], row["document_repo_ref"])
 
 
 async def anchor_rules_of(org: str, namespace: str) -> NamespaceAnchorRules:
@@ -341,17 +375,23 @@ async def _admit_policy(sent: str, *, actor: str) -> None:
 
 
 async def _repo_fields(org: str, ref: str) -> dict[str, str]:
-    """The stored form of a `document_repo` value: its id and the reference as written."""
+    """The stored form of a `document_repo` value: the id of the repository it names and
+    the name the value uses for it, when the code registry holds that name for the
+    repository (`repo_scope.shown_reference`), else ''."""
     if not ref.strip():
         return {"document_repo": "", "document_repo_ref": ""}
     repo = await readable_repo(org, ref)
     if repo is None:
+        named = written_ref(ref) or "the repository named"
         raise ValidationError(
-            f"document_repo: {written_ref(ref)} is unknown to this server, or you cannot read it",
+            f"document_repo: {named} is unknown to this server, or you cannot read it",
             reason="repository_unknown",
             field="document_repo",
         )
-    return {"document_repo": repo.repo_id, "document_repo_ref": written_ref(ref)}
+    return {
+        "document_repo": repo.repo_id,
+        "document_repo_ref": shown_reference(org, repo.repo_id, ref),
+    }
 
 
 CHILDREN_WITHOUT_MAX = 100  # not a setting: the child collections one answer names
@@ -370,9 +410,12 @@ async def copy_rules(org: str, parent: str, namespace: str, *, actor: str, chann
         return False
     # every rule column, with who set it; a parent without a row holds the defaults
     defaults = document_rules.default_rules()
-    source: Mapping[str, Any] = rows.get(parent) or defaults
+    held = rows.get(parent)
+    source: Mapping[str, Any] = held or defaults
     async with _rules_held(org, namespace) as existing:
         fields = {c: source[c] for c in defaults}
+        if held is not None:  # the reference as a read of the parent answers it
+            fields["document_repo_ref"] = _reference_of(held)
         await _store_rules(org, namespace, existing, fields, actor=actor, at=naive_utc_now_ms())
     await _audit_copy(
         org,
@@ -431,7 +474,7 @@ async def children_without(
     tree = await sharing.tree(org)
     below: list[str] = []
     level, seen = [namespace], {namespace}
-    for _ in range(sharing.MAX_DEPTH):
+    for _ in range(collection_tree.MAX_DEPTH):
         level = sorted(c for ns in level for c in tree.children.get(ns, ()) if c not in seen)
         if not level:
             break
@@ -464,9 +507,10 @@ def rule_values(rules: DocumentRulesOut) -> dict[str, Any]:
 
 
 def _held_values(row: RulesRow | None, namespace: str) -> dict[str, Any]:
-    """`rule_values` of a stored rules row; a collection without one holds the defaults."""
+    """`rule_values` of a stored rules row; a collection without one holds the defaults.
+    The values hold no repository name or reference, so the registry is not asked."""
     return rule_values(
-        _served(row, namespace, "") if row else DocumentRulesOut(namespace=namespace)
+        _served(row, namespace, "", "") if row else DocumentRulesOut(namespace=namespace)
     )
 
 
@@ -503,29 +547,44 @@ async def stored_values(org: str, namespace: str) -> dict[str, Any]:
 
 async def served(row: RulesRow | None, namespace: str) -> DocumentRulesOut:
     """The rules as the caller is served them: the repository's name only to a caller
-    who reads it."""
+    who reads it, and its reference as a name the registry holds for it, both over one
+    derivation of the registry."""
     if row is None:
         return DocumentRulesOut(namespace=namespace)
-    return _served(row, namespace, await _readable_name(row["org"], row["document_repo"]))
+    with derived_once():  # the name and the reference each ask the registry
+        name = await _readable_name(row["org"], row["document_repo"])
+        return _served(row, namespace, name, _reference_of(row))
 
 
 async def served_rows(org: str, namespaces: Sequence[str]) -> dict[str, DocumentRulesOut]:
     """namespace -> its rules as `served` serves them, for those of `namespaces` that hold
-    a rules row, in one read; each repository's readability is asked once."""
+    a rules row, in one read; each repository's readability and each distinct reference
+    is asked once, over one derivation of the registry."""
     rows = await document_rules.read(org, namespaces)
-    names = {
-        repo: await _readable_name(org, repo)
-        for repo in sorted({r["document_repo"] for r in rows.values()} - {""})
+    with derived_once():  # each repository and each reference asks the registry
+        names = {
+            repo: await _readable_name(org, repo)
+            for repo in sorted({r["document_repo"] for r in rows.values()} - {""})
+        }
+        pairs = {(r["document_repo"], r["document_repo_ref"]) for r in rows.values()}
+        refs = {pair: shown_reference(org, *pair) for pair in sorted(pairs)}
+    return {
+        ns: _served(
+            row,
+            ns,
+            names.get(row["document_repo"], ""),
+            refs[row["document_repo"], row["document_repo_ref"]],
+        )
+        for ns, row in rows.items()
     }
-    return {ns: _served(row, ns, names.get(row["document_repo"], "")) for ns, row in rows.items()}
 
 
-def _served(row: RulesRow, namespace: str, repo_name: str) -> DocumentRulesOut:
+def _served(row: RulesRow, namespace: str, repo_name: str, repo_ref: str) -> DocumentRulesOut:
     return DocumentRulesOut(
         namespace=namespace,
         document_repo=row["document_repo"],
         document_repo_name=repo_name,
-        document_repo_ref=row["document_repo_ref"],
+        document_repo_ref=repo_ref,
         document_auto_anchors=bool(row["document_auto_anchors"]),
         auto_anchors_set_by=row["auto_anchors_set_by"],
         auto_anchors_set_at=row["auto_anchors_set_at"],
@@ -598,7 +657,7 @@ async def rules_note(org: str, namespace: str, rules: DocumentRulesOut) -> str:
     if not held and not await documents.holds_protected(org, namespace):
         return ""
     return mark_notes.refusal_text(
-        "person_token_rules", subject=actor.removeprefix(trust.HUMAN_PREFIX), ns=namespace
+        "person_token_rules", subject=actor.removeprefix(HUMAN_PREFIX), ns=namespace
     )
 
 
@@ -738,16 +797,27 @@ def require_person(act: PersonAct, *, actor: str | None = None) -> None:
     call not served over HTTP (MCP, or an internal call that bound no transport) are
     refused, whatever the token: an agent reaches MCP with a person's token too. Runs
     before any read the act makes; counted in `loom.knowledge.person_only_refusals`."""
-    if not document_review.is_person(review_actor() if actor is None else actor):
-        why = "agent"
-    elif invocation.call_transport() != "http":
-        why = "mcp"
-    else:
+    why = _not_a_person(actor)
+    if not why:
         return
     metrics.record_person_only_refusal(act=act, why=why)
     reason, text = _PERSON_REFUSALS[act]
     named = {"refused_action": act} if reason == "person_only" else {}
     raise AuthInsufficientError(mark_notes.refusal_text(text), reason=reason, **named)
+
+
+def person_over_http(*, actor: str | None = None) -> bool:
+    """Whether a person takes the call's act over HTTP, as `require_person` admits one."""
+    return not _not_a_person(actor)
+
+
+def _not_a_person(actor: str | None) -> str:
+    """Why the call's act is no person's over HTTP: `agent` when `actor` (else
+    `review_actor()`) is no person, `mcp` for a call not served over HTTP; '' for a
+    person's."""
+    if not document_review.is_person(review_actor() if actor is None else actor):
+        return "agent"
+    return "mcp" if invocation.call_transport() != "http" else ""
 
 
 async def require_review_ready(*, migration: int) -> None:
@@ -763,9 +833,7 @@ async def require_review_ready(*, migration: int) -> None:
         )
     if not await fleet_at(get_client(), migration):
         raise OverloadedError(
-            mark_notes.refusal_text("rollout_incomplete"),
-            retry_after_s=ROLLOUT_RETRY_S,
-            reason="rollout_incomplete",
+            ROLLOUT_INCOMPLETE, retry_after_s=ROLLOUT_RETRY_S, reason="rollout_incomplete"
         )
 
 
@@ -799,8 +867,14 @@ async def judge(
     the write stores) replaces are judged with `links`' (`link_targets.judged`).
     `replaces_existing` says whether the write's `replaces` names a live document, for a
     batch, which judges its entries' `replaces` apart (`replaced_refusals`) and sends no
-    `links`. Every text route judges twice: before it embeds, from the row it read then,
-    and inside the source's claim, from the head read there."""
+    `links`. Refused first (`document_review.refuse_reserved_address`): any act but an
+    exempt route's or a removal at a `code:closing/` address, 422 `closing_address`, and a
+    caller's text write that would store a new document at a `catalog://` address, 422
+    `card_address`, or at an `entity:` address, 422 `entity_address`.
+    Every text route judges twice: before it embeds, from the row it read then, and inside
+    the source's claim, from the head read there."""
+    exists = prior is not None and prior.superseded_at is None
+    document_review.refuse_reserved_address(route_name, uri, exists=exists)
     owner = text_owner_of(prior, uri=uri, write_tags=write_tags)
     read: dict[str, ReviewRules] | None = None
     if rules is None:
@@ -818,7 +892,7 @@ async def judge(
         actor=actor,
         owner_kind=owner.kind,
         uri=uri,
-        exists=prior is not None and prior.superseded_at is None,
+        exists=exists,
         protected_by=prior.protected_by if prior is not None else "",
         protected_at=prior.protected_at if prior is not None else None,
         rules=rules,

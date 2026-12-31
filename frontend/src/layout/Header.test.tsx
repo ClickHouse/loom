@@ -6,6 +6,12 @@ import { useStore } from "../lib/state";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { useNewDialogs } from "../lib/newDialogs";
 import { Header } from "./Header";
+import { replacePage } from "../lib/navigation";
+
+vi.mock("../lib/navigation", async (orig) => ({
+  ...(await orig<typeof import("../lib/navigation")>()),
+  replacePage: vi.fn(),
+}));
 
 // The header says what the role lets you do. A viewer on a claim-only namespace gets a
 // disabled "+ New" that names the reason, not a live one the server would refuse. The
@@ -190,6 +196,29 @@ describe("Header", () => {
     expect(screen.getByRole("button", { name: "New" })).toBeEnabled();
   });
 
+  it("keeps search available when the browser refuses the session read", () => {
+    viewport = 1440;
+    auth.off = false;
+    listMine.mockResolvedValue(jwtOnly);
+    const read = Storage.prototype.getItem;
+    const blocked = vi.spyOn(Storage.prototype, "getItem").mockImplementation(function (this: Storage, key) {
+      if (key === "loom_token_v1") throw new DOMException("Blocked by the browser", "SecurityError");
+      return read.call(this, key);
+    });
+    try {
+      const { unmount } = render(<Header />);
+      expect(screen.getByLabelText("Search Loom")).toHaveAttribute(
+        "placeholder",
+        "Search profile, memories, documents…",
+      );
+      unmount();
+    } finally {
+      blocked.mockRestore();
+    }
+    render(<Header />);
+    expect(screen.getByLabelText("Search Loom")).toHaveAttribute("placeholder", "Search or ask a question");
+  });
+
   // The placeholder drawn before the search's body loads makes the body's checks, the
   // token's claims included, so it does not change when the body arrives.
   it("offers asking in the search's placeholder only where the search will, with auth off too", () => {
@@ -210,7 +239,10 @@ describe("Header", () => {
     localStorage.setItem("loom_token_v1", `${b64({ alg: "HS256" })}.${b64({ org: "*", sub: "ada" })}.sig`);
     try {
       render(<Header />);
-      expect(screen.getByLabelText("Search Loom")).toHaveAttribute("placeholder", "Search profile, memories, library…");
+      expect(screen.getByLabelText("Search Loom")).toHaveAttribute(
+        "placeholder",
+        "Search profile, memories, documents…",
+      );
     } finally {
       localStorage.removeItem("loom_token_v1");
     }
@@ -315,6 +347,47 @@ it("names the account menu after the signed-in subject and org", async () => {
   const menu = await screen.findByRole("menu", { name: "Signed in as w@example.com, org dev" });
   expect(screen.getByText("Signed in as").closest("[aria-hidden='true']")).not.toBeNull();
   expect(menu).toContainElement(screen.getByRole("menuitem", { name: "Settings" }));
+});
+
+// A platform admin works in the org it opened from Admin → Orgs: the menu names that org and
+// goes back to the token's own. Nobody else's menu reads the tab's opened org.
+it("names a platform admin's opened org and goes back to the token's own", async () => {
+  listMine.mockResolvedValue(jwtOnly);
+  sessionStorage.setItem("loom_opened_org_v1", "acme");
+  try {
+    useStore.setState({ whoami: { authenticated: true, subject: "w@example.com", org: "dev", roles: ["WRITER"] } });
+    const { unmount } = render(<Header />);
+    await userEvent.click(screen.getByRole("button", { name: "Account: w@example.com" }));
+    await screen.findByRole("menu", { name: "Signed in as w@example.com, org dev" });
+    expect(screen.queryByRole("menuitem", { name: /Back to org/ })).toBeNull();
+    unmount();
+    useStore.setState({
+      whoami: { authenticated: true, subject: "w@example.com", org: "dev", roles: ["platform_admin"] },
+    });
+    render(<Header />);
+    await userEvent.click(screen.getByRole("button", { name: "Account: w@example.com" }));
+    await screen.findByRole("menu", { name: "Signed in as w@example.com, org acme, Platform admin" });
+    await userEvent.click(screen.getByRole("menuitem", { name: "Back to org dev" }));
+    expect(sessionStorage.getItem("loom_opened_org_v1")).toBeNull();
+    expect(replacePage).toHaveBeenCalledWith("/");
+  } finally {
+    sessionStorage.clear();
+  }
+});
+
+// The menu names the admin role the token wields: a platform_admin it does not wield names none.
+it.each([
+  [["org_admin"], undefined, ", Org admin"],
+  [["platform_admin"], undefined, ", Platform admin"],
+  [["platform_admin"], ["writer"], ""],
+])("names the admin role of %j (wielded %j) in the account menu", async (roles, wielded, said) => {
+  listMine.mockResolvedValue(jwtOnly);
+  useStore.setState({
+    whoami: { authenticated: true, subject: "w@example.com", org: "dev", roles, wielded_roles: wielded },
+  });
+  render(<Header />);
+  await userEvent.click(screen.getByRole("button", { name: "Account: w@example.com" }));
+  await screen.findByRole("menu", { name: `Signed in as w@example.com, org dev${said}` });
 });
 
 // With auth off nobody signs in: the menu says the page acts as the single user, and has

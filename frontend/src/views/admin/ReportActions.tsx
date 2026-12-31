@@ -27,10 +27,12 @@ import { ApiError } from "../../lib/errors";
 import { errorLine } from "../../lib/errorWords";
 import { useMounted } from "../../lib/hooks";
 import { TARGET_ROW_UNSERVED, TARGET_UNREADABLE } from "../../lib/reportReasons";
+import { reviewDecided } from "../../lib/state";
 import {
   ADD_SUITE_CASE,
   CHANGED_ELSEWHERE,
   DISMISS_LEAVES_OPEN,
+  hasReportedWriter,
   OPEN_STATES,
   REFLECTION,
   REFLECTION_ID,
@@ -244,7 +246,7 @@ export function ReportActions({ org, namespace, report, correctionOpen, onChange
   const unresolvable =
     report.target_readable === false
       ? TARGET_UNREADABLE
-      : report.target_kind === "memory" && !report.target_agent
+      : report.target_kind === "memory" && !hasReportedWriter(report)
         ? TARGET_ROW_UNSERVED
         : null;
   // The dialog stays over a report read again while that report still offers Resolve. One
@@ -335,6 +337,7 @@ export function ReportActions({ org, namespace, report, correctionOpen, onChange
     setLine(null);
     try {
       await write();
+      reviewDecided();
       // Another control's form stays: the report may still offer its action.
       if (control === open) {
         setForm(null);

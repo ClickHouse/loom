@@ -11,16 +11,19 @@ Paste the block below into `AGENTS.md` or `CLAUDE.md`. It tells a coding agent w
 
 A short block in an agent's instruction file tells it when to load Loom's context, save
 a fact and use the code index instead of grepping or reading files. This page gives that
-block once and the file each client reads it from; paste it, fill in its two namespaces
-from `code.repos` (below), and commit it with the repository.
+block once, a shorter one for [read-only sessions](#the-read-only-block) and the file each
+client reads it from; paste it, fill in its two namespaces from `code.repos` (below), and
+commit it with the repository.
 
 The Claude Code and Codex plugins load memory through their hooks and, where prompts get
-no code pointers, write their own shorter block, for the code index, with the `loom-setup`
-skill ([the instruction block](claude-code.md#the-instruction-block)); the block on this page is
-for every other client, and for Claude Code or Codex connected without the plugin. It names the
-tools the `coding` toolset lists, so connect the client on `?toolset=coding`:
-`loom install --client <name> --toolset coding` for the clients it covers, else
-`?toolset=coding` on the URL ([MCP clients](mcp-clients.md)).
+no code pointers, print their own shorter block, for the code index, with the
+`loom-setup` skill, and write it with `--write`
+([the instruction block](claude-code.md#the-instruction-block)); the block on this page
+is for every other client, and for Claude Code or Codex connected without the plugin. It
+uses memory and code tools together. Use `loom install --client <name> --toolset coding`
+or add `?toolset=coding&schema_profile=compact` to the MCP URL. If you
+[bind the connection to a repository](mcp-clients.md#bind-a-client-to-a-repository),
+use `schema_profile=standard` to keep both sets of tools listed.
 
 ## The block
 
@@ -97,6 +100,49 @@ the same. A repository with no row (not indexed, or `code.repos` answers that co
 intelligence is off), or whose row says `readable: false` (a repository this token
 cannot read, listed so you can request access or adopt it), takes the block without
 `extra_namespaces`, the team-rule line and the Code section.
+
+## The read-only block
+
+For a session that reads Loom and never saves, connected on `?toolset=context`, such as a
+CI reviewer ([read-only runners](../../guides/headless-bots.md#read-only-and-token-budgeted-runners)).
+That listing has no write tool and no code tool, so the block above would ask for calls it
+refuses. Fill in the two namespaces as above. For a repository with no readable row,
+`<team-namespace>` is the namespace that holds the team's memories; leave out
+`extra_namespaces` and the line on code.
+
+```markdown
+## Loom: read-only memory and code index
+
+You are connected to Loom read-only. Do not try to save anything.
+
+- Run operations through `loom_op`: `{"op": "<name>", "arguments": {...}}`.
+- First, once: `context.pack` with the task as `query` and `namespace: "<team-namespace>"`.
+- Before you judge a file: `memory.for_file` with its `path`, `namespace: "<team-namespace>"`
+  and `extra_namespaces: ["<code-namespace>"]`.
+- For decisions, documents and tickets: `loom_search`, then `loom_fetch` for the one you need.
+- For code, before local grep: `code.symbol`, `code.callers`, `code.search`, `code.grep` with
+  `namespace: "<code-namespace>"`. Paths and lines are of the indexed commit.
+- Use local grep for files changed in this checkout, and when an answer says `abstain: true`.
+```
+
+The first call it asks for, in the team namespace `acme-api`:
+
+<!-- example: tool=loom_op toolset=context -->
+
+```json
+{
+  "op": "context.pack",
+  "arguments": { "query": "Review the change to the retry budget", "namespace": "acme-api" }
+}
+```
+
+From a clone of the repository, this writes the block to a file for
+`--append-system-prompt-file`:
+
+````bash
+awk '/^## Loom: read-only memory and code index$/{f=1} f&&/^```$/{exit} f' \
+  docs/features/integrations/agent-instructions.md > loom-instructions.md
+````
 
 ## Where each client reads it
 
@@ -175,8 +221,9 @@ a section of it.
 
 `loom instructions sync` copies one instruction file into the files the other coding
 agents read, so a repository keeps its rules in one place. It is a command of the Python
-SDK (`pip install clickhouse-loom`; the server's `loom` command hands it over), and it
-reads and writes files only: no server, no sign-in.
+SDK (`pip install clickhouse-loom`, which runs it as `python -m loom instructions sync`;
+the server package's `loom` command hands it over), and it reads and writes files only:
+no server, no sign-in.
 
 ```bash
 loom instructions sync --client copilot,cursor            # dry run: each file's diff
@@ -219,7 +266,7 @@ runs and `--check` read it. `--client` replaces the saved clients, and a client 
 loses its block (its Cursor file is deleted).
 
 Text outside the block keeps its bytes, line endings and byte order mark. The block goes
-below Loom's setup block and below lesson lines: setup writes its block above a generated
+below Loom's setup block and below lesson lines: setup puts its block above a generated
 one, and a sync moves its block to the end of the file when Loom's setup block or a lesson
 line comes after it.
 
@@ -398,8 +445,8 @@ namespace and on a connection that routes writes:
    it read in `inspected`. Loom reads each under the agent's token and keeps the revision
    read.
 3. `knowledge.corrections.close` ends the correction with a `result`. The result
-   `awaiting_review` carries the `plan`: each item revises one row at the version the
-   agent read, or adds a row under a key that holds none.
+   `awaiting_review` carries the `plan`: each item revises one row that holds the
+   content the agent read, or adds a row under a key that holds none.
 
 An item needs evidence of what is right: a quote the
 [citation check](../knowledge.md#checking-a-quote) finds in a shared document of the
@@ -419,7 +466,7 @@ shared memory waits for a person or is refused:
 
 - `memory.set` under a key that holds no accepted fact is stored as a proposal. The
   answer has `status: "proposed"` and its `advisories` begin with a line whose code is
-  `review_required`. The fact is recalled once an admin accepts it, and a second write
+  `review_required`. The fact is served once an admin accepts it, and a second write
   of the key revises the same proposal, so the agent does not write it again under
   another key.
 - `memory.set` under a key that holds an accepted fact answers 409 `KEY_HOLDS_FACT` and

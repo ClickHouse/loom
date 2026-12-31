@@ -1,15 +1,20 @@
-"""The rows a read leaves after its answer, sent in one batch per process.
+"""The rows a read or a checked citation leaves after its answer, sent in one batch per
+process.
 
-A receipted answer's `loom.read_receipts` rows (`read_receipts`) and a read's
-`loom.memory_exposures` row (`exposure_ledger`) queue here. One sender per process waits
-half a second, then sends what each table queued in one insert, one table after the
-other. The rows therefore hold one ClickHouse connection and take at most two inserts a
-table a second whatever the read rate; the batches grow with the rate instead.
+A receipted answer's `loom.read_receipts` or `loom.read_receipts_private` rows
+(`read_receipts`), a read's `loom.memory_exposures` row (`exposure_ledger`) and a checked
+citation's `loom.citation_credits` rows (`citation_credits`) queue here.
+One sender per process waits half a second, then sends what each table queued in one
+insert, one table after the other. The rows therefore hold one ClickHouse connection and
+take at most two inserts a table a second whatever the read rate; the batches grow with
+the rate instead.
 
 A slow or failing store loses rows, never a read. Past a bound a table's new rows are
 dropped, and an insert that fails is not sent again, so a store that is down gets no
-backlog. Each loss is counted on its table and logged at most once a minute for each
-table and kind, with its total since the process started.
+backlog. Each loss is counted on its table (`loom.read_batch.dropped_rows{table}`) and
+logged at most once a minute for each table and kind, with its total since the process
+started. Each table's queue depth and the wait of its oldest row are gauges
+(`loom.read_batch.queue_depth`, `loom.read_batch.queue_age_s`).
 """
 
 from __future__ import annotations
@@ -21,12 +26,13 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 from server.memory.app import after_write
+from server.observability import metrics, metrics_gauges
 
 log = logging.getLogger(__name__)
 
 # Past the bound a table's new rows are dropped and counted: a slow store must not grow
 # the process, and a lost row reads as "not recorded".
-_MAX_QUEUED_ROWS = 10_000  # not a setting: a bound on memory held, not a capacity to tune
+MAX_QUEUED_ROWS = 10_000  # not a setting: a bound on memory held, not a capacity to tune
 # The sender waits this long before each round. An insert costs the process about two
 # milliseconds of CPU whatever it carries, so the reads of the interval share one.
 _SEND_INTERVAL_S = 0.5  # not a setting: the insert rate the design pages state follows from it
@@ -51,6 +57,8 @@ class Table:
         self.name = name
         self.insert = insert
         self.queued: list[dict[str, Any]] = []
+        # When the queue last went from empty to holding rows (monotonic); None when empty.
+        self.queued_since: float | None = None
         self.dropped = 0  # rows, past the queue bound
         self.failed = 0  # inserts
         self.logged_at: dict[str, float] = {}  # when each kind of loss was last logged
@@ -63,8 +71,9 @@ class Table:
             asyncio.get_running_loop()
         except RuntimeError:
             return
-        if len(self.queued) + len(rows) > _MAX_QUEUED_ROWS:
+        if len(self.queued) + len(rows) > MAX_QUEUED_ROWS:
             self.dropped += len(rows)
+            metrics.record_read_batch_drop(self.name, len(rows))
             if self.log_due("queue"):
                 log.warning(
                     "%s rows dropped past the queue bound "
@@ -73,6 +82,8 @@ class Table:
                     self.dropped,
                 )
             return
+        if not self.queued and rows:
+            self.queued_since = time.monotonic()
         self.queued.extend(rows)
         # A sender left on a closed loop is never done and never sends.
         if _sender is None or _sender.done() or _sender.get_loop().is_closed():
@@ -93,10 +104,12 @@ class Table:
         read, and a failed batch is not queued again."""
         rows = self.queued.copy()
         self.queued.clear()
+        self.queued_since = None
         try:
             await self.insert(rows)
         except Exception as e:  # noqa: BLE001 — a lost row must not fail a read
             self.failed += 1
+            metrics.record_read_batch_drop(self.name, len(rows))
             if self.log_due("insert"):
                 log.warning(
                     "%s insert failed (non-fatal; inserts failed since the process "
@@ -112,7 +125,23 @@ def register(name: str, insert: Insert) -> Table:
     """The table `name`, whose queued rows the sender sends with `insert` from now on."""
     table = Table(name, insert)
     _tables.append(table)
+    metrics.start_read_batch_series(name)
     return table
+
+
+def queue_levels() -> list[tuple[str, int, float | None]]:
+    """(table, rows queued, seconds its oldest queued row has waited or None) of each
+    table: what the gauges report at each export."""
+    now = time.monotonic()
+    levels: list[tuple[str, int, float | None]] = []
+    for t in _tables:
+        # Read once: the export thread runs this while the loop's send clears it.
+        since = t.queued_since
+        levels.append((t.name, len(t.queued), None if since is None else now - since))
+    return levels
+
+
+metrics_gauges.add_queue_reader(queue_levels)
 
 
 async def _send_queued() -> None:
@@ -133,6 +162,7 @@ def _reset_for_tests() -> None:
     global _sender
     for table in _tables:
         table.queued.clear()
+        table.queued_since = None
         table.logged_at.clear()
         table.dropped = table.failed = 0
     _sender = None

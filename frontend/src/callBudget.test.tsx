@@ -11,7 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MyNamespaceEntry, WhoAmI } from "./api";
 import { useStore, type View } from "./lib/state";
 import { resetNamespaceRoleCache } from "./lib/namespaceRole";
-import { invalidateShared } from "./lib/sharedReads";
+import { invalidateShared, resetReviewWork } from "./lib/sharedReads";
 import { Setup } from "./views/Setup";
 import { Sharing } from "./views/Sharing";
 import { Recent } from "./views/Recent";
@@ -20,6 +20,10 @@ import { CodeView } from "./views/Code";
 import { Tasks } from "./views/Tasks";
 import { TaskInboxBell } from "./components/TaskInboxBell";
 import { ReviewQueue } from "./views/admin/ReviewQueue";
+import { OtherDecisionsPanel } from "./views/admin/OtherDecisions";
+import { DiscussionReviewTab } from "./views/admin/DiscussionReview";
+import { DecisionQuality } from "./views/admin/NamespaceHealth";
+import { Suites } from "./views/admin/Suites";
 import { Sidebar } from "./layout/Sidebar";
 import { Header } from "./layout/Header";
 
@@ -63,6 +67,7 @@ const GENERIC = {
   status: "ok",
   problems: [],
   namespaces: [],
+  formats: [],
   agents: [],
   totals: { namespaces: 0, agents: 0, cross_namespace_recalls: 0, writes: 0, recalls: 0 },
   // One inbox, so the Tasks page goes on to read its tasks
@@ -91,8 +96,45 @@ const GENERIC = {
 };
 
 const memoryRow = (namespace: string): MyNamespaceEntry => ({ ...mine[0], namespace });
+// A person with no admin claim who writes the namespace.
+const writer: WhoAmI = { ...whoami, roles: ["USER"] };
+const writing: MyNamespaceEntry[] = [{ ...mine[0], role: "writer" }];
+const SAMPLE_MODE = "/admin/review_queue?tab=meetings_chat&decisions_mode=sample";
+const LABELLING = "/admin/suites?suites_tab=decision_labelling";
 // The same body with one question inbox: the page reads its open and closed questions apart.
 const QUESTION_INBOX = { ...GENERIC, inboxes: [{ ...GENERIC.inboxes[0], inbox: "questions-team" }] };
+
+// A worklist holding three open questions of one inbox, which name no text of their own.
+const question = (ref: string) => ({
+  kind: "question",
+  target_kind: "task",
+  target_key: ref,
+  agent: "bot",
+  ref,
+  revision: null,
+  state: "for_anyone",
+  label: "questions-team",
+  waiting_since: "2026-01-01T00:00:00Z",
+});
+const QUESTIONS_WAITING = {
+  ...GENERIC,
+  org: ORG,
+  namespace: NS,
+  kinds: [
+    {
+      kind: "question",
+      total: 3,
+      truncated: false,
+      reason: "An agent asked a person.",
+      settle_op: "question.answer",
+      settle_role: "writer",
+    },
+  ],
+  items: [],
+  entries: [question("t-1"), question("t-2"), question("t-3")],
+  // The inbox's open questions, which hold the text of each.
+  tasks: ["t-1", "t-2", "t-3"].map((task_id) => ({ task_id, title: `Question ${task_id}` })),
+};
 
 function stubNetwork(body: object = GENERIC): () => Map<string, number> {
   const calls = new Map<string, number>();
@@ -108,10 +150,10 @@ function stubNetwork(body: object = GENERIC): () => Map<string, number> {
   return () => calls;
 }
 
-function seed(view: View, namespaces: MyNamespaceEntry[] = mine) {
+function seed(view: View, namespaces: MyNamespaceEntry[] = mine, who: WhoAmI = whoami) {
   useStore.setState({
     authed: true,
-    whoami,
+    whoami: who,
     myNamespaces: namespaces,
     identity: { org: ORG, namespace: NS, agent: "loom-ui" },
     view,
@@ -129,6 +171,24 @@ async function settle() {
     });
 }
 
+/** What the shell (the sidebar and the header) reads on every page. The task inbox bell asks
+ *  for counts once per two minutes. */
+const SHELL_READS: Record<string, number> = {
+  // The Review queue badge's count: one count of every queue, no rows, in two calls of at
+  // most 20 kinds each.
+  "/v1/namespace.worklist": 2,
+  "/v1/cost.budget_status": 1,
+  "/v1/agents.connected": 1,
+  // Whether the namespace holds a watched edge, on the agents badge's ticks.
+  "/v1/memory.health": 1,
+  "/v1/grants.pending_for_me": 1,
+  "/v1/code.repos": 1,
+  "/v1/health": 1,
+  "/v1/task.counts": 1,
+  // The Runs rail badge: the viewer's runs that need them, in every namespace they read.
+  "/v1/run.active": 1,
+};
+
 /** page → the POST paths it may issue on load, and how many times each. */
 const BUDGET: Record<
   string,
@@ -140,6 +200,10 @@ const BUDGET: Record<
     body?: object;
     /** The membership list, when not `mine`. */
     mine?: MyNamespaceEntry[];
+    /** The caller, when not `whoami`. */
+    who?: WhoAmI;
+    /** The address the page opens at, when its keys shape what it reads. */
+    at?: string;
   }
 > = {
   Setup: {
@@ -177,12 +241,13 @@ const BUDGET: Record<
     view: "knowledge",
     // The select above the list reads the collections the person can open, once; the
     // Sources section reads the place's document sources, once; an admin's gaps tile reads
-    // the namespace's gaps, once.
+    // the namespace's gaps, once; the empty page names the file kinds the server reads, once.
     allow: {
       "/v1/knowledge.list": 1,
       "/v1/collection.list": 1,
       "/v1/knowledge.source.list": 1,
       "/v1/knowledge.gaps.list": 1,
+      "/v1/knowledge.formats": 1,
     },
   },
   Repositories: {
@@ -191,8 +256,8 @@ const BUDGET: Record<
     // Health says whether the page can add repositories; the problems banner shares the read.
     allow: { "/v1/code.repos": 1, "/v1/tracker.source.list": 1, "/v1/health": 1 },
   },
-  // The Tasks page reads the namespace's inboxes once, their counts once (the rail's "N
-  // to do · M running" and the tiles need no call of their own), and the picked inbox's
+  // The Tasks page reads the namespace's inboxes once, their counts once (the rail's open
+  // tasks by group and the tiles need no call of their own), and the picked inbox's
   // tasks once (the list's projection). The panel's reads happen on a click.
   Tasks: {
     render: () => <Tasks />,
@@ -224,8 +289,10 @@ const BUDGET: Record<
     mine: [memoryRow(NS), memoryRow("factory"), memoryRow("bench")],
     allow: { "/v1/task.counts": 1 },
   },
-  // The queue reads its rows and counts them fresh; the sidebar's badge takes that count
-  // instead of asking again. The restate flags are one audit read.
+  // The page and the sidebar's badge share one count of every queue (`namespace.worklist`),
+  // two calls, since one call names at most 20 kinds. The first queue reads its rows and
+  // counts them; the restate flags are one audit read. The pending suggestions, which that
+  // count leaves out, are one more worklist count of their kind alone, read by the page alone.
   "Review queue + Sidebar": {
     render: () => (
       <>
@@ -237,22 +304,101 @@ const BUDGET: Record<
     allow: {
       "/v1/conflicts.list": 2,
       "/v1/audit.list": 1,
-      "/v1/learnings.list": 1,
-      "/v1/conflicts.allowlist_list": 1,
-      // Whether the Auto-resolved tab has a row: the page asks, the sidebar does not.
-      "/v1/memory.auto_retirements": 1,
-      "/v1/skill.list": 1,
       "/v1/cost.budget_status": 1,
       "/v1/agents.connected": 1,
-      // Whether upstream notes wait: one events-only health read the tab and the dot share.
+      // The deployment's policy mode, which lists Policies in the admin drawer.
+      "/v1/health": 1,
+      // Whether the namespace holds a watched edge, on the agents badge's ticks.
       "/v1/memory.health": 1,
       // The Runs rail badge: the viewer's runs that need them, in every namespace they read.
       "/v1/run.active": 1,
-      // The Meetings and chat tab's count: one probe of the queue (`limit: 1`).
-      "/v1/decision.review_queue": 1,
-      // The Review queue badge's count of the document drafts that wait: a number, no rows.
-      "/v1/namespace.worklist": 1,
+      "/v1/namespace.worklist": 3,
     },
+  },
+  // The questions' text is one read of their inbox, never one per row.
+  "Review queue's Other tab with questions": {
+    render: () => <OtherDecisionsPanel kinds={["question"]} />,
+    view: "admin:review_queue",
+    body: QUESTIONS_WAITING,
+    allow: { "/v1/namespace.worklist": 1, "/v1/task.list": 1 },
+  },
+  // A caller with labelled outputs to review: the badge adds one count of their kind.
+  "Sidebar for a caller who declassifies": {
+    render: () => <Sidebar />,
+    view: "memories",
+    who: { ...whoami, declassifies: true },
+    allow: {
+      // The Review queue badge's count of every queue, in two calls of at most 20 kinds each,
+      // and the labelled outputs' count.
+      "/v1/namespace.worklist": 3,
+      "/v1/cost.budget_status": 1,
+      "/v1/agents.connected": 1,
+      "/v1/memory.health": 1,
+      "/v1/health": 1,
+      "/v1/run.active": 1,
+    },
+  },
+  // Sample mode and Decision labelling read the task once: a writer its own part, an admin
+  // the task too. On a shared collection the dashboard knows no role, so both reads go
+  // out, with the collections' list for the collection's title.
+  "Review queue's Sample mode, writer": {
+    render: () => <DiscussionReviewTab />,
+    view: "admin:review_queue",
+    who: writer,
+    mine: writing,
+    at: SAMPLE_MODE,
+    allow: { "/v1/knowledge.suites.decision_label": 1 },
+  },
+  "Review queue's Sample mode, admin": {
+    render: () => <DiscussionReviewTab />,
+    view: "admin:review_queue",
+    at: SAMPLE_MODE,
+    allow: { "/v1/knowledge.suites.decision_sample": 1, "/v1/knowledge.suites.decision_label": 1 },
+  },
+  "Review queue's Sample mode on a collection": {
+    render: () => <DiscussionReviewTab />,
+    view: "admin:review_queue",
+    who: writer,
+    mine: writing,
+    at: `${SAMPLE_MODE}&sample_of=col-handbook`,
+    allow: {
+      "/v1/knowledge.suites.decision_sample": 1,
+      "/v1/knowledge.suites.decision_label": 1,
+      "/v1/collection.list": 1,
+    },
+  },
+  "Decision labelling, writer": {
+    render: () => <Suites />,
+    view: "admin:suites",
+    who: writer,
+    mine: writing,
+    at: LABELLING,
+    allow: { "/v1/knowledge.suites.decision_label": 1 },
+  },
+  "Decision labelling, admin": {
+    render: () => <Suites />,
+    view: "admin:suites",
+    at: LABELLING,
+    allow: { "/v1/knowledge.suites.decision_sample": 1, "/v1/knowledge.suites.decision_label": 1 },
+  },
+  "Decision labelling on a collection": {
+    render: () => <Suites />,
+    view: "admin:suites",
+    who: writer,
+    mine: writing,
+    at: `${LABELLING}&suites_of=col-handbook`,
+    allow: {
+      "/v1/knowledge.suites.decision_sample": 1,
+      "/v1/knowledge.suites.decision_label": 1,
+      "/v1/collection.list": 1,
+    },
+  },
+  // Namespace health's Decision quality card reads the stored report once, and never
+  // computes one.
+  "Decision quality card": {
+    render: () => <DecisionQuality />,
+    view: "admin:health",
+    allow: { "/v1/knowledge.suites.decision_sample": 1 },
   },
   "Sidebar + Header (every page)": {
     render: () => (
@@ -262,29 +408,26 @@ const BUDGET: Record<
       </>
     ),
     view: "memories",
-    // The task inbox bell asks for counts once per two minutes.
-    allow: {
-      "/v1/conflicts.list": 1,
-      // The Review queue badge's count of the skill drafts that wait: a number, no rows.
-      "/v1/skill.list": 1,
-      // The same badge's count of the document drafts that wait.
-      "/v1/namespace.worklist": 1,
-      "/v1/cost.budget_status": 1,
-      "/v1/agents.connected": 1,
-      // The Review queue's upstream dot, on the agents badge's ticks.
-      "/v1/memory.health": 1,
-      "/v1/grants.pending_for_me": 1,
-      "/v1/code.repos": 1,
-      "/v1/health": 1,
-      "/v1/task.counts": 1,
-      // The Runs rail badge: the viewer's runs that need them, in every namespace they read.
-      "/v1/run.active": 1,
-    },
+    allow: SHELL_READS,
+  },
+  // An org or platform admin in its own org: the header also reads the org's request alerts.
+  "Sidebar + Header for an org admin (every page)": {
+    render: () => (
+      <>
+        <Sidebar />
+        <Header />
+      </>
+    ),
+    view: "memories",
+    who: { ...whoami, roles: ["ORG_ADMIN"] },
+    allow: { ...SHELL_READS, "/v1/admin/requests.alerts": 1 },
   },
 };
 
 describe("call budget: each page asks each question once on load", () => {
   beforeEach(() => {
+    useStore.setState({ reviewWork: {} });
+    resetReviewWork();
     vi.clearAllMocks();
     localStorage.clear();
     sessionStorage.clear();
@@ -325,7 +468,7 @@ describe("call budget: each page asks each question once on load", () => {
       await settle();
       const pinnedUser = read_scope === "own_user" && read_user_pinned;
       expect(calls().has("/v1/memory.list")).toBe(pinnedUser);
-      expect(calls().has("/v1/conflicts.list")).toBe(pinnedUser);
+      expect(calls().has("/v1/conflicts.list")).toBe(false);
       expect(calls().has("/v1/cost.budget_status")).toBe(true);
       for (const op of ["memory.health", "skill.list", "namespace.worklist", "agents.connected"]) {
         expect(calls().has(`/v1/${op}`), op).toBe(false);
@@ -336,9 +479,11 @@ describe("call budget: each page asks each question once on load", () => {
   for (const [page, spec] of Object.entries(BUDGET)) {
     it(`${page}`, async () => {
       const calls = stubNetwork(spec.body);
-      seed(spec.view, spec.mine);
+      seed(spec.view, spec.mine, spec.who);
+      window.history.replaceState(null, "", spec.at ?? "/");
       render(spec.render());
       await settle();
+      window.history.replaceState(null, "", "/");
       const seen = Object.fromEntries(Array.from(calls().entries()).filter(([p]) => p.startsWith("/v1/")));
       const over: string[] = [];
       for (const [path, n] of Object.entries(seen)) {

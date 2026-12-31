@@ -14,11 +14,12 @@ import pytest
 from fastapi import HTTPException
 
 import server.auth.self_signup as ss
-from server.auth import login, revocation
+from server.auth import login
 from server.auth.jwt import verify_token
-from server.memory.domain.trust import HUMAN_PREFIX, PROCESS_PREFIX
+from server.core.principals import HUMAN_PREFIX, PROCESS_PREFIX
 from server.operations.base import Role
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
+from tests.unit.oauth_store_fake import password_sessions
 
 
 class _CH:
@@ -40,7 +41,7 @@ def ch(monkeypatch: pytest.MonkeyPatch, auth_attempts: Any) -> _CH:
     monkeypatch.setattr(settings, "oauth_login_provider", "password")
     monkeypatch.setattr(settings, "self_signup_org", "dev")
     monkeypatch.setattr(settings, "platform_admins", "alice@example.com,opshost")
-    monkeypatch.setattr(revocation, "_loaded", True)
+    password_sessions(monkeypatch)
     fake = _CH()
     monkeypatch.setattr(ss, "get_client", lambda: fake)
     return fake
@@ -243,6 +244,50 @@ def test_a_task_inbox_row_naming_a_subject_reserves_its_name() -> None:
         asyncio.run(ss.refuse_empowered(_Local(setup), "dev", name))
 
 
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_under_the_postgres_authority_a_tasks_poster_is_read_from_postgres_and_its_events(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A task is a Postgres row there, found through tasks_poster's prefix, and the
+    ClickHouse read names no loom.tasks, loom.service_accounts, loom.namespace_grants or
+    loom.namespaces, whose rows are Postgres heads too (the setup has none of them): one
+    Postgres statement reads them all. The retention of ended tasks deletes rows whose
+    events stay in task_events, which a poster cursor serves to the subject, so an event
+    alone reserves its poster."""
+    from server.auth import pg_service_accounts
+    from server.core import mode_steps, pg
+
+    setup = [
+        ddl("task_inboxes"),
+        ddl("task_poster_policies"),
+        ddl("task_events"),
+        "INSERT INTO loom.task_events (org, inbox, task_id, seq, event, from_subject)"
+        " VALUES ('dev', 'ops', generateUUIDv4(), 1, 'created', 'Ann@corp.test')",
+    ]
+    asked: list[tuple[str, str, str]] = []
+
+    async def fetchval(sql: str, org: str, name: str) -> Any:
+        asked.append((sql, org, name))
+        return name == "max"
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetchval", fetchval)
+    monkeypatch.setattr(mode_steps, "_passed", {pg_service_accounts.STEP})
+    for name in ("max", "ann@corp.test"):
+        with pytest.raises(HTTPException):
+            asyncio.run(ss.refuse_empowered(_Local(setup), "dev", name))
+    asyncio.run(ss.refuse_empowered(_Local(setup), "dev", "kim"))
+    assert asked == [(ss._HEADS_HELD, "dev", n) for n in ("max", "ann@corp.test", "kim")]
+    for leg in (
+        "FROM loom.namespace_grants WHERE org = $1 AND lower(subject) = $2",
+        "FROM loom.namespaces WHERE org = $1 AND (loom.email_key(lower(owner_email"
+        ' COLLATE "C")) = loom.email_key($2) AND lower(owner_email COLLATE "C") = $2)',
+        'FROM loom.service_accounts WHERE org = $1 AND lower(created_by COLLATE "C") = $2',
+        "FROM loom.tasks WHERE org = $1 AND lower(from_subject) = $2",
+    ):
+        assert leg in ss._HEADS_HELD
+
+
 @pytest.mark.parametrize("org", ["eve-org", "clickhouse"])
 def test_signup_cannot_pick_another_org(ch: _CH, org: str) -> None:
     assert _refusal(org=org)["code"] == "SIGNUP_ORG_FIXED"
@@ -306,9 +351,9 @@ def test_agent_signup_cannot_pick_another_org(ch: _CH) -> None:
     ("subject", "verified", "want"),
     [
         ("eve", "", ["writer"]),
-        ("opshost", "", ["platform_admin"]),  # an account that existed before it was listed
+        ("opshost", "", ["writer", "platform_admin"]),  # an account made before it was listed
         ("alice@example.com", "", ["writer"]),  # an email-shaped legacy subject
-        ("u-alice-1a2b3c4d", "alice@example.com", ["platform_admin"]),  # OIDC-verified
+        ("u-alice-1a2b3c4d", "alice@example.com", ["writer", "platform_admin"]),  # OIDC-verified
         ("u-bob-1a2b3c4d", "bob@example.com", ["writer"]),
     ],
 )

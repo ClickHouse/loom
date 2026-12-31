@@ -19,6 +19,7 @@ import functools
 import json
 import os
 import uuid
+from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -26,8 +27,9 @@ from typing import Any
 import pytest
 
 from tests.integration._indexed_repo import Repo as _Repo
-from tests.integration._indexed_repo import index_commit
+from tests.integration._indexed_repo import index_commit, registry_snapshot
 from tests.integration._resources import unique_org
+from tests.integration._session_protection import declared_request
 
 pytestmark = pytest.mark.asyncio
 
@@ -62,10 +64,20 @@ _FUTURE = """class Planner:
 _index = functools.partial(index_commit, ORG)
 
 
+@pytest.fixture(autouse=True, scope="module")
+def _registry_kept() -> Iterator[None]:
+    """`registry_snapshot` for the whole file, between its tests too."""
+    from server.code.app.index import repo_registry
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(repo_registry, "refresh_db_repos", registry_snapshot)
+        yield
+
+
 @pytest.fixture
 async def env(ch_client, tmp_path, monkeypatch):
     global TRUNK, BRANCH, MEM, FLAGGED, QUEUE_START
-    import server.code.app.memory_links as code_side
+    from server.code.app.index import repo_registry
     from server.code.domain.index.repos import RepoConfig, set_registry_repos
     from server.core.ch import get_client
     from server.settings import settings
@@ -99,12 +111,9 @@ async def env(ch_client, tmp_path, monkeypatch):
     # a lessons read is not cut by its wall-clock bound: these tests assert which
     # lessons are served, and tests/unit/test_code_result_lessons.py covers the bound
     monkeypatch.setattr(settings, "code_enrich_timeout_s", 30.0)
+    # Per test as well, for a module that imports `env` without `_registry_kept`.
+    monkeypatch.setattr(repo_registry, "refresh_db_repos", registry_snapshot)
     set_registry_repos(entries, frozenset())
-
-    async def _no_refresh() -> None:
-        return None
-
-    monkeypatch.setattr(code_side, "refresh_repos", _no_refresh)
     yield repo
     set_registry_repos([], frozenset())
 
@@ -122,6 +131,7 @@ async def _remember(namespace: str, key: str, value: str, **kw: Any) -> str:
             memory_key=key,
             value=value,
             tags=[repo_tag(REMOTE), *kw.pop("tags", [])],
+            wait_for_verdict=True,  # the searches below read it
             **kw,
         )
     )
@@ -230,11 +240,15 @@ async def _search(namespace: str, query: str, **kw: Any) -> dict[str, str]:
 
 
 async def _links(memory_id: str) -> list[dict[str, str]]:
-    from server.memory.app.code_link_reads import links_of
+    """The links a read serves for `memory_id` from its head, a deleted one's too."""
+    from server.memory.app.code_link_reads import served_link
+    from server.memory.app.code_state import page_states
     from server.memory.store.code_links import memory_heads
 
     heads = await memory_heads(ORG, [memory_id])
-    return [link.model_dump() for link in await links_of(ORG, heads[0])] if heads else []
+    rows = [h | {"memory_id": h["mid"], "content_sha256": h["sha"]} for h in heads[:1]]
+    states = await page_states(ORG, rows, within_s=None)
+    return [served_link(a).model_dump() for s in states.values() for a in s.links]
 
 
 async def _row(memory_id: str) -> Any:
@@ -793,8 +807,31 @@ async def test_a_function_moved_with_an_edit_is_followed_past_a_new_export_list(
         "fetch_rows",
         "changed",
     )
-    # deleted beside the same export list, its name nowhere else: not called gone
-    assert [(x["path"], x["state"]) for x in await _links(gone)] == [("src/mv/c.py", "unresolved")]
+    # deleted beside the same export list, its name nowhere else: a constant is not it
+    assert [(x["path"], x["state"]) for x in await _links(gone)] == [("src/mv/c.py", "missing")]
+
+
+async def test_a_pass_over_several_commits_names_the_one_that_changed_each_code(env) -> None:
+    repo = env
+    path, fetch = "src/bt.py", "def fetch_rows(n):\n    return list(range(n))\n"
+    count = "\n\ndef count_rows(rows):\n    return sum(1 for _ in rows)\n"
+    c1 = repo.commit({path: fetch + count})
+    await _index(TRUNK, repo, c1, [path])
+    edited = await _remember(MEM, "fetch-rows", "`fetch_rows` returns the first n integers")
+    gone = await _remember(MEM, "count-rows", "`count_rows` counts the rows it is given")
+    await _pass()
+    fetch = fetch.replace("range(n)", "range(1, n)")
+    c2 = repo.commit({path: fetch + count})
+    c3 = repo.commit({path: fetch})
+    later = "\n\ndef ping(host, port):\n    connect(host, port).send(b'ping')\n"
+    c4 = repo.commit({path: fetch + later})
+    await _index(TRUNK, repo, c4, [path])
+    result = await _pass()
+    assert [(x["state"], x["changed_since"]) for x in await _links(edited)] == [("changed", c2)]
+    assert [(x["state"], x["changed_since"]) for x in await _links(gone)] == [("missing", c3)]
+    assert (result.since_walks, result.since_capped) == (1, 0)
+    # deleted code leaves search, the edited stays with its mark
+    assert await _search(MEM, "rows") == {"fetch-rows": "changed"}
 
 
 _LONG_ROWS = (
@@ -1155,6 +1192,11 @@ async def test_removed_code_that_returns_elsewhere_is_found_and_served_again(env
 async def test_code_gone_past_the_search_window_returns_only_in_its_own_file(
     env, ch_client
 ) -> None:
+    """A full recheck (a force-push) covers the lost link and keeps the time it was lost
+    at, so it does not restart the days the link is searched for in other files."""
+    from server.code.app import memory_links as code
+    from server.memory.store import code_links as store
+
     repo = env
     cpp = "namespace DB {\nint fetch_rows(int n) { return n; }\n}\n"
     c1 = repo.commit({"src/A.cpp": cpp})
@@ -1169,6 +1211,12 @@ async def test_code_gone_past_the_search_window_returns_only_in_its_own_file(
         "WHERE org = {o:String} AND namespace = {n:String} SETTINGS mutations_sync = 2",
         parameters={"o": ORG, "n": MEM},
     )
+    (lost,) = await store.for_memories(ORG, [mid])
+    await code.set_checked_head(ORG, TRUNK, "", mark=code.MEMORY_CHECKED)
+    await _pass()
+    (covered,) = await store.for_memories(ORG, [mid])
+    assert covered == lost | {"version": covered["version"], "covered": 1}
+    assert covered["version"] > lost["version"]
     c3 = repo.commit({"src/B.cpp": cpp})
     await _index(TRUNK, repo, c3, ["src/B.cpp"])
     await _pass()
@@ -3503,8 +3551,8 @@ async def _moved_to_another_repository(
 
     from server.code.domain.index.remote import repo_tag
     from server.code.domain.index.repos import registry_repos, set_registry_repos
-    from server.memory.api.models_crud import MemorySetInput
-    from server.memory.app.write import handle_memory_set
+    from server.memory.api.models_crud import MemoryUpdateInput
+    from server.memory.app.update import handle_memory_update
     from server.memory.store import code_links as store
 
     other_remote, other_ns = "https://github.com/acme/gadgets.git", f"code-gadgets-{MEM[-6:]}"
@@ -3524,13 +3572,14 @@ async def _moved_to_another_repository(
     await _pass()
     (in_widgets,) = await store.for_memories(ORG, [mid])
     assert in_widgets["code_namespace"] == TRUNK
-    await handle_memory_set(  # now about the other repository
-        MemorySetInput(
+    # Now about the other repository alone: memory.update replaces the tags, where the same
+    # text set again with the other tag is served in both repositories.
+    await handle_memory_update(
+        MemoryUpdateInput(
             org=ORG,
             namespace=MEM,
             agent="claude-code",
             memory_key="io",
-            value="`load_rows` returns n",
             tags=[repo_tag(other_remote)],
         )
     )
@@ -4031,7 +4080,7 @@ async def test_a_contract_lesson_follows_a_rename_with_a_small_edit(env, before,
     await _pass()
     await _relink_once(env, "reader.py", after)
     (link,) = await _links(mid)
-    assert (link["symbol"], link["state"]) == ("reader::load_rows", "changed")
+    assert (link["symbol"], link["state"]) == ("/reader.py::load_rows", "changed")
     # still found, marked, on the current name, and its text as written
     hits = await _search(MEM, "compatibility contract deprecated wrapper old public name")
     assert hits.get("contract") == "changed"
@@ -4300,6 +4349,32 @@ async def test_for_file_reads_links_only_of_the_repository_the_call_names(env) -
     assert await code_state(tags=[repo_tag(REMOTE)]) == "fresh"
     # a path alone names no repository: another repository's `src/k.py` lends nothing
     assert await code_state() is None
+
+
+async def test_for_file_in_the_code_namespace_shows_the_state(env) -> None:
+    from server.memory.api.models_for_file import MemoryForFileInput
+    from server.memory.app.for_file import handle_memory_for_file
+
+    path, body = "src/retry.py", "def retry_delay(n):\n    return n * 2\n"
+    c1 = env.commit({path: body})
+    await _index(TRUNK, env, c1, [path])
+    # the text names the file by its path, so a read with no link to show marks it `unlinked`
+    await _remember(TRUNK, "retry", f"`retry_delay` in {path} doubles the delay")
+    await _pass()
+
+    async def served() -> tuple[str, str]:
+        out = await handle_memory_for_file(MemoryForFileInput(org=ORG, namespace=TRUNK, path=path))
+        (hit,) = out.hits
+        return hit.code_state, out.rendered
+
+    state, _ = await served()
+    assert state == "fresh"
+
+    c2 = env.commit({path: body.replace("n * 2", "n * 3")})
+    await _index(TRUNK, env, c2, [path])
+    await _pass()
+    state, rendered = await served()
+    assert state == "changed" and c2[:7] in rendered
 
 
 async def test_a_function_moved_unchanged_into_another_module_is_moved(env) -> None:
@@ -4829,7 +4904,6 @@ async def test_a_user_erasure_waits_out_a_pass_about_to_publish_its_cursor(
     assert not [v for (v,) in cursors if user in v]
 
 
-@pytest.mark.lite_zero_server_uuid
 @pytest.mark.parametrize(
     ("scoped", "tag_kind"),
     [
@@ -4866,24 +4940,26 @@ async def test_a_manual_mcp_lesson_links_with_a_repo_tag(env, scoped, tag_kind) 
     )
     scope = set_code_scope(f"{ORG}/{TRUNK}" if scoped else None)
     try:
-        response = await _call_tool(
-            1,
-            {
-                "name": "loom_memory_set",
-                "arguments": {
-                    "org": ORG,
-                    "namespace": MEM,
-                    "agent": "manual-agent",
-                    "session_id": "coding-session",
-                    "memory_key": "reader-lesson",
-                    "value": "`Reader.read_rows` returns the requested limit",
-                    "tags": tags,
+        # `memory.set` is session content, and no request declares here.
+        with declared_request():
+            response = await _call_tool(
+                1,
+                {
+                    "name": "loom_memory_set",
+                    "arguments": {
+                        "org": ORG,
+                        "namespace": MEM,
+                        "agent": "manual-agent",
+                        "session_id": "coding-session",
+                        "memory_key": "reader-lesson",
+                        "value": "`Reader.read_rows` returns the requested limit",
+                        "tags": tags,
+                    },
                 },
-            },
-            auth=auth,
-            client_name="Claude Code",
-            toolset="coding",
-        )
+                auth=auth,
+                client_name="Claude Code",
+                toolset="coding",
+            )
     finally:
         reset_code_scope(scope)
         set_current_auth(None)

@@ -43,15 +43,16 @@ async function open(page: Page) {
     });
     await route.fulfill({ json: { found: true, results } });
   });
-  await page.goto("/library?place=all");
+  await page.goto("/documents?place=all");
   await expect(page.getByText("Services agreement", { exact: true })).toBeVisible();
   return moves;
 }
 
 const row = (page: Page, title: string) => page.locator("main [data-doc-row]").filter({ hasText: title });
 
-// The Library's five bulk actions are drawn in a toolbar of 960 px or more (`ListToolbar`);
-// in a narrower one, beside the sidebar at 1440 px too, they fold into its Actions menu.
+// The Library's four bulk actions have labels too long for 680 px (`wide`), so they are drawn
+// in a toolbar of 960 px or more (`ListToolbar`); in a narrower one, beside the sidebar at
+// 1440 px too, they fold into its Actions menu.
 const ACTIONS_INLINE_FROM = 960;
 
 for (const width of [1440, 375]) {
@@ -66,7 +67,7 @@ for (const width of [1440, 375]) {
       const dialog = page.getByRole("dialog", { name: "Move 1 document" });
       await dialog.getByRole("button", { name: /To/ }).click();
       const list = page.getByRole("dialog").last();
-      await expect(list.locator(".collection-depth")).toContainText(["My files", "Reference"]);
+      await expect(list.locator(".collection-depth")).toHaveText(["Namespace bench", "My files", "Reference"]);
       await list.getByText("Reference", { exact: true }).click();
       await expect(dialog.getByText("They take Reference's sharing: whoever reads it reads them.")).toBeVisible();
       await page.screenshot({ path: info.outputPath("row-confirmation.png") });
@@ -95,7 +96,7 @@ for (const width of [1440, 375]) {
         page,
       }) => {
         const moves = await open(page);
-        if (collection) await page.goto("/library?collection=col-runbooks");
+        if (collection) await page.goto("/documents?collection=col-runbooks");
         await page.getByRole("checkbox", { name: "Select Fill a lane", exact: true }).click();
         const before = await row(page, "Drain a lane").elementHandle();
         await row(page, "Drain a lane").getByRole("button", { name: "Actions for Drain a lane" }).click();
@@ -108,7 +109,7 @@ for (const width of [1440, 375]) {
         await expect.poll(() => before!.evaluate((el) => el.isConnected)).toBe(false);
         await expect(page.getByRole("checkbox", { name: "Select Fill a lane", exact: true })).toBeChecked();
         await expect(page.getByLabel("Search and filters")).toContainText("1 selected");
-        await expect(page.getByRole("textbox", { name: "Search library", exact: true })).toHaveCount(0);
+        await expect(page.getByRole("textbox", { name: "Search documents", exact: true })).toHaveCount(0);
         await expect(page.getByRole("heading", { level: 1 })).toBeFocused();
         expect(moves).toEqual([
           expect.objectContaining({
@@ -125,7 +126,7 @@ for (const width of [1440, 375]) {
       page,
     }) => {
       await open(page);
-      await page.goto("/library?collection=col-policies");
+      await page.goto("/documents?collection=col-policies");
       const zone = page.getByTestId("library-empty-drop");
       await expect(zone.getByText("Drop files or folders here")).toBeVisible();
       for (const folder of [false, true]) {
@@ -264,7 +265,7 @@ test.describe("375 px with touch", () => {
     page,
   }) => {
     await open(page);
-    await page.goto("/library?collection=col-policies");
+    await page.goto("/documents?collection=col-policies");
     const zone = page.getByTestId("library-empty-drop");
     await expect(zone.getByRole("button", { name: "Add document" })).toBeVisible();
     await expect(zone.getByText("Drop files or folders here")).toBeHidden();

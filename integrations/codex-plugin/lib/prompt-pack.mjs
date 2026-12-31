@@ -1,7 +1,7 @@
 // Pure helpers for the loom-prompt-pack UserPromptSubmit hook (unit-tested).
 //
-// One bounded lookup per qualifying prompt: typed names use the corresponding
-// code operation; concepts use search. Render pointers, respect abstention and
+// Typed names use the corresponding code operation. A traceback comparison
+// reads two named definitions under one deadline. Render pointers, respect abstention and
 // confidence, hold each unit of a search answer to the place test on its own,
 // send one pointer for a range and the ranges inside it, and deduplicate only
 // within this response so later edits stay visible.
@@ -20,11 +20,14 @@ export const PROMPT_TIMEOUT_MS = 2500;
 // background ends: nobody asked anything, and its words name scripts, not the task.
 const HOST_NOTICE = "<task-notification>";
 
+/** Whether the host wrote `prompt`, not the person. */
+export const hostNotice = (prompt) => prompt.trimStart().startsWith(HOST_NOTICE);
+
 /** Skip short prompts ("yes", "continue", "/compact"), slash commands and a host's own notice. */
 export function shouldAsk(prompt, minChars = MIN_PROMPT_CHARS) {
   const p = String(prompt || "").trim();
   if (p.length < minChars) return false;
-  if (p.startsWith("/") || p.startsWith(HOST_NOTICE)) return false;
+  if (p.startsWith("/") || hostNotice(p)) return false;
   const query = searchQuery(p);
   if (
     SELF_CONTAINED_RE.test(query) ||
@@ -46,13 +49,54 @@ const LITERAL_QUERY_RE =
 const LOCAL_QUERY_RE =
   /^i (?:just )?(?:created|edited) (?:an? |the )?(?:untracked|uncommitted|unindexed)\b|^(?:review|inspect|read|use) (?:my|this|the) (?:uncommitted|untracked|unindexed|working[- ]tree)\b/i;
 const CHAT_RE = /^(?:thanks(?:,? that(?:'s| is) all)?|thank you|hello|hi|good morning)[.!\s]*$/i;
+const CONTINUATION_RE =
+  /^(?:(?:yes|ok(?:ay)?),? )?(?:please )?(?:continue|proceed|resume|go ahead|keep going)(?: (?:where you left off|(?:with )?the (?:same|current) task))?(?:,? (?:please|and let me know when done))?[.!]?$/i;
+
+// Match whole instructions. A second clause can name the bug or the change.
+const WORKFLOW_START =
+  /^(?:(?:ok(?:ay)?|yes|yeah|yep|thanks|thank you|sounds good|all right)[.,?!]? )?(?:(?:could|would|can|will) you |let's )?(?:please )?(?:just )?/;
+const WORKFLOW_END = /(?: (?:now|again|once more|when you're done))?(?:,? (?:please|thanks|for me))?[.?!]?$/;
+const WORKFLOW_ONLY = [
+  /^(?:what(?:'s| is) (?:the (?:current )?(?:status|progress)|(?:still )?(?:left(?: to do)?|pending))|what remains)$/,
+  /^(?:is (?:it|this|everything)|are we) (?:now )?(?:done|complete|finished)(?: yet)?$/,
+  /^(?:which|how many) (?:prs|pull requests) (?:are )?(?:still )?(?:open|left|pending|merged|closed|done)$/,
+  /^(?:any (?:updates?|progress)(?: on (?:this|that|it))?(?: yet)?|have you finished(?: yet)?|are you (?:done|still working on it))$/,
+  /^(?:how (?:did (?:the )?(?:tests|checks|test run) go|far along are we)|how's it going)$/,
+  /^show (?:me )?the (?:pr|pull request) (?:link|url)$/,
+  /^check (?:the )?ci status(?: of (?:this|the) (?:pr|pull request))?$/,
+  /^(?:is ci|are (?:all |the )?(?:checks|tests)) (?:passing|green)$/,
+  /^(?:did (?:the )?(?:tests|checks) pass|have (?:the )?(?:tests|checks) passed)$/,
+  /^check (?:whether|if) (?:the )?(?:tests|checks)(?: on (?:this|the current) (?:pr|pull request))? (?:passed|have passed)$/,
+  /^(?:check|show(?: me)?) (?:the )?git status$/,
+  /^(?:commit|push|commit and push) (?:the|my|these|all) changes$/,
+  /^commit(?: (?:the|my|these|all) changes)? and push$/,
+  /^push (?:this|the current) branch$/,
+  /^(?:(?:commit and )?push(?: and|,? then) )?(?:open|create) a (?:draft )?(?:pr|pull request)$/,
+  /^(?:squash and )?merge (?:(?:this|the) (?:pr|pull request)|(?:pr|pull request) #\d+)$/,
+  /^(?:run|rerun|re-run) (?:all )?(?:the )?(?:(?:full|whole|relevant) )?(?:tests|checks|test suite|suite)$/,
+  /^(?:continue|resume|proceed|carry on|keep going|go ahead|pick up)(?: (?:from )?where (?:we|you) (?:stopped|left off)| as planned| (?:with )?(?:it|that|the (?:rest|next step|remaining (?:work|tasks|items|steps))))?$/,
+  /^(?:go ahead and )?(?:finish|complete|do) (?:(?:it|this|that)(?: up| off)?|everything|the rest|the (?:current |remaining )?(?:task|work)|(?:all )?(?:the )?remaining (?:tasks|items|steps))$/,
+  /^(?:fix|resolve|investigate|diagnose|look into|test|retest|reproduce) (?:it|this|that|(?:this|that|the) (?:bug|issue|problem)|what went wrong)(?: there)?$/,
+  /^(?:find|identify|diagnose|investigate|analyze|analyse|look into) (?:(?:this|that|the) (?:bug|problem|issue|root cause)|what went wrong)(?: and fix (?:it|this|that|the (?:bug|problem|issue)))?$/,
+  /^(?:investigate|analyze|analyse|evaluate|figure out|find out)(?: deeply)? why(?: (?:it|this|that) (?:failed|happened|broke))? and fix(?: it| this| that)?$/,
+  /^(?:(?:any idea |explain |tell me )?what went wrong|why did(?:n't)? (?:it|this|that) (?:work|fail|happen))$/,
+  /^(?:that|it|this) (?:didn't work|is still broken|still fails|still doesn't work)$/,
+  /^(?:have you (?:tested|finished)|did you (?:test|finish)) (?:it|this|that)(?: yet)?$/,
+  /^(?:what do we have left|how far did you get|is (?:it|this) ready for review|still working on (?:it|this|that))$/,
+];
+
+function workflowOnly(text) {
+  if (text.length > 128) return false;
+  const line = text.toLowerCase().replaceAll("’", "'").replace(WORKFLOW_START, "").replace(WORKFLOW_END, "");
+  return WORKFLOW_ONLY.some((pattern) => pattern.test(line));
+}
 
 /** A local code task can still need saved context; supplied-only tasks cannot. */
 export function shouldRecall(prompt, asksMemory) {
   if (!asksMemory) return shouldAsk(prompt);
   const p = String(prompt || "").trim();
   const query = searchQuery(p);
-  if (p.length < MIN_PROMPT_CHARS || p.startsWith("/") || p.startsWith(HOST_NOTICE)) return false;
+  if (p.length < MIN_PROMPT_CHARS || p.startsWith("/") || hostNotice(p)) return false;
   return !SELF_CONTAINED_RE.test(query) && !CHAT_RE.test(query);
 }
 
@@ -108,10 +152,181 @@ const IMPACT_RES = [
   ),
 ];
 
+const CODE_WORD =
+  /\b(?:code|functions?|class|methods?|tests?|implementation|module|repo|repository|files?|symbols?|bug|errors?|failed|crash|regression|exception|traceback|panic|segfault|timeout|compiler|compile|stack trace)\b/i;
+const CODE_SHAPE = /[a-z][A-Z]|\w_\w|::|[\w-]+\.[A-Za-z]\w*/;
+const LOCATION = /^([A-Za-z0-9_-][A-Za-z0-9_.-]*\/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*\.[A-Za-z0-9_]+:[1-9]\d{0,8}$/;
+const FLOW = new RegExp(
+  "^(?:show|trace|find) (?:me )?(?:the )?(?:call (?:path|chain)|flow) from " + NAME + " to " + NAME + "[.?!]?$",
+  "i",
+);
+const IDENTIFIER = /^[A-Za-z_]\w*(?:(?:::|\.)[A-Za-z_]\w*)*$/;
+const INDIRECT_NAME = /^(?:a|an|the|this|that|these|those|it|my|our|your)$/i;
+const validName = (name, token) =>
+  typeof name === "string" && name.length <= 256 && IDENTIFIER.test(name) && redactSecrets(name, token) === name;
+
+const TRACE_REPLY_CHARS = 4096;
+const EXCEPTION = /^([A-Z]\w{0,63})\((["'])([^"'\\`\r\n]{1,160})\2\)$/u;
+const TRACE_FILE =
+  /^(?:which|what) (?:single |one )?(?:python |source )?file (?:matches(?: (?:that|this|the) (?:physical |reported |traceback )?line(?: number)?)?|(?:has|contains) (?:that|the) raise (?:at|on) (?:that|the) (?:reported |physical )?line)(?:,? (?:counting|including) blank lines(?: from the top of the file)?)?\?$/i;
+
+// Preserve the literal's whitespace. An unsupported comparison must never
+// fall through to a search that sends the traceback as its query.
+function tracebackLookup(prompt, token) {
+  // Preserve ordinary definitions, callers and debugging questions. Only
+  // comparisons can take the two-name route or need its refusal.
+  const compare =
+    /\b(?:(?:candidates|functions)\s*(?:are\b|:)|which\s+(?:one\s+)?of)\s*\S+\s+(?:and|or)\s+\S/iu.test(prompt) ||
+    (/\S\s+or\s+\S/iu.test(prompt) &&
+      /\b(?:either|which|whether|raised|candidates|came from|line\s+\d+)\b|#\d/iu.test(prompt));
+  if (!compare) return undefined;
+  if (!/\b(?:trace\s*back|stack\s*trace|backtrace)s?\b/i.test(prompt))
+    return /\bline\s+\d+\b/i.test(prompt) && /\b(?:raise[ds]?|throws?|threw|exception|[a-z]+Error)\b/i.test(prompt)
+      ? null
+      : undefined;
+  if (prompt.length > 768 || redactSecrets(prompt, token) !== prompt) return null;
+  const report =
+    /^(?:(?:a|the|my|our) )?(?:python )?(?:traceback|stack trace)(?: (?:says|reports|shows|points to))?:? (?:that )?([\s\S]+)\.\s+([^.]+\?)$/i.exec(
+      prompt,
+    );
+  if (!report || !TRACE_FILE.test(report[2])) return null;
+  const choices =
+    /^(.+)(?:\.\s+it (?:came from|comes from|could be(?: from)?|was) (?:either )?|(?:\.\s+| in )either )(\S+) or (\S+)$/i.exec(
+      report[1],
+    ) ?? /^(.+)\.\s+(?:the )?(?:possible )?(?:candidates|functions) are (\S+) and (\S+)$/i.exec(report[1]);
+  if (!choices) return null;
+  const first = /^line ([1-9]\d{0,8})(?: (?:raised|raises|threw|throws)|:) (.+)$/i.exec(choices[1]);
+  const last = /^(.+) (?:on|at) line ([1-9]\d{0,8})$/i.exec(choices[1]);
+  if (!first && !last) return null;
+  const literal = first ? first[2] : last[1];
+  const error = EXCEPTION.exec(literal.replace(/^`(.+)`$/, "$1").replace(/^raise +/, ""));
+  if (!error) return null;
+  const [name, other] = choices.slice(2).map((word) => word.replace(/^`(.+)`$/, "$1"));
+  if (name === other) return null;
+  for (const candidate of [name, other]) {
+    if (candidate === error[1] || candidate === error[3]) return null;
+    if (!/^[A-Za-z_]\w{0,127}$/.test(candidate) || !validName(candidate, token)) return null;
+  }
+  const traceback = { line: Number(first ? first[1] : last[2]), kind: error[1], message: error[3] };
+  return { op: "code.edit_context", compact: true, name, other, traceback };
+}
+
+// A path can name many definitions. Only treat a second sentence as
+// part of this lookup if it describes which steps to include.
+const DEFINITION_PATH =
+  /^(?:what(?:'s| is) (?:the |a )?|(?:which|what) files? (?:define|contain) (?:the )?(?:functions|methods) (?:on|in) (?:the |a )?|(?:(?:what|which) (?:functions|methods) are|(?:list|show)(?: me)? (?:the )?(?:functions|methods)) (?:on|in) (?:the |a )?)call (?:chain|path) from (\S+) to (\S+?)$/i;
+const PATH_DETAIL =
+  /^(?:include|show|list) (?:both endpoints(?: and )?)?(?:(?:all|every|each) (?:intermediate )?(?:functions?|methods?|steps?|calls?|hops?))?(?:,? (?:in (?:call )?order|starting (?:with|from) the entry point))?[.!]?$/i;
+
+function definitionPath(query, token) {
+  if (query.length > 768) return undefined;
+  const [head, detail, extra] = query.split(/(?<=[.?!]) /u);
+  if (extra || (detail && !PATH_DETAIL.test(detail))) return undefined;
+  const q = head.replace(/[.?!]$/, "");
+  const route = DEFINITION_PATH.exec(q);
+  const match = route ?? /^how does (\S+) (?:reach|call) (\S+)$/i.exec(q);
+  if (!match) return undefined;
+  const clean = (text) => text.replace(/^`(.+)`$/, "$1");
+  const name = clean(match[1]);
+  const flowTo = clean(match[2]);
+  if (!route && ![match[1], match[2]].every((word) => CODE_SHAPE.test(word) || word.startsWith("`"))) return undefined;
+  if (name === flowTo || !validName(name, token) || !validName(flowTo, token)) return null;
+  return { op: "code.edit_context", name, flowTo, compact: true, definitions: true };
+}
+
+export const bareEdit = (text) => /^(fix|edit|change|update) [\w./-]+:\d+[.!]?$/i.test(text);
+
+const DISPATCH_FILES =
+  /^(?:(?:which|what) (?:three )?(?:source )?files (?:define|contain)|(?:list|show|give)(?: me)? (?:the )?(?:three )?(?:source )?files (?:for|defining|containing)) the (?:immediate|direct) caller of ([^\s,]+), (?:the dispatcher|([^\s,]+))(?: itself)?,? and (?:(?:its|the) selected handler|the handler (?:it|the dispatcher) (?:actually )?(?:selects|chooses))(?:,? in (?:that|call) order)?[.?!]?$/i;
+const DISPATCH_ORDER =
+  /^(?:show|list|give)(?: me)? (?:them|the files) in (?:that|call) order(?:,? and (?:leave out|omit|exclude|skip) (?:(?:unused|other|unselected) handlers|handlers that (?:never run|are never called)(?: on this route)?))?[.!]?$/i;
+
+// A partial match could ask for a different order or exclude a file.
+function dispatchLookup(text, token) {
+  if (
+    !/\bfiles (?:for|define|contain|defining|containing) the (?:direct|immediate) caller of \S+,/iu.test(text) ||
+    !/\band (?:the |its |all )?(?:possible |selected )?handlers?\b/iu.test(text)
+  )
+    return undefined;
+  if (text.length > 768) return null;
+  const [question, order, extra] = text.split(/(?<=[.?!]) /u);
+  if (extra || (order && !DISPATCH_ORDER.test(order))) return null;
+  const match = DISPATCH_FILES.exec(question);
+  if (!match) return null;
+  const clean = (word) => word.replace(/^`(.+)`$/, "$1");
+  const name = clean(match[1]);
+  if (INDIRECT_NAME.test(name) || !validName(name, token) || (match[2] && clean(match[2]) !== name)) return null;
+  return { op: "code.callers", compact: true, name, dispatch: true };
+}
+
+// Rechecks keep the ordinary ranking even when the question doesn't name a file.
+export function requestsRecheck(text) {
+  // A file named check.py is still an edit target.
+  if (bareEdit(text)) return false;
+  return /\b(?:verify|verification|confirm|check|validate|re-?(?:check|read|view|visit|verify|inspect)|read|inspect|again|repeat|independent(?:ly)?|(?:fresh|another|second) look)\b/i.test(
+    text,
+  );
+}
+
+const TEST_REQUEST =
+  /^(?:and|then) (?:find|show|locate|identify|suggest)(?: me)? (?:the |a |its )?(?:closest |nearest |relevant |related |covering )?tests?[.!?]?$/i;
+
+function compactLookup(prompt, query, token) {
+  if (/```|~~~/u.test(prompt) || historyCue(prompt) || memoryRequested(query)) return null;
+  // Answer instructions can reverse the requested order or limit the files.
+  const whole = prompt.trim();
+  const wrapper = /^<(question|task|issue|request|problem)>([^<>]+)<\/\1>$/iu.exec(whole);
+  const question = wrapper?.[2].trim() ?? whole;
+  const traceback = tracebackLookup(question, token);
+  if (traceback !== undefined) return traceback;
+  const chain = definitionPath(oneLine(question), token);
+  if (chain !== undefined) return chain;
+  const selected = dispatchLookup(oneLine(question), token);
+  if (selected !== undefined) return selected;
+  const flow = FLOW.exec(query);
+  if (flow) {
+    const [, name, flowTo] = flow;
+    if (name === flowTo || !validName(name, token) || !validName(flowTo, token)) return null;
+    return { op: "code.edit_context", name, flowTo, compact: true };
+  }
+  // A filename in a traceback or an instruction may have nothing to do with the edit.
+  const target =
+    /^(?:please )?(?:fix|edit|change|inspect|explain|review|read|open|update|locate|verify|check|double[- ]check|re-?(?:read|check|visit|inspect|verify))(?: (?:the )?(?:code|bug|error|function))?(?: (?:in|at))? (`?[^\s`]+`?)(?:[.,!?]|$|\s)/i.exec(
+      query,
+    );
+  if (target) {
+    const name = target[1].replace(/^`|`$/g, "").replace(/[.,!?]$/, "");
+    if (name.length <= 256 && LOCATION.test(name)) {
+      if (redactSecrets(name, token) !== name) return null;
+      if (
+        /^(?:please )?(?:fix|edit|change|update) /i.test(query) &&
+        TEST_REQUEST.test(query.slice(target[0].length).trim())
+      )
+        return { op: "code.edit_context", name, localRead: true, compact: true };
+      return { op: "code.symbol", name, includeBody: false, compact: true };
+    }
+  }
+  return undefined;
+}
+
 /** Select only explicit named lookups; unclear code questions retain semantic search. */
-export function codeLookup(prompt, token) {
-  if (!shouldAsk(prompt)) return null;
-  const query = searchQuery(prompt).slice(0, 2000);
+export function codeLookup(prompt, token, { compact = false } = {}) {
+  if (!shouldAsk(prompt)) {
+    // A short file and line can still be an unambiguous edit or recheck.
+    const brief = String(prompt || "").trim();
+    if (compact && brief.length < MIN_PROMPT_CHARS && brief.includes(":"))
+      return compactLookup(brief, brief, token) ?? null;
+    return null;
+  }
+  // searchQuery can strip a second sentence that names the next task.
+  const whole = oneLine(prompt);
+  if (CONTINUATION_RE.test(whole) || workflowOnly(whole)) return null;
+  const text = searchQuery(prompt);
+  const query = text.slice(0, 2000);
+  if (compact) {
+    const direct = compactLookup(prompt, text, token);
+    if (direct !== undefined) return direct;
+  }
   if (/^what would (?:this change|these changes|it) (?:affect|impact)\b/i.test(query)) return null;
   for (const [op, patterns] of [
     ["code.symbol", DEFINITION_RES],
@@ -123,29 +338,49 @@ export function codeLookup(prompt, token) {
       if (!match) continue;
       const name = match[1];
       if (name.length > 256 || redactSecrets(name, token) !== name) return null;
-      if (/^(?:a|an|the|this|that|these|those|it|my|our|your)$/i.test(name)) continue;
+      if (INDIRECT_NAME.test(name)) continue;
       if (op === "code.symbol") {
         const includeBody =
           pattern === DEFINITION_RES[1] || /\b(?:what does|how does|explain)\b/i.test(query.slice(match[0].length));
-        return { op, name, includeBody };
+        return compact ? { op, name, includeBody: false, compact } : { op, name, includeBody };
       }
-      return { op, name };
+      return compact ? { op, name, compact } : { op, name };
     }
   }
   if (memoryRequested(query)) return null;
+  if (compact) {
+    // Local conversation and formatting instructions have no high-precision lookup.
+    if (!CODE_WORD.test(query) && !CODE_SHAPE.test(query)) return null;
+    return { op: "code.search", prompt, compact };
+  }
   return { op: "code.search", prompt };
 }
 
 /** Typed requests carry only a validated identifier, identity and fixed bounds. */
 export function lookupBody(repo, lookup, { topK = 3, token } = {}) {
-  if (lookup.op === "code.search") return searchBody(repo, lookup.prompt, { topK, token });
+  if (lookup.compact) topK = 1;
+  if (lookup.op === "code.search") {
+    const request = searchBody(repo, lookup.prompt, { topK, token });
+    if (lookup.compact) request.rerank = "none";
+    // Length alone can qualify a location question for a bug diagnosis.
+    // The server still checks the intent and the competing definitions.
+    if (
+      request.rerank === PICK &&
+      topK >= 2 &&
+      !request.report &&
+      !/[\r\n]/.test(lookup.prompt) &&
+      /^(?:where|which|find|locate|show)\s/i.test(request.query)
+    ) {
+      request.allow_source_pick = true;
+    }
+    return request;
+  }
   const name = String(lookup.name || "");
-  if (
-    !/^[A-Za-z_]\w*(?:(?:::|\.)[A-Za-z_]\w*)*$/.test(name) ||
-    name.length > 256 ||
-    redactSecrets(name, token) !== name
-  )
-    return null;
+  const localRead = lookup.compact && lookup.op === "code.edit_context" && lookup.localRead;
+  const location =
+    lookup.compact && (lookup.op === "code.symbol" || localRead) && name.length <= 256 && LOCATION.test(name);
+  if (localRead && !location) return null;
+  if (!(location ? redactSecrets(name, token) === name : validName(name, token))) return null;
   const body = {
     org: repo.org,
     namespace: repo.namespace,
@@ -153,12 +388,43 @@ export function lookupBody(repo, lookup, { topK = 3, token } = {}) {
     include_lessons: false,
     consumer: "claude-code-prompt-pack",
   };
+  if (lookup.traceback) {
+    if (
+      !lookup.compact ||
+      lookup.op !== "code.edit_context" ||
+      name === lookup.other ||
+      !validName(lookup.other, token)
+    )
+      return null;
+    // A single batch keeps both candidate lists together. A cut disqualifies
+    // the comparison, even if both numbered bodies survived.
+    return {
+      org: repo.org,
+      namespace: repo.namespace,
+      consumer: body.consumer,
+      include_lessons: false,
+      names: [name, lookup.other],
+      source_mode: "numbered",
+      include_related_source: false,
+      reply_chars: 2 * TRACE_REPLY_CHARS,
+    };
+  }
+  if (localRead) return { ...body, source_mode: "local_read", token_budget: 600, include_related_source: false };
+  if (lookup.op === "code.edit_context" && lookup.compact && validName(lookup.flowTo, token))
+    return {
+      ...body,
+      flow_to: lookup.flowTo,
+      token_budget: 900,
+      include_related_source: false,
+      ...(lookup.definitions ? { source_mode: "local_read" } : {}),
+    };
   if (lookup.op === "code.symbol")
     return {
       ...body,
       token_budget: 600,
-      include_body: lookup.includeBody === true,
+      include_body: !lookup.compact && lookup.includeBody === true,
       include_history: false,
+      include_relationships: false,
       include_examples: false,
       uses: false,
       uses_brief: false,
@@ -395,10 +661,12 @@ export function issueShaped(query) {
 }
 
 /** Whether a prompt's lookup (`codeLookup`) asks for the listwise pick: a search
- *  whose query reads as a bug report. It reads the prompt alone, so the hook
- *  knows the prompt's bound before it looks the repository up. */
+ *  not marked `compact` whose query reads as a bug report. It reads the lookup
+ *  alone, so the hook knows the prompt's bound before it looks the repository
+ *  up. The pointer hook marks every lookup under LOOM_PROMPT_PLAN=compact, so
+ *  none asks for the pick there. */
 export const pickAsked = (lookup, token) =>
-  lookup?.op === "code.search" && issueShaped(promptQuery(lookup.prompt, token));
+  !lookup?.compact && lookup?.op === "code.search" && issueShaped(promptQuery(lookup.prompt, token));
 
 // The server's bounds on `deadline_ms` (tests/fixtures/search-intent.json holds both
 // sides to them). It reads 1 to 199 as the smaller, 0 as no deadline, and refuses a
@@ -464,22 +732,15 @@ const DEFINITION_SOURCE_RE =
 // is. A file indexed as text (by a server without the lane, or before it and
 // not re-read since) is line windows, all `other`, with no header.
 const LANE_SOURCE_RE = /\.(?:cs|php|kt|kts|swift|scala|sc)$/i;
-// The hook's own reading of a test path: a test, tests, __tests__, spec, specs
-// or test data (`test-data`, `testdata`, `test_data`) directory, or a
-// test-named file in any language. The index's ranking demotes test
-// directories and C++ test files only, and examples, fuzzers and benchmarks
-// with them.
+// Only TypeScript files count by their test-d/ directory. Check the
+// directory and extension once each, even with repeated components.
 const TEST_PATH_RE =
-  /(?:^|\/)(?:tests?|__tests__|specs?|test[-_]?data)\/|(?:^|\/)(?:g?test_[^/]+|[^/]+[_-]test|[^/]+\.(?:test|spec)|[^/]*Tests?)\.\w+$/;
-// A document: the index's document suffixes, a change log, release notes or a
-// README by its name, and a text file of a documentation directory that is
-// not a build file. `changelog`, `release notes` and `readme` name one in any
-// letter case, as the index's ranking reads the first two. `CHANGES`,
-// `HISTORY` and `NEWS` name one as written here: in lower case each is also
-// the name of a script (`bin/history`), which the ranking reads as a change
-// log all the same.
+  /(?:^|\/)(?:tests?|__tests__|specs?|test[-_]?data)\/|(?:^|\/)(?:g?test_[^/]+|[^/]+[_-]test|[^/]+\.(?:test|spec)|[^/]*Tests?)\.\w+$|[.](?:(?:test|spec)-d[.][cm]?[jt]sx?|test-prop[.]ts)$|^(?=(?:.*\/)?test-d\/).*[.](?:[cm]?ts|tsx)$/;
+// HTML outside a published documentation tree can be a template or an application page.
+// CHANGES, HISTORY and NEWS are case sensitive because bin/history can be a script.
 const DOCUMENT_RES = [
   /\.(?:md|mdx|markdown|rst|adoc)$/i,
+  /(?:^|\/)(?:_site|_build\/(?:dir)?html)\/.+\.html?$/i,
   /(?:^|\/)(?:CHANGES|HISTORY|NEWS)(?:\.txt)?$/,
   /(?:^|\/)(?:changelog|release[-_]?notes|readme)(?:\.txt)?$/i,
   /(?:^|\/)(?:docs?|documentation)\/(?:.*\/)?(?!(?:requirements|constraints)[^/]*$|CMakeLists\.txt$)[^/]+\.txt$/i,
@@ -559,10 +820,22 @@ function lexemes(query) {
   return [...seen];
 }
 
+const CI_REPORT =
+  /^(?:\[ci(?= (?:crash|error|failure)\][ \t]+\S)|(?=[^.!?\r\n]*\blocally,? (?:but|yet) )[^.!?\r\n]*\b(?:in|on) ci(?=[.!][ \t]+(?:how|what|when|where|which|why)\b))/i;
+const CI_TOPIC =
+  /^_*(?:(?:re|unit|doc|py|g|conf|server|client)?test|(?:ci|jobs?|builds?|stages?|steps?|actions?|checks?|logs?|runners?|pipelines?|suites?|harness(?:es)?|workflows?|specs?|assertions?|mocks?|coverage|jest|vitest|mocha|junit|rspec|cypress|playwright|e2e)_*$)/;
+
 /** The lexemes of `query` that can say what it asks for. */
 function intentLexemes(query) {
   const all = lexemes(query);
-  return all.length > LONG_QUERY_LEXEMES ? all.slice(0, INTENT_HEAD_LEXEMES) : all;
+  if (all.length > LONG_QUERY_LEXEMES) return all.slice(0, INTENT_HEAD_LEXEMES);
+  const report = all.includes("ci") && CI_REPORT.exec(query);
+  if (report) {
+    const end = report[0].length;
+    const rest = lexemes(query.slice(0, end - 2) + query.slice(end));
+    if (!rest.some((word) => CI_TOPIC.test(word))) return all.filter((word) => word !== "ci");
+  }
+  return all;
 }
 
 /** Whether the index reads `query` as asking for tests. */
@@ -580,11 +853,11 @@ const escapeRe = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 /** Whether `text` names a unit's definition: the last segment of its name,
  *  four characters or more, is a whole word of the text. A shorter name is a
  *  word of too many prompts. */
-function namesDefinition(text, unit) {
+function namesDefinition(text, unit, minimum = 4) {
   const name = String(unit.symbol || "")
     .split(/::|\./)
     .pop();
-  return name.length >= 4 && new RegExp(`(?<![A-Za-z0-9_])${escapeRe(name)}(?![A-Za-z0-9_])`).test(text);
+  return name.length >= minimum && new RegExp(`(?<![A-Za-z0-9_])${escapeRe(name)}(?![A-Za-z0-9_])`).test(text);
 }
 
 /** Whether `text` names the file at `path`, as the path spells it: by the
@@ -762,6 +1035,53 @@ export function renderPack(res, { cap = 3, header, cause = "" } = {}) {
   return { text: `${lead}\n${lines.join("\n")}` };
 }
 
+// Compact search ordinarily asks for one candidate. A verified read
+// can move the second ahead only when both would be independent places.
+// Scale the five percent penalty by the fraction of distinct lines seen.
+function compactChoice(body, res, prompt, overlap) {
+  const [first, next] = res.results;
+  const revision = res.as_of;
+  if (
+    !first ||
+    !next ||
+    res.route !== "hybrid" ||
+    res.pick_confidence ||
+    res.partial ||
+    res.epistemic === "partial" ||
+    revision?.commit !== overlap.commit ||
+    revision.stale ||
+    revision.memo_stale ||
+    revision.page_stale ||
+    (revision.memo_commit != null && revision.memo_commit !== overlap.commit) ||
+    (revision.page_commit != null && revision.page_commit !== overlap.commit)
+  )
+    return first;
+  for (const unit of [first, next]) {
+    if (
+      !Number.isFinite(unit.score) ||
+      unit.score <= 0 ||
+      !Number.isSafeInteger(unit.start_line) ||
+      !Number.isSafeInteger(unit.end_line) ||
+      unit.start_line < 1 ||
+      unit.end_line < unit.start_line ||
+      typeof unit.path !== "string" ||
+      !unit.path ||
+      namesDefinition(prompt, unit, 1) ||
+      namesFile(prompt, unit.path)
+    )
+      return first;
+  }
+  if (places({ results: [first, next] }, { query: body.query, text: prompt, cap: 2 }).length !== 2) return first;
+  const adjusted = (unit) => {
+    let count = 0;
+    for (const n of overlap.spans.get(unit.path) || []) {
+      if (n >= unit.start_line && n <= unit.end_line) count++;
+    }
+    return unit.score * (1 - (0.05 * count) / lineCount(unit));
+  };
+  return next.score <= first.score && adjusted(next) > adjusted(first) ? next : first;
+}
+
 /**
  * The pointer block of a search answer for the prompt: `pointers`, the units
  * sent (none unless the answer passes the gates, then its places to edit),
@@ -797,17 +1117,36 @@ export function renderPack(res, { cap = 3, header, cause = "" } = {}) {
  * server that sends none, one longer than `CAUSE_MAX_CHARS` and any other
  * word leave the block as it is.
  */
-export function pointerBlock(body, res, prompt, { topK = 3, minConfidence = null } = {}) {
+export function pointerBlock(body, res, prompt, { topK = 3, minConfidence = null, overlap } = {}) {
   const word = res?.pick_confidence;
   const picked = word === "high" || word === "medium";
   // the label holds the answer back: where it is sent, the model's word alone admits it
   const onWord = picked && !accept(res, minConfidence);
   const cap = picked ? Math.min(topK, onWord ? 1 : PICK_CAP) : topK;
+  if (overlap && topK === 1 && accept(res, minConfidence, picked)) {
+    res = { ...res, results: [compactChoice(body, res, prompt, overlap)] };
+  }
+  // A source pick carries no model confidence. Apply the usual checks
+  // only to the supported definitions, leaving the rest of the page out.
+  const n = res?.retrieval_work?.source_picks;
+  if (!word && body?.allow_source_pick === true && n === 2) {
+    const head = res.results?.slice(0, n);
+    // Keep the rest of the page if the hook hides both definitions.
+    if (
+      head?.length &&
+      head.every((unit) => unit.path === head[0].path) &&
+      head.some((unit) => isPlace(unit, { tests: false, docs: false }, prompt, false))
+    ) {
+      res = { ...res, results: head };
+    }
+  }
   const pointers =
     accept(res, minConfidence, picked) && word !== "low"
       ? places(res, { query: body.query, text: prompt, cap, picked })
       : [];
-  const said = word === "high" && typeof res.pick_cause === "string" ? oneLine(res.pick_cause) : "";
+  // A server that ignores the request option can still return a sentence.
+  const said =
+    !body?.omit_pick_cause && word === "high" && typeof res.pick_cause === "string" ? oneLine(res.pick_cause) : "";
   const cause = [...said].length <= CAUSE_MAX_CHARS ? said : "";
   return { pointers, text: renderPack({ results: pointers }, { cap: pointers.length, cause }).text };
 }
@@ -825,6 +1164,589 @@ export function checkPointer(pointers, prompt) {
   const named = (pointers || []).find((unit) => namesDefinition(text, unit));
   const path = String(named?.path || "");
   return /\.py$/.test(path) && !TEST_PATH_RE.test(path) ? path : "";
+}
+
+function flowNames(symbol, token) {
+  const { name, path } = symbol;
+  if (typeof name !== "string" || name.length > 512) return [];
+  const parts = name.split("::");
+  if (parts[0].startsWith("/")) {
+    if (parts[0] !== "/" + path || path.includes("/") || !path.endsWith(".py")) return [];
+    parts[0] = path.slice(0, -3);
+  }
+  if (!parts.every((p) => validName(p, token))) return [];
+  const forms = [parts.join("::")];
+  if (path.endsWith(".py") && parts.length > 1) {
+    forms.push(parts.join("."));
+    // The package initializer is implicit only at module scope.
+    if (path.endsWith("/__init__.py") && parts[0].endsWith(".__init__")) {
+      forms.push([parts[0].slice(0, -9), ...parts.slice(1)].join("."));
+    }
+  }
+  return forms;
+}
+
+// Check a narrow subset of Python. A continued statement or a multiline
+// string can make text that looks like a raise part of another expression.
+function physicalLines(unit, name) {
+  if (typeof unit.body !== "string" || unit.body.length > TRACE_REPLY_CHARS || /'''|"""/u.test(unit.body)) return null;
+  const lines = unit.body.replaceAll("\r\n", "\n").replace(/\n$/, "").split("\n");
+  if (lines.length !== unit.end_line - unit.start_line + 1 || lines.length < 2 || lines.length > 256) return null;
+  const closing = { "(": ")", "[": "]", "{": "}" };
+  let indent = "";
+  let statement = false;
+  for (const [i, numbered] of lines.entries()) {
+    const prefix = unit.start_line + i + "\t";
+    if (!numbered.startsWith(prefix) || numbered.length > 2048 || /[\r\f\v]/u.test(numbered)) return null;
+    const line = numbered.slice(prefix.length).replace(/[ \t]+$/u, "");
+    const code = line.replace(/"[^"\\]*"|'[^'\\]*'|#.*$/gu, "");
+    if (/['"\\]/u.test(code)) return null;
+    const stack = [];
+    for (const c of code) {
+      if (closing[c]) stack.push(closing[c]);
+      if (")]}".includes(c) && stack.pop() !== c) return null;
+    }
+    if (stack.length) return null;
+    if (!i) {
+      const opening = /^([ \t]*)(?:async +)?def +(\w+)[ \t]*\(.*\)(?: *-> *[^:]+)?: *$/u.exec(code);
+      if (!opening || opening[2] !== name) return null;
+      indent = opening[1];
+    } else if (code.trim()) {
+      if (
+        !line.startsWith(indent) ||
+        !/^[ \t]/.test(line.slice(indent.length)) ||
+        /^\s*(?:async\s+)?(?:def|class)\b/.test(code)
+      )
+        return null;
+      statement = true;
+    }
+    lines[i] = line;
+  }
+  return statement ? lines : null;
+}
+
+export function tracebackEvidence({ name, traceback }, reply, repo, token) {
+  const unit = reply?.definitions?.[0];
+  const state = reply?.as_of;
+  if (
+    !unit ||
+    !Array.isArray(reply.definitions) ||
+    reply.definitions.length !== 1 ||
+    reply.ambiguous ||
+    reply.candidates?.length ||
+    reply.resolved_by ||
+    reply.abstain ||
+    reply.partial ||
+    reply.truncated ||
+    reply.coverage?.complete === false ||
+    reply.set_changed ||
+    reply.degraded ||
+    reply.stale ||
+    reply.overlay ||
+    reply.epistemic === "partial" ||
+    reply.ignored_args?.length ||
+    reply.next_cursor ||
+    reply.cut != null ||
+    !repo.asOf ||
+    repo.status?.fetch_overdue ||
+    (repo.status?.git_head && repo.status.git_head !== repo.asOf) ||
+    state?.stale ||
+    state?.memo_stale ||
+    state?.page_stale ||
+    state?.page_fallback ||
+    state?.lag_commits ||
+    state?.failing_tiers?.length ||
+    (state?.status && state.status !== "fresh") ||
+    (state?.commit && state.commit !== repo.asOf) ||
+    (unit.indexed_commit && unit.indexed_commit !== repo.asOf) ||
+    (unit.namespace && unit.namespace !== repo.namespace) ||
+    unit.kind !== "symbol" ||
+    !["treesitter", "scip"].includes(unit.tier) ||
+    typeof unit.unit_id !== "string" ||
+    !unit.unit_id ||
+    unit.elided !== false ||
+    unit.truncated ||
+    (unit.granularity && unit.granularity !== "unit") ||
+    unit.next ||
+    typeof unit.path !== "string" ||
+    unit.path.length > 256 ||
+    !unit.path.endsWith(".py") ||
+    !Number.isSafeInteger(unit.start_line) ||
+    !Number.isSafeInteger(unit.end_line) ||
+    !LOCATION.test(unit.path + ":" + unit.start_line) ||
+    redactSecrets(unit.path, token) !== unit.path
+  )
+    return null;
+  const module = unit.path.slice(0, -3).replaceAll("/", ".");
+  const [qualified] = flowNames({ path: unit.path, name: unit.symbol }, token);
+  if (!qualified?.startsWith(module + "::") || !qualified.endsWith("::" + name)) return null;
+  const lines = physicalLines(unit, name);
+  if (!lines) return null;
+  const line = lines[traceback.line - unit.start_line] ?? "";
+  const literal = /^[ \t]+raise[ \t]+(.+)$/u.exec(line);
+  const error = literal && EXCEPTION.exec(literal[1]);
+  if (!error && /\braise\b/u.test(line)) return null;
+  const matches = error?.[1] === traceback.kind && error[3] === traceback.message;
+  return { id: unit.unit_id, path: unit.path, name, matches };
+}
+
+function tracebackLocation(lookup, response, repo, token) {
+  const units = response?.definitions;
+  const targets = response?.edit_targets;
+  if (
+    !Array.isArray(units) ||
+    units.length !== 2 ||
+    !Array.isArray(targets) ||
+    targets.length !== 2 ||
+    response.names_not_read?.length ||
+    response.names_not_listed
+  )
+    return null;
+  const names = [lookup.name, lookup.other];
+  const matches = [];
+  const indices = new Set();
+  for (const [i, target] of targets.entries()) {
+    const ids = target?.definition_indices;
+    if (
+      target?.name !== names[i] ||
+      target?.status !== "resolved" ||
+      target?.picked_by ||
+      target?.resolved_by ||
+      target?.ambiguous ||
+      target?.candidates?.length ||
+      target?.truncated ||
+      target?.partial ||
+      !Array.isArray(ids) ||
+      ids.length !== 1 ||
+      ![0, 1].includes(ids[0]) ||
+      indices.has(ids[0])
+    )
+      return null;
+    indices.add(ids[0]);
+    const evidence = tracebackEvidence(
+      { ...lookup, name: names[i] },
+      { ...response, definitions: [units[ids[0]]] },
+      repo,
+      token,
+    );
+    if (!evidence) return null;
+    matches.push(evidence);
+  }
+  const [first, second] = matches;
+  if (first.id === second.id || first.path === second.path || first.matches === second.matches) return null;
+  const hit = first.matches ? first : second;
+  return { name: hit.name, path: hit.path, line: lookup.traceback.line };
+}
+
+export function tracebackText(lookup, response, repo, token) {
+  const location = tracebackLocation(lookup, response, repo, token);
+  if (!location) return "";
+  return (
+    "Loom numbered source. One of two definitions matches this exception at the reported line.\n" +
+    JSON.stringify(location)
+  );
+}
+
+const FLOW_REVISION = /^(?!0{40}$)[a-f0-9]{40}$/u;
+
+function currentFlowEvidence(part, repo) {
+  return (
+    part &&
+    typeof part === "object" &&
+    !Array.isArray(part) &&
+    (part.org === undefined || part.org === repo.org) &&
+    (part.namespace === undefined || part.namespace === repo.namespace) &&
+    (part.repo === undefined || part.repo === repo.repo) &&
+    (part.branch === undefined || part.branch === repo.branch) &&
+    (part.head === undefined || part.head === repo.asOf) &&
+    (part.epistemic === undefined || part.epistemic === "lower_bound") &&
+    !part.ambiguous &&
+    !part.abstain &&
+    !part.partial &&
+    !part.truncated &&
+    !part.degraded &&
+    !part.candidates?.length &&
+    !part.overlay &&
+    !part.overlay_head_sha &&
+    !part.overlay_note &&
+    !part.stale &&
+    !part.stale_reason &&
+    !part.memo_stale &&
+    !part.page_stale &&
+    !part.page_fallback &&
+    (part.lag_commits === undefined || part.lag_commits === 0) &&
+    (part.failing_tiers === undefined || (Array.isArray(part.failing_tiers) && !part.failing_tiers.length))
+  );
+}
+
+// The published head covers the walk. Each file can have an older
+// revision, but all its definitions must come from that same revision.
+function definitionLocations(lookup, response, repo, token) {
+  const flow = response?.flow;
+  const state = response?.as_of;
+  const status = repo?.status;
+  const prefixes = repo?.prefixes ?? [];
+  if (
+    typeof flow?.head !== "string" ||
+    !FLOW_REVISION.test(flow.head) ||
+    flow.head !== repo?.asOf ||
+    !currentFlowEvidence(status, repo) ||
+    status.fetch_overdue ||
+    status.git_head !== flow.head ||
+    !Array.isArray(prefixes) ||
+    !currentFlowEvidence(response, repo) ||
+    !currentFlowEvidence(flow, repo) ||
+    (state != null &&
+      (!currentFlowEvidence(state, repo) ||
+        (state.status !== undefined && state.status !== "fresh") ||
+        (state.commit !== undefined && state.commit !== flow.head))) ||
+    response.at_commit ||
+    response.ignored_args?.length ||
+    response.coverage?.complete === false ||
+    response.set_changed ||
+    response.next_cursor ||
+    response.cut != null ||
+    flow.status !== "found" ||
+    flow.epistemic !== "lower_bound" ||
+    (flow.shortest !== undefined && flow.shortest !== true) ||
+    flow.stop
+  )
+    return null;
+  const { symbols, hops } = flow;
+  if (
+    !Array.isArray(symbols) ||
+    !Array.isArray(hops) ||
+    !hops.length ||
+    symbols.length !== hops.length + 1 ||
+    symbols.length > 32
+  )
+    return null;
+  const locations = [];
+  const ids = new Set();
+  const revisions = new Map();
+  for (const [i, s] of symbols.entries()) {
+    if (
+      !currentFlowEvidence(s, repo) ||
+      typeof s.id !== "string" ||
+      !s.id ||
+      ids.has(s.id) ||
+      typeof s.path !== "string" ||
+      s.path.length > 480 ||
+      (prefixes.length && !prefixes.some((p) => typeof p === "string" && s.path.startsWith(p))) ||
+      !Number.isSafeInteger(s.start_line) ||
+      !Number.isSafeInteger(s.end_line) ||
+      s.end_line < s.start_line ||
+      !LOCATION.test(s.path + ":" + s.start_line) ||
+      redactSecrets(s.path, token) !== s.path ||
+      typeof s.indexed_commit !== "string" ||
+      !FLOW_REVISION.test(s.indexed_commit) ||
+      (revisions.has(s.path) && revisions.get(s.path) !== s.indexed_commit)
+    )
+      return null;
+    ids.add(s.id);
+    revisions.set(s.path, s.indexed_commit);
+    const endpoint = i === 0 ? lookup.name : i === hops.length ? lookup.flowTo : "";
+    const names = flowNames(s, token);
+    if (
+      !names.length ||
+      (endpoint &&
+        !names.some((name) => name === endpoint || name.endsWith("." + endpoint) || name.endsWith("::" + endpoint)))
+    )
+      return null;
+    const label = names[0].split(/::|\./u).at(-1);
+    if (i < hops.length) {
+      const step = hops[i];
+      if (
+        !currentFlowEvidence(step, repo) ||
+        !["treesitter", "scip"].includes(step.tier) ||
+        !Number.isFinite(step.confidence) ||
+        step.confidence > 1 ||
+        step.confidence < (step.tier === "scip" ? 1 : 0.8) ||
+        step.caller !== s.id ||
+        step.callee !== symbols[i + 1]?.id ||
+        step.path !== s.path ||
+        !Number.isSafeInteger(step.line) ||
+        step.line < s.start_line ||
+        step.line > s.end_line
+      )
+        return null;
+    }
+    const location = { name: label, path: s.path, line: s.start_line };
+    if (i < hops.length) location.calls_at = hops[i].line;
+    locations.push(location);
+  }
+  return locations;
+}
+
+export function definitionPathPointer(lookup, response, repo, token) {
+  const locations = definitionLocations(lookup, response, repo, token);
+  if (!locations) return "";
+  // Keep definition lines distinct from call sites. One path never
+  // proves that the index found every route between the endpoints.
+  const detail = JSON.stringify({ static_call_path: locations, epistemic: "lower_bound" });
+  const summary = "Loom indexed definitions in call order. Static evidence only.\n" + detail;
+  if (Buffer.byteLength(summary) <= 480) return summary;
+  const steps = locations.map(
+    ({ name, path, line, calls_at }) =>
+      name + " " + path + ":" + line + (calls_at ? " (calls at " + calls_at + ")" : ""),
+  );
+  return "Loom static call path in order. Each location is a candidate definition.\n- " + steps.join(" -> ");
+}
+
+function dispatchSymbol(name, path, token, requested) {
+  const forms = flowNames({ name, path }, token);
+  const [module, ...parts] = forms[0]?.split("::") ?? [];
+  if (module !== path.slice(0, -3).replaceAll("/", ".") || !parts.every((s) => /^[A-Za-z_]\w*$/.test(s))) return "";
+  const label = parts.at(-1);
+  if (requested && requested !== label && !forms.includes(requested)) return "";
+  return label;
+}
+
+// A parser-only index can show a specific call without establishing a
+// complete caller count. A cut walk or another cause cannot support the list.
+function singleDispatch(reply) {
+  const { causes, epistemic, by_hop_counts: counts } = reply;
+  if (!Array.isArray(causes)) return false;
+  if (epistemic === "lower_bound") {
+    if (reply.counts_floor !== true || causes.length !== 1 || causes[0] !== "treesitter_only_files") return false;
+  } else if (epistemic !== "exact" || causes.length) return false;
+  return (
+    reply.ambiguous === false &&
+    reply.truncated === false &&
+    reply.unresolved_calls === 0 &&
+    reply.ambiguous_calls === 0 &&
+    counts?.[1] === 1 &&
+    Object.keys(counts).length === 1 &&
+    [reply.seed_symbols, reply.edges, reply.boundaries].every((list) => Array.isArray(list) && list.length === 1) &&
+    !reply.boundaries_more &&
+    [reply.candidates, reply.dispatch_seeds].every((list) => Array.isArray(list) && !list.length) &&
+    !reply.candidate_sites &&
+    !reply.cross_repo &&
+    !reply.note &&
+    !reply.registrations?.length &&
+    !reply.registrations_more &&
+    (!reply.resolved_by || reply.resolved_by === "python_module")
+  );
+}
+
+// Never infer a handler path from a selected name or copy a source snippet.
+// Only the server can join the dispatch key to its imported definition.
+function dispatchLocations(lookup, reply, repo, token) {
+  if (
+    !reply ||
+    !singleDispatch(reply) ||
+    reply.abstain ||
+    reply.partial ||
+    reply.degraded ||
+    reply.overlay ||
+    reply.cut ||
+    reply.ignored_args?.length ||
+    reply.coverage?.complete === false ||
+    (reply.applied &&
+      (!Array.isArray(reply.applied) || reply.applied.some((a) => a?.field !== "include_per_item" || a.left_out))) ||
+    reply.as_of?.stale ||
+    (reply.as_of?.status && reply.as_of.status !== "fresh") ||
+    (reply.as_of?.commit && reply.as_of.commit !== repo.asOf) ||
+    repo.status?.fetch_overdue ||
+    (repo.status?.git_head && repo.status.git_head !== repo.asOf)
+  )
+    return null;
+  const [edge] = reply.edges;
+  const [site] = reply.boundaries;
+  const selection = site?.selection;
+  const target = selection?.candidate;
+  const line = (n) => Number.isSafeInteger(n) && n > 0 && n < 1e9;
+  if (
+    edge?.edge_kind !== "calls" ||
+    edge.via ||
+    edge.via_override ||
+    (edge.resolved !== undefined && edge.resolved !== true) ||
+    !["treesitter", "scip"].includes(edge.tier) ||
+    edge.confidence !== 1 ||
+    edge.to_symbol !== reply.seed_symbols[0] ||
+    edge.from_symbol_id === edge.to_symbol_id ||
+    ![edge.from_symbol_id, edge.to_symbol_id].every((id) => typeof id === "string" && /^[a-f0-9]{32}$/.test(id)) ||
+    site?.form !== "keyed_dispatch" ||
+    site.owner !== edge.to_symbol_id ||
+    typeof site.key !== "string" ||
+    !/^[A-Za-z0-9_][\w-]{0,63}$/.test(site.key) ||
+    redactSecrets(site.key, token) !== site.key ||
+    !target ||
+    typeof target.head !== "string" ||
+    !/^[a-f0-9]{40}$/.test(target.head) ||
+    target.head !== repo.asOf ||
+    !line(target.import_line) ||
+    !line(selection.line) ||
+    !validName(selection.name, token) ||
+    !/^[A-Za-z_]\w{0,127}$/.test(selection.name)
+  )
+    return null;
+  const sites = [edge, site, target];
+  for (const point of sites) {
+    const path = point.path;
+    if (
+      typeof path !== "string" ||
+      path.length > 256 ||
+      !path.endsWith(".py") ||
+      !line(point.line) ||
+      !LOCATION.test(path + ":" + point.line) ||
+      redactSecrets(path, token) !== path
+    )
+      return null;
+  }
+  if (new Set(sites.map((s) => s.path)).size !== 3) return null;
+  const caller = dispatchSymbol(edge.from_symbol, edge.path, token);
+  const dispatcher = dispatchSymbol(edge.to_symbol, site.path, token, lookup.name);
+  if (!caller || !dispatcher) return null;
+  const files = {
+    immediate_caller: { name: caller, path: edge.path, call_line: edge.line },
+    dispatcher: {
+      name: dispatcher,
+      path: site.path,
+      key: site.key,
+      dispatch_line: site.line,
+      selection_line: selection.line,
+      import_line: target.import_line,
+    },
+    selected_handler: { name: selection.name, path: target.path, definition_line: target.line },
+  };
+  return files;
+}
+
+export function dispatchPointer(lookup, reply, repo, token) {
+  const files = dispatchLocations(lookup, reply, repo, token);
+  if (!files) return "";
+  const floor = reply.epistemic === "lower_bound" ? " Other callers may exist." : "";
+  return "Loom indexed files in call order. Static candidates only." + floor + "\n" + JSON.stringify(files);
+}
+
+// An explicit location request can use the same evidence as a pointer
+// without asking another reader to parse the displayed text.
+export function codeLocations(lookup, response, repo, token) {
+  if (
+    !response ||
+    response.abstain ||
+    response.ambiguous ||
+    response.partial ||
+    response.epistemic === "partial" ||
+    response.degraded ||
+    response.overlay ||
+    response.stale ||
+    response.ignored_args?.length ||
+    response.set_changed ||
+    response.coverage?.complete === false ||
+    response.next_cursor ||
+    response.truncated ||
+    response.cut != null ||
+    !repo ||
+    typeof repo.asOf !== "string" ||
+    !FLOW_REVISION.test(repo.asOf) ||
+    repo.status?.git_head !== repo.asOf ||
+    repo.status.fetch_overdue ||
+    !currentFlowEvidence(repo.status, repo) ||
+    (response.org != null && response.org !== repo.org) ||
+    (response.namespace != null && response.namespace !== repo.namespace)
+  )
+    return null;
+  const state = response.as_of;
+  if (
+    state != null &&
+    (!currentFlowEvidence(state, repo) ||
+      (state.status !== undefined && state.status !== "fresh") ||
+      (state.commit !== undefined && state.commit !== repo.asOf))
+  )
+    return null;
+  let kind, locations;
+  if (lookup.definitions) {
+    const chain = definitionLocations(lookup, response, repo, token);
+    if (!chain) return null;
+    kind = "static_call_path";
+    locations = chain.map((step) => ({ role: "definition", ...step }));
+  } else if (lookup.dispatch) {
+    const chosen = dispatchLocations(lookup, response, repo, token);
+    if (!chosen) return null;
+    kind = "keyed_dispatch";
+    const { name, path, dispatch_line, selection_line, import_line } = chosen.dispatcher;
+    locations = [
+      { role: "immediate_caller", ...chosen.immediate_caller },
+      { role: "dispatcher", name, path, dispatch_line, selection_line, import_line },
+      { role: "selected_handler", ...chosen.selected_handler },
+    ];
+  } else if (lookup.traceback) {
+    const hit = tracebackLocation(lookup, response, repo, token);
+    if (!hit) return null;
+    kind = "traceback";
+    locations = [{ role: "exception", ...hit }];
+  } else return null;
+  const prefixes = repo.prefixes ?? [];
+  const evidence = lookup.traceback ? response.definitions : locations;
+  if (
+    !Array.isArray(prefixes) ||
+    (prefixes.length && evidence.some(({ path }) => !prefixes.some((p) => typeof p === "string" && path.startsWith(p))))
+  )
+    return null;
+  return {
+    status: "found",
+    kind,
+    commit: repo.asOf,
+    epistemic: lookup.traceback ? "numbered_source" : "lower_bound",
+    locations,
+  };
+}
+
+// Only a local-read card can supply a range. An older server might
+// ignore source_mode and send a body. Never forward that response.
+export function editPointer(name, response, token) {
+  const [file, number] = name.split(":");
+  const line = Number(number);
+  const unit = response.definitions?.[0];
+  const plan = response.edit_budget;
+  const span = plan?.read_lines;
+  if (
+    response.definitions?.length !== 1 ||
+    response.ambiguous ||
+    response.partial ||
+    response.abstain ||
+    response.epistemic === "partial" ||
+    response.as_of?.stale ||
+    unit?.path !== file ||
+    unit?.granularity !== "card" ||
+    !unit.elided ||
+    unit.body ||
+    plan?.source_mode !== "local_read" ||
+    plan.source_unverified ||
+    !/^[a-f0-9]{40}$/.test(plan.indexed_commit) ||
+    !Array.isArray(span) ||
+    span.length !== 2 ||
+    !span.every(Number.isSafeInteger) ||
+    !Number.isSafeInteger(unit.start_line) ||
+    !Number.isSafeInteger(unit.end_line) ||
+    unit.start_line < 1 ||
+    span[0] < unit.start_line ||
+    span[1] > unit.end_line ||
+    span[0] > line ||
+    span[1] < line ||
+    span[1] - span[0] >= 7
+  )
+    return "";
+  const lead =
+    "Loom index pointers for this prompt, candidates: read locally and check against " +
+    plan.indexed_commit.slice(0, 12) +
+    ":\n- " +
+    file +
+    ":" +
+    span.join("-");
+  const test = unit.examples?.[0];
+  if (
+    typeof test?.path !== "string" ||
+    !Number.isSafeInteger(test.line) ||
+    test.line < 1 ||
+    !LOCATION.test(test.path + ":" + test.line) ||
+    redactSecrets(test.path, token) !== test.path
+  )
+    return lead + " (no test location returned)";
+  const withTest = lead + " (test candidate " + test.path + ":" + test.line + ")";
+  return Buffer.byteLength(withTest) <= 480 ? withTest : lead + " (test location omitted)";
 }
 
 export function packPayload(text) {

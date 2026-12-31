@@ -34,9 +34,9 @@ from tests.unit.clock_fake import ManualClock
 
 
 @pytest.fixture(autouse=True)
-def _no_code_orgs_reader(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Boot hands the code orgs' reader in; each test starts without one."""
-    monkeypatch.setattr(cell, "_code_orgs", None)
+def _no_operator_orgs_reader(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Boot hands the operator orgs' reader in; each test starts without one."""
+    monkeypatch.setattr(cell, "_operator_orgs", None)
 
 
 def _cell_settings(monkeypatch: pytest.MonkeyPatch, name: str = "eu-1") -> None:
@@ -424,7 +424,7 @@ def test_the_heartbeat_reports_the_cell_and_a_gated_process_is_not_serving(
     participant = UUID(int=7)
     monkeypatch.setattr(provider_process, "process_identity", lambda: participant)
     monkeypatch.setattr(instances.readiness, "draining", lambda: False)
-    monkeypatch.setattr(instances.deployment_config, "drift", lambda: [])
+    monkeypatch.setattr(instances.deployment_config, "drifted", lambda: False)
     monkeypatch.setattr(settings, "serves_traffic", True)
     _cell_settings(monkeypatch)
     _view(monkeypatch)
@@ -649,7 +649,8 @@ def test_the_workers_child_reads_its_cell_rows_only_in_a_cell(
     monkeypatch: pytest.MonkeyPatch, in_a_cell: bool
 ) -> None:
     """With LOOM_CELL set the child reads its cell's rows first; with it unset (under
-    the Postgres authority too) it reads none: the parent's lease stops it."""
+    the Postgres authority too) it reads none: the parent's lease stops it. Under the
+    Postgres authority it writes its first cell row before any service starts either way."""
 
     order: list[str] = []
 
@@ -703,9 +704,10 @@ def test_the_workers_child_reads_its_cell_rows_only_in_a_cell(
     monkeypatch.setattr(ch_mod, "get_client", lambda: _Client())
     with pytest.raises(_Done):
         asyncio.run(worker_main._serve(0, 0))
-    # In a cell the first cell heartbeat is written before any service starts.
     expected = (
-        ["cell", "cell beat", "services", "start_all"] if in_a_cell else ["services", "start_all"]
+        ["cell", "cell beat", "services", "start_all"]
+        if in_a_cell
+        else ["cell beat", "services", "start_all"]
     )
     assert order == expected
 
@@ -747,35 +749,17 @@ def test_a_clickhouse_only_tick_builds_no_cell_row(monkeypatch: pytest.MonkeyPat
     assert (written, called) == ([instances.TABLE], [])
 
 
-def test_a_failed_instance_beat_still_writes_the_cell_beat(monkeypatch: pytest.MonkeyPatch) -> None:
-    written: list[str] = []
-
-    class _CH:
-        async def insert(self, table: str, rows: list) -> None:
-            raise ConnectionError("keeper")
-
-    async def _nothing(*_a, **_k) -> None:
-        return None
-
-    monkeypatch.setattr(settings, "storage_authority", "postgres")
-    monkeypatch.setattr(instances.deployment_config, "check", _nothing)
-    monkeypatch.setattr(pg, "transaction", _transactions(written.append))
-    asyncio.run(_with_its_tasks(instances.tick(_CH(), term=None)))
-    assert written == [instances.org_registry.LOCAL_COMMIT, instances._UPSERT_CELL]
-
-
 @pytest.mark.parametrize("failing", ["loom.instances", "loom.cell_heartbeats"])
 def test_a_failed_sweep_leaves_the_other_tables_sweep_to_run(
     monkeypatch: pytest.MonkeyPatch, failing: str
 ) -> None:
-    """The instance keys in ClickHouse and, under the Postgres authority, the cell rows."""
+    """Under the Postgres authority the instance rows and the cell rows, both in Postgres:
+    no ClickHouse statement."""
     swept: list[str] = []
 
     class _CH:
         async def execute(self, sql: str) -> None:
-            swept.append(sql.split()[2])
-            if failing in sql:
-                raise ConnectionError("keeper")
+            raise AssertionError(sql)
 
     async def _execute(sql: str, *_args) -> str:
         swept.append(sql.split()[2])
@@ -915,15 +899,58 @@ def test_the_configured_orgs_hold_the_org_of_each_repository_entry_the_code_conf
     permanent. Checked against the code config itself."""
     from server.code.domain.index import repos
 
-    for field in ("oidc_jit_org", "tracker_org"):
-        monkeypatch.setattr(settings, field, "")
+    monkeypatch.setattr(settings, "oidc_jit_org", "")
     monkeypatch.setattr(settings, "self_signup", "off")
     monkeypatch.setattr(settings, "code_org", code_org)
     monkeypatch.setattr(settings, "code_repo", code_repo)
     monkeypatch.setattr(settings, "code_repos_json", repos_json)
-    monkeypatch.setattr(cell, "_code_orgs", repos.operator_orgs)
+    monkeypatch.setattr(cell, "_operator_orgs", repos.operator_orgs)
     kept = {r.org for r in repos._configured_from_env(settings, {})}
     assert set(cell.fingerprint("dep-1")["configured_orgs"]) == ({code_org} | kept) - {""}
+
+
+# One repository's remote, without user info and with a value no service issued standing
+# where a token would.
+_READ_REMOTE = "https://git.example/acme/a.git"
+_CREDENTIAL_REMOTE = "https://ci-login:EXAMPLE-NOT-A-SECRET@git.example/acme/a.git"
+_NEIGHBOURS: dict[str, list[dict[str, str]]] = {
+    "alone": [],
+    "with-a-neighbour": [{"namespace": "b", "org": "beta", "repo": "acme/b"}],
+}
+
+
+@pytest.mark.parametrize("neighbours", _NEIGHBOURS.values(), ids=_NEIGHBOURS)
+def test_an_entry_skipped_for_a_credential_keeps_its_org_among_the_configured_orgs(
+    monkeypatch: pytest.MonkeyPatch, neighbours: list[dict[str, str]]
+) -> None:
+    """Fails when a configuration whose entry holds a credential in its remote counts
+    other configured orgs than the same configuration with the user info taken out: the
+    cell's row was accepted from a build that reads the entry, and a process that leaves
+    the org out matches neither value of that row. An entry another check skips keeps
+    its org out with either remote, as that build keeps it out."""
+    from server.code.domain.index import repos
+
+    monkeypatch.setattr(settings, "oidc_jit_org", "")
+    monkeypatch.setattr(settings, "self_signup", "off")
+    for field in ("code_org", "code_repo"):
+        monkeypatch.setattr(settings, field, "")
+    monkeypatch.setattr(repos, "_config_errors", {})
+    monkeypatch.setattr(repos, "_config_errors_logged", set())
+    monkeypatch.setattr(cell, "_operator_orgs", repos.operator_orgs)
+
+    def counted(remote: str, **fields: str) -> tuple[list[str], set[str], bool]:
+        """(the fingerprint's orgs, a candidate configuration's, whether the entry is read)"""
+        entry = {"namespace": "a", "org": "alpha", "repo": "acme/a", "git_remote": remote}
+        raw = json.dumps([{**entry, **fields}, *neighbours])
+        monkeypatch.setattr(settings, "code_repos_json", raw)
+        read = "a" in {c.namespace for c in repos._operator_entries()}
+        return cell.fingerprint("dep-1")["configured_orgs"], repos.operator_orgs_for(settings), read
+
+    others = {n["org"] for n in neighbours}
+    assert counted(_READ_REMOTE) == (sorted(others | {"alpha"}), others | {"alpha"}, True)
+    assert counted(_CREDENTIAL_REMOTE) == (sorted(others | {"alpha"}), others | {"alpha"}, False)
+    for remote in (_READ_REMOTE, _CREDENTIAL_REMOTE):
+        assert counted(remote, indexer="remote") == (sorted(others), others, False)
 
 
 def test_every_server_process_counts_the_code_orgs_with_or_without_loom_cell(
@@ -934,7 +961,7 @@ def test_every_server_process_counts_the_code_orgs_with_or_without_loom_cell(
     it set, from boot on, and so does the workers child's cell state."""
     from server.code.domain.index import repos
 
-    for field in ("oidc_jit_org", "tracker_org", "code_org"):
+    for field in ("oidc_jit_org", "code_org"):
         monkeypatch.setattr(settings, field, "")
     monkeypatch.setattr(settings, "self_signup", "off")
     monkeypatch.setattr(settings, "cell", "")
@@ -943,7 +970,7 @@ def test_every_server_process_counts_the_code_orgs_with_or_without_loom_cell(
     monkeypatch.setattr(pg_profile, "require_authority", AsyncMock(return_value=None))
     asyncio.run(boot.require_storage_authority(object()))
     assert cell.fingerprint("dep-1")["configured_orgs"] == ["beta"]
-    monkeypatch.setattr(cell, "_code_orgs", None)
+    monkeypatch.setattr(cell, "_operator_orgs", None)
     monkeypatch.setattr(cell, "_deployment_id", "dep-1")
     monkeypatch.setattr(cell, "refresh", AsyncMock(return_value=True))
     monkeypatch.setattr(cell, "start_refresh_loop", lambda: "loop")

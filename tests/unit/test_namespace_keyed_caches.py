@@ -33,8 +33,9 @@ class _CH:
         self.reads: list[str] = []
 
     def _note(self, params: dict[str, Any]) -> None:
-        key = params.get("ns", params.get("consumer"))
-        self.reads.append(key[0] if isinstance(key, list) else key)
+        # A read under a label scope binds its one namespace as `ls_t0`
+        # (`label_scope.namespaces_sql`), not as `ns`.
+        self.reads.append(params.get("ns") or params.get("ls_t0") or params["consumer"])
 
     async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
         self._note(params)
@@ -48,7 +49,7 @@ class _CH:
 Read = Callable[[str, _CH], Awaitable[Any]]
 SITES: dict[str, tuple[TtlCache[Any, Any], Read]] = {
     "proposal policy": (
-        proposals._POLICY_CACHE,
+        proposals._POLICY_CACHE._cache,
         lambda ns, ch: proposals.policy_for("o", ns, ch=ch),
     ),
     "key reuse share": (
@@ -103,8 +104,11 @@ async def test_past_its_cap_the_least_recently_read_fit_is_read_again(
     assert reads == ["a", "b", "c", "b"]
 
 
-def _ask_as(monkeypatch: pytest.MonkeyPatch, subject: str) -> None:
-    monkeypatch.setattr("server.auth.context.current_caller", lambda: (subject, "o"))
+def _ask_as(monkeypatch: pytest.MonkeyPatch, subject: str, org: str = "o") -> None:
+    """Ask as `subject` of `org`; a subject of another org asks as an operator of the
+    deployment, with platform_admin."""
+    auth = SimpleNamespace(subject=subject, org=org, wields_platform_admin=org != "o")
+    monkeypatch.setattr("server.auth.context.current_auth", lambda: auth)
 
 
 def test_recent_answers_are_kept_per_scope_and_the_cap_counts_scopes(
@@ -132,6 +136,19 @@ def test_recent_answers_are_kept_per_scope_and_the_cap_counts_scopes(
     assert dupcheck.recent_answer("o", "code-a", draft, "") == "alice's answer"
     _ask_as(monkeypatch, "bob")  # the least recently read scope
     assert dupcheck.recent_answer("o", "code-a", "draft25 about slow merges", "") is None
+
+
+def test_an_operator_in_another_org_keeps_recent_answers_apart_from_its_namesake(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    draft = "has over JSON dynamic subcolumns got slower"
+    _ask_as(monkeypatch, "alice")
+    dupcheck.remember_answer("o", "code-a", draft, "alice's answer")
+    _ask_as(monkeypatch, "alice", org="ops")
+    assert dupcheck.recent_answer("o", "code-a", draft, "") is None
+    dupcheck.remember_answer("o", "code-a", draft, "the operator's answer")
+    _ask_as(monkeypatch, "alice")
+    assert dupcheck.recent_answer("o", "code-a", draft, "") == "alice's answer"
 
 
 async def test_namespaces_ingested_side_by_side_keep_their_live_path_sets() -> None:
@@ -225,19 +242,21 @@ async def test_a_listing_of_more_repositories_than_the_status_cache_holds_comput
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Past the status cache's cap a listing computes each status once, not once for the
-    warm-up and again for its row."""
+    warm-up and again for its row, and the next listing computes the two the cap dropped:
+    its hits are read before a computation's put can drop them."""
     from server.code.api.models_repos import CodeReposInput
     from server.code.app import index_status
     from server.code.app import repos as listing
 
     entries = [repo_config(namespace=f"code-{i}", repo=f"acme/r{i}") for i in range(6)]
+    names = [c.namespace for c in entries]
     computed = _stub_listing_reads(monkeypatch, entries, {})
     monkeypatch.setattr(index_status._status_cache, "_maxsize", 4)
-    for _ in range(2):
+    for dropped in (names, names[:2]):
         computed.clear()
         rows = await listing._code_repo_rows(CodeReposInput(org="o"), None)
-        assert [r.namespace for r in rows] == [c.namespace for c in entries]
-        assert sorted(computed) == sorted(c.namespace for c in entries)
+        assert [r.namespace for r in rows] == names
+        assert sorted(computed) == dropped
 
 
 async def test_a_listing_row_shows_the_published_status_its_warm_up_read(
@@ -276,7 +295,7 @@ async def test_a_listing_row_shows_the_published_status_its_warm_up_read(
     ]
 
 
-async def test_the_ledger_reads_a_key_share_long_past_its_ttl(
+async def test_a_key_share_stays_cached_long_past_its_ttl(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     clock = {"t": 1000.0}
@@ -293,7 +312,7 @@ async def test_the_ledger_reads_a_key_share_long_past_its_ttl(
     monkeypatch.setattr(ttl_cache, "time", SimpleNamespace(monotonic=lambda: clock["t"]))
     assert await key_axis.key_axis_auto("o", "ns", ch=_Share(), settings_obj=s) is True
     clock["t"] += 86_400
-    assert key_axis.key_axis_auto_cached("o", "ns", s) == (True, 0.5)
+    assert key_axis._KEY_AXIS_AUTO.get(("o", "ns"))[1] == 0.5
 
 
 async def test_a_found_calibration_and_a_miss_keep_their_own_ttls(
@@ -354,7 +373,7 @@ async def test_an_evicted_tracker_namespace_is_registered_again_from_its_row(
     monkeypatch.setattr(qa_intel, "configured", lambda: True)
     monkeypatch.setattr(
         "server.tracker.domain.namespaces.configured_namespaces",
-        lambda: {"qa-p": SimpleNamespace(org="o", restricted=False)},
+        lambda: [SimpleNamespace(org="o", namespace="qa-p", restricted=False)],
     )
     monkeypatch.setattr(tracker_registry._DONE, "_maxsize", 2)
     directory = _Directory()

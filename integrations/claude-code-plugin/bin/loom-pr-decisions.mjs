@@ -30,7 +30,7 @@ import { randomBytes } from "node:crypto";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
-import { withoutUserInfo } from "../lib/code-shunt.mjs";
+import { identityParts, NO_IDENTITY, onTheMachine, withoutUserInfo } from "../lib/code-shunt.mjs";
 import {
   git,
   gitToplevel,
@@ -108,11 +108,38 @@ function checkoutOf(cwd) {
   return { root, remote: originOf(root), branch: git(["rev-parse", "--abbrev-ref", "HEAD"], root) };
 }
 
-/** The repository to act on, host/owner/name, and how a line names it when there is none:
- *  --repo, else gh's default repository of a checkout of a github.com repository (a
- *  fork's names its upstream), else the checkout's origin. */
+/** The host/owner/name a --repo value names: the first three parts of its reduction
+ *  as a reference (`identityParts`), "" for fewer. A --repo is a value a person types
+ *  and no remote of a checkout, so it is read as `loom pr decisions` reads its own. */
+function typedRepository(repo) {
+  const parts = identityParts(repo);
+  return parts.length < 3 ? "" : parts.slice(0, 3).join("/");
+}
+
+/** Whether `repo`, a --repo value, names no host/owner/name (`typedRepository`) and, as
+ *  `withoutUserInfo` reads it, holds `://`, an `@`, a `?` or a `#`, written or
+ *  percent-encoded, or a `\` (`NO_IDENTITY`), or is a path on the machine
+ *  (`onTheMachine`): no line prints a part of such a value, as `loom pr decisions`
+ *  prints none. The value read is the one the identity is reduced from and the one a
+ *  line would print, with every character that renders as nothing removed, so an
+ *  escape such a character splits is tested whole. Its user info can be a credential,
+ *  a query or a fragment is no part of a repository's name, an escape is its
+ *  character in another spelling, and the folders of a path name no repository. */
+function unnamed(repo) {
+  const read = withoutUserInfo(repo);
+  return !typedRepository(repo) && (read.includes("://") || NO_IDENTITY.test(read) || onTheMachine(repo));
+}
+
+/** The repository to act on, host/owner/name, and how a line names it when the helper
+ *  cannot act on it: --repo, else gh's default repository of a checkout of a github.com
+ *  repository (a fork's names its upstream), else the checkout's origin. A --repo that
+ *  names a host/owner/name is named by it in every line, as `loom pr decisions` names
+ *  it; one that is `unnamed` by "", which no line names; any other as it is read. */
 async function repository(args, checkout, gh) {
-  if (args.repo) return { repo: repoIdentity(args.repo)?.canonical ?? "", named: withoutUserInfo(args.repo) };
+  if (args.repo) {
+    const repo = typedRepository(args.repo);
+    return { repo, named: repo || (unnamed(args.repo) ? "" : withoutUserInfo(args.repo)) };
+  }
   let viewed = "";
   if (checkout?.remote.startsWith(`${GITHUB}/`)) {
     const done = await gh(["repo", "set-default", "--view"], { cwd: checkout.root, timeoutMs: GH_TIMEOUT_S * 1000 });
@@ -430,7 +457,7 @@ export async function run(
   if (!args) return failed(L.helper_usage);
   const checkout = checkoutOf(cwd);
   const { repo, named } = await repository(args, checkout, gh);
-  if (!REPO_WORD.test(repo)) return failed(fill(L.not_readable, { repo: named }));
+  if (!REPO_WORD.test(repo)) return failed(named ? fill(L.not_readable, { repo: named }) : L.helper_repo_not_named);
   // A detached HEAD is named "HEAD", which no PR has as its head.
   const branch = checkout && checkout.branch !== "HEAD" ? checkout.branch : "";
   if (!args.number && !branch) {

@@ -1,0 +1,97 @@
+[
+  {
+    "name": "an empty object",
+    "value": {},
+    "json": "{}"
+  },
+  {
+    "name": "an empty list",
+    "value": [],
+    "json": "[]"
+  },
+  {
+    "name": "keys sorted at every depth",
+    "value": {
+      "b": 1,
+      "a": {
+        "d": [
+          3,
+          {
+            "z": true,
+            "y": null
+          }
+        ],
+        "c": "x"
+      }
+    },
+    "json": "{\"a\":{\"c\":\"x\",\"d\":[3,{\"y\":null,\"z\":true}]},\"b\":1}"
+  },
+  {
+    "name": "a listing row",
+    "value": [
+      [
+        "loom_fetch",
+        "Read documents.",
+        {
+          "type": "object",
+          "properties": {
+            "source_uri": {
+              "type": "string",
+              "maxLength": 512
+            }
+          },
+          "required": ["source_uri"]
+        }
+      ]
+    ],
+    "json": "[[\"loom_fetch\",\"Read documents.\",{\"properties\":{\"source_uri\":{\"maxLength\":512,\"type\":\"string\"}},\"required\":[\"source_uri\"],\"type\":\"object\"}]]"
+  },
+  {
+    "name": "text kept as written",
+    "value": {
+      "text": "caf\u00e9, na\u00efve, \u6771\u4eac, emoji \ud83e\uddf5"
+    },
+    "json": "{\"text\":\"caf\u00e9, na\u00efve, \u6771\u4eac, emoji \ud83e\uddf5\"}"
+  },
+  {
+    "name": "escapes",
+    "value": {
+      "q": "a \"quoted\" \\ path\nline\ttab\r\b\f\u0001\u001f\u007f"
+    },
+    "json": "{\"q\":\"a \\\"quoted\\\" \\\\ path\\nline\\ttab\\r\\b\\f\\u0001\\u001f\u007f\"}"
+  },
+  {
+    "name": "keys ordered by code point",
+    "value": {
+      "\uffff": 1,
+      "\ud83e\uddf5": 2,
+      "Z": 3,
+      "a": 4,
+      "\u00e9": 5
+    },
+    "json": "{\"Z\":3,\"a\":4,\"\u00e9\":5,\"\uffff\":1,\"\ud83e\uddf5\":2}"
+  },
+  {
+    "name": "numbers both languages print alike",
+    "value": {
+      "int": 42,
+      "neg": -7,
+      "zero": 0,
+      "big": 9007199254740991,
+      "half": 0.5,
+      "tenth": 0.1,
+      "neg_frac": -2.25
+    },
+    "json": "{\"big\":9007199254740991,\"half\":0.5,\"int\":42,\"neg\":-7,\"neg_frac\":-2.25,\"tenth\":0.1,\"zero\":0}"
+  },
+  {
+    "name": "booleans and null",
+    "value": [true, false, null],
+    "json": "[true,false,null]"
+  },
+  {
+    "name": "numbers as a server answer prints them",
+    "text": "{\"maximum\":1.0,\"minimum\":0.0,\"default\":1e-07,\"properties\":{\"weight\":{\"maximum\":5.0,\"exclusiveMinimum\":0.5}}}",
+    "json": "{\"default\":1e-07,\"maximum\":1.0,\"minimum\":0.0,\"properties\":{\"weight\":{\"exclusiveMinimum\":0.5,\"maximum\":5.0}}}"
+  }
+]

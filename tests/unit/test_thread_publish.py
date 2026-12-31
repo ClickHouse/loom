@@ -112,6 +112,8 @@ def _projected(head: pg_threads.Head) -> dict[str, Any]:
         "created_at": head.created_at.replace(tzinfo=None),
         "updated_at": head.updated_at.replace(tzinfo=None),
         "tombstoned_at": None,
+        "label_set_id": head.label_set_id,
+        "reach_removed": list(head.reach_removed),
     }
 
 
@@ -149,6 +151,9 @@ async def test_a_job_sends_its_head_only_while_the_head_is_projected_and_its_use
             "created_at": datetime(2026, 3, 4, 5, 6, 7),
             "updated_at": datetime(2026, 3, 4, 5, 6, 16),
             "tombstoned_at": None,
+            # The title's removals travel with the head.
+            "label_set_id": 0,
+            "reach_removed": [],
         },
         _projected(_head("dash", user="-")),
         {
@@ -223,10 +228,10 @@ async def test_an_insert_is_split_by_the_projections_month(
     client = _Client()
     monkeypatch.setattr(ch, "get_client", lambda: client)
     monkeypatch.setattr(loop, "_partitions", {})
-    publisher = _publisher()
+    table = _publisher().table
     # Three months: one insert. 250 months: blocks of at most 100.
-    await loop._insert(publisher, [_in_month(n % 3) for n in range(500)])
-    await loop._insert(publisher, [_in_month(n) for n in range(250)])
+    await loop.insert(table, [_in_month(n % 3) for n in range(500)])
+    await loop.insert(table, [_in_month(n) for n in range(250)])
     assert client.inserts == [("loom.conversation_threads", n) for n in (500, 100, 100, 50)]
 
 
@@ -265,9 +270,9 @@ async def test_a_pass_with_only_thread_jobs_due_sends_them_by_insert_and_is_not_
 
     completed: list[jobs.Job] = []
 
-    async def complete_many(batch: Sequence[jobs.Job]) -> int:
+    async def complete_many(batch: Sequence[jobs.Job], *, conn: Any = None) -> list[jobs.Job]:
         completed.extend(batch)
-        return len(batch)
+        return list(batch)
 
     client = _Client()
     monkeypatch.setattr(jobs, "claim_spread", claim_spread)

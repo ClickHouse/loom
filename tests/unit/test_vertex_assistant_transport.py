@@ -12,7 +12,8 @@ import pytest
 
 from server.core.errors import AssistantUpstreamError, GatewayRequiredError
 from server.llm import agent_vertex, customer, vertex_auth
-from server.llm.agent import Turn, Usage, model_for
+from server.llm.agent import Turn, model_for
+from server.llm.billing import Usage
 from server.settings import settings
 
 _MODEL = "gemini-3.1-flash-lite"
@@ -307,6 +308,7 @@ async def test_vertex_assistant_reports_unavailable_adc_without_sending(
         "code": "ASSISTANT_UPSTREAM_FAILED",
         "message": "Vertex AI credentials are unavailable. "
         "Check Google Application Default Credentials and IAM.",
+        "reason": "model_failed",
         "retry_after_s": 5,
     }
     assert failure.value.__cause__ is None

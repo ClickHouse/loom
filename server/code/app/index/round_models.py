@@ -74,9 +74,12 @@ async def prefetch_models(
 ) -> None:
     """Fill `reads.describe_hints` / `reads.embed_hints` for the round's
     files and cache their live chunk indexes on `reads`. Never raises."""
+    from server.settings import settings
+
     try:
         plans = await _plans(reads, org, ns, sources, embedding_model, max_chunk_chars)
-        if llm is not None:
+        # the pass's client, built before a `none` applied mid-pass, describes no later round
+        if llm is not None and not settings.llm_disabled():
             await _describe(reads, org, ns, plans, llm, embedding_model)
         if embed and embedder is not None:
             await _embed(ns, plans, embedder, reads)
@@ -166,13 +169,17 @@ async def _describe(
 async def _describe_call(llm: Any, prompt: tuple[str, str, int]) -> str:
     """The description call the file would make (`ingest.describe_prompt`)."""
     from server.code.app.index.describe import describe_line
+    from server.core.errors import LLMDisabledError
+    from server.settings import settings
 
     if getattr(llm, "provider", None) == "fake":
         return ""
+    if settings.llm_disabled():
+        # read inside the bound: a call queued before a `none` applied mid-round is not
+        # sent, and its miss is not recorded (`_bounded`)
+        raise LLMDisabledError("LOOM_LLM_PROVIDER=none")
     system, user, max_tokens = prompt
     res = await llm.complete(system, user, max_tokens=max_tokens)
-    if getattr(res, "provider", None) == "fake":
-        return ""
     return describe_line(system, res.text)
 
 
@@ -181,9 +188,7 @@ async def _embed(ns: str, plans: list[_Plan], embedder: Any, reads: Any) -> None
     from server.code.app.index.ingest import _EMBED_BATCH
     from server.code.app.index.ingest_chunks import chunk_context_texts
 
-    counter = getattr(embedder, "_count_tokens", None)
-    texts: list[str] = []
-    seen: set[str] = set()
+    contexts: list[str] = []
     for plan in plans:
         if not plan.to_insert:
             continue
@@ -196,11 +201,8 @@ async def _embed(ns: str, plans: list[_Plan], embedder: Any, reads: Any) -> None
             plan.prefixes,
             plan.descriptions,
         )
-        for t in ctx:
-            clipped = clip_for_embedding(t, count_tokens=counter)
-            if clipped not in seen:
-                seen.add(clipped)
-                texts.append(clipped)
+        contexts += ctx
+    texts = list(dict.fromkeys(await clip_for_embedding(contexts, embedder)))
     many = getattr(embedder, "embed_many", None)
     if not texts or many is None:
         return

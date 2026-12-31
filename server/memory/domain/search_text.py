@@ -442,7 +442,9 @@ def verb_phrase(v: str) -> str:
 
 
 def canonicalize_verb(v: str) -> str:
-    """Map a raw verb to its lemma via head-word stemming. Idempotent.
+    """Map a raw verb to its lemma via head-word stemming. Not idempotent: a stem
+    can stem again to another word ("founded_by" -> "found_by" -> "find_by", as
+    "found" is also the past of "find"), so a verb is stemmed once, as written.
 
     Underscore-joined phrases ("is_interested_in") have leading auxiliaries
     stripped, the head stemmed, and the prepositional tail preserved

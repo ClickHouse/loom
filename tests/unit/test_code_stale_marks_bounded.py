@@ -13,6 +13,7 @@ from server.code.app.symbol.coverage import MARKS_UNREAD, _marked_stale
 from server.code.store.index import CodeRepo
 from server.code.store.index.symbols import STALE_SAMPLE, STALE_SHOWN
 from server.observability import degradations
+from tests.unit.code_fixtures import RepairState
 
 _MARKED_WHOLE = 5000
 
@@ -37,7 +38,7 @@ class _CH:
         return rows
 
 
-class _PackRepo(CodeRepo):
+class _PackRepo(RepairState, CodeRepo):
     async def call_misses_for_names(self, org: str, ns: str, names: list[str]) -> dict[str, Any]:
         return {}
 

@@ -9,9 +9,9 @@ one of them, with `enum`, `pattern`, `minLength` / `maxLength` and
 present in a built profile, null when the user's memories do not settle it,
 so the schema takes no `required`.
 
-Pure: `parse` checks a schema at `profile_schema.set`, `conform` checks a
-model's answer against it before the profile is written, `project` reshapes
-a stored profile to the schema as it now is.
+Pure: `parse` checks a schema at `profile_schema.set`, `parse_stored` reads the
+stored one, `conform` checks a model's answer against it before the profile is
+written, `project` reshapes a stored profile to the schema as it now is.
 """
 
 from __future__ import annotations
@@ -26,6 +26,8 @@ from typing import Any
 from fastapi import HTTPException
 
 from server.core.errors import ValidationError
+from server.core.listed_names import quoted_name, quoted_names
+from server.core.ttl_cache import memo
 from server.memory.domain import record_constraints
 from server.memory.domain.record_values import FIELD_RE, coerce_record_value
 
@@ -130,16 +132,26 @@ def _bad(message: str) -> ValidationError:
     return ValidationError(f"profile schema: {message}")
 
 
+def _unsupported(keywords: list[str]) -> str:
+    """What a refusal says of the keywords a schema may not hold. They are the caller's:
+    listed together as an answer lists names (`quoted_names`), or counted."""
+    listed = quoted_names(keywords)
+    if listed is None:
+        return f"{len(keywords)} unsupported keyword(s)"
+    return f"unsupported keyword(s) [{listed}]"
+
+
 def _scalar_spec(
-    where: str, spec: dict[str, Any], allowed: set[str]
+    where: str, spec: dict[str, Any], allowed: set[str], *, stored: bool
 ) -> tuple[str, tuple[str, ...], tuple[tuple[str, Any], ...]]:
     """(type, enum, constraints) of a scalar property or an array's items."""
     unknown = sorted(set(spec) - allowed)
     if unknown:
-        raise _bad(f"{where}: unsupported keyword(s) {unknown}")
+        raise _bad(f"{where}: {_unsupported(unknown)}")
     kind = spec.get("type")
     if kind not in SCALAR_TYPES:
-        raise _bad(f"{where}: type must be one of {list(SCALAR_TYPES)} or array, got {kind!r}")
+        got = record_constraints.quoted_value(kind)
+        raise _bad(f"{where}: type must be one of {list(SCALAR_TYPES)} or array, got {got}")
     enum: tuple[str, ...] = ()
     if "enum" in spec:
         values = spec["enum"]
@@ -154,22 +166,23 @@ def _scalar_spec(
             raise _bad(f"{where}: enum is 1-{MAX_ENUM_VALUES} non-empty strings")
         enum = tuple(values)
     constraints = {_CONSTRAINT_KEYS[k]: spec[k] for k in _CONSTRAINT_KEYS if k in spec}
-    reason = record_constraints.validate_shape(where, kind, constraints)
+    reason = record_constraints.validate_shape(where, kind, constraints, stored=stored)
     if reason:
         raise _bad(reason)
     return kind, enum, tuple(sorted(constraints.items()))
 
 
-def parse(schema: Any) -> list[ProfileProperty]:
+def parse(schema: Any, *, stored: bool = False) -> list[ProfileProperty]:
     """The schema's properties in declaration order; ValidationError naming
-    the first thing wrong with it."""
+    the first thing wrong with it. `stored` is a schema read back from the store, as
+    `record_constraints.validate_shape` takes it."""
     if not isinstance(schema, dict):
         raise _bad("must be a JSON object")
     if len(stored_form(schema).encode()) > MAX_SCHEMA_BYTES:
         raise _bad(f"larger than {MAX_SCHEMA_BYTES} bytes")
     unknown = sorted(set(schema) - _SCHEMA_KEYS)
     if unknown:
-        raise _bad(f"unsupported keyword(s) {unknown}")
+        raise _bad(_unsupported(unknown))
     if schema.get("type") != "object":
         raise _bad('type must be "object"')
     if schema.get("additionalProperties", False) is not False:
@@ -181,8 +194,8 @@ def parse(schema: Any) -> list[ProfileProperty]:
         raise _bad(f"at most {MAX_PROPERTIES} properties, got {len(props)}")
     out: list[ProfileProperty] = []
     for name, spec in props.items():
-        if not FIELD_RE.match(name):
-            raise _bad(f"property name {name!r} must match {FIELD_RE.pattern}")
+        if not FIELD_RE.fullmatch(name):
+            raise _bad(f"property name {quoted_name(name)} must match {FIELD_RE.pattern}")
         if not isinstance(spec, dict):
             raise _bad(f"property {name!r} must be an object")
         description = spec.get("description")
@@ -193,7 +206,7 @@ def parse(schema: Any) -> list[ProfileProperty]:
         if spec.get("type") == "array":
             unknown = sorted(set(spec) - _ARRAY_KEYS)
             if unknown:
-                raise _bad(f"property {name!r}: unsupported keyword(s) {unknown}")
+                raise _bad(f"property {name!r}: {_unsupported(unknown)}")
             items = spec.get("items")
             if not isinstance(items, dict):
                 raise _bad(f"property {name!r}: an array declares its items")
@@ -202,7 +215,9 @@ def parse(schema: Any) -> list[ProfileProperty]:
                 raise _bad(f"property {name!r}: maxItems must be an integer")
             if not 1 <= max_items <= MAX_ITEMS:
                 raise _bad(f"property {name!r}: maxItems is 1-{MAX_ITEMS}")
-            kind, enum, constraints = _scalar_spec(f"{name}.items", items, _ITEM_KEYS)
+            kind, enum, constraints = _scalar_spec(
+                f"{name}.items", items, _ITEM_KEYS, stored=stored
+            )
             out.append(
                 ProfileProperty(
                     name=name,
@@ -215,7 +230,7 @@ def parse(schema: Any) -> list[ProfileProperty]:
                 )
             )
         else:
-            kind, enum, constraints = _scalar_spec(name, spec, _SCALAR_KEYS)
+            kind, enum, constraints = _scalar_spec(name, spec, _SCALAR_KEYS, stored=stored)
             out.append(
                 ProfileProperty(
                     name=name,
@@ -236,6 +251,20 @@ def parse(schema: Any) -> list[ProfileProperty]:
             f" {MAX_ANSWER_TOKENS}: lower maxLength or maxItems"
         )
     return out
+
+
+@memo(maxsize=256)
+def _parsed(schema_json: str) -> tuple[ProfileProperty, ...]:
+    return tuple(parse(json.loads(schema_json), stored=True))
+
+
+def parse_stored(schema_json: str) -> list[ProfileProperty]:
+    """`parse` of a namespace's stored schema, run once for each stored text: a
+    `profile.structured` read and a worker pass each read the schema, and `parse` compiles
+    every pattern it declares and keeps none. An entry is the text an admin set and its
+    properties, which nothing can change. A text that no longer parses raises at each
+    call: ValueError for one that is not JSON, else as `parse`."""
+    return list(_parsed(schema_json))
 
 
 def _scalar(prop: ProfileProperty, value: Any) -> Any:

@@ -39,11 +39,11 @@ export function RestsOnPanel({
     retried.current = false;
     if (!unread) document.getElementById(heading)?.focus();
   }, [restsOn]);
-  if (restsOn == null) return null;
+  // A document that names no decision has nothing to show here.
+  if (!restsOn?.length) return null;
   return (
     <section aria-labelledby={heading} className="border-t border-border pt-2 pb-3 text-xs">
       <SectionHeading id={heading} level={3} focusable label={docsText("ui.rests_on.title")} />
-      {restsOn.length === 0 && <p className="m-0 text-text-muted">{docsText("ui.rests_on.empty")}</p>}
       {unread && (
         <p className="m-0 mb-2 flex flex-wrap items-center gap-2">
           <span>{docsText("ui.rests_on.unread")}</span>
@@ -59,29 +59,27 @@ export function RestsOnPanel({
           </Button>
         </p>
       )}
-      {restsOn.length > 0 && (
-        <ul className="m-0 list-none space-y-1 p-0">
-          {restsOn.map((e, i) => (
-            // Unreadable entries name no key: their place in the list keeps them apart.
-            <li key={`${i}:${keyForm(e)}`} className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-              {keyForm(e) && <code>{keyForm(e)}</code>}
-              {e.readable && e.scenario && <span>{e.scenario}</span>}
-              {e.stage === "proposed" && <UndecidedBadge />}
-              <span className="text-text-muted">
-                {e.message}
-                {e.state === "changed" && (
-                  <>
-                    {"; "}
-                    <Link component="button" type="button" size="sm" onClick={onShowMark}>
-                      {docsText("ui.rests_on.see_stale")}
-                    </Link>
-                  </>
-                )}
-              </span>
-            </li>
-          ))}
-        </ul>
-      )}
+      <ul className="m-0 list-none space-y-1 p-0">
+        {restsOn.map((e, i) => (
+          // Unreadable entries name no key: their place in the list keeps them apart.
+          <li key={`${i}:${keyForm(e)}`} className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+            {keyForm(e) && <code>{keyForm(e)}</code>}
+            {e.readable && e.scenario && <span>{e.scenario}</span>}
+            {e.stage === "proposed" && <UndecidedBadge />}
+            <span className="text-text-muted">
+              {e.message}
+              {e.state === "changed" && (
+                <>
+                  {"; "}
+                  <Link component="button" type="button" size="sm" onClick={onShowMark}>
+                    {docsText("ui.rests_on.see_stale")}
+                  </Link>
+                </>
+              )}
+            </span>
+          </li>
+        ))}
+      </ul>
       {owner?.kind === "loom" && <p className="m-0 mt-2 text-text-muted">{docsText("ui.rests_on.set_by")}</p>}
     </section>
   );

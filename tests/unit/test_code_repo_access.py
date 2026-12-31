@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import logging
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any
@@ -16,12 +17,28 @@ from typing import Any
 import pytest
 
 from server.auth import grant_claims
+from server.code.api.models_repos import CodeRepoSetAccessInput
 from server.code.app.index import repo_registry as reg
 from server.code.domain.index import repos
+from server.core.diagnostics import public_log
 from server.core.errors import GrantBusyError, ValidationError
 from server.settings import settings
 from server.tracker.app import binding
 from tests.unit.claims_fake import MemoryClaims
+from tests.unit.not_public import NOT_PUBLIC, NotPublic, not_public, unfiltered_lines
+
+
+@pytest.fixture(autouse=True)
+def _no_audience_grants(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No repository here names an audience: a restriction reads its stored audience
+    grants, and finds none."""
+    from server.code.store.index import code_repo_audience
+
+    async def none(org: str, namespace: str) -> None:
+        return None
+
+    monkeypatch.setattr(code_repo_audience, "read_one", none)
+
 
 ORG = "clickhouse"
 
@@ -112,6 +129,27 @@ def test_an_entry_whose_namespace_a_member_added_is_skipped(monkeypatch, caplog)
     assert repos._with_registry([_cfg("code-weave")]) == [row]
 
 
+@pytest.mark.parametrize("kind", NOT_PUBLIC)
+def test_a_skip_met_where_diagnostics_are_not_public_is_logged_later(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, kind: NotPublic
+) -> None:
+    """A code search under private work, or later in a marked request, that first reads
+    the configuration writes no line and keeps no key: the next ordinary read logs it."""
+    row = dataclasses.replace(_cfg("code-weave", source="registry"), row_kind="page")
+    monkeypatch.setattr(repos, "registry_repos", lambda: [row])
+    monkeypatch.setattr(repos, "_page_namespaces", frozenset({(ORG, "code-weave")}))
+    monkeypatch.setattr(repos, "_skipped_logged", set())
+    caplog.handler.addFilter(public_log)  # as the server's logging config installs it
+    lines = unfiltered_lines(monkeypatch, repos.logger)  # what caplog's filter would hide
+    with caplog.at_level(logging.WARNING, logger=repos.logger.name):
+        with not_public(kind):
+            assert repos._with_registry([_cfg("code-weave")]) == [row]
+        assert lines == []
+        assert repos._with_registry([_cfg("code-weave")]) == [row]
+        assert repos._with_registry([_cfg("code-weave")]) == [row]
+    assert len([r for r in caplog.records if "code-weave" in r.getMessage()]) == 1
+
+
 def test_no_operator_entry_is_org_readable_before_the_registry_is_read(monkeypatch) -> None:
     # Unread, a namespace a member added is not known yet: the whole org must not read it.
     monkeypatch.setattr(settings, "code_self_service_enabled", True)
@@ -148,6 +186,12 @@ def test_an_access_row_whose_entry_is_gone_is_not_a_branch(monkeypatch) -> None:
 
 # A live registry row, as the namespace's read answers.
 _LIVE = {"active": True, "row_kind": ""}
+
+
+async def _registry_read(*_a: Any, **_k: Any) -> bool:
+    """The registry read a trunk's write makes under its claims: it lands, and this
+    process's snapshot stays the test's."""
+    return True
 
 
 class _CH:
@@ -205,7 +249,9 @@ async def test_set_access_writes_registry_and_directory_and_needs_confirm_to_wid
     async def refresh(*a, **k):
         return []
 
-    async def upsert(c, *, classification, join_policy, created_by, current, ch=None):
+    async def upsert(
+        c, *, classification, join_policy, created_by, current, inherits_trunk_access=None, ch=None
+    ):
         written.append(
             {
                 "ns": c.namespace,
@@ -217,6 +263,7 @@ async def test_set_access_writes_registry_and_directory_and_needs_confirm_to_wid
 
     resets: list[str] = []
     monkeypatch.setattr(reg, "refresh_db_repos", refresh)
+    monkeypatch.setattr(reg, "read_registry", _registry_read)
     monkeypatch.setattr(reg, "upsert_access", upsert)
     monkeypatch.setattr(
         "server.code.domain.index.repos.repo_for_namespace",
@@ -225,7 +272,7 @@ async def test_set_access_writes_registry_and_directory_and_needs_confirm_to_wid
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
     monkeypatch.setattr(nc, "reset", lambda: resets.append("reset"))
     monkeypatch.setattr(h, "current_caller", lambda: ("alice", ORG))
-    inp = SimpleNamespace(
+    inp = CodeRepoSetAccessInput(
         org=ORG, namespace="code-weave", classification="standard", join_policy="open", confirm=""
     )
     with pytest.raises(ValidationError) as e:
@@ -253,7 +300,7 @@ async def test_set_access_writes_registry_and_directory_and_needs_confirm_to_wid
     # the op never sets a restricted index open; unknown values are refused; not a repo
     with pytest.raises(ValidationError) as e:
         await h.handle_code_repo_set_access(
-            SimpleNamespace(
+            CodeRepoSetAccessInput(
                 org=ORG,
                 namespace="code-weave",
                 classification="restricted",
@@ -264,7 +311,7 @@ async def test_set_access_writes_registry_and_directory_and_needs_confirm_to_wid
     assert e.value.to_detail()["code"] == "RESTRICTED_NOT_OPEN"
     with pytest.raises(ValidationError) as e:
         await h.handle_code_repo_set_access(
-            SimpleNamespace(
+            CodeRepoSetAccessInput(
                 org=ORG,
                 namespace="code-weave",
                 classification="secret",
@@ -275,7 +322,7 @@ async def test_set_access_writes_registry_and_directory_and_needs_confirm_to_wid
     assert e.value.to_detail()["code"] == "BAD_CLASSIFICATION"
     with pytest.raises(ValidationError) as e:
         await h.handle_code_repo_set_access(
-            SimpleNamespace(
+            CodeRepoSetAccessInput(
                 org=ORG,
                 namespace="code-nope",
                 classification="standard",
@@ -288,7 +335,7 @@ async def test_set_access_writes_registry_and_directory_and_needs_confirm_to_wid
     noted: list[str] = []
     monkeypatch.setattr(nc, "note_restricted", lambda org, ns: noted.append(ns))
     out = await h.handle_code_repo_set_access(
-        SimpleNamespace(
+        CodeRepoSetAccessInput(
             org=ORG,
             namespace="code-weave",
             classification="restricted",
@@ -310,10 +357,11 @@ async def test_set_access_on_a_removed_page_branch_writes_nothing(monkeypatch) -
     cfg = _cfg("code-weave-dev", classification="standard", source="registry")
     ch = _CH({"org": ORG, "namespace": "code-weave-dev"}, registry=_LIVE | {"active": False})
     monkeypatch.setattr(reg, "refresh_db_repos", refresh)
+    monkeypatch.setattr(reg, "read_registry", _registry_read)
     monkeypatch.setattr("server.code.domain.index.repos.repo_for_namespace", lambda o, n: cfg)
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
     monkeypatch.setattr(h, "current_caller", lambda: ("alice", ORG))
-    inp = SimpleNamespace(
+    inp = CodeRepoSetAccessInput(
         org=ORG, namespace="code-weave-dev", classification="restricted", join_policy="approval"
     )
     with pytest.raises(ValidationError) as e:
@@ -514,6 +562,54 @@ async def test_upsert_access_copies_an_existing_registry_row_and_builds_one_for_
 
 
 @pytest.mark.asyncio
+async def test_upsert_access_writes_the_inheritance_value_only_when_given() -> None:
+    """Fails when an access change that does not name the branch's inheritance writes
+    one over the stored value, or one that names it does not store it."""
+
+    class _CH2(_CH):
+        def __init__(self, row: dict[str, Any] | None) -> None:
+            super().__init__(row, registry=row)
+
+    stored = {
+        "org": ORG,
+        "namespace": "code-x-1",
+        "classification": "standard",
+        "join_policy": "open",
+        "active": True,
+        "version": 1,
+        "row_kind": "page",
+        "inherits_trunk_access": 1,
+    }
+    branch = _cfg("code-x-1", source="registry")
+    for value, expected in ((None, 1), (0, 0)):
+        ch = _CH2(stored)
+        await reg.upsert_access(
+            branch,
+            classification="standard",
+            join_policy="closed",
+            created_by="alice",
+            current=await reg.live_row(branch, ch),
+            inherits_trunk_access=value,
+            ch=ch,
+        )
+        row = ch.inserts[0][1][0]
+        assert (row["join_policy"], row["inherits_trunk_access"]) == ("closed", expected)
+    # An entry with no row gets an access row holding the value, or the column default.
+    for value, held in ((1, True), (None, False)):
+        ch = _CH2(None)
+        await reg.upsert_access(
+            _cfg("code-weave-1"),
+            classification="standard",
+            join_policy="open",
+            created_by="alice",
+            current=None,
+            inherits_trunk_access=value,
+            ch=ch,
+        )
+        assert ("inherits_trunk_access" in ch.inserts[0][1][0]) is held
+
+
+@pytest.mark.asyncio
 async def test_restricting_a_page_branch_revokes_the_copy_a_sibling_gave_it(monkeypatch) -> None:
     from server.code.app import repo_admin as h
     from server.code.app.index import maintainers
@@ -596,6 +692,7 @@ async def test_restricting_a_page_branch_revokes_the_copy_a_sibling_gave_it(monk
         assert grant_claims._account(ORG, "code-weave-rc")[0] in claims.held
 
     monkeypatch.setattr(reg, "refresh_db_repos", refresh)
+    monkeypatch.setattr(reg, "read_registry", _registry_read)
     monkeypatch.setattr(reg, "upsert_access", upsert)
     monkeypatch.setattr(reg, "registry_read", lambda: True)
     monkeypatch.setattr(repos, "configured_repos", lambda: snapshot)
@@ -605,7 +702,7 @@ async def test_restricting_a_page_branch_revokes_the_copy_a_sibling_gave_it(monk
     monkeypatch.setattr(h, "current_caller", lambda: ("alice", ORG))
     monkeypatch.setattr(h, "restrict_entry", lambda cfg: None)
     maintainers.reset_for_tests()
-    inp = SimpleNamespace(
+    inp = CodeRepoSetAccessInput(
         org=ORG,
         namespace="code-weave-rc",
         classification="restricted",
@@ -664,6 +761,7 @@ async def test_a_page_branch_with_no_directory_row_gets_its_first_one(
         return None
 
     monkeypatch.setattr(reg, "refresh_db_repos", refresh)
+    monkeypatch.setattr(reg, "read_registry", _registry_read)
     monkeypatch.setattr(reg, "upsert_access", upsert)
     monkeypatch.setattr(maintainers, "sync_quietly", sync)
     monkeypatch.setattr(h, "restrict_entry", lambda cfg: None)
@@ -672,9 +770,11 @@ async def test_a_page_branch_with_no_directory_row_gets_its_first_one(
         "server.code.domain.index.repos.repo_for_namespace",
         lambda org, ns: _cfg("code-weave-rc", classification=snapshot, source=source),
     )
-    ch = _CH(None)
+    # The registry row the entry was read from: with no directory row it alone says how
+    # the branch is classified.
+    ch = _CH(None, registry=_LIVE | {"classification": snapshot})
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
-    inp = SimpleNamespace(
+    inp = CodeRepoSetAccessInput(
         org=ORG,
         namespace="code-weave-rc",
         classification=classification,
@@ -708,6 +808,7 @@ async def test_widening_needs_confirm_when_the_row_read_now_says_restricted(monk
         return []
 
     monkeypatch.setattr(reg, "refresh_db_repos", refresh)
+    monkeypatch.setattr(reg, "read_registry", _registry_read)
     from server.code.app.index import maintainers
 
     async def sync(*a, **k):
@@ -723,7 +824,7 @@ async def test_widening_needs_confirm_when_the_row_read_now_says_restricted(monk
     monkeypatch.setattr(h, "current_caller", lambda: ("alice", ORG))
     with pytest.raises(ValidationError) as e:
         await h.handle_code_repo_set_access(
-            SimpleNamespace(
+            CodeRepoSetAccessInput(
                 org=ORG,
                 namespace="code-weave",
                 classification="standard",
@@ -740,7 +841,7 @@ async def test_widening_needs_confirm_when_the_row_read_now_says_restricted(monk
     monkeypatch.setattr(reg, "upsert_access", upsert)
     monkeypatch.setattr(h, "restrict_entry", lambda cfg: None)
     out = await h.handle_code_repo_set_access(
-        SimpleNamespace(
+        CodeRepoSetAccessInput(
             org=ORG,
             namespace="code-weave",
             classification="standard",
@@ -788,6 +889,7 @@ async def test_only_an_own_admin_grant_widens_a_restricted_branch(
     sibling = dataclasses.replace(mine, namespace="code-weave-dev", classification="standard")
     operator = dataclasses.replace(mine, namespace="code-weave", source="config")
     monkeypatch.setattr(reg, "refresh_db_repos", refresh)
+    monkeypatch.setattr(reg, "read_registry", _registry_read)
     monkeypatch.setattr(reg, "upsert_access", quiet)
     monkeypatch.setattr(repos, "configured_repos", lambda: [operator, sibling, mine])
     monkeypatch.setattr("server.code.domain.index.repos.repo_for_namespace", lambda org, ns: mine)
@@ -810,7 +912,7 @@ async def test_only_an_own_admin_grant_widens_a_restricted_branch(
     ch = _Grants({"org": ORG, "namespace": "code-weave-rc", "classification": "restricted"})
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
     monkeypatch.setattr(h, "current_caller", lambda: ("mallory", ORG))
-    widen = SimpleNamespace(
+    widen = CodeRepoSetAccessInput(
         org=ORG,
         namespace="code-weave-rc",
         classification="standard",
@@ -944,3 +1046,84 @@ async def test_a_scoped_token_gets_the_default_namespace_refusal(monkeypatch) ->
     # Another org's token learns nothing of this org's namespaces.
     with pytest.raises(PermissionError):
         await call(ORG, scoped("other-org"))
+
+
+@pytest.mark.asyncio
+async def test_under_postgres_a_restriction_runs_every_step_then_waits_once(monkeypatch) -> None:
+    """Both registries' writes only record their deliveries inside the op: the snapshot,
+    the classification note, the host's mirror and the maintainers' sync all run, and the
+    op answers PUBLICATION_PENDING (committed) once, outside its claims, while one of
+    them is owed; 200 once both have landed."""
+    from server.code.app import repo_admin as h
+    from server.code.app.index import maintainers
+    from server.core import pg, pg_lease, pg_mirrors
+    from server.identity.app import namespace_classification as nc
+
+    cfg = _cfg("code-weave", classification="standard", source="registry")
+    ch = _CH({"org": ORG, "namespace": "code-weave", "classification": "standard"})
+    claims = MemoryClaims()
+    steps: list[str] = []
+    owed: set[int] = {5, 6}
+
+    async def change_all(org: str, namespaces: list[str], edit: Any, **k: Any) -> Any:
+        assert all(grant_claims._account(ORG, ns)[0] in claims.held for ns in namespaces)
+        steps.append("directory row")
+        await h.pg_registry.land({org: [5]})
+        return []
+
+    async def upsert(
+        c, *, classification, join_policy, created_by, current, inherits_trunk_access=None, ch=None
+    ):
+        steps.append("registry row")
+        await h.pg_registry.land({ORG: [6]})
+
+    async def refresh(*a, **k):
+        steps.append("refresh")
+        return []
+
+    async def sync(org: str, ns: str, **k: Any) -> None:
+        steps.append("sync")
+
+    async def live_row(c: Any, ch: Any = None) -> dict[str, Any]:
+        return {"org": ORG, "namespace": "code-weave", "active": True}
+
+    async def head_row(org: str, ns: str, columns: Any = ()) -> dict[str, Any]:
+        return dict(ch.row)  # under Postgres the directory row is read from the head
+
+    async def poll(sql: str, org: str, seqs: list[int]) -> int:
+        assert not claims.held  # outside every claim
+        steps.append("wait")
+        return len(owed & set(seqs))
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetchval", poll)
+    monkeypatch.setattr(pg_mirrors.settings, "pg_mirror_wait_s", 0.05)
+    monkeypatch.setattr(pg_mirrors, "POLL_S", 0.01)
+    monkeypatch.setattr(grant_claims, "take", claims.take)
+    monkeypatch.setattr(h.pg_registry, "change_all", change_all)
+    monkeypatch.setattr(h.pg_registry, "row", head_row)
+    monkeypatch.setattr(reg, "upsert_access", upsert)
+    monkeypatch.setattr(reg, "refresh_db_repos", refresh)
+    monkeypatch.setattr(reg, "read_registry", _registry_read)
+    monkeypatch.setattr(reg, "live_row", live_row)
+    monkeypatch.setattr(maintainers, "sync_quietly", sync)
+    monkeypatch.setattr("server.code.domain.index.repos.repo_for_namespace", lambda org, ns: cfg)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    monkeypatch.setattr(nc, "note_restricted", lambda org, ns: steps.append("noted"))
+    monkeypatch.setattr(h, "restrict_entry", lambda c: steps.append("host mirror"))
+    monkeypatch.setattr(h, "current_caller", lambda: ("alice", ORG))
+    inp = CodeRepoSetAccessInput(
+        org=ORG,
+        namespace="code-weave",
+        classification="restricted",
+        join_policy="approval",
+        confirm="",
+    )
+    with pytest.raises(pg_lease.PublicationPending):
+        await h.handle_code_repo_set_access(inp)
+    done = ["directory row", "registry row", "noted", "host mirror", "refresh", "sync"]
+    assert steps[: len(done)] == done and set(steps[len(done) :]) == {"wait"}
+    owed.clear()
+    steps.clear()
+    out = await h.handle_code_repo_set_access(inp)
+    assert out.classification == "restricted" and steps[-1] == "wait"

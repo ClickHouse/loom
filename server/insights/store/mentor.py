@@ -1,18 +1,25 @@
 """The mentor's reads: the agent's calls in the window from `loom.agent_events`
 (sort key `(org, namespace, agent, ts)`: bounded scans) and the namespace facts a
-rule needs — its live memory rows, documents, records, runs and the grants the
-agent reads code under — and the usage-evidence ladder `mentor.brief` reads at each
+rule needs — its live memory rows, documents, records and runs — and the
+usage-evidence ladder `mentor.brief` reads at each
 brief (call outcomes, indexed keys, reported keys, graded runs, the namespace's
 retention). Each method is one statement (two for the credited-keys
-pair) and returns plain values; the mentor decides what they mean."""
+pair) and returns plain values; the mentor decides what they mean.
+
+A `ProfileReads` statement over labelled rows renders the label scope it was handed,
+which the mentor resolves for its caller (`insights.app.mentor._label_scope`) before the
+agent's read runs in a context that binds no caller. One handed none is not sent
+(`LabelScopeUnresolved`): it never falls back to the plain namespace filter."""
 
 from __future__ import annotations
 
 from typing import Any
 
-from server.core.grant_sql import LIVE_GRANT
+from server.core import label_scope
+from server.core.label_scope import LabelScope
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.domain.scopes import ERASED
+from server.memory.domain.excerpt import clipped_sql
 from server.memory.domain.memory_types import NON_SEARCHABLE_TYPES
 from server.memory.domain.namespace_shapes import HOOK_READ_KEYS, STRUCTURED_TYPES
 from server.memory.domain.temporal_sql import served_status_sql
@@ -34,32 +41,50 @@ _WIN = "ts >= now() - INTERVAL {win:UInt32} SECOND"
 # The inspectors' calls (`INSPECTOR_CONSUMERS`) look at a namespace on a person's
 # behalf; they are not the agent's own use of Loom.
 _AGENT_CALL = "consumer NOT IN {inspectors:Array(String)}"
-_LEDGER_AGENT = (
-    f"FROM {MASKED_EVENTS} WHERE {_SCOPE} AND agent = {{agent:String}} AND {_WIN} "
-    f"AND kind != 'worker' AND {_AGENT_CALL}"
-)
+
+
+def _ledger_agent(names: str) -> str:
+    """The `FROM` and `WHERE` of the agent's calls in the window, worker rows and the
+    inspectors' calls left out, of the namespaces `names` holds."""
+    return (
+        f"FROM {MASKED_EVENTS} WHERE org = {{org:String}} AND {names} "
+        f"AND agent = {{agent:String}} AND {_WIN} AND kind != 'worker' AND {_AGENT_CALL}"
+    )
+
+
+_LEDGER_AGENT = _ledger_agent("namespace = {ns:String}")
 _LEDGER_NS = (
     f"FROM {MASKED_EVENTS} WHERE {_SCOPE} AND {_WIN} AND kind != 'worker' AND {_AGENT_CALL}"
+)
+# The length of a `memory.set` value: its `value=<chars>` entry, the ledger withholding
+# every value (`event_args.WITHHELD_KEY`), or the tail of the `sha256:<hex>/<chars>` leaf
+# a row an earlier build wrote keeps.
+_SET_VALUE_CHARS = (
+    "toUInt32OrZero(if(args['value'] != '', splitByChar('/', args['value'])[-1], "
+    "extractKeyValuePairs(args['_withheld'], '=', ',')['value']))"
 )
 # A coding-agent plugin's prompt hook reads a repository's test cost row and its command
 # conventions row by their keys under the session's agent, whatever that agent does
 # (`HOOK_READ_KEYS`): counted among the agent's exact-key reads they would grade the agent
 # by the plugin it runs. A read is known by the key it names, as in `namespace.audit`: the
-# column over HTTP, the argument over MCP. The hook names no session, so the reads grouped
-# by session do not hold it.
+# column over HTTP, the argument over MCP. It is filed under the conversation the hook
+# declares, so the reads grouped by session leave it out too.
 _NOT_HOOK_READ = (
     "NOT (operation = 'memory.get' "
     "AND match(if(memory_key != '', memory_key, args['memory_key']), {hook_keys:String}))"
 )
-# The `code.*` calls a model makes itself, over MCP, in a code namespace. Such a call names
-# no agent, so the agent's rows (`_LEDGER_AGENT`) never hold it: it is known by the verified
-# token subject. A plugin hook's `code.*` calls carry the same subject over HTTP, every
-# session, whatever the model does: counted, they would hide that the model never asks the
-# code index.
+# The `code.*` calls a model makes itself, over MCP, in a code namespace. Such a call is
+# filed in the code namespace, which is seldom the agent's own, so the agent's rows
+# (`_LEDGER_AGENT`) hold it only where the two are one namespace: elsewhere it is known by
+# the verified token subject, and with authentication off, where no subject is recorded, by
+# carrying none. A plugin hook's `code.*` calls carry the same subject over HTTP, every session,
+# whatever the model does: counted, they would hide that the model never asks the code
+# index.
 _CODE_CALL = "startsWith(operation, 'code.') AND transport = 'mcp'"
-# A session the client named. '-' and '*' are what the transports write
-# when a call names none; a week of such calls is not one session.
-_REAL_SESSION = "session_id NOT IN ('', '-', '*')"
+# A call in a session the client named, a plugin hook's reads of its rows left out. '-' and
+# '*' are what the transports write when a call names no session; a week of such calls is not
+# one session.
+_SESSION_CALL = f"session_id NOT IN ('', '-', '*') AND {_NOT_HOOK_READ}"
 # A row the embedder indexes as prose: not a non-searchable type, not a type
 # that is structured by design (procedures are graphs).
 _SEARCHABLE_ROW = (
@@ -67,25 +92,42 @@ _SEARCHABLE_ROW = (
 )
 
 
-# The keys the agent's runs in the window reported relying on (`run.complete`
-# `memories_used`: memory keys and `chunk:` ids), one row per key credited.
-_CREDITED_KEYS = (
-    "SELECT arrayJoin(memories_used) AS k FROM loom.agent_runs FINAL "
-    f"WHERE {_SCOPE} AND agent = {{agent:String}} "
-    "AND started_at >= now() - INTERVAL {win:UInt32} SECOND"
-)
+def _credited_keys(names: str) -> str:
+    """The keys the agent's runs in the window reported relying on (`run.complete`
+    `memories_used`: memory keys and `chunk:` ids), one row per key credited, of the runs
+    `names` holds to the namespace."""
+    return (
+        "SELECT arrayJoin(memories_used) AS k FROM loom.agent_runs FINAL "
+        f"WHERE org = {{org:String}} AND {names} AND agent = {{agent:String}} "
+        "AND started_at >= now() - INTERVAL {win:UInt32} SECOND"
+    )
 
 
 def _in(ops: tuple[str, ...]) -> str:
     return "(" + ", ".join(f"'{o}'" for o in ops) + ")"
 
 
+class LabelScopeUnresolved(Exception):
+    """A statement over labelled rows was asked of reads that hold no label scope: the
+    caller's could not be resolved, so the rows it would count are not counted."""
+
+
+def _resolved(scope: LabelScope | None) -> LabelScope:
+    """The label scope a statement over labelled rows renders; LabelScopeUnresolved, before
+    the statement is sent, for none."""
+    if scope is None:
+        raise LabelScopeUnresolved()
+    return label_scope.without_requested(scope)
+
+
 class ProfileReads:
     """The statements of one mentor profile read: (org, namespace, agent) over
     the last `window_seconds`. `ops` names the operation classes the rules
-    count (`sets`, `gets`, `searches`, `packs`); `limits` the value-size
+    count (`sets`, `gets`, `searches`, `packs`, `reads`); `limits` the value-size
     thresholds (`large`, `huge`, `advisory`, `clip`, `episodic_chars`) and
-    `ttl`, the window of the shown-hints read."""
+    `ttl`, the window of the shown-hints read. `scope` is the label scope of the
+    caller the counts are for, which every statement over labelled rows renders; with
+    none, those statements raise `LabelScopeUnresolved`."""
 
     def __init__(
         self,
@@ -96,11 +138,15 @@ class ProfileReads:
         *,
         ops: dict[str, tuple[str, ...]],
         limits: dict[str, int],
+        scope: LabelScope | None = None,
         ch: _CHClient | None = None,
     ) -> None:
         self.ch = ch or _default_client()
+        self.org, self.namespace = org, namespace
+        self.scope = scope
         self.sets, self.gets = ops["sets"], ops["gets"]
         self.searches, self.packs = ops["searches"], ops["packs"]
+        self.reads = ops["reads"]
         self.params: dict[str, Any] = {
             "org": org,
             "ns": namespace,
@@ -123,6 +169,11 @@ class ProfileReads:
             "episodic_chars": int(limits["episodic_chars"]),
         }
 
+    def _label(self) -> LabelScope:
+        """The label scope a statement over labelled rows renders; LabelScopeUnresolved
+        when the reads hold none."""
+        return _resolved(self.scope)
+
     async def _rows(self, sql: str, **extra: Any) -> list[dict[str, Any]]:
         return list(await self.ch.query_all(sql, params={**self.params, **extra}))
 
@@ -140,24 +191,50 @@ class ProfileReads:
         )
         return {str(r["operation"]): int(r["n"]) for r in rows}
 
-    async def code_calls(self, namespaces: list[str], subjects: list[str]) -> dict[str, int]:
-        """The `code.*` calls these subjects made in these code namespaces, by operation.
-        The agent's own namespace and name are left out: `op_counts` holds those rows."""
+    async def every_agent_reads(self) -> int:
+        """How many `reads` the subjects the agent called under in the window, the first 8
+        by name, filed under no agent in particular (`*`, `-`) in the namespace. A read
+        sent with `agent: "*"` (the SDKs' `Agent` sends it) is filed under `*`, and an HTTP
+        read that names no agent under `-`, so the agent's own rows never hold it; an MCP
+        read that names no agent is filed under its connection's agent and is one of the
+        agent's own rows. Where the agent called with no subject
+        (authentication off, the server's command line), no subject is one of its
+        subjects. A plugin hook's reads of its rows are left out, as in `op_counts`. Asked
+        only for a named agent: an agent named `*` or `-` holds these rows itself."""
+        r = await self._one(
+            f"SELECT count() AS n FROM {MASKED_EVENTS} "
+            f"WHERE {_SCOPE} AND agent IN ('', '-', '*') "
+            f"AND subject IN (SELECT DISTINCT subject {_LEDGER_AGENT} ORDER BY subject LIMIT 8) "
+            f"AND operation IN {{reads:Array(String)}} AND {_WIN} "
+            f"AND kind != 'worker' AND {_AGENT_CALL} AND {_NOT_HOOK_READ}",
+            reads=list(self.reads),
+        )
+        return int(r.get("n") or 0)
+
+    async def code_calls(self, namespaces: list[str], *, no_subject: bool) -> dict[str, int]:
+        """The `code.*` calls made in these code namespaces by the subjects the agent
+        called under in the window, the first 8 by name, by operation. `no_subject`: the
+        caller is bound to no principal (authentication off, or the server's own command
+        line), and the agent's rows that carry no subject count as one more subject, so
+        where none is recorded the calls made over MCP are the caller's own. The agent's
+        own namespace and name are left out: `op_counts` holds those rows."""
         rows = await self._rows(
             f"SELECT operation, count() AS n FROM {MASKED_EVENTS} "
             "WHERE org = {org:String} AND namespace IN {code_ns:Array(String)} "
-            f"AND subject IN {{subjects:Array(String)}} AND {_CODE_CALL} AND {_WIN} "
+            f"AND subject IN (SELECT DISTINCT subject {_LEDGER_AGENT} "
+            "AND (subject != '' OR {no_subject:Bool}) ORDER BY subject LIMIT 8) "
+            f"AND {_CODE_CALL} AND {_WIN} "
             f"AND kind != 'worker' AND {_AGENT_CALL} "
             "AND NOT (namespace = {ns:String} AND agent = {agent:String}) "
             "GROUP BY operation ORDER BY n DESC LIMIT 400",
             code_ns=namespaces,
-            subjects=subjects,
+            no_subject=no_subject,
         )
         return {str(r["operation"]): int(r["n"]) for r in rows}
 
     async def named_sessions(self) -> int:
         r = await self._one(
-            f"SELECT uniqExact(session_id) AS sessions {_LEDGER_AGENT} AND {_REAL_SESSION}"
+            f"SELECT uniqExact(session_id) AS sessions {_LEDGER_AGENT} AND {_SESSION_CALL}"
         )
         return int(r.get("sessions") or 0)
 
@@ -186,7 +263,7 @@ class ProfileReads:
                    countIf(first_op IN {_in(self.packs)}) AS pack_first
             FROM (
                 SELECT session_id, argMin(operation, ts) AS first_op
-                {_LEDGER_AGENT} AND {_REAL_SESSION}
+                {_LEDGER_AGENT} AND {_SESSION_CALL}
                 GROUP BY session_id
                 HAVING uniqExact(operation) >= 2
             )
@@ -198,24 +275,25 @@ class ProfileReads:
         }
 
     async def outcomes(self) -> dict[str, int]:
+        """Counts of the agent's calls by what they sent and answered. `id_keyed_sets`,
+        the numbered writes, counts the calls `top_id_prefix` counts: those that returned
+        without an error."""
         r = await self._one(
             f"""
             SELECT countIf(operation = 'memory.set' AND args['out_duplicate_of'] != '') AS dup_sets,
                    countIf(operation IN {_in(self.searches)}
                            AND args['out_abstain'] = 'true') AS abstains,
                    countIf(operation = 'memory.set'
-                           AND toUInt32OrZero(splitByChar('/', args['value'])[-1])
-                               >= {{large:UInt32}}) AS large_sets,
+                           AND {_SET_VALUE_CHARS} >= {{large:UInt32}}) AS large_sets,
                    countIf(operation = 'memory.set'
-                           AND toUInt32OrZero(splitByChar('/', args['value'])[-1])
-                               >= {{huge:UInt32}}) AS huge_sets,
+                           AND {_SET_VALUE_CHARS} >= {{huge:UInt32}}) AS huge_sets,
                    countIf(operation IN {_in(self.sets)}
                            AND arrayExists(t -> match(lower(t), {{tracker_re:String}}),
                                            arrayFilter(t -> NOT match(t, {{path_tag_re:String}}),
                                                        splitByChar(',', args['tags']))))
                        AS tracker_tagged_sets,
                    countIf(operation IN {_in(self.sets)}
-                           AND match(memory_key, {{id_re:String}})) AS id_keyed_sets
+                           AND match(memory_key, {{id_re:String}}) AND success) AS id_keyed_sets
             {_LEDGER_AGENT}
             """
         )
@@ -229,17 +307,48 @@ class ProfileReads:
         )
         return {k: int(r.get(k) or 0) for k in keys}
 
-    async def credited_keys(self) -> dict[str, int]:
-        """The keys the agent's runs said they relied on (`agent_runs.memories_used`):
-        how many, how many chunk ids, how many no live row answers."""
+    async def late_duplicates(self) -> int:
+        """The agent's writes in the window answered `pending` whose rows their check then
+        marked a duplicate, matched by session and key. A row is in the window by its
+        `updated_at`, which a key's next value sets and the mark keeps, since a revision
+        keeps its key's `created_at`. A key a write answered `duplicate` on the request is
+        left to the ledger's `duplicate_of` count. The rows take the condition of the
+        caller's label scope (`scope`)."""
+        # The rows take the whole condition after FINAL; the ledger beside them holds no
+        # label column, so its calls take the names alone.
+        scope = self._label()
+        names = label_scope.namespaces_sql(scope, self.params, table="loom.memory")
+        key = label_scope.key_sql(scope, self.params, table="loom.memory")
+        sets = f"{_ledger_agent(key)} AND operation = 'memory.set'"
         r = await self._one(
             f"""
-            WITH credited AS ({_CREDITED_KEYS})
+            SELECT count() AS late_dup_sets
+            FROM loom.memory FINAL
+            WHERE org = {{org:String}} AND {names} AND agent = {{agent:String}}
+              AND status = 'duplicate' AND tombstoned_at IS NULL
+              AND updated_at >= now() - INTERVAL {{win:UInt32}} SECOND
+              AND (session_id, memory_key) IN (SELECT session_id, memory_key {sets}
+                                               AND args['out_conflict_verdict'] = 'pending')
+              AND memory_key NOT IN (SELECT memory_key {sets} AND args['out_duplicate_of'] != '')
+            """
+        )
+        return int(r.get("late_dup_sets") or 0)
+
+    async def credited_keys(self) -> dict[str, int]:
+        """The keys the agent's runs said they relied on (`agent_runs.memories_used`):
+        how many, how many chunk ids, how many no live row the caller's label scope reads
+        answers."""
+        scope = self._label()
+        names = label_scope.namespaces_sql(scope, self.params, table="loom.memory")
+        key = label_scope.key_sql(scope, self.params, table="loom.memory")
+        r = await self._one(
+            f"""
+            WITH credited AS ({_credited_keys(key)})
             SELECT count() AS credited_keys,
                    countIf(startsWith(k, 'chunk:')) AS credited_chunk_keys,
                    countIf(NOT startsWith(k, 'chunk:') AND k NOT IN (
                        SELECT memory_key FROM loom.memory FINAL
-                       WHERE {_SCOPE} AND tombstoned_at IS NULL
+                       WHERE org = {{org:String}} AND {names} AND tombstoned_at IS NULL
                    )) AS credited_unresolvable
             FROM credited
             """
@@ -266,8 +375,9 @@ class ProfileReads:
         return {k: int(m.get(k) or 0) for k in ("keys_asked", "keys_missed")}
 
     async def hot_keys(self) -> dict[str, Any]:
-        """The key set and the key read most often within one named session. A key a user
-        erasure scrubbed is no key: its rows are left out."""
+        """The key set and the key read most often within one named session, over the
+        calls that returned without an error: a refused write is no write of its key. A
+        key a user erasure scrubbed is no key: its rows are left out."""
         r = await self._one(
             f"""
             SELECT maxIf(n, op_class = 'set') AS max_sets_one_key,
@@ -278,7 +388,8 @@ class ProfileReads:
                 SELECT session_id, memory_key,
                        if(operation IN {_in(self.sets)}, 'set', 'get') AS op_class,
                        count() AS n
-                {_LEDGER_AGENT} AND memory_key NOT IN ('', {{erased:String}}) AND {_REAL_SESSION}
+                {_LEDGER_AGENT} AND success = 1
+                  AND memory_key NOT IN ('', {{erased:String}}) AND {_SESSION_CALL}
                   AND operation IN {_in(self.sets + self.gets)}
                 GROUP BY session_id, memory_key, op_class
             )
@@ -292,22 +403,27 @@ class ProfileReads:
             "hot_get_key": str(r.get("hot_get_key") or ""),
         }
 
-    async def live_value_chars(self, key: str) -> int:
+    async def live_value_chars(self, key: str) -> int | None:
+        """The length of the value a live row of the namespace holds under `key`; None
+        when no live row the caller's label scope reads holds it."""
+        names = label_scope.namespaces_sql(self._label(), self.params, table="loom.memory")
         row = await self._one(
-            f"SELECT length(value) AS hot_key_chars FROM loom.memory FINAL "
-            f"WHERE {_SCOPE} AND memory_key = {{hot_key:String}} "
+            f"SELECT value_len AS hot_key_chars FROM loom.memory FINAL "
+            f"WHERE org = {{org:String}} AND {names} AND memory_key = {{hot_key:String}} "
             "AND tombstoned_at IS NULL LIMIT 1",
             hot_key=key,
         )
-        return int(row.get("hot_key_chars") or 0)
+        return int(row.get("hot_key_chars") or 0) if row else None
 
     async def top_id_prefix(self) -> dict[str, Any]:
+        """The prefix most numbered writes share and their number, over the calls that
+        returned without an error."""
         r = await self._one(
             f"""
             SELECT max(n) AS top_prefix_sets, argMax(prefix, n) AS top_prefix
             FROM (
                 SELECT extract(memory_key, {{prefix_re:String}}) AS prefix, count() AS n
-                {_LEDGER_AGENT} AND operation IN {_in(self.sets)}
+                {_LEDGER_AGENT} AND success = 1 AND operation IN {_in(self.sets)}
                   AND match(memory_key, {{id_re:String}})
                 GROUP BY prefix
             )
@@ -317,6 +433,22 @@ class ProfileReads:
             "top_prefix_sets": int(r.get("top_prefix_sets") or 0),
             "top_prefix": str(r.get("top_prefix") or ""),
         }
+
+    async def prefix_is_live(self, prefix: str) -> bool:
+        """Whether a live row of the namespace has a numbered key under `prefix`, a key
+        counted under a prefix by the patterns `top_id_prefix` counts by. The prefix the
+        pattern extracts starts the key, so `startsWith` answers nothing else; it is the
+        predicate the sort key and the key's ngram index skip granules by."""
+        names = label_scope.namespaces_sql(self._label(), self.params, table="loom.memory")
+        row = await self._one(
+            f"SELECT 1 AS live_prefix FROM loom.memory FINAL "
+            f"WHERE org = {{org:String}} AND {names} AND tombstoned_at IS NULL "
+            "AND startsWith(memory_key, {top_prefix:String}) "
+            "AND match(memory_key, {id_re:String}) "
+            "AND extract(memory_key, {prefix_re:String}) = {top_prefix:String} LIMIT 1",
+            top_prefix=prefix,
+        )
+        return bool(row)
 
     # -- the namespace --------------------------------------------------------
 
@@ -334,6 +466,7 @@ class ProfileReads:
     async def namespace_rows(self) -> dict[str, int]:
         # A transcript row's entities (its files) are no graph worth walking,
         # and transcripts can be most of a namespace's entity-bearing rows.
+        names = label_scope.namespaces_sql(self._label(), self.params, table="loom.memory")
         r = await self._one(
             f"""
             SELECT count() AS live_rows,
@@ -343,7 +476,7 @@ class ProfileReads:
                            OR hasAny(splitByChar(':', lower(memory_key)),
                                      {{coord:Array(String)}})) AS coord_keys
             FROM loom.memory FINAL
-            WHERE {_SCOPE} AND tombstoned_at IS NULL
+            WHERE org = {{org:String}} AND {names} AND tombstoned_at IS NULL
             """
         )
         return {
@@ -352,14 +485,21 @@ class ProfileReads:
         }
 
     async def live_documents(self) -> int:
+        names = label_scope.namespaces_sql(self._label(), self.params)
+        # FINAL: the condition applies to each document's newest version, so a hidden one
+        # never lets an older version count.
         r = await self._one(
-            f"SELECT count() AS n FROM loom.documents WHERE {_SCOPE} AND superseded_at IS NULL"
+            "SELECT count() AS n FROM loom.documents FINAL "
+            f"WHERE org = {{org:String}} AND {names} AND superseded_at IS NULL"
         )
         return int(r.get("n") or 0)
 
     async def active_records(self) -> int:
+        names = label_scope.namespaces_sql(self._label(), self.params)
+        # FINAL: the condition applies to each record's newest version.
         r = await self._one(
-            f"SELECT count() AS n FROM loom.memory_records WHERE {_SCOPE} AND status = 'active'"
+            "SELECT count() AS n FROM loom.memory_records FINAL "
+            f"WHERE org = {{org:String}} AND {names} AND status = 'active'"
         )
         return int(r.get("n") or 0)
 
@@ -367,10 +507,11 @@ class ProfileReads:
         """This agent's live rows that are documents or checkpoints stored as
         memory (the audit's thresholds), never the types that are structured
         by design (a procedure is a graph)."""
+        names = label_scope.namespaces_sql(self._label(), self.params, table="loom.memory")
         r = await self._one(
             f"""
             SELECT countIf({_SEARCHABLE_ROW} AND length(value) > {{advisory:UInt32}}) AS oversized,
-                   countIf({_SEARCHABLE_ROW} AND length(value) > {{clip:UInt32}}
+                   countIf({_SEARCHABLE_ROW} AND {clipped_sql("value", "{clip:UInt32}")}
                            AND (JSONType(value) IN ('Object', 'Array')
                                 OR (JSONType(value) = 'String'
                                     AND JSONType(JSONExtractString(value)) IN ('Object', 'Array'))))
@@ -378,36 +519,11 @@ class ProfileReads:
                    countIf(memory_type = 'episodic' AND length(value) > {{episodic_chars:UInt32}})
                        AS episodic_blobs
             FROM loom.memory FINAL
-            WHERE {_SCOPE} AND agent = {{agent:String}} AND tombstoned_at IS NULL
+            WHERE org = {{org:String}} AND {names} AND agent = {{agent:String}}
+              AND tombstoned_at IS NULL
             """
         )
         return {k: int(r.get(k) or 0) for k in ("oversized", "json_prefix", "episodic_blobs")}
-
-    async def subjects(self) -> list[str]:
-        """The subjects the agent called under in the window (at most 8)."""
-        rows = await self._rows(
-            f"SELECT DISTINCT subject {_LEDGER_AGENT} AND subject != '' LIMIT 8"
-        )
-        return [str(r["subject"]) for r in rows if r.get("subject")]
-
-    async def granted_namespaces(self, subjects: list[str]) -> set[str]:
-        """The namespaces live grants give these subjects; a service account
-        inherits its creator's grants when it was minted to."""
-        rows = await self._rows(
-            """
-            SELECT DISTINCT namespace FROM loom.namespace_grants FINAL
-            WHERE org = {org:String} AND {live}
-              AND subject IN (
-                  SELECT arrayJoin({subjects:Array(String)})
-                  UNION ALL
-                  SELECT created_by FROM loom.service_accounts FINAL
-                  WHERE org = {org:String} AND sa_subject IN {subjects:Array(String)}
-                    AND inherit_creator_grants AND revoked_at IS NULL
-              )
-            """.replace("{live}", LIVE_GRANT),
-            subjects=subjects,
-        )
-        return {str(r["namespace"]) for r in rows if r.get("namespace")}
 
 
 # ---------------------------------------------------------------------------
@@ -459,7 +575,8 @@ async def hints_shown(
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """(session_id, code, first_ts) per client-named session and hint code that
-    reached the agent in the window, newest first, at most `cap`."""
+    reached the agent in the window, newest first, at most `cap`. A hint on a plugin
+    hook's read of its row reached no agent."""
     ch = ch or _default_client()
     return list(
         await ch.query_all(
@@ -468,8 +585,7 @@ async def hints_shown(
             FROM {MASKED_EVENTS}
             WHERE org = {{org:String}} AND namespace = {{ns:String}} AND agent = {{agent:String}}
               AND ts >= now() - INTERVAL {{win:UInt32}} SECOND
-              AND args['out_hint_code'] != '' AND session_id NOT IN ('', '-', '*')
-              AND {_AGENT_CALL}
+              AND args['out_hint_code'] != '' AND {_SESSION_CALL} AND {_AGENT_CALL}
             GROUP BY session_id, code
             ORDER BY first_ts DESC
             LIMIT {{cap:UInt32}}
@@ -481,6 +597,7 @@ async def hints_shown(
                 "win": int(window_seconds),
                 "cap": int(cap),
                 "inspectors": list(INSPECTOR_CONSUMERS),
+                "hook_keys": HOOK_READ_KEYS,
             },
         )
     )
@@ -496,7 +613,7 @@ async def last_calls(
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """(session_id, operation, last_ts): each op's latest call in each of
-    these sessions within the window."""
+    these sessions within the window, a plugin hook's reads of its rows left out."""
     ch = ch or _default_client()
     return list(
         await ch.query_all(
@@ -506,6 +623,7 @@ async def last_calls(
             WHERE org = {{org:String}} AND namespace = {{ns:String}} AND agent = {{agent:String}}
               AND ts >= now() - INTERVAL {{win:UInt32}} SECOND
               AND session_id IN {{sessions:Array(String)}} AND {_AGENT_CALL}
+              AND {_NOT_HOOK_READ}
             GROUP BY session_id, operation
             """,
             params={
@@ -515,6 +633,7 @@ async def last_calls(
                 "win": int(window_seconds),
                 "sessions": sessions,
                 "inspectors": list(INSPECTOR_CONSUMERS),
+                "hook_keys": HOOK_READ_KEYS,
             },
         )
     )
@@ -578,23 +697,37 @@ async def indexed_writes(
     window_seconds: int,
     *,
     model: str,
+    scope: LabelScope | None,
     ch: _CHClient | None = None,
 ) -> int:
     """Memories the agent first created in the window, by any write op, one per user,
     session and key, that have a search vector from `model` (the deployment's embedder; a
     row still waiting has `embedding_dim = 0`), in a served status and not past
-    `expires_at`. An embedding row's `created_at` is its version's write, so when a memory
-    was first created is read from `loom.memory`, which carries it forward across
-    versions."""
+    `expires_at`, among the rows the label scope `scope` of `namespace` reads (None:
+    `LabelScopeUnresolved`, with no statement sent). An embedding row's `created_at` is its
+    version's write, so when a memory was first created is read from `loom.memory`, which
+    carries it forward across versions."""
     ch = ch or _default_client()
+    params: dict[str, Any] = {
+        "org": org,
+        "agent": agent,
+        "win": int(window_seconds),
+        "model": model,
+    }
+    # The vectors take the whole condition after FINAL; the memory rows read for when each
+    # key was first created are every version of it, by the names alone.
+    label = _resolved(scope)
+    names = label_scope.namespaces_sql(label, params, table="loom.memory_embeddings")
+    key = label_scope.key_sql(label, params, table="loom.memory_embeddings")
     (row,) = await ch.query_all(
         f"""
         SELECT uniqExact(user_id, session_id, memory_key) AS n
         FROM loom.memory_embeddings FINAL
-        WHERE {_SCOPE} AND agent = {{agent:String}} AND tombstoned_at IS NULL
+        WHERE org = {{org:String}} AND {names} AND agent = {{agent:String}}
+          AND tombstoned_at IS NULL
           AND (user_id, session_id, memory_key) IN (
               SELECT user_id, session_id, memory_key FROM loom.memory
-              WHERE {_SCOPE} AND agent = {{agent:String}}
+              WHERE org = {{org:String}} AND {key} AND agent = {{agent:String}}
                 AND created_at >= now() - INTERVAL {{win:UInt32}} SECOND
           )
           AND embedding_model = {{model:String}} AND embedding_dim > 0
@@ -603,51 +736,58 @@ async def indexed_writes(
         -- prefix already bounds the scan.
         SETTINGS use_index_for_in_with_subqueries = 0
         """,
-        params={
-            "org": org,
-            "ns": namespace,
-            "agent": agent,
-            "win": int(window_seconds),
-            "model": model,
-        },
+        params=params,
     )
     return int(row["n"])
 
 
 async def reported_keys(
-    org: str, namespace: str, agent: str, window_seconds: int, *, ch: _CHClient | None = None
+    org: str,
+    namespace: str,
+    agent: str,
+    window_seconds: int,
+    *,
+    scope: LabelScope | None,
+    ch: _CHClient | None = None,
 ) -> int:
     """How many distinct memory keys the agent reported relying on in the window: its runs'
     `run.complete` `memories_used` (which keeps only keys a live row answers; `chunk:` ids,
     which name a passage rather than a memory, left out) and its `memory.outcome` labels by
-    id that said `used` or `positive` and landed on a row, resolved to that row's key.
+    id that said `used` or `positive` and landed on a row the label scope `scope` of
+    `namespace` reads (None: `LabelScopeUnresolved`, with no statement sent), resolved to
+    that row's key.
 
     A label by key is not counted: it resolves under the row writer's `agent`, so the ledger
     records it under the writer, whoever gave it, and a label claims the caller's reliance."""
     ch = ch or _default_client()
+    params: dict[str, Any] = {
+        "org": org,
+        "agent": agent,
+        "win": int(window_seconds),
+        "inspectors": list(INSPECTOR_CONSUMERS),
+    }
+    label = _resolved(scope)
+    names = label_scope.namespaces_sql(label, params, table="loom.memory")
+    key = label_scope.key_sql(label, params, table="loom.memory")
     (row,) = await ch.query_all(
         f"""
         SELECT uniqExact(k) AS n FROM (
-            SELECT k FROM ({_CREDITED_KEYS}) WHERE NOT startsWith(k, 'chunk:')
+            SELECT k FROM ({_credited_keys(key)}) WHERE NOT startsWith(k, 'chunk:')
             UNION ALL
-            -- A memory key never changes across its versions, so any version answers.
+            -- A memory key never changes across its versions, so any version answers; each
+            -- is judged by its own label columns.
             SELECT memory_key AS k FROM loom.memory
-            WHERE {_SCOPE} AND memory_id IN (
+            WHERE org = {{org:String}} AND {names} AND memory_id IN (
                 SELECT toUUIDOrZero(args['memory_id']) FROM {MASKED_EVENTS}
-                WHERE {_SCOPE} AND agent = {{agent:String}} AND {_WIN} AND {_COUNTED_CALL}
+                WHERE org = {{org:String}} AND {key} AND agent = {{agent:String}}
+                  AND {_WIN} AND {_COUNTED_CALL}
                   AND success AND operation = 'memory.outcome'
                   AND args['out_recorded'] = 'true' AND args['outcome'] IN ('used', 'positive')
                   AND args['memory_id'] != ''
             )
         )
         """,
-        params={
-            "org": org,
-            "ns": namespace,
-            "agent": agent,
-            "win": int(window_seconds),
-            "inspectors": list(INSPECTOR_CONSUMERS),
-        },
+        params=params,
     )
     return int(row["n"])
 

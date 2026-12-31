@@ -72,12 +72,17 @@ class WorkerSpec:
     # can change (the others are read from the environment at start), so
     # `deadline_seconds()` reads it when asked, not when the specs are built.
     git_fetch_budgets: int = 0
+    # The pass deadline worked out from live settings when asked, at each pass's
+    # admission, in place of `max_pass_seconds`: a pass whose length follows settings a
+    # runtime update changes.
+    max_pass_live: Callable[[], float] | None = None
     # Asked once, when the supervisor starts this worker (the
     # lease is held). True → the first pass runs now instead of after the
-    # boot stagger — a weekly worker whose output table is empty or older
-    # than its interval must not wait crc32(name) % interval (up to days) on
-    # a deployment whose processes live a few hours. None → the stagger. Fail-quiet: an error or a
-    # slow answer (FIRST_PASS_DUE_TIMEOUT_SECONDS) reads as "not due".
+    # boot wait — a weekly worker whose output table is empty or older than
+    # its interval must not wait for its last pass's interval to end, or
+    # crc32(name) % interval with no pass recorded (up to days). None → the
+    # boot wait. Fail-quiet: an error or a slow answer
+    # (FIRST_PASS_DUE_TIMEOUT_SECONDS) reads as "not due".
     first_pass_due: Callable[[], Awaitable[bool]] | None = None
     # The generic form of `first_pass_due`. The tables this worker's pass
     # fills and the (org, namespace) pairs it fills them for; with both set
@@ -96,16 +101,23 @@ class WorkerSpec:
     # (`pass_context.mark_behind()`); None → `interval_seconds`. A worker that catches up
     # in bounded passes runs the next one soon instead of an interval later.
     behind_interval_seconds: float | None = None
-    # A code worker whose work is per entry and reads the entry's mirror: it runs on every
-    # workers pod over the code entries the pod owns, whether or not it leads, where
-    # `leader.runs_shards()` (the mirrors follow the shard); elsewhere with the leader like
-    # any worker.
+    # A worker whose work is fenced per entry: it runs on every workers pod whether or not
+    # it leads, where `leader.runs_shards()`; elsewhere with the leader like any worker. The
+    # code workers place entries by mirror (`shards.owned`) or claim the Postgres jobs of
+    # their shard group's namespaces under each job's lease; the source sync ranks sources
+    # per pod and leases each turn.
     sharded: bool = False
+    # The worker's purpose needs an LLM: the supervisor runs none of its passes while
+    # `Settings.llm_disabled()` (LOOM_LLM_PROVIDER=none), and reads the setting again at
+    # least once a minute. Its steps that call no model (a stale sweep) wait with it.
+    needs_llm: bool = False
 
     def deadline_seconds(self, git_fetch_timeout_s: float | None = None) -> float:
         """The pass deadline. `git_fetch_timeout_s` is the timeout the budgets are
         priced at: the supervisor reads it once at admission and gives the pass the
         same value; None reads the live setting."""
+        if self.max_pass_live is not None:
+            return float(self.max_pass_live())
         seconds = self.max_pass_seconds
         if seconds is not None and seconds > 0:
             fetch_s = (
@@ -119,7 +131,7 @@ class WorkerSpec:
     def first_pass_hook(self) -> Callable[[], Awaitable[bool]] | None:
         """The check the supervisor asks at start: the worker's own
         `first_pass_due`, else the empty-table rule derived from
-        `owned_tables` + `due_scope`, else none (the stagger)."""
+        `owned_tables` + `due_scope`, else none (the boot wait)."""
         if self.first_pass_due is not None:
             return self.first_pass_due
         if self.owned_tables and self.due_scope is not None:
@@ -182,6 +194,8 @@ class _Worker:
     max_pass_fetch_budgets_attr: str | None = None
     # WorkerSpec.max_pass_seconds from this module attribute.
     max_pass_attr: str | None = None
+    # WorkerSpec.max_pass_live from this module function.
+    max_pass_live: str | None = None
     # WorkerSpec.first_pass_due from this module attribute.
     first_pass_due: str | None = None
     # WorkerSpec.owned_tables / due_scope from the module's OWNED_TABLES +
@@ -189,6 +203,13 @@ class _Worker:
     owned_tables: bool = False
     # WorkerSpec.sharded.
     sharded: bool = False
+    # WorkerSpec.needs_llm: the worker's purpose needs an LLM. The row still starts
+    # under LOOM_LLM_PROVIDER=none, so an LLM configured at runtime needs no restart.
+    needs_llm: bool = False
+    # A Settings method that starts the row also while its `enabled` flag is off: the
+    # flag waits for a change the supervisor, which reads the flags only when it starts,
+    # would otherwise miss until a restart.
+    starts_while: str | None = None
 
     def cadence_seconds(self) -> int | float:
         if isinstance(self.interval, int):
@@ -215,6 +236,7 @@ def _spec_for(row: _Worker) -> WorkerSpec:
         pass_callable,
         max_pass_seconds=max_pass,
         git_fetch_budgets=fetch_budgets if row.max_pass_attr is None else 0,
+        max_pass_live=getattr(mod, row.max_pass_live) if row.max_pass_live else None,
         first_pass_due=getattr(mod, row.first_pass_due) if row.first_pass_due else None,
         owned_tables=mod.OWNED_TABLES if row.owned_tables else (),
         due_scope=mod.due_scope if row.owned_tables else None,
@@ -225,6 +247,7 @@ def _spec_for(row: _Worker) -> WorkerSpec:
             getattr(settings, row.behind_interval) if row.behind_interval is not None else None
         ),
         sharded=row.sharded,
+        needs_llm=row.needs_llm,
     )
 
 
@@ -247,6 +270,34 @@ _WORKERS: tuple[_Worker, ...] = (
         "audit_verifier_enabled",
         "audit_verifier_interval_seconds",
         behind_interval="audit_verifier_behind_interval_seconds",
+    ),
+    _Worker(
+        "governance_journal_drainer",
+        "server.workers.governance_journal_drainer",
+        None,
+        5,
+    ),
+    _Worker(
+        "credential_upkeep",
+        "server.identity.workers.credential_upkeep",
+        None,
+        3600,
+        first_pass_due="first_pass_due",
+    ),
+    # Each pass checks which routes are due (`embedding_route_recheck_interval_s`, a
+    # changed space, a failed check): most passes verify none.
+    _Worker(
+        "embedding_route_recheck",
+        "server.identity.workers.embedding_route_recheck",
+        None,
+        60,
+    ),
+    # Reads its LIVE switch and interval at each pass; the round runs past the pass.
+    _Worker(
+        "security_canary",
+        "server.insights.workers.security_canary",
+        None,
+        600,
     ),
     _Worker(
         "adoption_telemetry",
@@ -315,11 +366,27 @@ _WORKERS: tuple[_Worker, ...] = (
         "retention_reconcile_enabled",
         "retention_reconcile_interval_seconds",
     ),
+    # Always on: a native backup copies no patch part, whatever wrote it. Its gauges stay
+    # current for three of these passes (`patch_fold.PASS_S`).
+    _Worker(
+        "patch_fold",
+        "server.erasure.workers.patch_fold",
+        None,
+        60,
+    ),
     _Worker(
         "document_blob_gc",
         "server.knowledge.workers.blob_gc",
         "document_blob_gc_enabled",
         "document_blob_gc_interval_seconds",
+    ),
+    # The context offload objects no Postgres head names, at the originals' cadence.
+    _Worker(
+        "context_offload_gc",
+        "server.memory.workers.offload_gc",
+        "document_blob_gc_enabled",
+        "document_blob_gc_interval_seconds",
+        runs_under="postgres",
     ),
     _Worker(
         "knowledge_ingest",
@@ -328,6 +395,15 @@ _WORKERS: tuple[_Worker, ...] = (
         "knowledge_ingest_interval_seconds",
         idle_interval="knowledge_ingest_idle_interval_seconds",
         max_pass_setting="knowledge_ingest_max_pass_seconds",
+    ),
+    # Audio and video jobs' transcriptions, beside the ingest queue: a call can take hours.
+    _Worker(
+        "knowledge_transcribe",
+        "server.knowledge.workers.transcribe",
+        "knowledge_transcribe_enabled",
+        "knowledge_transcribe_interval_seconds",
+        idle_interval="knowledge_transcribe_idle_interval_seconds",
+        max_pass_live="max_pass_seconds",
     ),
     _Worker(
         "namespace_gc",
@@ -361,9 +437,9 @@ _WORKERS: tuple[_Worker, ...] = (
         runs_under="postgres",
     ),
     # Postgres retention: idempotency keys, deletion evidence, settled deliveries,
-    # delete-version check jobs, expired ingestion jobs, attempt counts and sign-in state.
-    # Always on under the Postgres authority, whatever pg_delivery_enabled says: switching
-    # delivery off must not stop retention.
+    # delete-version check jobs, expired ingestion jobs, attempt counts, sign-in state and
+    # invitations. Always on under the Postgres authority, whatever pg_delivery_enabled
+    # says: switching delivery off must not stop retention.
     _Worker(
         "pg_retention_sweep",
         "server.memory.workers.pg_retention_sweep",
@@ -383,6 +459,32 @@ _WORKERS: tuple[_Worker, ...] = (
     _Worker(
         "auth_pg_retention_sweep",
         "server.auth.pg_retention_sweep",
+        None,
+        "pg_delivery_interval_seconds",
+        idle_interval="pg_delivery_idle_interval_seconds",
+        runs_under="postgres",
+    ),
+    _Worker(
+        "identity_pg_retention_sweep",
+        "server.identity.workers.pg_retention_sweep",
+        None,
+        "pg_delivery_interval_seconds",
+        idle_interval="pg_delivery_idle_interval_seconds",
+        runs_under="postgres",
+    ),
+    # The compiler-tier upload and shipped-index jobs 30 days after their enqueue, whether
+    # or not their apply worker runs.
+    _Worker(
+        "code_pg_retention_sweep",
+        "server.code.workers.pg_retention_sweep",
+        None,
+        "pg_delivery_interval_seconds",
+        idle_interval="pg_delivery_idle_interval_seconds",
+        runs_under="postgres",
+    ),
+    _Worker(
+        "tasks_pg_retention_sweep",
+        "server.tasks.workers.pg_retention_sweep",
         None,
         "pg_delivery_interval_seconds",
         idle_interval="pg_delivery_idle_interval_seconds",
@@ -415,6 +517,24 @@ _WORKERS: tuple[_Worker, ...] = (
         300,
         runs_under="postgres",
     ),
+    # The retirement of the content key wraps that key deletes made owed, paced by its
+    # statements' own WAL and reads; a pass turns until 80% of its deadline.
+    _Worker(
+        "content_key_retire",
+        "server.erasure.workers.content_key_retire",
+        None,
+        10,
+        max_pass_attr="MAX_PASS_S",
+        runs_under="postgres",
+    ),
+    # The rewrite of the wraps and answer key tables while their deletes are owed one.
+    _Worker(
+        "key_tables_rewrite",
+        "server.erasure.workers.key_tables_rewrite",
+        None,
+        60,
+        runs_under="postgres",
+    ),
     # A tick every 300 s; a namespace's pass is due once a `curator_cadence_seconds`.
     _Worker("curator", "server.memory.workers.curator", "curator_enabled", 300),
     # Always on: naming a namespace's reminder inbox is the opt-in, and a pass with none
@@ -431,6 +551,26 @@ _WORKERS: tuple[_Worker, ...] = (
         900,
         behind_interval="copy_rule_runs_behind_interval_seconds",
     ),
+    # Always on: recounts the label removal summary, an estimate no read is decided by.
+    # A pass with no entry due a count is one statement an org.
+    _Worker("label_upkeep", "server.memory.workers.label_upkeep", None, 300),
+    # Always on under the ClickHouse authority: lands the captures the inbox still holds.
+    _Worker(
+        "capture_sweep",
+        "server.memory.workers.capture_sweep",
+        None,
+        "capture_sweep_interval_seconds",
+        runs_under="clickhouse",
+    ),
+    # Always on under the Postgres authority: the one walk over the record heads that sends
+    # again each one its projection shows with other label columns than its writer's row.
+    # Once the walk has passed, a pass reads nothing.
+    _Worker(
+        "record_relabel", "server.memory.workers.record_relabel", None, 60, runs_under="postgres"
+    ),
+    # Always on: finds the per-item label sets whose items left Loom, for the worklist. A
+    # pass with nothing to check reads the orgs (two statements) and nothing else.
+    _Worker("label_item_upkeep", "server.memory.workers.label_item_upkeep", None, 300),
     # Always on: deletes the KeeperMap keys a dead process left behind.
     _Worker(
         "keeper_sweep",
@@ -481,7 +621,8 @@ _WORKERS: tuple[_Worker, ...] = (
         max_pass_attr="MAX_PASS_S",
         runs_under="postgres",
     ),
-    # Always on: the exports and imports a platform admin queued over the API, one a pass.
+    # Always on: the exports, imports and absorbs a platform admin queued over the API, one a
+    # pass.
     _Worker(
         "instance_transfers",
         "server.cli.instance_jobs",
@@ -496,6 +637,23 @@ _WORKERS: tuple[_Worker, ...] = (
         "memory_conflict_resolver_enabled",
         "memory_conflict_resolver_interval_seconds",
         max_pass_setting="memory_conflict_resolver_max_pass_seconds",
+        needs_llm=True,
+        # Off under LOOM_LLM_PROVIDER=none until an LLM coming into force turns it on:
+        # started then too, `needs_llm` holding every pass until that LLM is in force.
+        # Not always on with a check in each pass, as link_suggestions is: workers.status
+        # would then read it as on while its switch is off everywhere else.
+        starts_while="conflict_resolver_waits_for_llm",
+    ),
+    # One model call per coding capture that wrote rows: kind and link suggestions. Always
+    # on: each pass reads the live switch `memory_link_suggestions_enabled`, which a row
+    # here would read once at boot, and idles while it is off or the model has no key.
+    _Worker(
+        "link_suggestions",
+        "server.memory.workers.link_suggestions",
+        None,
+        "memory_link_suggestions_interval_seconds",
+        max_pass_setting="memory_link_suggestions_max_pass_seconds",
+        needs_llm=True,
     ),
     # Always on: links the facts a row holds by its memory key's link alone to the row.
     # A sweep is cut into passes a minute apart; the next sweep waits the setting.
@@ -518,6 +676,19 @@ _WORKERS: tuple[_Worker, ...] = (
         60,
         max_pass_attr="MAX_PASS_SECONDS",
     ),
+    # Always on: pairs name-only entity mentions and records that share a name or a reused
+    # key with candidate records, as suggestions for a namespace admin; it writes once
+    # every live replica holds the suggestion table. A pass that left a namespace a full
+    # window, or stopped at its deadline, is followed by the next one after the behind
+    # interval.
+    _Worker(
+        "entity_resolution",
+        "server.memory.workers.entity_resolution",
+        None,
+        "knowledge_entity_resolution_interval_seconds",
+        behind_interval="knowledge_entity_resolution_behind_interval_seconds",
+        max_pass_attr="MAX_PASS_SECONDS",
+    ),
     _Worker(
         "orphan_vector_reconcile",
         "server.memory.workers.orphan_vector_reconcile",
@@ -531,10 +702,18 @@ _WORKERS: tuple[_Worker, ...] = (
         "sensitivity_sweep_interval_seconds",
     ),
     _Worker(
+        "conversation_embed_repair",
+        "server.knowledge.workers.conversation_embed_repair",
+        "conversation_embed_repair_enabled",
+        "conversation_embed_repair_interval_seconds",
+        max_pass_live="max_pass_seconds",
+    ),
+    _Worker(
         "conversation_titler",
         "server.knowledge.workers.conversation_titler",
         "conversation_titler_enabled",
         "conversation_titler_interval_seconds",
+        needs_llm=True,
     ),
     _Worker(
         "query_history",
@@ -542,6 +721,7 @@ _WORKERS: tuple[_Worker, ...] = (
         "knowledge_query_history_enabled",
         "knowledge_query_history_interval_seconds",
         max_pass_setting="knowledge_query_history_max_pass_seconds",
+        needs_llm=True,
     ),
     _Worker(
         "knowledge_gaps",
@@ -556,6 +736,7 @@ _WORKERS: tuple[_Worker, ...] = (
         "server.memory.workers.profile_consolidation",
         "profile_consolidation_enabled",
         "profile_consolidation_interval_seconds",
+        needs_llm=True,
     ),
     _Worker(
         "structured_profile",
@@ -564,13 +745,17 @@ _WORKERS: tuple[_Worker, ...] = (
         "structured_profile_interval_seconds",
         idle_interval="structured_profile_idle_interval_seconds",
         max_pass_setting="structured_profile_max_pass_seconds",
+        needs_llm=True,
     ),
     _Worker(
         "reflection_distill",
         "server.memory.workers.reflection_distill",
         "reflection_distill_enabled",
         "reflection_distill_interval_seconds",
+        needs_llm=True,
     ),
+    # Not `needs_llm`: its mirror heal calls no model, so under LOOM_LLM_PROVIDER=none the
+    # pass runs and reads no candidate (`run_pass`).
     _Worker(
         "entity_extractor",
         "server.memory.workers.entity_extractor",
@@ -609,6 +794,24 @@ _WORKERS: tuple[_Worker, ...] = (
         pass_attr="run_reconcile_pass",
         max_pass_attr="RECONCILE_PASS_S",
     ),
+    _Worker(
+        "ontology_code_refs",
+        "server.identity.workers.ontology_refs",
+        "ontology_code_refs_enabled",
+        "ontology_code_refs_interval_seconds",
+        # a follow of a big range writes as it goes and resumes from its cursors
+        max_pass_setting="ontology_code_refs_max_pass_seconds",
+        # A repository's follow reads its mirror: each workers pod follows its own.
+        sharded=True,
+    ),
+    _Worker(
+        "ontology_code_refs_reconcile",
+        "server.identity.workers.ontology_refs",
+        "ontology_code_refs_enabled",
+        "ontology_code_refs_reconcile_interval_seconds",
+        pass_attr="run_reconcile_pass",
+        max_pass_attr="RECONCILE_PASS_S",
+    ),
     # Marks the documents resting on a decision that changed; a namespace whose memory
     # and record writes, rests_on edges and lapses have not moved costs no statement.
     _Worker(
@@ -622,6 +825,15 @@ _WORKERS: tuple[_Worker, ...] = (
         "server.memory.workers.expiry_sweep",
         "memory_expiry_sweep_enabled",
         "memory_expiry_sweep_interval_seconds",
+    ),
+    # Always on: a namespace's `clean_up_auto` is the opt-in, and a pass with none turned on
+    # is two statements: the fleet read and the namespaces.
+    _Worker(
+        "memory_clean_up",
+        "server.memory.workers.clean_up",
+        None,
+        "memory_clean_up_interval_s",
+        behind_interval="memory_clean_up_behind_interval_s",
     ),
     _Worker(
         "delete_version_check",
@@ -638,6 +850,7 @@ _WORKERS: tuple[_Worker, ...] = (
         # P99 113 s measured; the default would be 900 anyway
         # at a 300 s interval, pinned so an interval change cannot lower it.
         max_pass_setting="observe_extract_max_pass_seconds",
+        needs_llm=True,
     ),
     _Worker(
         "extraction_queue",
@@ -660,6 +873,18 @@ _WORKERS: tuple[_Worker, ...] = (
         "server.code.workers.scip_apply",
         "code_scip_apply_enabled",
         "code_scip_apply_interval_seconds",
+    ),
+    # Applies the indexes other Loom instances ship. A first index is larger than a
+    # pass: each pass stops starting rounds at three quarters of its deadline, and the
+    # next continues at the batch's cursor. In Postgres mode every workers pod claims the
+    # shipped batches of its shard group's namespaces as jobs (`sharded`).
+    _Worker(
+        "code_paths_apply",
+        "server.code.workers.paths_apply",
+        "code_paths_apply_enabled",
+        60,
+        max_pass_attr="MAX_PASS_SECONDS",
+        sharded=True,
     ),
     # The per-merge compiler tiers: scip-clang, scip-typescript, scip-python,
     # scip-go and scip-java. Each pass runs under its harness timeout plus headroom, not
@@ -776,8 +1001,27 @@ _WORKERS: tuple[_Worker, ...] = (
         "knowledge_source_sync_enabled",
         "knowledge_source_sync_interval_seconds",
         idle_interval="knowledge_source_sync_idle_interval_seconds",
+        # a pass a dependency outage held marks itself behind
+        behind_interval="knowledge_source_sync_held_interval_seconds",
         # the pass stops starting sources at three quarters of it
         max_pass_setting="knowledge_source_sync_max_pass_seconds",
+        # every workers pod runs it under the Postgres authority, each turn fenced by its
+        # source's lease; the leader alone otherwise (`leader.runs_shards`)
+        sharded=True,
+    ),
+    # Mines decisions from the documents of every source that mines: one scan of each
+    # org's mining homes a pass, then each source's ripe documents newest said first,
+    # under the source's own lease. A document's model reads get as long as the sync pass
+    # gave them. Every workers pod runs it under the Postgres authority, the sources'
+    # leases splitting the work; the leader alone otherwise.
+    _Worker(
+        "decision_mining",
+        "server.knowledge.workers.decision_mining",
+        "knowledge_source_sync_enabled",
+        120,
+        max_pass_setting="knowledge_source_sync_max_pass_seconds",
+        sharded=True,
+        needs_llm=True,
     ),
     # Gives the transcripts an older build wrote their turn maps: Zoom by one re-fetch while
     # the store has them, Drive Meet exports from their stored text. Writes turn maps only.
@@ -787,6 +1031,23 @@ _WORKERS: tuple[_Worker, ...] = (
         "knowledge_source_sync_enabled",
         600,
     ),
+    # Derives a source's stored items again from their stored rows after a profile apply,
+    # a build that applies a new rule class, or a derive a failed wave left pending: a
+    # page a source a round, under the source's turn lease; a settled source reads no
+    # item text. Then gives the items stored before the link writers ran their alias.
+    _Worker(
+        "knowledge_item_derive",
+        "server.knowledge.workers.item_derive",
+        "knowledge_source_sync_enabled",
+        60,
+        # the pass stops starting pages at four fifths of it
+        max_pass_setting="knowledge_source_sync_max_pass_seconds",
+    ),
+    # Records whether each source-asserted link's target resolves: the links written since
+    # its last visit of a namespace, a backfill on the first, and the unresolved rows again
+    # once they age; a link to a scheme its source declares unresolvable is never looked up.
+    # Idle until every replica runs the migration of the check rows' label columns.
+    _Worker("link_target_check", "server.knowledge.workers.link_target_check", None, 300),
     # Asks Zoom about the stored transcripts of a recording source whose store check runs
     # or which follows the store; spends the store's quota for an org. A pass that left
     # checking to do is followed by the next one after the behind interval.
@@ -807,6 +1068,17 @@ _WORKERS: tuple[_Worker, ...] = (
         60,
         # a pass runs the sync worker's turns, under the sync pass's bound
         max_pass_setting="knowledge_source_sync_max_pass_seconds",
+    ),
+    _Worker(
+        "knowledge_source_probes",
+        "server.knowledge.workers.source_probes",
+        "knowledge_source_sync_enabled",
+        # A fixed pass interval: each pass reads source_probe_interval_seconds, which a
+        # runtime update changes, and probes the sources it makes due; it reads the
+        # candidates only once one of them can be due.
+        60,
+        # probes start for 45 s and each ends within the probe timeout's ceiling
+        max_pass_attr="MAX_PASS_S",
     ),
     _Worker(
         "knowledge_source_retire",
@@ -838,6 +1110,16 @@ _WORKERS: tuple[_Worker, ...] = (
         3600,
         behind_interval="knowledge_retired_purge_behind_interval_seconds",
     ),
+    # Reads the deleted-row share of the link, alias, facet and entity tables once an hour,
+    # one statement per table over its tombstone column, for LoomDerivedTableDeletedShare;
+    # writes nothing. A new lease holder reads at once.
+    _Worker(
+        "knowledge_derived_share",
+        "server.knowledge.workers.derived_share",
+        None,
+        3600,
+        first_pass_due="first_pass_due",
+    ),
     # Purges the documents removed for privacy (retention, store deletion, exclusion rules,
     # channel changes, opt-outs, erasure handoffs): every version and copy, within 24 h.
     # A pass that left due records is followed by the next one after the behind interval.
@@ -848,11 +1130,124 @@ _WORKERS: tuple[_Worker, ...] = (
         600,
         behind_interval="knowledge_document_purge_behind_interval_seconds",
     ),
+    # Recounts the term counts of each content namespace marked after a retried or lost
+    # count write, from the postings of its live versions (Postgres authority: content
+    # shards). Its first pass runs at start; a pass runs up to its own setting, which leaves
+    # room for the settle wait after the reads (at most 600 s). A pass that runs out of
+    # time in a namespace's first walk is followed by the next after the behind interval.
+    _Worker(
+        "content_recount",
+        "server.knowledge.workers.content_recount",
+        None,
+        "knowledge_content_recount_interval_seconds",
+        runs_under="postgres",
+        first_pass_due="first_pass_due",
+        behind_interval="knowledge_content_recount_behind_interval_seconds",
+        max_pass_setting="knowledge_content_recount_pass_seconds",
+    ),
+    # Meters each content shard per namespace (Postgres authority: content shards): its
+    # stored bytes once an hour, and the search CPU of each full hour of its search
+    # service's query log once it has flushed. A pass with nothing due reads one row a
+    # shard.
+    _Worker(
+        "content_metering",
+        "server.knowledge.workers.content_metering",
+        None,
+        "content_metering_interval_seconds",
+        runs_under="postgres",
+    ),
+    # Copies the term counts content shards changed, an hour at a time, into the cell's
+    # term statistics, which the lexical leg plans from (Postgres authority: content
+    # shards). A pass that runs out of time with hours left is followed by the next after
+    # the behind interval.
+    _Worker(
+        "content_term_stats",
+        "server.knowledge.workers.content_term_stats",
+        None,
+        "knowledge_content_term_stats_interval_seconds",
+        runs_under="postgres",
+        behind_interval="knowledge_content_term_stats_behind_interval_seconds",
+        max_pass_setting="knowledge_content_term_stats_pass_seconds",
+    ),
+    # Deletes from each content shard, every hour, the rows of the versions whose heads
+    # ended them since the last run and every row of a dropped namespace (Postgres
+    # authority: content shards). Its first pass runs at start.
+    _Worker(
+        "content_masking",
+        "server.erasure.workers.content_masking",
+        None,
+        "content_masking_interval_seconds",
+        runs_under="postgres",
+        first_pass_due="first_pass_due",
+        max_pass_setting="content_masking_pass_seconds",
+    ),
+    # Rewrites content shards' parts without the rows deletes masked, removes erased heads
+    # past their evidence window and recomputes the centres of slices with an erased version
+    # (Postgres authority: content shards): a look every 600 s; a pass starts once a
+    # `content_compaction_interval_hours`, and a shard whose run failed runs at each look.
+    # A shard's rewrite of its masked parts waits for its compaction bound
+    # (`compaction_bound.due`).
+    _Worker(
+        "content_compaction",
+        "server.erasure.workers.content_compaction",
+        "erasure_reclaim_enabled",
+        600,
+        runs_under="postgres",
+        max_pass_setting="content_compaction_pass_seconds",
+    ),
+    # Deletes from each content shard, once a day, the versions of imported documents past
+    # knowledge_retired_version_purge_seconds, and deleted ones past the restore window
+    # (Postgres authority: content shards): a look every 600 s; a shard whose run failed
+    # runs at each look; no statement while the window is 0.
+    _Worker(
+        "content_retired_purge",
+        "server.erasure.workers.content_retired_purge",
+        None,
+        600,
+        runs_under="postgres",
+        max_pass_setting="content_retired_purge_pass_seconds",
+    ),
+    # Backs up the shards of the content warehouses no ClickHouse Cloud service backs up to
+    # content_backup_destination, and deletes the backups no restore in the window needs
+    # (Postgres authority: content shards): a look at each shard every hour, under the
+    # shard's lease.
+    _Worker(
+        "content_backups",
+        "server.knowledge.workers.content_backups",
+        None,
+        3600,
+        runs_under="postgres",
+    ),
+    # Steps the namespaces that change embedding model, then sends each content shard's
+    # queued chunks to the content embedder, every workers pod draining the shards whose
+    # lease it takes (Postgres authority: content shards). A pass runs up to its own
+    # setting, each shard's turn an even share of what is left.
+    _Worker(
+        "content_embed_drain",
+        "server.knowledge.workers.content_embed_drain",
+        None,
+        "content_embed_drain_interval_seconds",
+        runs_under="postgres",
+        max_pass_setting="content_embed_drain_pass_seconds",
+        sharded=True,
+    ),
+    # Raises the probes of each content slice whose sampled recall@10 fell below the floor
+    # (Postgres authority: content shards), once a day and at start; it writes only those
+    # marks, which its next pass computes again from the recall counts.
+    _Worker(
+        "content_recall",
+        "server.knowledge.workers.content_recall",
+        None,
+        86400,
+        runs_under="postgres",
+        first_pass_due="first_pass_due",
+    ),
     # Applies due source changes and removes documents past their source's retention,
     # taking only the sources the deployment-wide reads give work, then runs what a
     # released legal hold let go: per namespace a page of the deferred deletions no hold
-    # covers any more. A pass that left work it could do at once is followed by the next
-    # one after the behind interval.
+    # covers any more, then gives each card owner's copies its card's tags, and last
+    # computes each namespace's daily mode advice. A pass that left work it could do at
+    # once is followed by the next one after the behind interval.
     _Worker(
         "knowledge_source_governance",
         "server.knowledge.workers.source_governance",
@@ -862,9 +1257,22 @@ _WORKERS: tuple[_Worker, ...] = (
         max_pass_attr="MAX_PASS_SECONDS",
         behind_interval="knowledge_source_governance_behind_interval_seconds",
     ),
+    # Refreshes each entity catalogue an approved live source spec declares once it is
+    # due by knowledge_entity_catalog_refresh_s, checked every minute: the operation's
+    # rows become entity records of the declared identity columns only. Removals run
+    # first: a catalogue two complete reads missed, a refresh apart, is marked removed.
+    _Worker(
+        "entity_catalog",
+        "server.knowledge.workers.entity_catalog",
+        None,
+        60,
+        # no run starts that could not finish inside it
+        max_pass_attr="MAX_PASS_SECONDS",
+    ),
     # Backfills the lineage edge of each standing mined decision that has none, and retires,
-    # deletes or keeps the mined decisions whose document left every read; a namespace
-    # whose write mark and documents have not moved costs no statement.
+    # deletes or keeps the mined decisions whose document left every read; a delete for a
+    # provider's terms first purges the rows any writer derived from the decision. A
+    # namespace whose write mark and documents have not moved costs no statement.
     _Worker(
         "decision_cascade",
         "server.memory.workers.decision_cascade",
@@ -872,14 +1280,53 @@ _WORKERS: tuple[_Worker, ...] = (
         300,
         behind_interval="decision_cascade_behind_interval_seconds",
     ),
+    # States again each decision version a privacy removal stripped while another source
+    # still supports it, from its remaining sources' quotes, and purges each one not stated
+    # again 24 hours after the removal. An erasure step: no mining switch or budget stops
+    # it, the notice and the namespace's cost cap do. It runs with no model too, since its
+    # purge at the deadline needs none: each try then fails as the provider's.
+    _Worker(
+        "decision_rederive",
+        "server.memory.workers.decision_rederive",
+        None,
+        60,
+        max_pass_live="max_pass_seconds",
+    ),
     # Builds, verifies and drops the document vector index of each namespace whose
-    # method is `hnsw`; one read of the state table when there is none.
+    # method is `hnsw`, then clusters and checks the coded copy of each whose method is
+    # `ivf`, then splits the oversized clusters of each clustered copy and assigns its
+    # rows of no cluster, counting each hourly, then counts every namespace's copy once a
+    # day and fills the copy of each derived shadow it counts.
     _Worker(
         "knowledge_vector_index",
         "server.knowledge.workers.vector_index",
         None,
         60,
         # the work a pass starts inside its budget, and the statements that end it
+        max_pass_attr="MAX_PASS_SECONDS",
+    ),
+    # Empties the vectors the chunk rows still hold for namespaces whose vector is in the
+    # copy (loom.chunk_ivf), one partition a pass, once every replica runs the migration
+    # that moves them there and while the column is plain, a purge's interval after the
+    # last clear finished; one read of the heartbeats while a replica is older, none for
+    # an hour after a pass found nothing left. It runs at the background traffic class
+    # the supervisor binds every worker to.
+    _Worker(
+        "chunk_vector_clear",
+        "server.knowledge.workers.chunk_vector_clear",
+        None,
+        300,
+        max_pass_attr="MAX_PASS_SECONDS",
+    ),
+    # Judges every vector scope against its method's threshold and writes the scopes
+    # past the report share, or whose graph is not helping, for the threshold report;
+    # one process at a time, under its lease. It changes no method.
+    _Worker(
+        "knowledge_vector_method_watch",
+        "server.knowledge.workers.vector_method_watch",
+        None,
+        300,
+        # inside the work share of its lease
         max_pass_attr="MAX_PASS_SECONDS",
     ),
     # Completes each namespace's postings, checks them hourly and removes the postings
@@ -895,15 +1342,60 @@ _WORKERS: tuple[_Worker, ...] = (
         # the read of every namespace, the budget, and the last batch's count and fill
         max_pass_attr="MAX_PASS_SECONDS",
     ),
-    # Selects the namespaces whose memory vectors get an HNSW index, then builds,
-    # verifies and drops each one's index; one read of the state table when there is
-    # none and the index is turned off.
+    # Builds, verifies and drops the memory vector index of each memory scope whose own
+    # method, or with none the namespace's, is `hnsw`, and the memory chunk index of each
+    # namespace with such a scope; two reads of the state table, one for each index, when
+    # there is none.
     _Worker(
         "memory_vector_index",
         "server.memory.workers.vector_index",
         None,
         60,
         # the work a pass starts inside its budget, and the statements that end it
+        max_pass_attr="MAX_PASS_SECONDS",
+    ),
+    # Builds, verifies and drops the index of each vector class with a shared graph
+    # table, one worker per class, for each namespace whose method for the class is
+    # `hnsw`; one read of the class's state table when there is none. The work a pass
+    # starts stays inside its budget, as the memory index's.
+    _Worker(
+        "code_vector_index",
+        "server.memory.workers.class_vector_index",
+        None,
+        60,
+        pass_attr="run_code_pass",
+        max_pass_attr="MAX_PASS_SECONDS",
+    ),
+    _Worker(
+        "conversations_vector_index",
+        "server.memory.workers.class_vector_index",
+        None,
+        60,
+        pass_attr="run_conversations_pass",
+        max_pass_attr="MAX_PASS_SECONDS",
+    ),
+    _Worker(
+        "entities_vector_index",
+        "server.memory.workers.class_vector_index",
+        None,
+        60,
+        pass_attr="run_entities_pass",
+        max_pass_attr="MAX_PASS_SECONDS",
+    ),
+    _Worker(
+        "tracker_vector_index",
+        "server.memory.workers.class_vector_index",
+        None,
+        60,
+        pass_attr="run_tracker_pass",
+        max_pass_attr="MAX_PASS_SECONDS",
+    ),
+    _Worker(
+        "other_vector_index",
+        "server.memory.workers.class_vector_index",
+        None,
+        60,
+        pass_attr="run_other_pass",
         max_pass_attr="MAX_PASS_SECONDS",
     ),
     _Worker(
@@ -953,6 +1445,7 @@ _WORKERS: tuple[_Worker, ...] = (
         "server.code.workers.summary",
         "code_summary_enabled",
         "code_summary_interval_seconds",
+        needs_llm=True,
     ),
     _Worker(
         "task_lease_sweep",
@@ -1015,8 +1508,7 @@ _WORKERS: tuple[_Worker, ...] = (
         # one bounded tracker read per issue of the window (~2,300 for 90
         # days), sequential: minutes, not the four-interval default
         max_pass_setting="tracker_links_max_pass_seconds",
-        # A namespace with no candidate row runs at boot, not after
-        # crc32(name) % 86400 seconds
+        # A namespace with no candidate row runs at boot, not after the boot wait
         owned_tables=True,
     ),
     _Worker(
@@ -1060,6 +1552,15 @@ _WORKERS: tuple[_Worker, ...] = (
         # 64 slices of a nightly run, two source statements each
         max_pass_setting="code_coverage_import_max_pass_seconds",
     ),
+    _Worker(
+        "live_registration_check",
+        "server.live.workers.checks",
+        "live_registration_check_enabled",
+        # A fixed pass interval: due_for_check picks what live_registration_recheck_s makes
+        # due, and a re-check starts only with RECHECK_NEEDS_S left of the pass.
+        60,
+    ),
+    _Worker("live_promotion", "server.live.workers.promotion", "live_promotion_enabled", 3600),
 )
 
 
@@ -1085,9 +1586,17 @@ def _outside_mode(row: _Worker) -> Mode | None:
 def _is_enabled(row: _Worker) -> bool:
     if _outside_mode(row) is not None:
         return False
-    if row.enabled is not None and not getattr(settings, row.enabled):
+    if not _switched_on(row):
         return False
     return row.also_requires is None or bool(getattr(settings, row.also_requires))
+
+
+def _switched_on(row: _Worker) -> bool:
+    """Whether the row's `enabled` flag starts it: none, on, or off while the row's
+    `starts_while` method answers true."""
+    if row.enabled is None or getattr(settings, row.enabled):
+        return True
+    return row.starts_while is not None and bool(getattr(settings, row.starts_while)())
 
 
 def enabled_workers() -> list[WorkerSpec]:
@@ -1100,6 +1609,20 @@ def enabled_workers() -> list[WorkerSpec]:
 def enabled_worker_names() -> list[str]:
     """The names of the enabled rows, in table order, without importing a worker."""
     return [row.name for row in _WORKERS if _is_enabled(row)]
+
+
+def held_for_llm(needs_llm: bool) -> bool:
+    """A worker whose purpose needs an LLM (`needs_llm`) is held while
+    LOOM_LLM_PROVIDER=none runs no server-side LLM job: the supervisor runs no pass of it.
+    The one rule the supervisor, `worker_meta()` and `llm_held_worker_names` read."""
+    return needs_llm and settings.llm_disabled()
+
+
+def llm_held_worker_names() -> set[str]:
+    """The names of the rows held for an LLM (`held_for_llm`), switched on or not. Such a
+    worker runs no pass that could end the failure streak its last passes left, so that
+    streak is no current failure."""
+    return {row.name for row in _WORKERS if held_for_llm(row.needs_llm)}
 
 
 def runs_nowhere_else() -> bool:
@@ -1121,6 +1644,9 @@ def pass_deadline_seconds(name: str) -> float:
 
 class WorkerMeta(TypedDict):
     enabled: bool
+    # The worker's purpose needs an LLM and LOOM_LLM_PROVIDER=none runs no server-side
+    # LLM job: it waits.
+    llm_off: bool
     # The mode the worker runs under when this process is not in it.
     outside_mode: Mode | None
     interval_seconds: int | float
@@ -1134,6 +1660,7 @@ def worker_meta() -> dict[str, WorkerMeta]:
     return {
         row.name: {
             "enabled": _is_enabled(row),
+            "llm_off": held_for_llm(row.needs_llm),
             "outside_mode": _outside_mode(row),
             "interval_seconds": row.cadence_seconds(),
             "idle_interval_seconds": getattr(settings, row.idle_interval)
@@ -1194,11 +1721,15 @@ def _first_sentence(text: str | None) -> str:
     head = sentence[: limit - 1]
     if sentence[limit - 1] not in " ,;:":  # the cut falls inside a word: drop that word
         head = head.rsplit(" ", 1)[0]
-    drop = ",;:—-/ "
+    drop = ".,;:—-/ "
     if head.count("`") % 2 and not sentence.count("`") % 2:
         # The cut falls inside a code span: end before it and the bracket around it.
         head, drop = head[: head.rfind("`")], drop + "(["
-    return head.rstrip(drop) + "…"
+    head = head.rstrip(drop)
+    if re.search(r"(?:^|(?<=[ (\[]))(?:[eE]\.g|[iI]\.e)$", head):
+        # An "e.g." or "i.e." that introduces nothing goes, with the bracket it opens in.
+        head = head[:-3].rstrip(drop + "([")
+    return head + "…"
 
 
 @dataclass(frozen=True)
@@ -1224,15 +1755,26 @@ ORG_FREE_WORKERS: dict[str, str] = {
     "adoption_telemetry": "sends the deployment's adoption counts; writes no org's rows",
     "recalibration": "probes the embedder for one deployment-wide row",
     "audit_verifier": "checks the audit log's hashes; its alarm rows are its own findings",
+    "governance_journal_drainer": "reads every org's outbox rows, in commit order",
+    "credential_upkeep": "counts the deployment's overdue credentials; writes no org's rows",
     "retention_reconcile": "sets table TTLs, which delete by age",
     "retention_recalc": "recalculates the expiry parts record, so TTLs delete by age",
     "retention_backfill": "writes each row's retention stamps, so TTLs delete by age",
     "retention_restamp": "writes a retention change onto older rows, so TTLs delete by age",
+    "patch_fold": "folds lightweight-update patch parts into their parts within one backup "
+    "interval",
     "document_blob_gc": "deletes originals no live document names",
+    "context_offload_gc": "deletes offload objects no head names",
     "namespace_gc": "erases idle bench namespaces: a deletion",
     "pg_retention_sweep": "deletes rows past their retention, by age",
-    "knowledge_pg_retention_sweep": "deletes rows past their retention, by age",
+    "knowledge_pg_retention_sweep": (
+        "deletes rows past their retention, by age, and adds and drops the published "
+        "document copies' hourly partitions"
+    ),
     "auth_pg_retention_sweep": "deletes rows past their retention, by age",
+    "identity_pg_retention_sweep": "deletes rows past their retention, by age",
+    "code_pg_retention_sweep": "deletes rows past their retention, by age",
+    "tasks_pg_retention_sweep": "deletes tasks ended before their retention, by age",
     "pg_journal_partitions": (
         "adds and drops the journal's hourly partitions, carrying forward the rows a delivery "
         "or a marker still needs"
@@ -1240,34 +1782,58 @@ ORG_FREE_WORKERS: dict[str, str] = {
     "orphan_vector_reconcile": "tombstones vectors whose memory is gone: a deletion",
     "delete_version_check": "finishes deletes their writers asked for",
     "erasure_recovery": "resumes erasures their writers asked for: a deletion",
-    "knowledge_source_retire": "finishes queued source deletions",
     "worker_account_link_sweep": "undoes account links that did not complete: a deletion",
     "knowledge_retired_purge": (
         "deletes replaced versions of imported-class documents and old tombstones of what"
         " documents derive, by age"
     ),
+    "knowledge_derived_share": (
+        "reads deployment-wide row counts of the derived tables; writes no org's rows"
+    ),
     "knowledge_document_purge": (
         "purges documents removed for privacy, at their owner's instruction"
     ),
-    "knowledge_source_governance": (
-        "removes documents by age at the source owner's instruction, and runs what a"
-        " released legal hold let go: deletions their writers asked for"
+    "chunk_vector_clear": (
+        "empties the chunk vectors of every namespace but an access mirror and a derived"
+        " shadow; removes no row"
     ),
     "oauth_signin_state_sweep": "deletes expired sign-in keys",
     "org_directory_sync": "writes the org registry itself, from the router's directory",
     "org_backfill": "registers the cell's orgs in the router's directory",
     "org_delete": "erases the orgs a platform admin deleted: a deletion",
+    "content_masking": (
+        "deletes the rows of ended content versions and of dropped content namespaces: a deletion"
+    ),
+    "content_compaction": (
+        "rewrites content shards' parts without the rows deletes masked, and the centres"
+        " those rows were averaged into: a deletion"
+    ),
+    "content_retired_purge": (
+        "deletes replaced versions of imported-class content documents, and deleted ones past"
+        " the restore window, by age"
+    ),
+    "content_backups": "backs up content shards whole and deletes their old backups",
     "org_usage_recount": "corrects each org's usage counters from its live rows; no org's rows",
     "usage_cost_rollup": "meters each org's share of the stores' work from their own records",
+    "key_tables_rewrite": (
+        "rewrites the tables of wraps and answer keys after their deletes: a deletion"
+    ),
 }
 
 _CODE_TIER = _picks("server.code.app.index.compiler_tier.run_tier")
 
 # Every other worker: the reads its pass picks items with, and its per-item checks.
 ORG_PICKS: dict[str, OrgPicks] = {
+    "embedding_route_recheck": _picks("server.identity.workers.embedding_route_recheck.run_pass"),
     "identity_index_reconcile": _picks(
         "server.identity.workers.identity_index_reconcile.run_pass",
         "server.identity.workers.identity_index_reconcile._round",
+    ),
+    # Its queued source deletions, copy age retirements and a removed org identity source's
+    # retired evidence are deletions; the grace deadlines it stamps are each org's rows.
+    "knowledge_source_retire": _picks(
+        "server.knowledge.app.collection_wide_ack.stamp_due",
+        "server.knowledge.app.collection_wide_ack._stamp_unstamped",
     ),
     # Its masks are deletions; the receipts it stamps are each org's rows.
     "erasure_reclaim": _picks(
@@ -1279,12 +1845,44 @@ ORG_PICKS: dict[str, OrgPicks] = {
         "server.memory.workers.embedding.run_pass",
     ),
     "code_calibration": _picks("server.code.workers.calibration._run"),
+    "security_canary": _picks("server.insights.app.security_canary.takes_org"),
     "knowledge_ingest": _picks(
         ("server.knowledge.store.pg_jobs.due", "server.knowledge.store.ingestions.due"),
-        "server.knowledge.workers.ingest.run_pass",
+        ("server.knowledge.app.ingest_jobs.offered", "server.knowledge.workers.ingest.run_pass"),
+    ),
+    "knowledge_transcribe": _picks(
+        ("server.knowledge.store.pg_jobs.due", "server.knowledge.store.ingestions.due"),
+        "server.knowledge.app.ingest_jobs.offered",
+    ),
+    "content_recount": _picks(
+        "server.knowledge.app.content_recount.recount",
+        "server.knowledge.app.content_recount._marked",
+    ),
+    "content_metering": _picks(
+        "server.knowledge.app.content_metering.meter",
+        "server.knowledge.app.content_metering._namespaces",
+    ),
+    "content_term_stats": _picks(
+        "server.knowledge.app.content_term_stats.refresh",
+        "server.knowledge.app.content_term_stats._page",
+    ),
+    "content_embed_drain": _picks(
+        ("server.knowledge.app.embed_drain.drain", "server.knowledge.app.model_switch.step_all"),
+        (
+            "server.knowledge.app.embed_drain._fill",
+            "server.knowledge.app.embed_drain._prepare",
+            "server.knowledge.app.model_switch.step_all",
+        ),
+    ),
+    "content_recall": _picks(
+        "server.knowledge.app.recall_check.adjust",
+        "server.knowledge.app.recall_check._adjust_shard",
     ),
     "projection_repair": _picks(
-        "server.memory.app.projection_failures.scan_active_projection_failures",
+        (
+            "server.memory.app.projection_failures.scan_active_projection_failures",
+            "server.memory.app.projection_failures.repair_due",
+        ),
         "server.memory.workers.projection_repair.run_pass",
     ),
     # The publish jobs' claim (`pg_publish_jobs`) takes the refused orgs its pass read.
@@ -1306,23 +1904,58 @@ ORG_PICKS: dict[str, OrgPicks] = {
         "server.memory.workers.usage_reconcile.run_pass",
         "server.memory.workers.usage_reconcile._step",
     ),
+    "content_key_retire": _picks(
+        (
+            "server.erasure.store.key_retirement.due",
+            "server.erasure.store.key_retirement.next_in_progress",
+        ),
+        "server.erasure.workers.content_key_retire._turn",
+    ),
     "curator": _picks(
         "server.memory.store.curator.opted_in", "server.memory.workers.curator._tick"
     ),
     "namespace_reminder": _picks("server.memory.app.reminders.run"),
+    "knowledge_vector_method_watch": _picks("server.knowledge.workers.vector_method_watch._pass"),
     "decision_cascade": _picks(
         (
             "server.memory.store.decision_sources.edge_namespaces",
             "server.memory.store.decision_sources.extractor_namespaces",
             "server.memory.store.decision_reviews.reviewed_orgs",
+            "server.memory.store.records.next_maker_org",
         ),
         (
             "server.memory.app.decision_cascade.sweep_namespace",
             "server.memory.app.decision_review.review_records_leg",
+            "server.memory.app.decision_backfill.maker_leg",
         ),
+    ),
+    "decision_rederive": _picks(
+        (
+            "server.memory.store.decision_rederivations.due",
+            "server.memory.store.decision_rederivations.late",
+        ),
+        "server.memory.app.decision_rederive.run_pass",
     ),
     "copy_rule_runs": _picks(
         "server.memory.store.copy_rules.due", "server.memory.workers.copy_rule_runs._pass"
+    ),
+    "record_relabel": _picks(
+        "server.memory.app.records_boot.relabel_page",
+        (
+            "server.memory.app.records_boot.relabel_page",
+            "server.memory.app.records_boot.next_round",
+        ),
+    ),
+    "label_upkeep": _picks(
+        ("server.memory.store.label_removals.orgs", "server.memory.store.declassify.review_orgs"),
+        (
+            "server.memory.workers.label_upkeep._pass",
+            "server.memory.workers.label_upkeep.backlog_pass",
+        ),
+    ),
+    "label_item_upkeep": _picks(
+        "server.memory.store.label_item_upkeep.orgs",
+        "server.memory.workers.label_item_upkeep._pass",
     ),
     # A transfer's orgs are known only once its map is read: it waits as a whole. Under the
     # Postgres authority a transfer job's claim takes it whatever its orgs, under no org,
@@ -1335,12 +1968,30 @@ ORG_PICKS: dict[str, OrgPicks] = {
         "server.memory.workers.conflict_resolver._queued",
         "server.memory.workers.conflict_resolver._resolve_one",
     ),
+    # The stale sweep ends a job past the due read's window; it reads every org's and ends
+    # only an active org's.
+    "link_suggestions": _picks(
+        "server.memory.store.link_suggestions.due_jobs",
+        (
+            "server.memory.workers.link_suggestions._run_one",
+            "server.memory.workers.link_suggestions._sweep_stale",
+        ),
+    ),
     "graph_relink": _picks("server.memory.app.graph_relink.relink"),
     "entity_redecide": _picks(
         "server.memory.store.entity_identity.next_namespace",
         "server.memory.app.entity_redecide._Pass",
     ),
+    "entity_resolution": _picks(
+        "server.identity.store.ontology.next_entity_namespace",
+        "server.memory.app.entity_suggest_pass.run",
+    ),
     "sensitivity_sweep": _picks("server.memory.workers.sensitivity_sweep.run_pass"),
+    "conversation_embed_repair": _picks(
+        "server.knowledge.workers.conversation_embed_repair.run_pass",
+        "server.knowledge.workers.conversation_embed_repair._takes",
+    ),
+    "capture_sweep": _picks("server.memory.workers.capture_sweep.run_pass"),
     "conversation_titler": _picks(
         "server.knowledge.store.conversations.titler_candidates",
         "server.knowledge.workers.conversation_titler.run_pass",
@@ -1387,6 +2038,8 @@ ORG_PICKS: dict[str, OrgPicks] = {
             "server.knowledge.app.link_pass._step",
         ),
     ),
+    "ontology_code_refs": _picks("server.identity.app.ontology_refs_pass.follow_all"),
+    "ontology_code_refs_reconcile": _picks("server.identity.app.ontology_refs.reconcile"),
     "doc_decision_links": _picks(
         "server.knowledge.store.document_links.rests_on_namespaces",
         (
@@ -1398,6 +2051,9 @@ ORG_PICKS: dict[str, OrgPicks] = {
     "memory_expiry_sweep": _picks(
         "server.memory.store.sweeps.find_expired_candidates", "server.memory.app.expiry.run_pass"
     ),
+    "memory_clean_up": _picks(
+        "server.memory.store.clean_up.clean_up_namespaces", "server.memory.app.clean_up_pass.run"
+    ),
     "observe_extract": _picks(
         "server.memory.workers.observe_extract.find_ready_sessions",
         "server.memory.workers.observe_extract.run_pass",
@@ -1408,6 +2064,20 @@ ORG_PICKS: dict[str, OrgPicks] = {
     ),
     "code_ingest": _picks("server.code.app.index.ingest_pass._run"),
     "code_scip_apply": _picks("server.code.workers.scip_apply._run"),
+    "code_paths_apply": _picks(
+        (
+            "server.code.workers.paths_apply._run",
+            "server.code.workers.paths_apply._listed",
+            "server.code.workers.paths_apply._next_ready",
+            "server.code.workers.paths_apply._run_jobs",
+        ),
+        (
+            "server.code.workers.paths_apply._apply_namespace",
+            "server.code.workers.paths_apply._apply_owned",
+            "server.code.workers.paths_apply._publish_bounds",
+            "server.code.workers.paths_apply._settle",
+        ),
+    ),
     "code_scip_delta": _CODE_TIER,
     "code_scip_ts_delta": _CODE_TIER,
     "code_scip_py_delta": _CODE_TIER,
@@ -1418,7 +2088,20 @@ ORG_PICKS: dict[str, OrgPicks] = {
     "code_pr_history": _picks("server.code.workers.pr_history._run"),
     "code_pr_decisions": _picks("server.code.workers.pr_decisions._run"),
     "knowledge_source_sync": _picks("server.knowledge.app.source_sync.run_sync"),
+    "decision_mining": _picks("server.knowledge.app.decision_mining.run_pass"),
+    # Its other legs delete by age or at the writer's request; the catalogue and advice
+    # legs write.
+    "knowledge_source_governance": _picks(
+        (
+            "server.knowledge.app.catalog_leg.run_once",
+            "server.knowledge.app.mode_advice.run_pass",
+        )
+    ),
+    "entity_catalog": _picks("server.knowledge.workers.entity_catalog.run_pass"),
     "discussion_turn_backfill": _picks("server.knowledge.app.turn_backfill.run_backfill"),
+    "knowledge_item_derive": _picks("server.knowledge.app.item_derive.run_pass"),
+    # the pick read takes `refused`; each namespace is checked with org_registry.takes_work
+    "link_target_check": _picks("server.knowledge.app.link_checks.run_pass"),
     # spends an org's store quota: the pick read takes `refused`, each source's slice is
     # checked with org_registry.takes_work
     "knowledge_store_check": _picks(
@@ -1426,11 +2109,32 @@ ORG_PICKS: dict[str, OrgPicks] = {
         "server.knowledge.app.store_check.run_lane",
     ),
     "knowledge_source_requests": _picks("server.knowledge.app.source_requests.run_once"),
-    "knowledge_vector_index": _picks("server.core.vectors.index.build.run_once"),
-    "knowledge_chunk_terms": _picks("server.knowledge.workers.chunk_terms.run_once"),
-    "memory_vector_index": _picks(
-        ("server.memory.app.vector_index_build.select", "server.core.vectors.index.build.run_once")
+    # probes upstreams with an org's credentials: the pass takes `refused`, and each source
+    # is checked with org_registry.takes_work when the candidates are read
+    "knowledge_source_probes": _picks(
+        "server.knowledge.app.scheduled_probes.run_once",
+        "server.knowledge.app.scheduled_probes._candidates",
     ),
+    # The `ivf` pass and the copy count check the orgs of the state the `hnsw` pass read,
+    # and read none; the shadows' clusters pass reads its targets' rows and checks each
+    # org with org_registry.takes_work.
+    "knowledge_vector_index": _picks(
+        "server.core.vectors.index.build.run_once",
+        (
+            "server.core.vectors.index.build.run_once",
+            "server.knowledge.app.vector_ivf_build.run_once",
+            "server.knowledge.app.vector_copy_state._write",
+            "server.knowledge.app.shadow_clusters.run_once",
+            "server.knowledge.app.vector_ivf_maintenance.run_once",
+        ),
+    ),
+    "knowledge_chunk_terms": _picks("server.knowledge.workers.chunk_terms.run_once"),
+    "memory_vector_index": _picks("server.core.vectors.index.build.run_once"),
+    "code_vector_index": _picks("server.core.vectors.index.build.run_once"),
+    "conversations_vector_index": _picks("server.core.vectors.index.build.run_once"),
+    "entities_vector_index": _picks("server.core.vectors.index.build.run_once"),
+    "tracker_vector_index": _picks("server.core.vectors.index.build.run_once"),
+    "other_vector_index": _picks("server.core.vectors.index.build.run_once"),
     "knowledge_source_push": _picks("server.knowledge.workers.source_push.run_pass"),
     "code_embed_recovery": _picks(
         "server.code.workers.embed_recovery._run",
@@ -1445,7 +2149,12 @@ ORG_PICKS: dict[str, OrgPicks] = {
     "tracker_test_daily": _picks("server.tracker.workers.test_daily._run"),
     "code_summary": _picks("server.code.workers.summary._run"),
     "task_lease_sweep": _picks(
-        ("server.tasks.store.repo.sweep_candidates", "server.tasks.store.repo.lease_strays"),
+        (
+            "server.tasks.store.repo.sweep_candidates",
+            "server.tasks.store.repo.lease_strays",
+            "server.tasks.store.pg_tasks.due_leases",
+            "server.tasks.store.pg_tasks.stale_triage",
+        ),
         ("server.tasks.app.sweep.sweep_once", "server.tasks.app.sweep.reconcile_leases"),
     ),
     "mcp_session_run_sweep": _picks("server.tasks.app.run._close_each"),
@@ -1459,10 +2168,27 @@ ORG_PICKS: dict[str, OrgPicks] = {
     "tracker_embed": _picks("server.tracker.workers.embed._run"),
     "code_backport_gaps": _picks("server.code.workers.backport_gaps._run"),
     "code_coverage_notify": _picks(
-        "server.code.store.coverage_watches.pending_watches", "server.code.app.watches.notify_once"
+        (
+            "server.code.store.coverage_watches.pending_watches",
+            "server.code.store.pg_coverage_watches.pending",
+        ),
+        "server.code.app.watches.notify_once",
     ),
     "code_coverage_import": _picks("server.code.workers.coverage_import.run_pass"),
+    "live_registration_check": _picks(
+        ("server.live.workers.checks.run_pass", "server.live.store.specs.probes_due"),
+        ("server.live.workers.checks.run_pass", "server.live.workers.checks._probe_registration"),
+    ),
+    "live_promotion": _picks("server.live.workers.promotion.run_pass"),
 }
+
+# The ORG_PICKS workers that write only for a configured repository entry, a registry row
+# or an operator entry: the compiler tiers, whose passes run over `configured_repos`. An
+# org's stop wait leaves them out for an org that never held one
+# (`org_delete.stop_bound_s`); every other code worker counts for every org, as
+# `code_scip_apply` applies the batches a namespace indexed by the CLI alone uploads
+# (tests/unit/test_worker_org_picks.py).
+REPOSITORY_WORKERS = frozenset(n for n, p in ORG_PICKS.items() if p is _CODE_TIER)
 
 # The publication lanes (server/memory/app/pg_lanes.py) follow the same rule: their claim
 # leaves out the refused orgs and each pass step checks its claims (`_Pass.takes`).
@@ -1475,8 +2201,18 @@ LANE_PICKS = _picks(
 NOT_PICKS: dict[str, str] = {
     "server.auth.pg_attempts._expire_sql": "deletes expired attempt counts",
     "server.auth.pg_claims.EXPIRE_SQL": "deletes expired sign-in state keys",
+    "server.auth.pg_oauth_store.expire": "deletes OAuth state past its expiry",
+    "server.auth.pg_oauth_store.expire_used_clients": "deletes used clients after 90 days",
+    "server.auth.pg_revocation.expire": "deletes revocations 10 days past expiry",
+    "server.code.store.pg_coverage_watches._EXPIRE_DELIVERED": (
+        "deletes watches delivered 3 days ago"
+    ),
+    "server.code.store.pg_coverage_watches._EXPIRE_UNDELIVERED": (
+        "deletes watches still undelivered 30 days after they were last watched"
+    ),
     "server.core.content_deliveries.sweep_expired": "deletes content sends' expired rows",
     "server.core.idempotency.sweep_expired": "deletes expired keys",
+    "server.core.jobs._DELETE_QUIET": "deletes the quiet jobs a retention sweep read",
     "server.core.jobs._ERASE_FINISHED_NAMESPACES": "deletes an erased scope's finished jobs",
     "server.core.jobs._ERASE_FINISHED_USER": "deletes an erased scope's finished jobs",
     "server.core.jobs._SWEEP_ENQUEUED": "deletes jobs enqueued before their retention",
@@ -1488,15 +2224,35 @@ NOT_PICKS: dict[str, str] = {
     "owed, would keep a stale row that admits what its head took away",
     "server.core.scan_slots.CLAIM_SQL": "takes a scan slot for a search, no queued work",
     "server.erasure.store.pg_ledger.sweep": "deletes ledger rows by age",
+    "server.erasure.store.key_retirement._SKIP_HELD": (
+        "re-wraps the rows of `content_keys.RETIRED_KEY_TABLES` of an org its retirement "
+        "claimed, skipping a row a delete holds"
+    ),
+    "server.erasure.store.key_retirement._heap_page": (
+        "re-wraps the rows of an org its retirement claimed, skipping a row a delete holds"
+    ),
+    "server.erasure.store.key_retirement._key_page": (
+        "re-wraps the rows of an org its retirement claimed, skipping a row a delete holds"
+    ),
+    "server.identity.store.pg_invites.EXPIRE_SQL": "deletes invitations a week past expiry",
+    "server.knowledge.store.pg_conversation_states.delete_older": (
+        "deletes the message heads a retention round found past their window"
+    ),
     "server.knowledge.store.pg_documents.sweep_erasure_evidence": "deletes old evidence",
     "server.knowledge.store.pg_documents.sweep_settled": "deletes settled deliveries",
     "server.knowledge.store.pg_jobs._EXPIRE": "deletes expired jobs",
+    "server.knowledge.store.pg_jobs._FILL_ROUTE": (
+        "fills the route format by key for a job `pg_jobs.due` read"
+    ),
     "server.knowledge.store.pg_jobs._TAKE": "takes by key a job `pg_jobs.due` read",
     "server.knowledge.store.pg_uploads._EXPIRE": "deletes expired uploads",
     "server.memory.store.pg_extraction_jobs._DROPPABLE": "fails requests waiting too long",
     "server.memory.store.pg_memory.sweep_erasure_evidence": "deletes old evidence",
     "server.memory.store.pg_memory.sweep_settled": "deletes settled deliveries",
     "server.memory.store.pg_memory.sweep_staged": "deletes staged vectors no delivery owes",
+    "server.memory.store.run_reads_pg._sweep_expired_rows": (
+        "deletes runs' read records and item entries past their expiry"
+    ),
     "server.memory.store.summary_sources._OPEN_DELIVERY": (
         "deletes a namespace's digest deliveries past their lease as a send opens its own"
     ),
@@ -1510,6 +2266,8 @@ NOT_PICKS: dict[str, str] = {
 _MEMORY_RETENTION = ("server.memory.workers.pg_retention_sweep",)
 _KNOWLEDGE_RETENTION = ("server.knowledge.workers.pg_retention_sweep",)
 _ORG_DELETE = ("server.erasure.app.org_delete",)
+_ORG_DELETE_CONTENT = ("server.erasure.app.org_delete", "server.erasure.app.org_delete_content")
+_KEY_RETIRE = ("server.erasure.workers.content_key_retire",)
 
 # The Postgres writes only leader-run code sends (a worker pass or a leader duty, never a
 # request, a CLI, a bench or a gate), each with the modules that may reference it: every
@@ -1519,8 +2277,10 @@ _ORG_DELETE = ("server.erasure.app.org_delete",)
 LEADER_WRITES: dict[str, tuple[str, ...]] = {
     "server.core.leases.sweep_dead_keys": ("server.workers.keeper_sweep",),
     "server.core.org_registry.sweep_readers": ("server.core.instances",),
-    # The cell heartbeat sweep, which the leader's beat (`tick`, its own module) runs.
+    # The instance and cell heartbeat sweeps, which the leader's beat (`tick`, its own
+    # module) runs.
     "server.core.instances._prune": (),
+    "server.core.pg_instances.prune": ("server.core.instances",),
     "server.erasure.store.pg_ledger.sweep": ("server.erasure.workers.recovery",),
     "server.erasure.store.pg_ledger.backfill": ("server.erasure.workers.recovery",),
     "server.memory.store.pg_memory.fold_usage": (
@@ -1540,14 +2300,26 @@ LEADER_WRITES: dict[str, tuple[str, ...]] = {
     "server.identity.store.pg_transfers.sweep": ("server.cli.instance_jobs",),
     "server.core.jobs.sweep_expired": ("server.identity.store.pg_transfers",),
     "server.core.jobs.sweep": (
+        "server.memory.app.projection_failures",
         "server.memory.store.pg_delete_checks",
         "server.workers.pg_publish_jobs",
     ),
     "server.core.jobs.sweep_enqueued": (
         "server.memory.store.pg_delete_checks",
         "server.memory.app.extraction_queue",
+        "server.memory.workers.webhook_deliver",
     ),
     "server.memory.app.extraction_queue.sweep_jobs": ("server.memory.workers.extraction_queue",),
+    "server.core.jobs.delete_quiet": ("server.code.store.index.upload_jobs",),
+    "server.code.store.index.upload_jobs.sweep": (
+        "server.code.store.index.pg_scip_jobs",
+        "server.code.store.index.pg_paths_jobs",
+    ),
+    "server.code.store.index.pg_scip_jobs.sweep": ("server.code.workers.pg_retention_sweep",),
+    "server.code.store.index.pg_paths_jobs.sweep": ("server.code.workers.pg_retention_sweep",),
+    "server.memory.app.projection_failures.sweep_repairs": (
+        "server.memory.workers.projection_repair",
+    ),
     "server.memory.store.pg_delete_checks.sweep_finished": _MEMORY_RETENTION,
     "server.memory.store.pg_delete_checks.sweep_expired": _MEMORY_RETENTION,
     # Each publish kind's sweep of its finished jobs.
@@ -1557,13 +2329,27 @@ LEADER_WRITES: dict[str, tuple[str, ...]] = {
     "server.identity.store.org_replica.mark_backfilled": ("server.identity.workers.org_backfill",),
     "server.erasure.app.org_delete.run": ("server.erasure.workers.org_delete",),
     "server.erasure.store.org_deletions.start": _ORG_DELETE,
-    "server.erasure.store.org_deletions.save": _ORG_DELETE,
+    "server.erasure.store.org_deletions.save": _ORG_DELETE_CONTENT,
+    # One fenced transaction: the org's content keys deleted and the step saved.
+    "server.erasure.app.org_delete_content.key_step": _ORG_DELETE,
     # These two write only on the `conn` of the batch's fenced transaction.
     "server.erasure.store.org_deletions.raise_quiet": _ORG_DELETE,
     "server.erasure.store.org_scope.delete_pg_batch": _ORG_DELETE,
     "server.memory.store.pg_journal.trim_redactions": (
         "server.memory.workers.pg_journal_partitions",
     ),
+    "server.core.store.governance_outbox.delete_journalled": (
+        "server.workers.governance_journal_drainer",
+    ),
+    "server.erasure.store.key_retirement.claim": _KEY_RETIRE,
+    "server.erasure.store.key_retirement.heap_page": _KEY_RETIRE,
+    "server.erasure.store.key_retirement.key_page": _KEY_RETIRE,
+    "server.erasure.store.key_retirement.rewrap_held": _KEY_RETIRE,
+    "server.erasure.store.key_retirement.table_page": _KEY_RETIRE,
+    "server.erasure.store.key_retirement.rewrap_held_rows": _KEY_RETIRE,
+    "server.erasure.store.key_retirement.finish": _KEY_RETIRE,
+    # Called by `key_tables.rewrite`, its own module, after the rewrite's dedicated session.
+    "server.erasure.store.key_tables._record": (),
 }
 
 # The Postgres writes leader-run code sends that LEADER_WRITES leaves out, and why: (a) a
@@ -1571,11 +2357,47 @@ LEADER_WRITES: dict[str, tuple[str, ...]] = {
 # claim of its own orders it against a later writer; (c) DDL whose overlapping passes are
 # harmless. A new leader-only write is fenced, or named here with its reason.
 UNFENCED_LEADER_WRITES: dict[str, str] = {
+    "server.core.governance_journal_store.PostgresStore.append": (
+        "(b) the head row's lock orders it against a later writer, which appends after it "
+        "or finds its ids held"
+    ),
+    "server.core.governance_journal_store.PostgresStore.data_key_for_seal": (
+        "(b) its month's primary key: a later writer's insert does nothing, and every writer "
+        "seals with the key it reads back"
+    ),
     "server.auth.pg_attempts._expire_sql": (
         "(b) each row's lock: an overlapping pass skips the rows this one deletes"
     ),
     "server.auth.pg_claims.EXPIRE_SQL": (
         "(b) each row's lock: an overlapping pass skips the rows this one deletes"
+    ),
+    "server.auth.pg_oauth_store.expire": (
+        "(b) each row's lock: an overlapping pass skips the rows this one deletes"
+    ),
+    "server.auth.pg_oauth_store.expire_used_clients": (
+        "(b) each row's lock: an overlapping pass skips the rows this one deletes"
+    ),
+    "server.auth.pg_revocation.expire": (
+        "(b) each row's lock: an overlapping pass skips the rows this one deletes"
+    ),
+    "server.code.store.pg_coverage_watches._EXPIRE_DELIVERED": (
+        "(b) each row's lock: an overlapping pass skips the rows this one deletes"
+    ),
+    "server.code.store.pg_coverage_watches._EXPIRE_UNDELIVERED": (
+        "(b) each row's lock: an overlapping pass skips the rows this one deletes"
+    ),
+    "server.identity.store.pg_invites.EXPIRE_SQL": (
+        "(b) each row's lock: an overlapping pass skips the rows this one deletes"
+    ),
+    "server.memory.store.run_reads_pg._sweep_expired_rows": (
+        "(b) each row's lock: an overlapping pass skips the rows this one deletes"
+    ),
+    "server.knowledge.store.pg_conversation_states.delete_older": (
+        "(b) each row's lock, and the round's version bound spares a head written since"
+    ),
+    "server.memory.store.pg_context_offloads.sweep_expired": (
+        "(b) its expiry bound spares a head a write replaced since, and an expired head's "
+        "object deleted twice is harmless"
     ),
     "server.memory.store.pg_memory.claim_due": (
         "no leader write: every serving process's publication lanes and a write's admission "
@@ -1610,12 +2432,19 @@ UNFENCED_LEADER_WRITES: dict[str, str] = {
     "server.core.jobs._ERASE_FINISHED_NAMESPACES": "(a) an erasure's step, a request's too",
     "server.core.jobs._ERASE_FINISHED_USER": "(a) an erasure's step, a request's too",
     "server.knowledge.store.pg_jobs._TAKE": "(b) a job's claim, by its lease",
+    "server.knowledge.store.pg_jobs._FILL_ROUTE": (
+        "(b) the row lock skips a concurrent writer and the update fills only an empty route format"
+    ),
     "server.memory.store.pg_extraction_jobs._DROPPABLE": (
         "(b) a SKIP LOCKED pick of waiting jobs, each failed with its token raised: an "
         "overlapping pass finds it failed"
     ),
     "server.cli.instance_jobs._run": "(b) a ledger transfer's run, under its lease",
-    "server.memory.store.pg_journal.add_partition": "(c) DDL: two passes at once are harmless",
+    "server.core.hourly_partitions.add_partition": "(c) DDL: two passes at once are harmless",
+    "server.core.hourly_partitions.drop_partitions": (
+        "(b, c) DDL under a session advisory lock: a second pass at once skips the drops, "
+        "and a later one finds each partition gone"
+    ),
     "server.memory.store.pg_journal.drop_past": (
         "(b, c) DDL and its carry-forward, under a session advisory lock: a second pass at "
         "once skips the drops, and a later one finds each partition gone"
@@ -1636,5 +2465,24 @@ UNFENCED_LEADER_WRITES: dict[str, str] = {
     "server.core.pg_mirrors._CLAIM": (
         "no leader write: the mirror sender of whichever serving process holds its table's "
         "lease claims, under a SKIP LOCKED claim and its token"
+    ),
+    "server.memory.store.records_copy.republish": (
+        "(a) `loom reconcile` sends it too; (b) the keys' record locks, under which it sends "
+        "only a head no write replaced since its read"
+    ),
+    "server.core.mode_steps.advance": (
+        "a deposed pass's cursor sets the record relabel back at most: the pages read again "
+        "send only a head whose projection row still differs from its writer's row or its "
+        "stored label"
+    ),
+    "server.core.mode_steps.mark_passed": (
+        "only a pass that read every head and then finds no beat below the record labels "
+        "after the walk started writes it; the beat stays, so a pass after a restart deletes "
+        "the row instead"
+    ),
+    "server.core.mode_steps.forget": (
+        "(a) `loom reconcile` sends it too; a deposed pass's delete starts the record relabel "
+        "again at most, and a deposed cursor written after it is deleted again, since the "
+        "beat that called for the delete stays"
     ),
 }

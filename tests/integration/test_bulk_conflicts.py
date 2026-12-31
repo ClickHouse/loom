@@ -18,10 +18,16 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
+from tests.integration._resources import from_outside  # noqa: E402
+
 
 def _post(base: str, token: str, op: str, payload: dict[str, Any]) -> httpx.Response:
     with httpx.Client(base_url=base, timeout=30.0) as c:
-        return c.post(f"/v1/{op}", json=payload, headers={"Authorization": f"Bearer {token}"})
+        return c.post(
+            f"/v1/{op}",
+            json=from_outside(op, payload),
+            headers={"Authorization": f"Bearer {token}"},
+        )
 
 
 @pytest.fixture
@@ -139,6 +145,7 @@ def test_bulk_close_but_different_write_is_conflicted_and_cross_linked(ctx) -> N
             "memory_key": "retention",
             "value": "Logs are retained for 30 days in the primary region.",
             "memory_type": "semantic",
+            "wait_for_verdict": True,
         },
     )
     assert r.status_code == 200, r.text

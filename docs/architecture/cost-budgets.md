@@ -8,9 +8,21 @@ namespace ceiling. Admission refuses paid synthesis when either is reached, and 
 routing uses the larger spend fraction. `memory.ask`, including its whole-document
 route, `code.ask`, `knowledge.synthesize` and `code.search` query expansion supply the
 logical user recorded in the ledger. Namespace-wide workers keep their namespace accounting;
-a token subject is never substituted for an unattributed user. The extraction queue
-is the exception: a replay's row carries the user the deferred request named, so its
-spend counts toward that user's cap and can refuse that user's paid synthesis. These
+a token subject is never substituted for an unattributed user. A registered source's sync
+turn writes one worker row in the source's namespace with what the turn spent, its
+embedding calls included, so that namespace's cap counts its sources' syncs. The row's
+operation, `worker.<name>.turn`, is its own, so the decision mining worker's share of the
+cap (`worker.decision_mining`) reads its model calls alone. Within that share each source
+mines within a daily budget of its own, summed per UTC day in `loom.decision_mining_spend`
+from what each document's extraction and lineage calls spent, and checked before each
+document against the day's sum, read once a turn under the source's mining lease, plus
+what the turn has spent since; a spent budget queues the source's documents for a later
+day and drops none
+([mining budget](../features/knowledge.md#a-sources-mining-budget-and-selection)). A
+mirror's turn files its spend under the mirror instead
+(`server.knowledge.app.private_sync`). The extraction
+queue is the exception: a replay's row carries the user the deferred request named, so
+its spend counts toward that user's cap and can refuse that user's paid synthesis. These
 soft controls do not reserve spend or establish a billing identity.
 
 ## The spend read
@@ -19,12 +31,15 @@ Every cap read sums `loom.agent_spend_hourly` plus the ledger rows its last refr
 not folded yet, in one statement. Scope `n` rows hold a namespace's spend per operation
 and hour; scope `u` rows hold a named user's spend per hour across operations, since no
 caller holds a user to one operation's share. A row that names no user (`''` or `-`)
-counts in the namespace's rows only. The refreshable view `agent_spend_hourly_refresh`
-folds both event stores once a minute, as `sli_minute_refresh` does ([request
-SLIs](../features/observability/telemetry.md)): by when ClickHouse took each row
-(`ingested_at`), at most an hour per refresh, never later than 70 seconds ago. One read
-of the event stores feeds both scopes through `GROUPING SETS`. Its mark sits in a scope
-`w` sentinel row under org and namespace `''`, so the view, the guards' tail and the
+counts in the namespace's rows only. Scope `b` rows hold a bot's spend per hour across the
+org's namespaces (namespace `''`, the bot in `user_id`, from the ledger's `bot` column),
+which a bot's daily cost quota reads ([rate limits](failure-and-recovery.md#rate-limits));
+the namespace and user caps read `n` and `u` only. The refreshable view
+`agent_spend_hourly_refresh` folds both event stores once a minute, as
+`sli_minute_refresh` does ([request SLIs](../features/observability/telemetry.md)): by
+when ClickHouse took each row (`ingested_at`), at most an hour per refresh, never later
+than 70 seconds ago. One read of the event stores feeds the three scopes through
+`GROUPING SETS`. Its mark sits in a scope `w` sentinel row under org and namespace `''`, so the view, the guards' tail and the
 probe read it by key prefix. The view inserts with one thread and squashes its output
 into one block (`max_insert_threads = 1`, `min_insert_block_size_rows`), so a refresh
 writes one part and its rows commit with their mark. The tail is the ledger rows taken
@@ -50,22 +65,25 @@ refresh reads the scrubbed rows. When the latest refresh failed, the wait answer
 `SYSTEM REFRESH VIEW` on `loom.*`, which the server checks at boot. A grant revoked after
 boot fails the step as `RefreshGrantMissing`, the server log names the `GRANT`, and the
 recovery worker abandons the erasure after its five attempts, to be requested again after
-the grant. The `n` rows stay, as the cost rollups do.
+the grant. The `n` rows stay, as the cost rollups do, and so do the `b` rows, which name
+a bot and an org, never a person.
 
 ## Each process's read
 
-A process keeps one entry per namespace, read in one statement (`spend_sql`): the
-namespace's caps and alert inbox, its spend by operation and, where a positive user cap
-applies or a status call asks for a user, its spend by named user. An entry answers every
-check for `LOOM_BUDGET_SPEND_CACHE_SECONDS` (60 s). Past that, a check that goes ahead
-uncapped when its read fails (a request's paid call, the code index) is still answered
-from it, up to `LOOM_BUDGET_SPEND_STALE_SECONDS` (600 s), while the process reads it again
-in the background: the namespaces that went stale within one second are read again in one
+A process keeps one entry per namespace: the namespace's caps and alert inbox, its spend by
+operation and, where a positive user cap applies or a status call asks for a user, its spend
+by named user. Under ClickHouse-only one statement reads the entry (`spend_sql`); under the
+Postgres authority the caps and inbox come from the registry's head and the spend from one
+ClickHouse statement, matched by namespace. An entry answers every check for
+`LOOM_BUDGET_SPEND_CACHE_SECONDS` (60 s). Past that, a check that goes ahead uncapped when
+its read fails (a request's paid call, the code index) is still answered from it, up to
+`LOOM_BUDGET_SPEND_STALE_SECONDS` (600 s), while the process reads it again in the
+background: the namespaces that went stale within one second are read again in one
 statement, and a check that must read one of them in line waits for that read. Every other
 check reads again in line, so the assistant's share and `cost.budget_status` still refuse
 when the read fails. A worker that does not spend on an unread cap (`fail_open=False`)
-flushes its own ledger rows and reads uncached, reading no user's spend unless it names
-one. No read waits for Keeper: none is sequentially consistent.
+flushes its own ledger rows and reads uncached, reading no user's spend unless it names one.
+No read waits for Keeper: none is sequentially consistent.
 
 A read that fails backs its namespace off for a random half to one TTL, at least a
 second, and no background read of it is sent until then: an entry inside the stale window
@@ -106,6 +124,18 @@ spend, including marked requests. Namespace and org totals remain numeric.
 Transport admission enforces a token's pinned user. Namespace and org modes retain their
 existing read scopes. The [cost guide](../features/observability/cost-and-usage.md#daily-spend-caps)
 describes configuration and warning timing.
+
+A cap compares priced spend only: a call on a model the price table has no price for that
+kind of call (completion or embedding) counts in the ledger row's `unpriced_calls`, and its
+real price is not in the row's cost ([unpriced models](../features/observability/cost-and-usage.md#limits-and-failure-modes)).
+So status also counts the ops in the spend's window and scope that called such a model
+(`namespace_unpriced_ops_24h` and `org_unpriced_ops_24h` in
+`server/insights/store/cost.py`, each beside its spend read), and answers `partial` when
+it counts one, with the count as `unpriced_ops` (`null` where user spend is withheld). The
+count derives from each op's model, which for a marked request goes to a verified platform
+admin alone, so for every other caller it covers unmarked ops only. `partial` qualifies
+`over_cap`, which is answered either way. The guards read `budget_snapshot` alone, so no
+guarded path gains the statement.
 
 An optional `budget_alert_inbox` must name an existing inbox owned by the budget's
 namespace in the same org. `namespace.register` (`collection.budget_set` for a
@@ -201,10 +231,10 @@ must therefore preserve and restore policy rather than rely on it surviving roll
 
 ## Source entry points
 
-- `server/observability/budget.py`: `budget_snapshot` answers the guards and status from the process's entry; `spend_sql` is the one statement that reads it.
+- `server/observability/budget.py`: `budget_snapshot` answers the guards and status from the process's entry; `_read` reads it, in one statement (`spend_sql`) under ClickHouse-only and as the head's caps and the spend apart under the Postgres authority.
 - `schemas/migrations/170_agent_spend_hourly.sql`: the hourly spend rollup and its view.
-- `server/tasks/app/budget_notifications.py`: `deliver` owns warning claims and erasure fences.
-- `server/tasks/store/budget_notifications.py`: the event read and insert, and under the Postgres authority the claim row's statements.
+- `server/tasks/app/budget_notifications.py`: a warning as an inbox notice; `server/tasks/app/inbox_notices.py`: `deliver` owns notice claims and erasure fences.
+- `server/tasks/store/inbox_notices.py`: the event read and insert, and under the Postgres authority the claim row's statements.
 - `server/tasks/store/repo.py`: `events_since` applies warning scope before cursor pagination.
 - `server/tasks/app/reads.py` and `server/tasks/app/watch_routes.py`: polling and streaming readers bind that scope.
 - `server/erasure/store/steps_ledgers.py`: warning-writer leases protect task-event deletion.

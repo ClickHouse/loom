@@ -1,19 +1,17 @@
 """memory.instructions_plan: the edit that brings an instruction file up to date with the
 rules Loom holds for the repository.
 
-`World` replaces the store, the head reads, the served-days read, the out-of-date read,
-the embedder and the namespace checks: it keeps the memories, their refs, their event flags
-and the token's reach in memory.
+`World` (`tests.unit.instructions_world`) replaces the store, the head reads and the
+namespace checks.
 """
 
 from __future__ import annotations
 
-import hashlib
+import functools
 import logging
-import math
-from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime, timedelta
+from dataclasses import replace
+from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 import pydantic
@@ -21,316 +19,64 @@ import pytest
 from clickhouse_connect.driver.exceptions import DatabaseError
 from loom import instruction_sync as sync
 
-from server.auth import authz
+from server.auth import authz, namespace_labels
 from server.code.app import memory_links
 from server.code.domain.index import repos
 from server.code.domain.index.repos import RegistryUnread
-from server.core.errors import ValidationError
-from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
-from server.memory.api.models_instructions import InstructionsPlanInput, InstructionsPlanOutput
+from server.core import ch_params, label_scope, pg
+from server.core.errors import BackendUnavailableError, ValidationError
+from server.core.label_scope import LabelScope
+from server.identity.domain.read_scope import ReadFilters
+from server.memory.api.models_instructions import InstructionsPlanInput
 from server.memory.app import event_ref_reads, instructions, instructions_plan
 from server.memory.app.code_link_reads import memory_inputs
 from server.memory.app.embedder_calibration import CalibrationResult, derive_thresholds
-from server.memory.app.event_ref_reads import Marked
 from server.memory.domain.event_refs import EventFlag
-from server.memory.domain.instruction_lines import id12, marker_for
+from server.memory.domain.instruction_lines import id12
+from server.memory.domain.labels import SUPERSEDED_TRACE
 from server.memory.store import code_links as link_store
 from server.memory.store import event_refs as ref_store
-from server.memory.store.instructions import Located, LocateTooBroad, RefRow
-from server.memory.store.rows import MemoryRow
+from server.memory.store import instructions as refs_store
+from server.memory.store import reads
+from server.memory.store.instructions import LeftOutHead, LocateTooBroad
+from server.memory.store.rows import ZERO_UUID
 from server.observability import degradations
 from server.operations.base import Role
 from server.settings import settings
+from tests.unit.ch_fake import RecordingCH
+from tests.unit.clickhouse_local import CLICKHOUSE
 from tests.unit.event_ref_fakes import WIDGETS, WIDGETS_TAG, marked_head, repo_entry
+from tests.unit.instruction_refs_fakes import refs_on_local
+from tests.unit.instructions_world import (
+    ASSISTANT,
+    ORG,
+    RULE,
+    TAG,
+    USER,
+    World,
+    added_ids,
+    line,
+    mark,
+    mid,
+    plan,
+    sha,
+)
+from tests.unit.instructions_world import world as world  # the fixture
 
-ORG = "acme"
-TAG = "repo:0123456789"
-USER = (TAG, "source:claude-code", "source_role:user")
-ASSISTANT = (TAG, "source:claude-code", "source_role:assistant")
-RULE = "Run make check before a push."
-
-
-def mid(i: int) -> str:
-    return f"{i:08x}-aaaa-4bbb-8ccc-dddddddddddd"
-
-
-def sha(value: str) -> str:
-    return hashlib.sha256(value.encode()).hexdigest()
-
-
-def mark(i: int, value: str) -> str:
-    return marker_for(mid(i), sha(value))
-
-
-def line(i: int, value: str) -> str:
-    return f"- {value} <!-- {mark(i, value)} -->"
-
-
-@dataclass
-class World:
-    """The memories a locate finds, their current versions, the refs, and the token."""
-
-    located: list[Located] = field(default_factory=list)
-    heads: dict[tuple[str, ...], MemoryRow] = field(default_factory=dict)
-    refs: dict[tuple[str, str], RefRow] = field(default_factory=dict)
-    served: dict[str, int] = field(default_factory=dict)
-    readable: set[str] = field(default_factory=lambda: {"P"})
-    unverified: set[str] = field(default_factory=set)
-    taken_up: list[str] = field(default_factory=list)
-    scope: ReadFilters = WHOLE_NAMESPACE
-    too_broad: bool = False
-    fake_embedder: bool = True
-    embed_error: Exception | None = None
-    # Texts embedded to one shared vector: the close-match tier reads them as equal.
-    same: set[str] = field(default_factory=set)
-    # text -> its cosine with the shared vector of `same`
-    near: dict[str, float] = field(default_factory=dict)
-    # The calibration the plan resolves for every namespace; None: calibration is off.
-    calibration: CalibrationResult | None = None
-    embedded: list[list[str]] = field(default_factory=list)
-    served_reads: list[list[str]] = field(default_factory=list)
-    outcomes: list[str] = field(default_factory=list)
-    # The repository the refs belong to.
-    tag: str = TAG
-    # memory id -> the event that makes it out of date
-    flags: dict[str, EventFlag] = field(default_factory=dict)
-    # namespace -> how its out-of-date read fails: the exception it raises, or "full"
-    # for a read that came back full ([], True)
-    ood_failure: dict[str, Exception | str] = field(default_factory=dict)
-    # each out-of-date read: (namespace, keys, limit, where)
-    ood_reads: list[tuple[str, tuple[str, ...], int, Callable[[Mapping[str, Any]], bool]]] = field(
-        default_factory=list
-    )
-
-    def memory(
-        self,
-        i: int,
-        value: Any = RULE,
-        *,
-        ns: str = "P",
-        tags: tuple[str, ...] = USER,
-        status: str = "active",
-        user_id: str = "-",
-        key: str = "",
-        memory_id: str = "",
-        located: bool = True,
-        reinforcement: int = 0,
-        updated_days_ago: int = 1,
-        **head: Any,
-    ) -> MemoryRow:
-        """A memory of `ns`: as a locate finds it (unless `located` is false) and its head."""
-        memory_id = memory_id or mid(i)
-        key = key or f"rules/k{i}"
-        row = MemoryRow(
-            memory_id=memory_id,
-            org=ORG,
-            namespace=ns,
-            agent="a",
-            user_id=user_id,
-            session_id="-",
-            memory_key=key,
-            memory_type=head.pop("memory_type", "preference"),
-            value=value,
-            confidence=1.0,
-            version=1,
-            pinned=head.pop("pinned", False),
-            created_at=datetime(2026, 12, 1, tzinfo=UTC),
-            expires_at=head.pop("expires_at", None),
-            tags=list(tags),
-            status=status,
-            content_sha256=sha(value) if isinstance(value, str) else "",
-            **head,
-        )
-        self.heads[(ORG, ns, "a", user_id, "-", key)] = row
-        if located:
-            self.located.append(
-                Located(
-                    namespace=ns,
-                    agent="a",
-                    user_id=user_id,
-                    session_id="-",
-                    memory_key=key,
-                    memory_id=memory_id,
-                    tags=tags,
-                    status=status,
-                    live=status != "tombstoned",
-                    reinforcement_count=reinforcement,
-                    updated_at=datetime(2026, 12, 10) - timedelta(days=updated_days_ago),
-                )
-            )
-        return row
-
-    def revise(self, i: int, ns: str = "P", **changes: Any) -> None:
-        """A new current version of memory `i`."""
-        key = next(k for k, r in self.heads.items() if r.memory_id == mid(i) and k[1] == ns)
-        if "value" in changes:
-            changes["content_sha256"] = sha(changes["value"])
-        self.heads[key] = self.heads[key].model_copy(update=changes)
-
-    def ref(self, i: int, value: str = RULE, *, ns: str = "P", **kw: Any) -> RefRow:
-        head = next(r for r in self.heads.values() if r.memory_id == mid(i))
-        row = RefRow(
-            namespace=ns,
-            memory_id=mid(i),
-            agent="a",
-            user_id=head.user_id,
-            session_id="-",
-            memory_key=head.memory_key,
-            **({"content_sha8": sha(value)[:8], "path": "AGENTS.md", "version": 1} | kw),
-        )
-        self.refs[row.key] = row
-        return row
-
-    # ---- the replaced store, reads and checks
-
-    async def locate_repo_keys(
-        self, org: str, namespaces: list[str], tag: str, *, scope: ReadFilters, cap: int
-    ) -> list[Located]:
-        if self.too_broad:
-            raise LocateTooBroad("Code: 158. DB::Exception: Limit for rows exceeded")
-        return [
-            r
-            for r in self.located
-            if r.namespace in namespaces
-            and tag in r.tags
-            and (not scope.narrowed or r.user_id == scope.user_id)
-        ][:cap]
-
-    async def refs_for_repo(self, org: str, repo_id: str) -> dict[tuple[str, str], RefRow]:
-        assert (org, repo_id) == (ORG, self.tag.removeprefix("repo:"))
-        return dict(self.refs)
-
-    async def marked_memories(
-        self,
-        org: str,
-        ns: str,
-        *,
-        keys: Sequence[str],
-        limit: int,
-        where: Callable[[Mapping[str, Any]], bool],
-    ) -> tuple[list[Marked], bool]:
-        """The flagged heads of `ns` under `keys` (any identity) that `where` keeps, as
-        `event_ref_reads.marked_memories` gives them."""
-        self.ood_reads.append((ns, tuple(keys), limit, where))
-        failure = self.ood_failure.get(ns)
-        if isinstance(failure, Exception):
-            raise failure
-        if failure == "full":
-            return [], True
-        heads = [
-            marked_head(
-                org=org,
-                namespace=ns,
-                agent=r.agent,
-                user_id=r.user_id,
-                memory_key=r.memory_key,
-                mid=str(r.memory_id),
-            )
-            for r in self.heads.values()
-            if r.namespace == ns and r.memory_key in keys and str(r.memory_id) in self.flags
-        ]
-        kept = [Marked({}, h, self.flags[h["mid"]]) for h in heads if where(h)]
-        return kept[:limit], False
-
-    async def heads_by_ids(self, org: str, ns: str, ids: list[str]) -> dict[str, MemoryRow]:
-        return {
-            r.memory_id: r
-            for r in self.heads.values()
-            if r.namespace == ns and r.memory_id in ids and r.tombstoned_at is None
-        }
-
-    async def rows_by_keys(
-        self, keys: list[tuple[str, ...]], *, include_tombstoned: bool
-    ) -> dict[tuple[str, ...], MemoryRow]:
-        assert include_tombstoned
-        return {k: self.heads[k] for k in keys if k in self.heads}
-
-    async def served_days_of(
-        self, org: str, ns: str, ids: list[str], *, window_days: int
-    ) -> dict[str, int]:
-        assert window_days == 14
-        self.served_reads.append(list(ids))
-        return {i: self.served[i] for i in ids if i in self.served}
-
-    async def embed_many(self, texts: list[str]) -> list[list[float]]:
-        self.embedded.append(list(texts))
-        if self.embed_error is not None:
-            raise self.embed_error
-        # One axis per distinct text, one shared axis (0) for the texts in `same`; a text
-        # in `near` leans toward the shared axis by its cosine.
-        axes = {t: n + 1 for n, t in enumerate(dict.fromkeys(texts))}
-        size = len(axes) + 1
-
-        def vector(t: str) -> list[float]:
-            v = [0.0] * size
-            if t in self.same:
-                v[0] = 1.0
-            elif t in self.near:
-                v[0] = self.near[t]
-                v[axes[t]] = math.sqrt(1.0 - self.near[t] ** 2)
-            else:
-                v[axes[t]] = 1.0
-            return v
-
-        return [vector(t) for t in texts]
-
-    async def resolve_calibration(self, org: str, ns: str) -> CalibrationResult | None:
-        return self.calibration
-
-    async def row_reach(self, org: str, ns: str, role: Role = Role.VIEWER) -> bool | None:
-        return None if ns in self.unverified else ns in self.readable
-
-    async def taken(self, org: str, home: str) -> list[str]:
-        return list(self.taken_up)
+# A removal entry a memory's version carries; a request that does not hold it reads no
+# such version.
+ENTRY = "finance#0:default_label"
+# The derived shadow of the namespace the plans name.
+SHADOW = "P~derived"
 
 
-@pytest.fixture
-def world(monkeypatch: pytest.MonkeyPatch) -> World:
-    w = World()
-    plan_module = instructions_plan
-    monkeypatch.setattr(plan_module, "store", w)
-    monkeypatch.setattr(plan_module, "heads_by_ids", w.heads_by_ids)
-    monkeypatch.setattr(plan_module, "memory_rows_by_identity_keys", w.rows_by_keys)
-    monkeypatch.setattr(plan_module, "served_days_of", w.served_days_of)
-    monkeypatch.setattr(plan_module, "marked_memories", w.marked_memories)
-    monkeypatch.setattr(plan_module, "embedder_is_fake", lambda: w.fake_embedder)
-    monkeypatch.setattr(plan_module, "get_embedder", lambda: w)
-    monkeypatch.setattr(plan_module, "request_scope", lambda: w.scope)
-    monkeypatch.setattr(
-        plan_module, "record_instruction_plan", lambda outcome: w.outcomes.append(outcome)
-    )
+def _label_scope(monkeypatch: pytest.MonkeyPatch, **fields: Any) -> None:
+    """The request's label scope: the plain filter of the plan's namespaces, with `fields`."""
 
-    async def own(org: str, ns: str) -> bool:
-        return ns == "P"
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, **fields)
 
-    async def threshold(org: str, ns: str, memory_type: str | None = None) -> float:
-        return 0.9
-
-    monkeypatch.setattr(plan_module, "namespace_is_own", own)
-    monkeypatch.setattr(plan_module, "_resolve_threshold", threshold)
-    monkeypatch.setattr(plan_module, "resolve_calibration", w.resolve_calibration)
-    monkeypatch.setattr(instructions, "row_reach", w.row_reach)
-    monkeypatch.setattr(instructions, "request_narrowed", lambda: w.scope.narrowed)
-    monkeypatch.setattr(
-        "server.identity.app.namespace_membership.taken_up_memory_namespaces", w.taken
-    )
-    degradations.begin()
-    return w
-
-
-async def plan(files: dict[str, str] | None = None, **kw: Any) -> InstructionsPlanOutput:
-    body: dict[str, Any] = {
-        "org": ORG,
-        "repo": TAG,
-        "namespaces": ["P"],
-        "client": "claude-code",
-        "files": [{"path": p, "text": t} for p, t in (files or {}).items()],
-    } | kw
-    return await instructions_plan.handle_instructions_plan(InstructionsPlanInput(**body))
-
-
-def added_ids(out: InstructionsPlanOutput) -> list[str]:
-    return [a.memory_id for a in out.added]
+    monkeypatch.setattr(label_scope, "_loader", load)
 
 
 # ---- namespaces
@@ -459,6 +205,113 @@ async def test_all_stated_reason_and_second_plan_counts_marked(world: World) -> 
     assert second.already_stated == []
 
 
+async def test_refs_of_a_namespace_the_caller_does_not_read_change_no_plan_and_no_count(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The plan reads the repository's refs under the names it reads alone, so a ref in a
+    namespace the caller does not read is never selected. Its answer, the statements, rows
+    and bytes it counts, its ledger columns and its `Server-Timing` are the same with or
+    without such a ref, beside a ref in one it reads or none. Each read of the refs is
+    noted as one statement of 100 bytes a ref it selects, and one more statement is noted
+    once the plan's step returns. Fails when the request counts the read, or none past it,
+    or when the read binds a name the plan does not read."""
+    from server.core import request_work
+    from server.memory.store.instructions import RepoRefs
+    from server.observability.event_args import request_work_columns
+    from server.transport.http import server_timing_header
+
+    def note(n: int) -> None:
+        request_work.note_ch_summary({"read_rows": n, "read_bytes": 100 * n, "elapsed_ns": 1})
+
+    stored, read_refs = world.refs_for_repo, instructions_plan._Planner.read_refs
+    bound: set[str] = set()
+
+    async def counted(org: str, repo_id: str, names: list[str], **kw: Any) -> RepoRefs:
+        bound.update(names)
+        refs = await stored(org, repo_id, names, **kw)
+        note(len(refs.refs))
+        return refs
+
+    async def then_counted(self: Any) -> None:
+        await read_refs(self)
+        note(0)
+
+    monkeypatch.setattr(world, "refs_for_repo", counted)
+    monkeypatch.setattr(instructions_plan._Planner, "read_refs", then_counted)
+    world.memory(1)
+    shown = world.ref(1, state="present", loaded_by=("claude-code",))
+    hidden = replace(shown, namespace="platform", memory_id=mid(2), memory_key="rules/k2")
+    seen: dict[tuple[int, int], tuple[Any, ...]] = {}
+    for mine in ([], [shown]):
+        for others in ([], [hidden]):
+            world.refs = {r.key: r for r in (*mine, *others)}
+            bag = request_work.RequestWork()
+            with request_work.http_owner({}), request_work.bind(bag):
+                out = await plan({"AGENTS.md": "# App\n"})
+                header = server_timing_header(0, 0, narrowed=False)
+            work = (bag.ch_statements, bag.ch_read_rows, bag.ch_read_bytes)
+            assert work == (1, 0, 0), (mine, others)
+            columns = request_work_columns(bag)
+            seen[(len(mine), len(others))] = (out.model_dump(), work, columns, header)
+    assert seen[(0, 0)] == seen[(0, 1)]
+    assert seen[(1, 0)] == seen[(1, 1)]
+    assert bound == {"P"}
+
+
+async def test_the_plans_refs_read_runs_unseen_with_its_op_alone_in_its_log_comment(
+    world: World, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The plan's read of the repository's refs covers rows of a readable shadow under sets
+    the caller does not read, and its read of label columns takes the keys of marked refs
+    of rows the caller does not read, so both run as private work: each one's
+    `log_comment` holds the op alone (`ch.op_named`), the request id is in neither
+    `log_comment` nor `query_id`, its statement counts nowhere, and a record it logs is
+    held until it ends. Fails when either read carries the request id or counts, or when
+    its record is logged at once or dropped."""
+    from server.core import ch, request_work
+
+    comments: dict[str, list[str]] = {"refs": [], "labels": []}
+    query_ids: list[str | None] = []
+    stored, label_heads = world.refs_for_repo, instructions.label_heads_by_identity_keys
+
+    def logged(message: str) -> list[str]:
+        return [r.getMessage() for r in caplog.records if r.getMessage() == message]
+
+    def unseen(read: str, message: str) -> None:
+        comments[read].append(ch.query_settings()["log_comment"])
+        query_ids.append(ch.statement_settings("SELECT 1").get("query_id"))
+        request_work.note_ch_summary({"read_rows": 1, "read_bytes": 100, "elapsed_ns": 1})
+        logging.getLogger("server.memory.store.instructions").warning(message)
+        assert logged(message) == [], "held until the read ends"
+
+    async def read_refs(org: str, repo_id: str, names: list[str], **kw: Any) -> Any:
+        unseen("refs", "refs past the cap")
+        return await stored(org, repo_id, names, **kw)
+
+    async def read_labels(keys: list[tuple[str, ...]], **kw: Any) -> Any:
+        unseen("labels", "label heads read")
+        return await label_heads(keys, **kw)
+
+    monkeypatch.setattr(world, "refs_for_repo", read_refs)
+    monkeypatch.setattr(instructions, "label_heads_by_identity_keys", read_labels)
+    _label_scope(monkeypatch, unheld={"P": (ENTRY,)})
+    world.memory(1)
+    bag = request_work.RequestWork()
+    with request_work.http_owner({}), request_work.bind(bag):
+        with ch.query_tag("memory.instructions_plan req-123"):
+            await plan()
+    assert comments == {
+        "refs": ["memory.instructions_plan"],
+        "labels": ["memory.instructions_plan"],
+    }
+    assert query_ids and not any(q and "req-123" in q for q in query_ids)
+    assert bag.ch_statements == 0
+    assert (logged("refs past the cap"), logged("label heads read")) == (
+        ["refs past the cap"],
+        ["label heads read"],
+    )
+
+
 async def test_new_text_none_when_unchanged(world: World) -> None:
     world.memory(1, tags=ASSISTANT)
     out = await plan({"AGENTS.md": "# App\n"}, memory_ids=[mid(1)])
@@ -583,11 +436,641 @@ async def test_named_uuid_outside_read_scope_is_not_found(world: World) -> None:
     assert [r.reason for r in out.refused] == ["not_found"]
 
 
+async def test_a_memory_named_by_id_in_a_shadow_the_request_reads_is_named(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A labelled write stored the memory in the derived shadow of the plan's namespace,
+    where the locate did not find it. Fails when a memory named by its full id is read by
+    id in the namespace alone: the plan refuses as `not_found` a memory the request reads.
+    Under a set the request does not read it stays `not_found`."""
+    world.memory(1, ns=SHADOW, located=False, label_set_id=1)
+
+    async def stored(org: str, ids: Any, names: str, params: Any, **_: Any) -> list[Any]:
+        held = world.heads.values()
+        return [r for r in held if r.memory_id in ids and r.namespace in params["lk_n"]]
+
+    monkeypatch.setattr(instructions_plan, "heads_by_ids", reads.heads_by_ids)
+    monkeypatch.setattr(reads, "_clickhouse_rows_by_ids", stored)
+    _label_scope(monkeypatch, shadows={SHADOW: (1,)})
+    out = await plan(memory_ids=[mid(1)])
+    assert (out.refused, added_ids(out)) == ([], [mid(1)])
+    _label_scope(monkeypatch, shadows={SHADOW: (2,)})
+    out = await plan(memory_ids=[mid(1)])
+    assert [(r.memory_id, r.reason) for r in out.refused] == [(mid(1), "not_found")]
+
+
 async def test_named_untagged_refused(world: World) -> None:
     world.memory(1, tags=("source_role:user",), located=False)
     out = await plan(memory_ids=[mid(1)])
     assert [r.reason for r in out.refused] == ["not_tagged_for_repo"]
     assert out.reason == "no_repo_tagged_memories"
+
+
+async def test_located_memory_whose_head_the_label_scope_leaves_out_is_no_rule(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The locate judges a key's newest tagged version, and its head can be a later one.
+    Fails when the plan serves a head the request's label scope leaves out (its text is
+    added), reads one as a deleted memory (the named one is refused `not_active`, where
+    an id the plan did not find is `not_found`), or counts its key as scanned."""
+    world.memory(1)
+    world.memory(2, "Keep migrations additive.")
+    world.memory(3, "Ship small changes.")
+    world.revise(1, reach_removed=[ENTRY])
+    world.revise(2, reach_removed=[ENTRY])
+    _label_scope(monkeypatch, unheld={"P": (ENTRY,)})
+    out = await plan(memory_ids=[mid(1)])
+    assert [(r.memory_id, r.reason, r.detail) for r in out.refused] == [(mid(1), "not_found", "")]
+    assert added_ids(out) == [mid(3)]
+    s = out.scanned
+    assert (s.repo_tagged, s.eligible, s.other) == (1, 1, 0)
+    # No later read names a memory the plan left out.
+    assert [keys for _, keys, _, _ in world.ood_reads] == [("rules/k3",)]
+
+
+async def test_named_memory_the_scan_skips_and_the_label_scope_leaves_out_counts_nowhere(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The scan counts no located memory of a status it skips. Fails when a named one
+    whose head the label scope leaves out is counted as refused all the same."""
+    world.memory(1, status="rejected")
+    world.revise(1, reach_removed=[ENTRY])
+    _label_scope(monkeypatch, unheld={"P": (ENTRY,)})
+    out = await plan(memory_ids=[mid(1)])
+    assert [(r.memory_id, r.reason, r.detail) for r in out.refused] == [(mid(1), "not_found", "")]
+    assert (out.scanned.repo_tagged, out.scanned.other) == (0, 0)
+
+
+# A label scope that leaves out a row of each kind of `_LEFT_OUT`.
+_NARROW: dict[str, Any] = {
+    "unheld": {"P": (ENTRY,)},
+    "shadows": {SHADOW: (1, 2)},
+    "per_item": {SHADOW: frozenset({2})},
+}
+# The namespace and label columns of a head that scope leaves out.
+_LEFT_OUT: dict[str, tuple[str, dict[str, Any]]] = {
+    "a removal the request does not hold": ("P", {"reach_removed": [ENTRY]}),
+    "a label set the request does not read": (SHADOW, {"label_set_id": 3}),
+    # The plan's reads run under the `none` ceiling.
+    "a label set that carries items": (SHADOW, {"label_set_id": 2}),
+}
+
+
+@pytest.mark.parametrize("count_only", [False, True])
+@pytest.mark.parametrize("left_out", list(_LEFT_OUT))
+@pytest.mark.parametrize(
+    "named",
+    [
+        [],  # a candidate
+        [mid(1)],
+        [id12(mid(1))],
+        [mid(1), mid(1)],
+        [mid(1), mid(9)],  # beside an id no memory has
+        [mid(9), mid(1)],
+        [mid(1), mid(2)],  # beside a memory that becomes a rule
+        [mid(2), mid(1)],
+    ],
+)
+async def test_memory_whose_head_the_label_scope_leaves_out_answers_as_one_not_located(
+    world: World, monkeypatch: pytest.MonkeyPatch, named: list[str], left_out: str, count_only: bool
+) -> None:
+    """The whole answer, and the counts of a `count_only` call, are the ones a plan gives
+    when memory 1 does not exist, whether the locate returned its key or not, in the
+    namespace or in its derived shadow. Fails when a located key whose head the label
+    scope leaves out counts in `scanned`, is refused once where it is named twice, or is
+    refused after the ids the plan did not find."""
+    namespace, label = _LEFT_OUT[left_out]
+    _label_scope(monkeypatch, **_NARROW)
+    world.memory(2, "Keep migrations additive.")
+    world.memory(3, "Ship small changes.", tags=ASSISTANT)
+    files = {"AGENTS.md": f"# App\n{line(1, RULE)}\n"}
+    asked: dict[str, Any] = {"memory_ids": named, "count_only": count_only}
+    absent = (await plan(files, **asked)).model_dump()
+    for located in (False, True):
+        world.memory(1, ns=namespace, located=located, **label)
+        world.ref(1, ns=namespace)
+        assert (await plan(files, **asked)).model_dump() == absent, located
+    # Under a scope that reads every label the memory is read.
+    _label_scope(monkeypatch, shadows={SHADOW: (1, 2, 3)})
+    assert (await plan(files, **asked)).model_dump() != absent
+
+
+def _memory_keys(reads: list[list[tuple[str, ...]]]) -> list[list[str]]:
+    return [[key[5] for key in keys] for keys in reads]
+
+
+async def test_heads_a_plan_reads(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A plan reads in full the heads of its named, best ranked and cited memories, in one
+    read by key. Under a label scope that reads a label column it first reads the label
+    columns alone of each located key and of each memory a marker names, once: never the
+    value of a memory it does not serve, and never more keys than the locate returned and
+    the markers name."""
+    monkeypatch.setattr(instructions_plan, "HEAD_POOL", 2)
+    for i in range(1, 5):
+        world.memory(i, f"Rule number {i} holds.", reinforcement=i)
+    world.memory(5, "Use pnpm.", located=False)  # cited
+    world.ref(5, "Use pnpm.")
+    world.memory(6, "Ship on Fridays.", located=False)  # a ref no marker names
+    world.ref(6, "Ship on Fridays.")
+    files = {"AGENTS.md": f"{line(5, 'Use pnpm.')}\n"}
+    served = [["rules/k4", "rules/k3", "rules/k5"]]
+    plain = await plan(files)
+    assert (_memory_keys(world.head_reads), world.label_reads) == (served, [])
+    world.head_reads.clear()
+    _label_scope(monkeypatch, unheld={"P": (ENTRY,)})
+    assert await plan(files) == plain
+    assert _memory_keys(world.label_reads) == [
+        ["rules/k1", "rules/k2", "rules/k3", "rules/k4", "rules/k5"]
+    ]
+    assert _memory_keys(world.head_reads) == served
+
+
+@pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
+async def test_label_read_of_a_plan_binds_one_field_of_keys_a_statement(
+    world: World, monkeypatch: pytest.MonkeyPatch, authority: str
+) -> None:
+    """Under a label scope that reads a label column a plan judges every key the locate
+    returned by its label columns, in statements that each bind one form field of keys
+    under either store, and reads in full the ranked ones alone. Fails when a statement
+    binds every key, a slice drops or repeats one, or the plan reads the value of a
+    memory it does not rank."""
+    for i in range(1, 1_001):
+        world.memory(i, f"Rule number {i} holds.", key=f"conventions/reviews/how-we-work/{i:04d}")
+    _label_scope(monkeypatch, unheld={"P": (ENTRY,)})
+    names = ("org", "namespace", "agent", "user_id", "session_id", "memory_key")
+    bound: list[list[tuple[str, ...]]] = []
+
+    def answer(keys: list[tuple[str, ...]]) -> list[dict[str, Any]]:
+        bound.append(keys)
+        return [
+            dict(zip(names, key, strict=True))
+            | {"version": 1, "input_namespaces": [], "label_set_id": 0, "reach_removed": []}
+            for key in keys
+        ]
+
+    async def fetch(sql: str, *columns: list[str]) -> list[dict[str, Any]]:
+        return answer(list(zip(*columns, strict=True)))
+
+    if authority == "postgres":
+        monkeypatch.setattr(pg, "enabled", lambda: True)
+        monkeypatch.setattr(pg, "fetch", fetch)
+    else:
+        statements = RecordingCH().on(
+            "FROM loom.memory FINAL", lambda sql, params: answer([tuple(k) for k in params["keys"]])
+        )
+        statements.install(monkeypatch)
+    for module in (instructions_plan, instructions):
+        monkeypatch.setattr(
+            module, "label_heads_by_identity_keys", reads.label_heads_by_identity_keys
+        )
+    out = await plan()
+    assert len(bound) > 1 and all(ch_params.fits(part) for part in bound)
+    assert sorted(key for part in bound for key in part) == sorted(world.heads)
+    assert [len(keys) for keys in world.head_reads] == [instructions_plan.HEAD_POOL]
+    assert len(out.added) == 5
+
+
+@pytest.mark.parametrize("named", [[], [mid(1)], [id12(mid(1))], [mid(1), mid(2)]])
+async def test_head_that_turns_left_out_while_the_plan_reads_answers_as_one_not_located(
+    world: World, monkeypatch: pytest.MonkeyPatch, named: list[str]
+) -> None:
+    """A head can change between the plan's read of its label columns and its read of the
+    row. Fails when a head the label scope leaves out by then is served, read as a deleted
+    memory (the named one refused `not_active`, its line removed) or counted: the plan
+    takes a second pass, whose answer is the one it gives without the memory."""
+    _label_scope(monkeypatch, unheld={"P": (ENTRY,)})
+    world.memory(2, "Keep migrations additive.")
+    files = {"AGENTS.md": f"# App\n{line(1, RULE)}\n"}
+    absent = (await plan(files, memory_ids=named)).model_dump()
+    world.memory(1)
+    world.ref(1)
+    world.label_reads.clear()
+    world.after_label_read = [lambda: world.revise(1, reach_removed=[ENTRY])]
+    assert (await plan(files, memory_ids=named)).model_dump() == absent
+    assert len(world.label_reads) == 2
+
+
+async def test_plan_whose_second_pass_reads_another_changed_head_is_sent_again(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a plan answers from a pass that read a head the label scope leaves out,
+    or takes a third pass: the call is refused as one to send again."""
+    _label_scope(monkeypatch, unheld={"P": (ENTRY,)})
+    world.memory(1)
+    world.memory(2, "Keep migrations additive.")
+    world.after_label_read = [
+        lambda: world.revise(1, reach_removed=[ENTRY]),
+        lambda: world.revise(2, reach_removed=[ENTRY]),
+    ]
+    with pytest.raises(BackendUnavailableError) as refused:
+        await plan()
+    assert (refused.value.status_code, refused.value.extra["retry_after_s"]) == (503, 1)
+    assert (len(world.label_reads), world.outcomes) == (2, [])
+
+
+async def test_memory_the_label_scope_leaves_out_takes_no_place_among_the_ranked(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a key whose head the label scope leaves out is ranked before it is
+    dropped: it takes the place of a memory the plan would read, and cuts the scan."""
+    monkeypatch.setattr(instructions_plan, "HEAD_POOL", 1)
+    _label_scope(monkeypatch, unheld={"P": (ENTRY,)})
+    world.memory(1, reinforcement=9)
+    world.revise(1, reach_removed=[ENTRY])
+    world.memory(2, "Keep migrations additive.")
+    out = await plan()
+    s = out.scanned
+    assert (added_ids(out), s.looked_at, s.truncated) == ([mid(2)], 1, False)
+
+
+async def test_key_with_no_row_is_a_deleted_memory_under_a_label_scope(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A key with no row is not one the label scope leaves out. Fails when the plan
+    forgets it: its named id answers `not_found` and its line stays, where a memory that
+    went away is refused `not_active` and its line is removed."""
+    _label_scope(monkeypatch, unheld={"P": (ENTRY,)})
+    world.memory(1)
+    world.memory(2, "Keep migrations additive.", located=False)
+    world.ref(2, "Keep migrations additive.")
+    world.heads.clear()
+    files = {"AGENTS.md": f"{line(2, 'Keep migrations additive.')}\n"}
+    out = await plan(files, memory_ids=[mid(1)])
+    assert [(r.memory_id, r.reason) for r in out.refused] == [(mid(1), "not_active")]
+    assert [(r.memory_id, r.reason) for r in out.removed] == [(mid(2), "deleted in Loom")]
+
+
+@pytest.mark.parametrize(("label_set", "added"), [(1, True), (2, False)])
+async def test_named_id_of_a_derived_shadow_row(
+    world: World, monkeypatch: pytest.MonkeyPatch, label_set: int, added: bool
+) -> None:
+    """The locate returns the rows of a namespace's readable derived shadow too. Fails
+    when a named full id is ordered by such a row's own namespace, which the plan does not
+    name (the lookup raises), or when the plan, whose reads run under the `none` ceiling,
+    serves a head whose label set carries items."""
+    _label_scope(monkeypatch, shadows={SHADOW: (1, 2)}, per_item={SHADOW: frozenset({2})})
+    world.memory(1, ns=SHADOW, label_set_id=label_set)
+    out = await plan(memory_ids=[mid(1)])
+    assert added_ids(out) == ([mid(1)] if added else [])
+    assert [r.reason for r in out.refused] == ([] if added else ["not_found"])
+
+
+async def test_rule_of_a_derived_shadow_row_is_own_as_its_target_is(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A derived shadow has no directory row: its target is the namespace a caller owns.
+    Fails when the plan asks whether the shadow is the caller's own, which is never so,
+    and the client drops its warning that a private namespace's rule is published."""
+    _label_scope(monkeypatch, shadows={SHADOW: (1,)})
+    world.memory(1, ns=SHADOW, label_set_id=1)
+    out = await plan()
+    assert [(a.memory_id, a.own_namespace) for a in out.added] == [(mid(1), True)]
+
+
+async def test_declined_rule_of_a_derived_shadow_row_is_not_proposed_again(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A review's decline of a derived shadow's row is stored under the shadow's name.
+    Fails when the plan keeps only the refs stored under the names it was given."""
+    _label_scope(monkeypatch, shadows={SHADOW: (1,)})
+    world.memory(1, ns=SHADOW, label_set_id=1)
+    world.ref(1, ns=SHADOW, state="declined")
+    out = await plan(memory_ids=[mid(1)])
+    assert ([r.reason for r in out.refused], out.added) == (["declined"], [])
+
+
+@pytest.mark.parametrize("readable_sets", [{}, {SHADOW: (1,)}])
+async def test_cited_line_of_a_derived_shadow_row_the_request_may_not_read_stays(
+    world: World, monkeypatch: pytest.MonkeyPatch, readable_sets: dict[str, tuple[int, ...]]
+) -> None:
+    """A ref stored under a shadow's name is the plan's only while the request reads the
+    shadow, and its memory only under a label set the request reads. Fails when the plan
+    reads the head it may not read as a deleted memory, and removes the line."""
+    _label_scope(monkeypatch, shadows=readable_sets)
+    world.memory(1, ns=SHADOW, label_set_id=2, located=False)
+    world.ref(1, ns=SHADOW)
+    out = await plan({"AGENTS.md": f"# App\n{line(1, RULE)}\n"})
+    assert (out.removed, out.updated, out.edits, out.new_text) == ([], [], [], None)
+
+
+@pytest.mark.parametrize("located", [False, True], ids=["alone", "beside-a-located-memory"])
+async def test_a_marked_ref_of_a_shadow_row_the_caller_does_not_read_changes_no_count_or_timing(
+    world: World, monkeypatch: pytest.MonkeyPatch, located: bool
+) -> None:
+    """A ref stored under a readable shadow's name whose memory sits under a label set the
+    caller does not read (set 3, where it reads set 1) is kept by the refs read, and the
+    file's marker of it adds its key to the plan's read of label columns: alone it decides
+    whether that read runs, beside a located memory how many rows it reads. Each read of
+    label columns is noted as one statement of 2 kB a key, and one more statement is noted
+    once the step that reads them returns. The answer, the statements, rows and bytes the
+    request counts, its ledger columns and its `Server-Timing` are the same with or without
+    the ref, and the request is marked as withholding its store parts. Fails when the read
+    of label columns counts, or none past it, or the plan's `Server-Timing` shows its
+    store parts."""
+    from server.core import request_work
+    from server.observability.event_args import request_work_columns
+    from server.transport.http import server_timing_header
+
+    def note(keys: int) -> None:
+        request_work.note_ch_summary(
+            {"read_rows": keys, "read_bytes": 2048 * keys, "elapsed_ns": 1}
+        )
+
+    label_heads = instructions.label_heads_by_identity_keys
+    forget_unreadable = instructions_plan._Planner.forget_unreadable
+
+    async def counted(keys: list[tuple[str, ...]], **kw: Any) -> Any:
+        heads = await label_heads(keys, **kw)
+        note(len(keys))
+        return heads
+
+    async def then_counted(self: Any) -> None:
+        await forget_unreadable(self)
+        note(0)
+
+    monkeypatch.setattr(instructions, "label_heads_by_identity_keys", counted)
+    monkeypatch.setattr(instructions_plan._Planner, "forget_unreadable", then_counted)
+    _label_scope(monkeypatch, shadows={SHADOW: (1,)})
+    if located:
+        world.memory(2, "Keep migrations additive.")
+    files = {"AGENTS.md": f"# App\n{line(1, RULE)}\n"}
+    seen: list[tuple[Any, ...]] = []
+    withheld: list[bool] = []
+    for hidden in (False, True):
+        if hidden:
+            world.memory(1, ns=SHADOW, label_set_id=3, located=False)
+            world.ref(1, ns=SHADOW)
+        bag = request_work.RequestWork()
+        with request_work.http_owner({}), request_work.bind(bag):
+            out = await plan(files)
+            header = server_timing_header(0, 0, narrowed=False)
+        work = (bag.ch_statements, bag.ch_read_rows, bag.ch_read_bytes)
+        seen.append((out.model_dump(), work, request_work_columns(bag), header))
+        withheld.append(bag.store_parts_withheld)
+    assert seen[0] == seen[1]
+    assert seen[0][1] == (1, 0, 0)
+    assert withheld == [True, True]
+
+
+def _admitted(
+    monkeypatch: pytest.MonkeyPatch,
+    found: dict[str, frozenset[int]],
+    carrying: frozenset[int] = frozenset({2, 5}),
+    **removals: Any,
+) -> list[Any]:
+    """The shadow's loaded sets that carry items (`carrying`), and the sets of those the
+    caller's every item's list admits it to (`found`), with the request's removal part
+    (`removals`). Answers the targets and the sets each check of the items asked for."""
+    asked: list[Any] = []
+
+    async def sets_with_items(org: str, targets: Any) -> dict[str, frozenset[int]]:
+        return {SHADOW: carrying} if carrying else {}
+
+    async def scope_with_items(org: str, targets: Any, *, sets: Any = None) -> LabelScope:
+        asked.append((list(targets), None if sets is None else sorted(sets)))
+        return LabelScope(tuple(targets), per_item=found, **removals)
+
+    monkeypatch.setattr(namespace_labels, "sets_with_items", sets_with_items)
+    monkeypatch.setattr(namespace_labels, "scope_with_items", scope_with_items)
+    return asked
+
+
+@pytest.mark.parametrize("admitted", [True, False])
+async def test_rules_on_items_are_named_restricted_only_to_whom_every_list_admits(
+    world: World, monkeypatch: pytest.MonkeyPatch, admitted: bool
+) -> None:
+    """The plan reads no memory whose label carries items: a caller every item's list
+    admits gets those of the repository's rules named in `restricted`, with no text and in no
+    count; any other caller, a namespace token among them, gets none. The rules are read
+    first, so only the sets they carry are checked. Fails when such a rule is added,
+    counted, or named to a caller a list leaves out."""
+    _label_scope(monkeypatch, shadows={SHADOW: (1, 2)}, per_item={SHADOW: frozenset({2})})
+    asked = _admitted(monkeypatch, {SHADOW: frozenset({2})} if admitted else {})
+    world.memory(1)
+    world.memory(
+        2, "Deploy only from the release branch.", ns=SHADOW, label_set_id=2, located=False
+    )
+    world.memory(3, ns=SHADOW, label_set_id=2, located=False, user_id="u9")
+    out = await plan()
+    assert asked == [(["P"], [(SHADOW, 2)])] and added_ids(out) == [mid(1)]
+    named = [(r.memory_id, r.key, r.namespace) for r in out.restricted]
+    assert named == ([(mid(2), "rules/k2", "P")] if admitted else [])
+    assert world.restricted_reads == [{SHADOW: {2, 5}}]
+    assert out.scanned.repo_tagged == 1 and out.copied == []
+    assert "release branch" not in out.model_dump_json()
+
+
+@pytest.mark.parametrize(
+    ("carrying", "on_items"),
+    [(frozenset(), True), (frozenset({2}), False)],
+    ids=["no-set-with-items", "no-rule-under-one"],
+)
+async def test_a_plan_with_no_rule_on_items_checks_no_item(
+    world: World, monkeypatch: pytest.MonkeyPatch, carrying: frozenset[int], on_items: bool
+) -> None:
+    """Fails when the plan checks items' lists, which loads item sets and reads mirrors'
+    access lists, for shadows that hold no set that carries items, or no rule under one."""
+    asked = _admitted(monkeypatch, {SHADOW: frozenset({2})}, carrying)
+    world.memory(1)
+    if on_items:
+        world.memory(2, ns=SHADOW, label_set_id=2, located=False)
+    out = await plan()
+    assert (asked, out.restricted, added_ids(out)) == ([], [], [mid(1)])
+    assert world.restricted_reads == ([{SHADOW: {2}}] if carrying else [])
+
+
+@pytest.mark.parametrize(
+    ("error", "noted"),
+    [
+        (LocateTooBroad("Code: 158. DB::Exception: Limit for rows exceeded"), "too_broad"),
+        (TimeoutError("read timed out"), "unread"),
+    ],
+    ids=["past-the-locate-ceiling", "failed"],
+)
+@pytest.mark.parametrize("admitted", [True, False])
+async def test_a_restricted_read_that_cannot_answer_names_none_and_says_so(
+    world: World,
+    monkeypatch: pytest.MonkeyPatch,
+    error: Exception,
+    noted: str,
+    admitted: bool,
+) -> None:
+    """Past `memory_instructions_locate_max_rows_to_read`, or when it fails, the read of the
+    rules left out for their items names none and the answer notes restricted_too_broad or
+    restricted_unread to a caller some list of the sets it bound admits; the plan goes on,
+    since it adds no such rule either way. A caller no list admits learns nothing from the
+    failure. The check reads the first `UNREAD_NOTE_SETS` of those sets alone. Fails when a
+    failure checks every set's items, a cost it repeats on every call."""
+    monkeypatch.setattr(instructions_plan, "UNREAD_NOTE_SETS", 2)
+    _label_scope(monkeypatch, shadows={SHADOW: (2,)}, per_item={SHADOW: frozenset({2})})
+    found = {SHADOW: frozenset({2})} if admitted else {}
+    asked = _admitted(monkeypatch, found, frozenset({5, 2, 9}))
+    world.memory(1)
+    world.memory(2, ns=SHADOW, label_set_id=2, located=False)
+
+    async def fails(*_: Any, **__: Any) -> list[LeftOutHead]:
+        raise error
+
+    monkeypatch.setattr(world, "locate_per_item_keys", fails)
+    out = await plan()
+    assert (out.restricted, added_ids(out)) == ([], [mid(1)])
+    assert asked == [(["P"], [(SHADOW, 2), (SHADOW, 5)])]
+    notes = [note for note in degradations.current() if "restricted_" in note]
+    assert [f"restricted_{noted}" in note for note in notes] == ([True] if admitted else [])
+
+
+async def test_unread_label_sets_check_no_item_and_say_nothing(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Label state that cannot be read admits no caller, so the plan checks no item's list
+    and notes nothing. Fails when a failure to read the sets is told to a caller no list
+    was checked for."""
+    asked = _admitted(monkeypatch, {SHADOW: frozenset({2})})
+
+    async def unread(org: str, targets: Any) -> dict[str, frozenset[int]]:
+        raise TimeoutError("label sets unread")
+
+    monkeypatch.setattr(namespace_labels, "sets_with_items", unread)
+    world.memory(1)
+    out = await plan()
+    assert (out.restricted, added_ids(out), asked, world.restricted_reads) == ([], [mid(1)], [], [])
+    assert not [note for note in degradations.current() if "restricted_" in note]
+
+
+@pytest.mark.parametrize(
+    "removals",
+    [
+        {"unheld": {"P": ("N#0:everyone",)}},  # a lapsed removal the caller does not hold
+        {"summary_unread": True},  # the removals could not be read
+    ],
+)
+async def test_a_rule_on_items_the_callers_removals_leave_out_is_not_named(
+    world: World, monkeypatch: pytest.MonkeyPatch, removals: dict[str, Any]
+) -> None:
+    """A rule whose newest version carries a removal the caller does not hold reads for
+    the caller as for no list's member. Fails when `restricted` names a rule the caller's own
+    reads leave out, which tells it that such a rule exists."""
+    _label_scope(monkeypatch, shadows={SHADOW: (2,)}, per_item={SHADOW: frozenset({2})})
+    _admitted(monkeypatch, {SHADOW: frozenset({2})}, **removals)
+    world.memory(1)
+    world.memory(2, ns=SHADOW, label_set_id=2, located=False, reach_removed=["N#0:everyone"])
+    world.memory(3, ns=SHADOW, label_set_id=2, located=False)
+    out = await plan()
+    assert [r.memory_id for r in out.restricted] == [mid(3)]
+
+
+async def test_a_key_the_plan_adds_is_not_named_restricted(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A kept row's disclosure copies it into the target and leaves the kept row as it was,
+    so the plan locates the copy while the kept row still carries its items at the same
+    key; a named memory may share a key with such a row too. Fails when `restricted`
+    names a key the plan adds, which the plugin prints both as added and as left out."""
+    _label_scope(monkeypatch, shadows={SHADOW: (2,)}, per_item={SHADOW: frozenset({2})})
+    _admitted(monkeypatch, {SHADOW: frozenset({2})})
+    for i, key, value in (
+        (1, "rules/kept", "Deploy only from the release branch."),
+        (4, "rules/named", "Tag every release with its version."),
+    ):
+        world.memory(i, value, key=key, user_id="x", located=i == 1)
+        world.memory(i + 1, key=key, ns=SHADOW, label_set_id=2, located=False, user_id="x")
+    world.memory(9, ns=SHADOW, label_set_id=2, located=False, user_id="x")
+    out = await plan(user_id="x", memory_ids=[mid(4)])
+    assert sorted(added_ids(out)) == [mid(1), mid(4)]
+    assert [(r.memory_id, r.key) for r in out.restricted] == [(mid(9), "rules/k9")]
+
+
+NEW_RULE = "Deploy only from the release branch."
+
+
+@pytest.mark.parametrize(
+    ("readable", "per_item", "rewritten"),
+    [
+        ({SHADOW: (7,)}, {SHADOW: frozenset({7})}, False),
+        ({SHADOW: (7,)}, {}, True),
+        ({}, {}, False),
+    ],
+    ids=["set-with-items", "set-with-no-item", "set-the-request-cannot-read"],
+)
+async def test_a_line_whose_memory_moved_to_its_shadow_follows_the_version_there(
+    world: World,
+    monkeypatch: pytest.MonkeyPatch,
+    readable: dict[str, tuple[int, ...]],
+    per_item: dict[str, frozenset[int]],
+    rewritten: bool,
+) -> None:
+    """A labelled revision stores the next version in the derived shadow and deletes the
+    one under the namespace; a disclosure that drops a labelled row's items in place leaves
+    it there under its entries' label alone. Fails when the plan removes the line as a
+    deleted memory, which tells every reader of the file that the rule went away, or when
+    it does not rewrite the line from a version there the request reads: under the plan's
+    `none` ceiling a set that carries items is never read, nor is a set the request cannot
+    read or this replica does not cache yet."""
+    _label_scope(monkeypatch, shadows=readable, per_item=per_item)
+    world.memory(1)
+    world.ref(1)
+    world.memory(1, NEW_RULE, ns=SHADOW, label_set_id=7, located=False)
+    world.revise(1, tombstoned_at=datetime(2026, 12, 9, tzinfo=UTC), source_trace=SUPERSEDED_TRACE)
+    out = await plan({"AGENTS.md": f"# App\n{line(1, RULE)}\n"})
+    assert out.removed == []
+    assert [(u.text, u.reason) for u in out.updated] == (
+        [(NEW_RULE, "that memory changed since it was added")] if rewritten else []
+    )
+    assert (NEW_RULE in (out.new_text or "")) == rewritten
+    # Only the label of a version the request does not read is read.
+    shadow_key = (ORG, SHADOW, "a", "-", "-", "rules/k1")
+    assert any(shadow_key in keys for keys in world.head_reads) == rewritten
+
+
+async def test_a_line_found_under_both_names_is_rewritten_from_the_shadow(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A memory id has one current version across a namespace and its shadow, so a marker
+    that finds the deleted version under the namespace and the live one in the shadow
+    finds one memory. Fails when the plan reads two memories there and leaves a disclosed
+    rule's line as the file holds it."""
+    _label_scope(monkeypatch, shadows={SHADOW: (7,)})
+    world.memory(1)
+    world.memory(1, NEW_RULE, ns=SHADOW, label_set_id=7)
+    world.revise(1, tombstoned_at=datetime(2026, 12, 9, tzinfo=UTC), source_trace=SUPERSEDED_TRACE)
+    out = await plan({"AGENTS.md": f"# App\n{line(1, RULE)}\n"})
+    assert [(u.memory_id, u.text) for u in out.updated] == [(mid(1), NEW_RULE)]
+    assert (out.removed, out.added) == ([], [])
+
+
+async def test_a_live_head_with_a_moves_trace_is_judged_where_it_lives(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A `memory.restore` of the version a move deleted under the namespace leaves a live
+    head there that keeps the move's trace, beside the live version in the shadow. The
+    memory lives under the namespace again, so the line is judged by that head: it is
+    not rewritten from the shadow's version, and no label of the shadow is read. Fails
+    when the plan follows a head to the shadow by its trace alone, which
+    `labels.left_by_a_move` refuses for a live head."""
+    _label_scope(monkeypatch, shadows={SHADOW: (7,)})
+    world.memory(1)
+    world.ref(1)
+    world.memory(1, NEW_RULE, ns=SHADOW, label_set_id=7, located=False)
+    world.revise(1, source_trace=SUPERSEDED_TRACE)
+    out = await plan({"AGENTS.md": f"# App\n{line(1, RULE)}\n"})
+    assert (out.updated, out.removed, out.added) == ([], [], [])
+    assert NEW_RULE not in (out.new_text or "")
+    shadow_key = (ORG, SHADOW, "a", "-", "-", "rules/k1")
+    assert not any(shadow_key in keys for keys in [*world.label_reads, *world.head_reads])
+
+
+async def test_a_deleted_memory_reads_no_shadow(world: World) -> None:
+    """Only a version a labelled revision deleted is followed to its shadow, and a shadow
+    with no live version leaves the memory deleted."""
+    world.memory(1)
+    world.ref(1)
+    world.revise(1, tombstoned_at=datetime(2026, 12, 9, tzinfo=UTC))
+    out = await plan({"AGENTS.md": f"# App\n{line(1, RULE)}\n"})
+    assert [r.reason for r in out.removed] == ["deleted in Loom"]
+    assert not any(k[1] == SHADOW for keys in world.label_reads for k in keys)
+    world.revise(1, source_trace=SUPERSEDED_TRACE)
+    out = await plan({"AGENTS.md": f"# App\n{line(1, RULE)}\n"})
+    assert [r.reason for r in out.removed] == ["deleted in Loom"]
 
 
 # ---- eligibility
@@ -652,6 +1135,157 @@ async def test_declined_at_current_hash_refused(world: World) -> None:
     assert out.scanned.declined == 1
 
 
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_refs_of_a_namespace_that_sorts_first_push_none_of_the_plans_out(
+    world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Namespace A, which the caller does not read, sorts before P and holds 5,000 refs of
+    the repository, as many as one read keeps. The real statement still reads P's decline
+    of memory 1 at its current hash, and the plan refuses the memory as declined. Fails
+    when the read keeps the first refs of the org in sort-key order: the decline is
+    missed and the plan proposes the memory again."""
+    world.memory(1)
+    declined = world.ref(1, state="declined")
+    world.refs.clear()
+    ch = await refs_on_local(
+        tmp_path, ORG, "0123456789", [declined], crowd="A", n=refs_store.REFS_PER_NAMESPACE
+    )
+    monkeypatch.setattr(world, "refs_for_repo", functools.partial(refs_store.refs_for_repo, ch=ch))
+    out = await plan(memory_ids=[mid(1)])
+    assert ([r.reason for r in out.refused], out.added) == (["declined"], [])
+
+
+async def test_a_namespace_past_the_cap_proposes_nothing_of_its_memories(world: World) -> None:
+    """P's refs pass the read's cap, so which of them a read keeps depends on refs of rows
+    the caller may not read. The plan proposes nothing of P's memories, as the locate's
+    ceiling leaves it none: no automatic rule is added or counted, a named one is refused
+    with the reason, and a cited line whose memory went away stays. It says so in
+    `unavailable`, marks the scan truncated and notes a partial answer, and plans Q's
+    memories as before. Fails when the plan acts on P's refs read in part."""
+    world.readable.add("Q")
+    world.memory(1)
+    world.memory(2, "Keep migrations additive.")
+    world.memory(3, "Pin the toolchain.")
+    world.revise(3, tombstoned_at=datetime(2026, 12, 9), status="tombstoned")
+    world.memory(4, "Rebase before merging.", ns="Q")
+    world.refs_over = frozenset({"P"})
+    degradations.begin()
+    out = await plan(
+        {"AGENTS.md": f"# App\n{line(3, 'Pin the toolchain.')}\n"},
+        namespaces=["P", "Q"],
+        memory_ids=[mid(2)],
+    )
+    assert (added_ids(out), out.removed, out.updated) == ([mid(4)], [], [])
+    assert [(r.memory_id, r.reason, r.detail) for r in out.refused] == [
+        (
+            mid(2),
+            "not_found",
+            "'P' holds more than 5,000 instruction-file refs for this repository, so the plan "
+            "adds none of its rules",
+        )
+    ]
+    assert (out.scanned.repo_tagged, out.scanned.truncated) == (1, True)
+    assert out.unavailable[0] == (
+        "partial: rules from Loom — P holds more than 5,000 instruction-file refs for this "
+        "repository; no step brings its rules into a plan, which cannot tell which lines a "
+        "review declined or kept: write any of them into the file by hand"
+    )
+    assert "memory.instructions_plan: refs_over_cap (P)" in degradations.current()
+
+
+async def test_a_full_id_not_located_in_a_namespace_past_the_cap_is_refused(world: World) -> None:
+    """A full id the locate did not return is found through its head, and when its
+    namespace's refs pass the read's cap it is refused with the reason, as a located one
+    is. Fails when a memory named by its head is proposed from a namespace past the cap."""
+    world.memory(1, located=False)
+    world.ref(1, state="declined")
+    world.refs_over = frozenset({"P"})
+    out = await plan(memory_ids=[mid(1)])
+    assert out.added == []
+    assert [(r.memory_id, r.reason, r.detail) for r in out.refused] == [
+        (
+            mid(1),
+            "not_found",
+            "'P' holds more than 5,000 instruction-file refs for this repository, so the plan "
+            "adds none of its rules",
+        )
+    ]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_another_users_refs_before_the_callers_past_the_cap_change_no_plan(
+    world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under a token narrowed to user u, P holds u's decline of memory 9 and, sorting
+    before it, more refs of bob's memories than the read's cap (2 here). The real
+    statement reads u's refs alone, so bob's count toward no cap: the plan refuses memory
+    9 as declined and notes nothing, as it does without bob's refs. Fails when the read
+    selects bob's refs: P passes the cap and the plan proposes nothing of P."""
+    monkeypatch.setattr(refs_store, "REFS_PER_NAMESPACE", 2)
+    world.scope = ReadFilters(scope="own", user_id="u", session_id=None)
+    world.memory(9, user_id="u")
+    declined = world.ref(9, state="declined")
+    bobs = []
+    for i in (1, 2, 3):
+        world.memory(i, user_id="bob", located=False)
+        bobs.append(world.ref(i, state="present", loaded_by=("claude-code",)))
+    world.refs.clear()
+    answers = []
+    for others in ([], bobs):
+        path = tmp_path / str(len(others))
+        path.mkdir()
+        ch = await refs_on_local(path, ORG, "0123456789", [declined, *others], crowd="A", n=0)
+        read = functools.partial(refs_store.refs_for_repo, ch=ch)
+        monkeypatch.setattr(world, "refs_for_repo", read)
+        degradations.begin()
+        out = await plan(memory_ids=[mid(9)], user_id="u")
+        answers.append((out.model_dump(), degradations.current()))
+    assert answers[0] == answers[1]
+    assert ([r.reason for r in out.refused], out.unavailable) == (["declined"], [])
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_shadow_past_the_cap_leaves_its_namespace_out_whichever_refs_sort_first(
+    world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The caller reads label set 1 of P's derived shadow, which holds three refs, past the
+    read's cap (2 here): the decline of a memory under set 1 and refs of two memories
+    under set 3, which the caller does not read. In one plan the readable memory's ref
+    sorts last, behind the hidden ones, and the real statement's cut drops it; in the
+    other it sorts first and is kept. Both plans propose nothing of P, P's own memory 5
+    included, and answer the same. Fails when the plan acts on the refs it read: the
+    first proposes the declined memory again."""
+    monkeypatch.setattr(refs_store, "REFS_PER_NAMESPACE", 2)
+    _label_scope(monkeypatch, shadows={SHADOW: (1,)})
+    world.memory(5, "Keep migrations additive.")
+    answers = []
+    for readable in (3, 1):
+        world.located.clear()
+        world.heads.clear()
+        world.memory(5, "Keep migrations additive.")
+        refs = []
+        for i in (1, 2, 3):
+            seen = i == readable
+            value = RULE if seen else f"Hidden rule {i}."
+            world.memory(i, value, ns=SHADOW, label_set_id=1 if seen else 3, located=seen)
+            state = "declined" if seen else "present"
+            refs.append(world.ref(i, value, ns=SHADOW, state=state, loaded_by=("claude-code",)))
+        world.refs.clear()
+        path = tmp_path / str(readable)
+        path.mkdir()
+        ch = await refs_on_local(path, ORG, "0123456789", refs, crowd="A", n=0)
+        monkeypatch.setattr(
+            world, "refs_for_repo", functools.partial(refs_store.refs_for_repo, ch=ch)
+        )
+        degradations.begin()
+        out = await plan({"AGENTS.md": "# App\n"})
+        answers.append((out.model_dump(), degradations.current()))
+    assert answers[0] == answers[1]
+    assert (out.added, out.refused) == ([], [])
+    assert [u.split(" — ")[0] for u in out.unavailable] == ["partial: rules from Loom"]
+    assert "memory.instructions_plan: refs_over_cap (P)" in answers[0][1]
+
+
 async def test_declined_at_old_hash_allowed(world: World) -> None:
     world.memory(1)
     world.ref(1, "An older wording.", state="declined")
@@ -667,18 +1301,50 @@ async def test_rank_order(world: World) -> None:
     world.memory(2, "Rule two is here.", reinforcement=1, updated_days_ago=1)
     world.memory(3, "Rule three is here.", reinforcement=1, updated_days_ago=5)
     world.memory(4, "Rule four is here.")
-    world.served = {mid(4): 3}
+    world.folded = {"rules/k4": (10, mid(4))}
     out = await plan()
     assert added_ids(out) == [mid(4), mid(1), mid(2), mid(3)]
-    assert out.added[0].served_days == 3
 
 
-async def test_pre_rank_bounds_served_days(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_days_served_label_a_rule_and_rank_none(world: World) -> None:
+    world.memory(1, "Rule one is here.", updated_days_ago=5)
+    world.memory(2, "Rule two is here.", updated_days_ago=1)
+    world.served = {mid(1): 14}
+    out = await plan(limit=2)
+    assert [(e.memory_id, e.served_days) for e in out.added] == [(mid(2), 0), (mid(1), 14)]
+
+
+async def test_a_pinned_rule_ranks_by_its_writes_count(world: World) -> None:
+    """Its folded score moves it neither up nor down, and is not read."""
+    world.memory(1, "Rule one is here.", pinned=True, reinforcement=3)
+    world.memory(2, "Rule two is here.", reinforcement=1)
+    world.memory(3, "Rule three is here.", reinforcement=1)
+    world.folded = {f"rules/k{i}": (score, mid(i)) for i, score in ((1, 50), (2, 4), (3, 2))}
+    out = await plan()
+    assert added_ids(out) == [mid(2), mid(1), mid(3)]
+    assert world.folded_reads == [["rules/k2", "rules/k3"]]
+
+
+async def test_a_folded_score_ranks_only_the_memory_it_was_folded_for(world: World) -> None:
+    """A key written in two sessions is two memories and one folded row, and a row of an
+    older release names none."""
+    world.memory(1, "Rule one is here.", key="rules/k", session_id="s1", updated_days_ago=5)
+    world.memory(2, "Rule two is here.", key="rules/k", session_id="s2", updated_days_ago=1)
+    world.memory(3, "Rule three is here.", updated_days_ago=3)
+    world.memory(4, "Rule four is here.", updated_days_ago=4)
+    world.folded = {"rules/k": (50, mid(1)), "rules/k4": (60, ZERO_UUID)}
+    out = await plan()
+    assert added_ids(out) == [mid(1), mid(2), mid(3), mid(4)]
+
+
+async def test_pre_rank_bounds_the_folded_scores_read(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setattr(instructions_plan, "PRE_RANK", 2)
     for i in range(1, 6):
         world.memory(i, f"Rule number {i} holds.", reinforcement=i)
     await plan()
-    assert world.served_reads == [[mid(5), mid(4)]]
+    assert world.folded_reads == [["rules/k5", "rules/k4"]]
 
 
 async def test_limit_default_and_cap(world: World) -> None:
@@ -839,6 +1505,38 @@ async def test_close_cut_comes_from_the_calibration_before_the_conflict_gate(
     assert added_ids(out) == ([] if listed_close else [mid(1)])
 
 
+@pytest.mark.parametrize("set_by", ["calibration", "conflict gate"])
+async def test_close_cut_of_a_derived_shadow_row_is_its_targets(
+    world: World, monkeypatch: pytest.MonkeyPatch, set_by: str
+) -> None:
+    """A derived shadow has no calibration, type or namespace row: its target holds the
+    cut for the rules read from it, in its calibration or else its conflict gate. Fails
+    when the plan resolves the cut by the shadow's name, which reads the cluster's
+    calibration and the default conflict gate whatever the target sets: the reworded
+    rule is added, where the target's cut lists it as close."""
+    close_at = replace(
+        derive_thresholds([0.8], [0.5], [0.1], embedder_model="m"),
+        instruction_close_threshold=0.6,
+    )
+
+    async def calibration(org: str, ns: str) -> CalibrationResult | None:
+        return close_at if (set_by, ns) == ("calibration", "P") else None
+
+    async def conflict_gate(org: str, ns: str, memory_type: str | None = None) -> float:
+        return 0.6 if (set_by, ns) == ("conflict gate", "P") else 0.9
+
+    monkeypatch.setattr(instructions_plan, "resolve_calibration", calibration)
+    monkeypatch.setattr(instructions_plan, "_resolve_threshold", conflict_gate)
+    _label_scope(monkeypatch, shadows={SHADOW: (1,)})
+    world.fake_embedder = False
+    reworded = "Checks have to pass before anything is pushed."
+    world.memory(1, reworded, ns=SHADOW, label_set_id=1)
+    world.same = {RULE}
+    world.near = {reworded: 0.65}
+    out = await plan({"AGENTS.md": f"- {RULE}\n"})
+    assert ([c.memory_id for c in out.close], out.added) == ([mid(1)], [])
+
+
 async def test_embedder_down_line(world: World) -> None:
     world.fake_embedder = False
     world.embed_error = TimeoutError()
@@ -856,8 +1554,9 @@ async def test_fake_embedder_skips_close_tier(world: World) -> None:
     out = await plan({"AGENTS.md": f"- {RULE}\n"})
     assert added_ids(out) == [mid(1)]
     assert out.unavailable == [
-        "unavailable: close-match check — the server has no embedder; the Loom operator sets "
-        "LOOM_EMBEDDING_MODEL to catch reworded rules"
+        "unavailable: close-match check — the server has no embedder that embeds by meaning; "
+        "the Loom operator fixes the embedder problem `loom doctor` names, to catch reworded "
+        "rules"
     ]
     assert world.embedded == []
 
@@ -986,6 +1685,31 @@ async def test_cited_line_known_only_to_refs(world: World) -> None:
     world.revise(1, status="rejected")
     out = await plan({"AGENTS.md": f"{line(1, RULE)}\n"})
     assert [r.reason for r in out.removed] == ["rejected in Loom"]
+
+
+async def test_cited_line_stays_when_the_label_scope_leaves_out_its_head(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A line cites a memory a ref knows and the locate left out. Fails when the plan
+    serves the head it read by key without judging it by the request's label scope (the
+    line is rewritten), or reads a head it left out as a deleted memory (the line is
+    removed). The line stays as a foreign marker's does."""
+    revised = "Run make check and make lint before a push."
+    world.memory(1, located=False)
+    world.ref(1)
+    world.revise(1, value=revised, reach_removed=[ENTRY])
+    text = f"# App\n{line(1, RULE)}\n"
+    _label_scope(monkeypatch, unheld={"P": (ENTRY,)})
+    out = await plan({"AGENTS.md": text})
+    assert (out.updated, out.removed, out.edits, out.new_text) == ([], [], [], None)
+    assert (out.diff, out.reason) == ("", "no_repo_tagged_memories")
+    assert revised not in out.model_dump_json()
+    assert (world.ood_reads, world.served_reads) == ([], [])
+    # The same head under a scope that holds the entry: the line follows the memory.
+    _label_scope(monkeypatch)
+    out = await plan({"AGENTS.md": text})
+    assert out.new_text == f"# App\n{line(1, revised)}\n"
+    assert [u.text for u in out.updated] == [revised]
 
 
 async def test_kept_line_not_removed(world: World) -> None:
@@ -1126,7 +1850,8 @@ async def test_count_only_skips_embed(world: World) -> None:
     world.memory(2, "Keep migrations additive.")
     out = await plan({"AGENTS.md": "- Something else entirely here.\n"}, count_only=True)
     assert (out.scanned.addable, out.added, out.edits, out.new_text) == (2, [], [], None)
-    assert (world.embedded, world.served_reads, out.reason) == ([], [], "")
+    assert (world.embedded, world.served_reads, world.folded_reads) == ([], [], [])
+    assert out.reason == ""
     assert world.outcomes == ["counted"]
 
 
@@ -1323,6 +2048,26 @@ async def test_out_of_date_read_failure_adds_nothing(
 
     counted = await plan(files, namespaces=["P", "T"], count_only=True)
     assert (counted.scanned.addable, counted.scanned.other) == (1, 3)
+
+
+@pytest.mark.parametrize(("unread", "added"), [("P", 2), (SHADOW, 1)])
+async def test_out_of_date_unread_is_noted_when_any_read_failed(
+    world: World, monkeypatch: pytest.MonkeyPatch, unread: str, added: int
+) -> None:
+    """A namespace's rows and its derived shadow's are checked in two reads. Fails when
+    the note counts the names read against the names the plan was given: the read that
+    succeeded stands in for the one that failed, and a CI plan writes."""
+    _label_scope(monkeypatch, shadows={SHADOW: (1,)})
+    world.memory(1)
+    world.memory(2, "Keep migrations additive.", ns=SHADOW, label_set_id=1)
+    world.ood_failure = {unread: RegistryUnread("the registry is not read yet")}
+    out = await plan()
+    assert out.notes == ["out_of_date_unread"]
+    assert added_ids(out) == [mid(added)]
+    assert [u for u in out.unavailable if "out-of-date" in u] == [
+        "unavailable: out-of-date check — the server has not read its repository list since "
+        f"it started; run the plan again in a minute (rules from {unread} were left out)"
+    ]
 
 
 def _pr_812_merged(

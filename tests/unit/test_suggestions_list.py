@@ -16,6 +16,8 @@ from typing import Any
 
 import pytest
 
+from server.core import request_work
+from server.core.ch import sequential_reads_var
 from server.core.errors import ValidationError
 from server.identity.domain.read_scope import ReadFilters
 from server.memory.api.models_suggestions import MemorySuggestionsInput, MemorySuggestionsOutput
@@ -96,6 +98,7 @@ def stored(
         "target_user_id": "-",
         "reason": "one rests on the other",
         "quote": "rests on the other" if target else "",
+        "source_class": "derived",
         "said_by": "user",
         "owners": [ANA],
         "capture_id": "c-1",
@@ -184,7 +187,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     w = World()
     for name in ("pending_page", "pending_count", "pending_for_keys"):
         monkeypatch.setattr(store, name, getattr(w, name))
-    monkeypatch.setattr(reads, "heads_by_ids", w.heads_by_ids)
+    monkeypatch.setattr(reads, "own_heads_by_ids", w.heads_by_ids)
     monkeypatch.setattr(reads, "get_many_by_keys", w.get_many_by_keys)
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
     monkeypatch.setattr(link_suggestions, "session_owner", lambda: ANA)
@@ -236,6 +239,27 @@ async def test_changed_end_counts_hidden(world: World) -> None:
     # A deleted end reads as absent and is hidden the same way.
     world.rows = [stored(a, b, 0)]
     del world.heads["m-2"]
+    out = await page()
+    assert (out.suggestions, out.hidden) == ([], 1)
+
+
+async def test_a_decision_retired_behind_its_successor_stays_listed(world: World) -> None:
+    # A `supersedes` accept that failed after the older decision left behind the new one:
+    # the suggestion stays listed, so the same accept can be sent again. Behind any other
+    # decision the older end changed, and the suggestion is hidden.
+    new = head("m-1", "decision:1111111111111111", memory_type="decision")
+    old = head(
+        "m-2",
+        "decision:2222222222222222",
+        memory_type="decision",
+        status="superseded",
+        superseded_by="m-1",
+    )
+    world.add(new, old)
+    world.rows = [stored(new, old, 0, relation="supersedes")]
+    out = await page()
+    assert [(s.relation, s.target_key) for s in out.suggestions] == [("supersedes", old.memory_key)]
+    world.add(old.model_copy(update={"superseded_by": "m-9"}))
     out = await page()
     assert (out.suggestions, out.hidden) == ([], 1)
 
@@ -316,6 +340,51 @@ async def test_held_row_seen_only_by_who_sees_it(
     assert [s.held for s in shown] == [True]
 
 
+async def test_the_chain_read_notes_each_end_it_serves_with_its_label_columns(
+    world: World,
+) -> None:
+    """A suggestion the chain read answers is drawn from its ends' text, so each end goes
+    to the run's record with the label columns it was read with. Fails when an end is not
+    noted, or is noted without them, which records the namespace's whole removal summary in
+    place of the end's own removals. A suggestion whose end the caller cannot read notes
+    nothing of its other end."""
+    a = head("m-1", "auth/login", reach_removed=["e1#4:everyone"], label_set_id=0)
+    b = head("m-2", "auth/tokens", reach_removed=["k#0:default_label"], label_set_id=0)
+    c = head("m-3", "auth/session", reach_removed=["e2#1:everyone"], label_set_id=0)
+    unread = head("m-4", "auth/hidden")
+    world.add(a, b, c)
+    world.rows = [stored(a, b, 0), stored(c, unread, 1)]
+    with request_work.collect_served() as served:
+        shown = await link_suggestions.pending_for_keys(ORG, NS, ["auth/login", "auth/session"])
+    assert [(s.memory_key, s.target_key) for s in shown] == [("auth/login", "auth/tokens")]
+    assert served.removals == {"e1#4", "k#0"}
+    assert served.namespaces == {NS}
+    assert served.fallback_targets == set() and served.fallback_shadows == set()
+
+
+async def test_a_chain_read_that_fails_notes_none_of_its_ends(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The kind suggestions a listed link's ends lack are read after the ends; when that
+    read fails, the chain read answers no suggestion. Fails when an end was noted before
+    the answer was built, so the record keeps the removals of rows nothing served."""
+    run = head("m-1", "bench/run-3", reach_removed=["e1#4:everyone"], label_set_id=0)
+    claim = head("m-2", "cache/claim", reach_removed=["k#0:default_label"], label_set_id=0)
+    world.add(run, claim)
+    world.rows = [stored(run, claim, 0, relation="supports")]
+    read = world.pending_for_keys
+
+    async def kinds_fail(*a: Any, kinds_only: bool = False, **kw: Any) -> list[dict[str, Any]]:
+        if kinds_only:
+            raise RuntimeError("kind suggestions not read")
+        return await read(*a, **kw)
+
+    monkeypatch.setattr(store, "pending_for_keys", kinds_fail)
+    with request_work.collect_served() as served, pytest.raises(RuntimeError):
+        await link_suggestions.pending_for_keys(ORG, NS, ["bench/run-3"])
+    assert served.removals == set() and served.namespaces == set()
+
+
 async def test_high_row_has_no_excerpt(world: World) -> None:
     secret = head("m-1", "ops/keys", sensitivity="high")
     b = head("m-2", "auth/tokens", value={"text": "a value that is JSON"})
@@ -342,6 +411,37 @@ async def test_high_row_has_no_excerpt(world: World) -> None:
     world.rows = [stored(long)]
     (s,) = (await page()).suggestions
     assert len(s.memory_excerpt) == domain.EXCERPT_CHARS and s.memory_excerpt.endswith("…")
+
+
+async def test_a_suggestion_names_the_strictest_class_of_its_prompt_and_its_ends(
+    world: World,
+) -> None:
+    """A suggestion's reason may draw on any row of its prompt and its excerpts are its
+    ends' text, so it names the class of copied text when the prompt it was stored with,
+    or either end, was copied; a suggestion stored with no class, by a build that kept
+    none, and an end whose class is unknown read as copied too."""
+    own, other = head("m-1", "auth/login"), head("m-2", "auth/tokens", source_class="asserted")
+    copied = head("m-3", "auth/session", source_class="external")
+    world.add(own.model_copy(update={"source_class": "extracted"}), other, copied)
+    world.rows = [
+        stored(own, other, 0),
+        stored(own, copied, 1),
+        stored(own, other, 2, relation="derived_from", source_class="imported"),
+        stored(own, other, 3, relation="supersedes", source_class=""),
+        stored(own, n=4, suggested_kind="decision"),
+    ]
+    out = await page()
+    assert [(s.relation, s.source_class) for s in out.suggestions] == [
+        ("depends_on", ""),
+        ("depends_on", "external"),
+        ("derived_from", "imported"),
+        ("supersedes", "imported"),
+        ("", ""),
+    ]
+    # An end of unknown class reads `imported`, which wins over a stored `external`.
+    world.add(other.model_copy(update={"source_class": ""}))
+    world.rows = [stored(own, other, 0), stored(own, other, 1, source_class="external")]
+    assert [s.source_class for s in (await page()).suggestions] == ["imported", "imported"]
 
 
 async def test_said_by_you_only_for_an_owner(world: World) -> None:
@@ -408,6 +508,17 @@ async def test_needs_kind_names_the_pending_kind_ids(world: World) -> None:
     ]
     # One read of the kind suggestions, for the ends that lack a kind.
     assert ("kinds", ["bench/run-3", "cache/claim"]) in world.reads
+
+
+async def test_needs_kind_reads_the_to_end_a_link_is_listed_under(world: World) -> None:
+    # A new claim is the row a supports link from a stored run is listed under.
+    claim, run = head("m-1", "cache/claim"), head("m-2", "bench/run-3")
+    world.add(claim, run)
+    supports = stored(claim, run, 0, relation="supports", ends=("bench/run-3", "cache/claim"))
+    as_hypothesis = stored(claim, None, 1, suggested_kind="hypothesis", suggested_status="open")
+    world.rows = [supports, as_hypothesis]
+    s = (await page(limit=1)).suggestions[0]
+    assert (s.direction, s.needs_kind) == ("in", [as_hypothesis["id"]])
 
 
 async def test_needs_kind_survives_many_newer_links_on_the_key(world: World) -> None:
@@ -522,6 +633,35 @@ async def test_count_only_excludes_held_for_a_member(
     assert world.reads[0][1]["include_held"] is True
 
 
+@pytest.mark.parametrize("ask", [{}, {"count_only": True}])
+async def test_a_fresh_read_is_sequential(
+    world: World, monkeypatch: pytest.MonkeyPatch, ask: dict[str, Any]
+) -> None:
+    """Fails when `fresh` leaves the page or the count read plain, or a plain call reads
+    sequentially: the dashboard's read after its own decision could come from a replica
+    that has not seen it, and every other read would pay the Keeper round-trip."""
+    seen: list[bool] = []
+
+    def watched(name: str) -> None:
+        read = getattr(store, name)
+
+        async def run(*args: Any, **kw: Any) -> Any:
+            seen.append(sequential_reads_var.get())
+            return await read(*args, **kw)
+
+        monkeypatch.setattr(store, name, run)
+
+    for name in ("pending_page", "pending_count"):
+        watched(name)
+    a, b = head("m-1", "auth/login"), head("m-2", "auth/tokens")
+    world.add(a, b)
+    world.rows = [stored(a, b, 0)]
+    for fresh in (False, True):
+        seen.clear()
+        await page(**ask, fresh=fresh)
+        assert seen and set(seen) == {fresh}
+
+
 async def test_mine_without_sign_in_reads_all(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -546,3 +686,17 @@ async def test_pending_for_keys_drops_what_the_caller_may_not_see(
     narrowed(monkeypatch, "ana")
     shown = await link_suggestions.pending_for_keys(ORG, NS, ["auth/login"])
     assert [s.target_key for s in shown] == ["auth/session"]
+
+
+@pytest.mark.parametrize("ask", [{}, {"count_only": True}, {"memory_keys": ["nowhere"]}])
+async def test_every_answer_says_why_suggestions_are_paused(
+    world: World, monkeypatch: pytest.MonkeyPatch, ask: dict[str, Any]
+) -> None:
+    """Fails when an answer, the count alone or a key nobody reads included, leaves out why
+    the pass makes no suggestions."""
+
+    async def paused(org: str, namespace: str) -> str | None:
+        return "cost_cap"
+
+    monkeypatch.setattr(link_suggestions, "paused_reason", paused)
+    assert (await page(**ask)).paused_reason == "cost_cap"

@@ -26,7 +26,6 @@ import {
   BRIEF_NOTICE_MAX,
   SAVE_HEADERS,
   SAVE_LEASE_WAIT_MS,
-  SAVE_TIMEOUT_MS,
   briefNotice,
   runSwitchAction,
   verbatimKey,
@@ -95,7 +94,6 @@ test("a sent save answers the turn count and tags the window save:<id>", async (
     id: opts.id,
     extraTags: [`save:${opts.id}`],
     defer: false,
-    timeoutMs: SAVE_TIMEOUT_MS,
     headers: { "x-loom-hook-name": "loom-save" },
     leaseWaitMs: SAVE_LEASE_WAIT_MS,
   });
@@ -198,6 +196,17 @@ test("the action ends within the budget", async () => {
   );
 });
 
+test("a save timeout ends the hand-offs even if the wall clock still shows time left", async (t) => {
+  t.mock.method(Date, "now", () => NOW);
+  const h = handOffs(() => new Promise(() => {}));
+  const a = await save(h.deps, { budgetMs: 1 });
+  assert.match(a.person, /the save failed/);
+  assert.deepEqual(
+    h.calls.map(([kind]) => kind),
+    ["memory"],
+  );
+});
+
 test("a spawn that failed, or a throw, answers the failed line", async () => {
   const failed = await save(handOffs(() => result("failed")).deps);
   assert.match(failed.person, /^Loom: the save failed \(could not start the hand-off\)\./);
@@ -253,6 +262,7 @@ test("a verbatim save posts one memory.set with the person-said tags, the sessio
     value: TEXT,
     memory_type: "semantic",
     tags: ["source:claude-code", ...scope.tags, "work:ledger-move", "source_role:user", saveTag],
+    wait_for_verdict: true, // so a merge or a refusal is in the answer the line is read from
   });
   assert.equal(opts.token, "tok");
   assert.deepEqual(opts.headers, SAVE_HEADERS);
@@ -317,6 +327,21 @@ test("a proposed reply says it waits for review", async () => {
   assert.equal((await saveText(setOk({ status: "proposed", memory_key: "said_x" }))).person, review);
   const advised = setOk({ memory_key: "said_x", advisories: ["review_required: the namespace reviews writes"] });
   assert.equal((await saveText(advised)).person, review);
+});
+
+test("a verbatim save the server kept in the person's own memories alone says so after its key", async () => {
+  // Fails when a row the answer names as kept apart (`withheld.kept_in`) reads as shared,
+  // or when a labelled row, which names no `kept_in`, is said to be kept apart.
+  const keptIn = { namespace: "coding", user_id: "lee" };
+  const withheld = { reason: "derived_from_mirror", message: "Kept in your own scope.", kept_in: keptIn };
+  const kept = await saveText(setOk({ memory_key: "said_x", withheld }));
+  assert.equal(
+    kept.person,
+    `Loom kept: "${TEXT}" (said_x). It is in your own memories only: it drew on content not every ` +
+      "reader here may see. Not meant? Ask the agent to delete said_x.",
+  );
+  const labelled = await saveText(setOk({ memory_key: "said_x", withheld: { ...withheld, kept_in: null } }));
+  assert.equal(labelled.person, `Loom kept: "${TEXT}" (said_x). Not meant? Ask the agent to delete said_x.`);
 });
 
 test("a refused write answers its reason", async () => {
@@ -526,12 +551,26 @@ test("work new on an existing name answers the exists line, closed or not", asyn
   );
 });
 
-test("WS-EXISTS names the repository from repos", async () => {
-  const f = fake({
-    "session.brief_save": refusal(409, "REVISION_CONFLICT", "conflict"),
-    "session.brief_get": ok(got("ledger-move", { repos: ["github.com/acme/old-name", "github.com/acme/ledger"] })),
-  });
-  assert.match((await work("new", "ledger-move", f)).person, /\(repository ledger, last saved by alice 2 hours ago\)/);
+test("WS-EXISTS and WS-CONTINUE name a repository only for a brief saved from one, and the project for one saved from none", async () => {
+  // `repos` lists repositories first reached first and brief_get names no head's: a brief
+  // saved from loom, then billing, then loom again names neither.
+  const cases = [
+    [["github.com/acme/loom"], "(repository loom, last saved", "(saved 2 hours ago from loom; branches"],
+    [["github.com/acme/loom", "github.com/acme/billing"], "(last saved", "(saved 2 hours ago; branches"],
+    [[], "(repository x, last saved", "(saved 2 hours ago from x; branches"],
+  ];
+  for (const [repos, exists, continues] of cases) {
+    const g = ok(got("ledger-move", { repos }));
+    const f = fake({ "session.brief_save": refusal(409, "REVISION_CONFLICT", "conflict"), "session.brief_get": g });
+    assert.equal(
+      (await work("new", "ledger-move", f)).person,
+      `Loom: ledger-move already exists ${exists} by alice 2 hours ago). To continue it, type: loom: work ledger-move. For separate work, pick another name.`,
+    );
+    assert.equal(
+      (await work("continue", "ledger-move", fake({ "session.brief_get": g }))).person,
+      `Loom: this session continues ledger-move ${continues}: feat/ledger, fix/ledger-tests). The agent gets its brief with your next prompt.`,
+    );
+  }
 });
 
 test("a failed work new binds nothing", async () => {

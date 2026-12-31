@@ -1,13 +1,20 @@
-"""A definition's head, docstring-blind and own prints (`declaration.Prints`), which tell
-a document anchor what kind of change its code took: a body edit keeps the head, a
-parameter or a base changes it, a docstring edit leaves the docstring-blind print, and a
-member's edit leaves its container's own print while its member print moves.
+"""A definition's head, docstring-blind and own prints (`declaration.Prints`), which
+tell a document anchor what kind of change its code took: a body edit keeps the head, a
+parameter or a base changes it, a first-statement docstring edit leaves the
+docstring-blind print, and a member's edit leaves its container's own print while its
+member print moves. The own print a vocabulary ref compares also leaves a class's string
+statements (such as its docstring, an attribute docstring or a string after a method)
+added, removed or edited.
 
 A defect these fail on: a body edit read as a signature change (or the reverse), a
-comment, layout or rename that changes the head, a docstring edit that marks a section,
-a container whose own print moves with every member, a constructor read as a container,
-an inline Rust module read as a leaf, and an unparsed declaration of a name whose edit
-leaves the name's head and docstring-blind prints."""
+comment, layout or rename that changes the head, a docstring added or removed that moves
+a function's head, a docstring edit that marks a section, an attribute docstring's text
+blanked by the docstring-blind print, a container whose own print moves with every
+member, a class's string statement added, removed or edited that moves a vocabulary
+ref's own print, an edit of its text that leaves a memory link's, an f-string that
+interpolates read as a string statement, a constructor read as a container, an inline
+Rust module read as a leaf, and an unparsed declaration of a name whose edit leaves the
+name's head and docstring-blind prints."""
 
 from __future__ import annotations
 
@@ -29,7 +36,7 @@ _HEADS = [
         "def charge(card, amount):\n    return card.pay(amount)\n",
         "def charge(card, amount):\n    return card.pay(amount * 2)\n",
         "def charge(card, amount, currency):\n    return card.pay(amount)\n",
-        "a::charge",
+        "/a.py::charge",
     ),
     (
         "a.ts",
@@ -43,7 +50,7 @@ _HEADS = [
         "package a\n\nfunc Charge(card Card, amount int) int {\n\treturn pay(card, amount)\n}\n",
         "package a\n\nfunc Charge(card Card, amount int) int {\n\treturn pay(card, amount*2)\n}\n",
         "package a\n\nfunc Charge(card Card, amount int64) int {\n\treturn pay(card, amount)\n}\n",
-        "root.a::Charge",
+        "/.a::Charge",
     ),
     (
         "A.java",
@@ -86,19 +93,19 @@ def test_parameters_return_types_and_generics_change_it(
 
 
 def test_a_base_class_changes_a_classes_signature() -> None:
-    was = _one("a.py", "class Invoice(Base):\n    rate = 2\n", "a::Invoice")
-    now = _one("a.py", "class Invoice(Other):\n    rate = 2\n", "a::Invoice")
+    was = _one("a.py", "class Invoice(Base):\n    rate = 2\n", "/a.py::Invoice")
+    now = _one("a.py", "class Invoice(Other):\n    rate = 2\n", "/a.py::Invoice")
     assert was.sig_hash != now.sig_hash
 
 
 def test_comments_whitespace_and_a_rename_keep_it() -> None:
-    was = _one("a.py", "def charge(card, amount):\n    return card.pay(amount)\n", "a::charge")
+    was = _one("a.py", "def charge(card, amount):\n    return card.pay(amount)\n", "/a.py::charge")
     commented = _one(
         "a.py",
         "def charge(card,   amount):  # the card is charged\n\n    return card.pay(amount)\n",
-        "a::charge",
+        "/a.py::charge",
     )
-    renamed = _one("a.py", "def bill(card, amount):\n    return card.pay(amount)\n", "a::bill")
+    renamed = _one("a.py", "def bill(card, amount):\n    return card.pay(amount)\n", "/a.py::bill")
     assert was.sig_hash == commented.sig_hash == renamed.sig_hash
 
 
@@ -114,18 +121,26 @@ def test_overloads_are_joined_in_source_order() -> None:
 
 def test_a_docstring_only_edit_keeps_the_docstring_blind_print() -> None:
     was = _one(
-        "a.py", 'def charge(card):\n    """Charges."""\n    return card.pay()\n', "a::charge"
+        "a.py", 'def charge(card):\n    """Charges."""\n    return card.pay()\n', "/a.py::charge"
     )
     doc = _one(
         "a.py",
         'def charge(card):\n    """Charges the card once."""\n    return card.pay()\n',
-        "a::charge",
+        "/a.py::charge",
     )
     code = _one(
-        "a.py", 'def charge(card):\n    """Charges."""\n    return card.pay(2)\n', "a::charge"
+        "a.py", 'def charge(card):\n    """Charges."""\n    return card.pay(2)\n', "/a.py::charge"
     )
     assert was.body_hash != doc.body_hash and was.doc_blind_hash == doc.doc_blind_hash
     assert was.doc_blind_hash != code.doc_blind_hash
+
+
+def test_a_docstring_added_or_removed_keeps_a_functions_head() -> None:
+    bare = _one("a.py", "def charge(card):\n    return card.pay()\n", "/a.py::charge")
+    documented = _one(
+        "a.py", 'def charge(card):\n    """Charges."""\n    return card.pay()\n', "/a.py::charge"
+    )
+    assert bare.sig_hash == documented.sig_hash != ""
 
 
 def test_an_unparsed_declaration_beside_a_parsed_one_moves_the_names_prints() -> None:
@@ -164,15 +179,15 @@ _CLASS = (
 
 
 def test_a_members_edit_keeps_its_containers_own_print_and_moves_its_member_print() -> None:
-    was = _one("a.py", _CLASS.format(total="1"), "a::Invoice")
-    now = _one("a.py", _CLASS.format(total="2"), "a::Invoice")
+    was = _one("a.py", _CLASS.format(total="1"), "/a.py::Invoice")
+    now = _one("a.py", _CLASS.format(total="2"), "/a.py::Invoice")
     assert was.own_hash and was.own_hash == now.own_hash
     assert [n for n, _ in was.member_prints] == ["rate", "total", "tax"]
     moved = {
         n for (n, a), (_, b) in zip(was.member_prints, now.member_prints, strict=True) if a != b
     }
     assert moved == {"total"}
-    rebased = _one("a.py", _CLASS.format(total="1").replace("(Base)", "(Other)"), "a::Invoice")
+    rebased = _one("a.py", _CLASS.format(total="1").replace("(Base)", "(Other)"), "/a.py::Invoice")
     assert rebased.own_hash != was.own_hash
 
 
@@ -190,9 +205,79 @@ def test_a_rust_modules_member_edit_keeps_its_own_print() -> None:
     assert was.member_prints[1] == now.member_prints[1]
 
 
+# a class with a docstring, a statement of its own, a field with an attribute docstring
+# and a method: the own print a vocabulary ref compares (`docless_own_hash`) leaves both
+# strings out
+_DOCUMENTED = (
+    'class Invoice(Base):\n    """Bills."""\n    register(1)\n'
+    '    rate = 2\n    """In percent."""\n\n'
+    "    def total(self):\n        return 1\n"
+)
+# the same with its docstring right before its member
+_MEMBER_FIRST = _DOCUMENTED.replace("    register(1)\n", "")
+
+
+def test_an_attribute_docstring_edit_moves_the_docstring_blind_print() -> None:
+    """Only a first-statement docstring's text is blanked: a string after a field is hashed
+    as written; the refs' own print leaves it out."""
+    was = _one("a.py", _DOCUMENTED, "/a.py::Invoice")
+    now = _one("a.py", _DOCUMENTED.replace("In percent.", "In basis points."), "/a.py::Invoice")
+    assert was.doc_blind_hash != now.doc_blind_hash
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("register(1)", "register(2)"),  # a statement of its own
+        ("return 1\n", "return 1\n\n    def tax(self):\n        return 0\n"),  # a member added
+        ("register(1)", 'register(1)\n    f"{register(2)}"'),  # an f-string that runs code
+    ],
+)
+def test_the_refs_own_print_moves_with_a_member_added_or_a_statement_of_its_own(
+    old: str, new: str
+) -> None:
+    was = _one("a.py", _DOCUMENTED, "/a.py::Invoice")
+    now = _one("a.py", _DOCUMENTED.replace(old, new), "/a.py::Invoice")
+    assert was.docless_own_hash and was.docless_own_hash != now.docless_own_hash
+
+
+@pytest.mark.parametrize(
+    ("src", "old", "new"),
+    [
+        (_DOCUMENTED, "Bills.", "Bills monthly."),
+        (_DOCUMENTED, '    """Bills."""\n', ""),
+        (_MEMBER_FIRST, '    """Bills."""\n', ""),
+        (_DOCUMENTED, "In percent.", "In basis points."),
+        (_DOCUMENTED, '    """In percent."""\n', ""),
+        (_DOCUMENTED, "return 1\n", 'return 1\n\n    """Totals."""\n'),
+    ],
+    ids=[
+        "text-edited",
+        "removed-before-a-statement",
+        "removed-before-a-member",
+        "attribute-docstring-edited",
+        "attribute-docstring-removed",
+        "string-added-after-a-method",
+    ],
+)
+def test_a_string_statement_edit_leaves_the_refs_own_print_and_moves_the_stored_one(
+    src: str, old: str, new: str
+) -> None:
+    """Memory links and document anchors store `own_hash`, which keeps a class's string
+    statements; a vocabulary ref compares `docless_own_hash`, which leaves them out, so
+    editing, adding or removing one (such as the docstring, an attribute docstring or a
+    string after a method) leaves it, whatever comes after it."""
+    was = _one("a.py", src, "/a.py::Invoice")
+    now = _one("a.py", src.replace(old, new), "/a.py::Invoice")
+    assert was.docless_own_hash == now.docless_own_hash
+    assert was.own_hash != now.own_hash
+
+
 def test_a_leaf_has_no_own_print() -> None:
-    d = _one("a.py", "def charge(card):\n    return card.pay()\n", "a::charge")
-    assert (d.own_hash, d.member_prints) == ("", ())
+    d = _one(
+        "a.py", 'def charge(card):\n    """Charges."""\n    return card.pay()\n', "/a.py::charge"
+    )
+    assert (d.own_hash, d.docless_own_hash, d.member_prints) == ("", "", ())
 
 
 def test_a_constructor_is_a_leaf_whatever_it_declares() -> None:
@@ -216,8 +301,8 @@ _PINNED_CLASS = (
 def test_the_head_docstring_blind_and_own_prints_change_only_with_their_rules() -> None:
     from server.code.domain.declaration import fingerprint_version
 
-    cls = _one("p.py", _PINNED_CLASS, "p::Invoice")
-    method = _one("p.py", _PINNED_CLASS, "p::Invoice::total")
+    cls = _one("p.py", _PINNED_CLASS, "/p.py::Invoice")
+    method = _one("p.py", _PINNED_CLASS, "/p.py::Invoice::total")
     pinned = (
         "9",
         ("fc8d8553039f356c", "85d0212178010029", "4fdc419d72c5d39e"),
@@ -230,3 +315,21 @@ def test_the_head_docstring_blind_and_own_prints_change_only_with_their_rules() 
         [(n, h[:16]) for n, h in cls.member_prints],
         (method.sig_hash[:16], method.doc_blind_hash[:16]),
     ) == pinned, "prints changed: bump _RULES in server/code/domain/declaration.py and re-pin"
+
+
+def test_the_refs_own_print_changes_only_with_prints_version() -> None:
+    """A vocabulary ref stores `docless_own_hash` under one `PRINTS_VERSION` and
+    `fingerprint_version` and is printed again under any other: an own print that moves
+    here ships with a bump of one of them."""
+    from server.code.domain.declaration import fingerprint_version
+    from server.code.domain.symbol_prints import PRINTS_VERSION
+
+    cls = _one("p.py", _PINNED_CLASS, "/p.py::Invoice")
+    assert (
+        fingerprint_version().split("-")[0],
+        PRINTS_VERSION,
+        cls.docless_own_hash[:16],
+    ) == ("9", 4, "0d97acefe8e5360b"), (
+        "docless_own_hash changed: bump PRINTS_VERSION in"
+        " server/code/domain/symbol_prints.py and re-pin"
+    )

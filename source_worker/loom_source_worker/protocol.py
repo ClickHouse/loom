@@ -130,6 +130,55 @@ class WatchGrant(Wire):
     ids_sha256: Digest
 
 
+class LiveOpBinding(Wire):
+    """The live registration one mapped live operation runs for: its organization,
+    namespace and id, the live profile that holds the operation, and the caller, who is
+    the person whose account a `connected` or `obo` operation reads."""
+
+    worker_id: UUID
+    org: Principal
+    namespace: Principal
+    registration_id: UUID
+    profile_digest: Digest
+    requester: Principal
+
+
+class LiveOpGrant(Wire):
+    """One run of the live profile's operation `op`, as Loom approved it (`op_sha256`,
+    the digest of the operation's definition as written), under `credential_mode`.
+    `account` is the person's own account on the profile's account profile, for a
+    `connected` or `obo` operation alone; `actor` is the bot acting for that person, for
+    `obo` alone. `body_sha256` is the SHA-256 of the request body's bytes, which carry
+    the parameters."""
+
+    version: Literal[1] = 1
+    request_id: UUID
+    operation: Literal["live_op"]
+    binding: LiveOpBinding
+    op: Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_]{0,63}$")]
+    op_sha256: Digest
+    credential_mode: Literal["service", "connected", "obo", "none"]
+    account: AccountBinding | None
+    actor: Principal | None
+    body_sha256: Digest
+
+    @model_validator(mode="after")
+    def _mode_matches(self) -> LiveOpGrant:
+        person = self.credential_mode in ("connected", "obo")
+        if person != (self.account is not None) or (
+            self.actor is not None and self.credential_mode != "obo"
+        ):
+            raise ValueError("invalid live operation grant")
+        binding, account = self.binding, self.account
+        if account is not None and (account.worker_id, account.org, account.requester) != (
+            binding.worker_id,
+            binding.org,
+            binding.requester,
+        ):
+            raise ValueError("invalid live operation grant")
+        return self
+
+
 Offered = Literal["supported", "unsupported"]
 
 
@@ -173,6 +222,10 @@ class _WatchClaims(_Claims):
     grant: WatchGrant
 
 
+class _LiveOpClaims(_Claims):
+    grant: LiveOpGrant
+
+
 _Grant = ReadGrant | AccountGrant | WatchGrant
 
 
@@ -211,8 +264,8 @@ def worker_audience(worker_id: UUID) -> str:
 
 
 def _issue(
-    model: type[_GrantClaims] | type[_AccountClaims] | type[_WatchClaims],
-    grant: _Grant,
+    model: type[_GrantClaims] | type[_AccountClaims] | type[_WatchClaims] | type[_LiveOpClaims],
+    grant: _Grant | LiveOpGrant,
     *,
     issuer: str,
     key: Ed25519PrivateKey,
@@ -236,7 +289,7 @@ def _issue(
     return signed
 
 
-def _verify[Claims: (_GrantClaims, _AccountClaims, _WatchClaims)](
+def _verify[Claims: (_GrantClaims, _AccountClaims, _WatchClaims, _LiveOpClaims)](
     token: str, model: type[Claims], *, issuer: str, worker_id: UUID, key: Ed25519PublicKey
 ) -> Claims:
     """The claims of one grant: exactly the model's, signed by the pinned issuer for this
@@ -307,4 +360,17 @@ def verify_watch_grant(
     token: str, *, issuer: str, worker_id: UUID, key: Ed25519PublicKey
 ) -> tuple[WatchGrant, int]:
     claims = _verify(token, _WatchClaims, issuer=issuer, worker_id=worker_id, key=key)
+    return claims.grant, claims.exp
+
+
+def issue_live_op_grant(
+    grant: LiveOpGrant, *, issuer: str, key: Ed25519PrivateKey, lifetime_seconds: int
+) -> str:
+    return _issue(_LiveOpClaims, grant, issuer=issuer, key=key, lifetime_seconds=lifetime_seconds)
+
+
+def verify_live_op_grant(
+    token: str, *, issuer: str, worker_id: UUID, key: Ed25519PublicKey
+) -> tuple[LiveOpGrant, int]:
+    claims = _verify(token, _LiveOpClaims, issuer=issuer, worker_id=worker_id, key=key)
     return claims.grant, claims.exp

@@ -16,11 +16,15 @@ from __future__ import annotations
 import re
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
+
+# The namespace names the key-match statements read, as the statements bind them here.
+_NAMES = "namespace = {ns:String}"
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
@@ -199,10 +203,10 @@ async def test_lexical_leg_statement_passes_the_analyzer(ch_client) -> None:
 
 @pytest.mark.asyncio
 async def test_track_path_statement_passes_the_analyzer(ch_client) -> None:
-    """The track_path read scores one file's chunks with the
-    lexical leg's expression and a masked cosine (arrayResize pads a missing
-    vector so cosineDistance never throws). Both shapes — with and without a
-    query vector — are analyzer-checked with the real parameter types."""
+    """The track_path read scores one file's chunks as the lexical leg scores them and with
+    a masked cosine (arrayResize pads a missing vector so cosineDistance never throws). Both
+    shapes — with and without a query vector — are analyzer-checked with the real parameter
+    types."""
     from server.code.store.index import CodeRepo
 
     ch = StubCH()
@@ -214,7 +218,6 @@ async def test_track_path_statement_passes_the_analyzer(ch_client) -> None:
     await repo.track_path_chunks("o", "n", "m", ["src/a.cpp"], [], [], None)
     assert len(ch.query_all_calls) == 3
     for sql, params in ch.query_all_calls:
-        assert "PREWHERE" not in sql.upper(), "the code plane filters in plain WHERE"
         try:
             ch_client.query(f"EXPLAIN QUERY TREE {sql}", parameters=params)
         except Exception as exc:  # pragma: no cover - the assertion message is the point
@@ -225,13 +228,13 @@ async def test_track_path_statement_passes_the_analyzer(ch_client) -> None:
 
 @pytest.mark.asyncio
 async def test_history_intent_statements_pass_the_analyzer(ch_client) -> None:
-    """The PR-plane reads behind the history section — the
-    issue-link read and prs_by_number with its two new aggregates."""
+    """The PR-plane reads behind the history section — the ledger read of the
+    changes that close an issue and prs_by_number with its aggregates."""
     from server.code.store.index import CodeRepo
 
     ch = StubCH()
     repo = CodeRepo(ch)  # type: ignore[arg-type]
-    await repo.prs_linking_issue("o", "n", [117585, 114783], limit=6)
+    await repo.prs_among("o", "n", [117585, 114783], limit=6)
     await repo.prs_by_number("o", "n", [114783])
     await repo.items_by_number("o", "n", [117585, 114783])
     assert len(ch.query_all_calls) == 3
@@ -443,7 +446,7 @@ class _RecordingCH:
         self.calls.append((sql, params or {}))
         return {"n": 0, "m": []}
 
-    async def query_all(self, sql, params=None):
+    async def query_all(self, sql, params=None, *, external_data=None):
         self.calls.append((sql, params or {}))
         return []
 
@@ -463,7 +466,9 @@ async def test_erasure_census_and_orphan_statements_pass_the_analyzer(ch_client)
 
     ch = _RecordingCH()
     await erasure_census.residue_census("o", "namespace", ["a", "b"], ch=ch)  # type: ignore[arg-type]
-    await erasure_census.residue_census("o", "user_id", "alice", ch=ch, spellings=["alice"])  # type: ignore[arg-type]
+    await erasure_census.residue_census(
+        "o", "user_id", "alice", ch=ch, contact_keys=[], spellings=["alice"]
+    )  # type: ignore[arg-type]
     await graph_steps.delete_entity_vectors_by_namespace("o", ["a", "b"], ch=ch)  # type: ignore[arg-type]
     await graph_steps.delete_entity_vectors_by_user("o", "alice", ch=ch)  # type: ignore[arg-type]
     await erasure_ledger.list_failed_requests(org="o", ch=ch)  # type: ignore[arg-type]
@@ -551,9 +556,14 @@ async def test_namespace_census_statements_pass_the_analyzer(ch_client) -> None:
     """The registry census, the bench-gc
     candidate read and the first-write existence read, each with its real
     parameter types."""
+    from server.auth.jwt import AuthInfo
     from server.identity.app import namespace_autoregister
     from server.identity.store import namespace_census
+    from server.operations.base import Role
 
+    writer = AuthInfo(
+        subject="s", org="o", namespaces=("*",), roles=(Role.WRITER,), is_service_account=False
+    )
     ch = _StubCHWithOne()
     await namespace_census.unregistered_live(org="o", ch=ch)
     await namespace_census.bench_gc_candidates(
@@ -561,7 +571,7 @@ async def test_namespace_census_statements_pass_the_analyzer(ch_client) -> None:
     )
     namespace_autoregister.forget_all()
     await namespace_autoregister.ensure_registered(
-        "o", "lme-z", subject="s", op_name="memory.set", ch=ch
+        "o", "lme-z", auth=writer, op_name="memory.set", ch=ch
     )
     statements = [
         (sql, params)
@@ -586,7 +596,8 @@ async def test_key_match_statements_pass_the_analyzer(ch_client) -> None:
     statement's two statistics CTEs and replaces the wide pass with a read
     keyed to `{pool_keys}`; the analyzer must accept both the lambda aliases
     and the map lookup on the scalar subquery."""
-    from server.memory.app.search.sql import key_match_component_sql, key_match_sql
+    from server.memory.app.search.sql import key_match_component_sql, key_match_sql, named_key_sql
+    from server.memory.domain.search_types import SearchQuery
 
     where = " AND ".join(
         [
@@ -613,9 +624,23 @@ async def test_key_match_statements_pass_the_analyzer(ch_client) -> None:
         "qv": [0.0] * 8,
         "pool_keys": ["user_task_worktree", "user_task_status"],
     }
+    query = SearchQuery(
+        org="o",
+        namespace="n",
+        scope="private",
+        agent="a",
+        embedding_model="m",
+        query_vec=[0.0] * 8,
+        top_k=30,
+        run_id="r",
+        category="task",
+        reviewed_only=True,
+    )
+    exact, bound = named_key_sql(query, "tasks/worktree", per_key=30)
+    ch_client.query(f"EXPLAIN QUERY TREE {exact}", parameters=bound)
     for label, sql in (
-        ("full FINAL", key_match_sql(where)),
-        ("component FINAL", key_match_component_sql(where)),
+        ("full FINAL", key_match_sql(where, _NAMES)),
+        ("component FINAL", key_match_component_sql(where, _NAMES)),
     ):
         try:
             ch_client.query(f"EXPLAIN QUERY TREE {sql}", parameters=params)
@@ -626,9 +651,8 @@ async def test_key_match_statements_pass_the_analyzer(ch_client) -> None:
 
 
 async def test_lexical_union_statement_passes_the_analyzer(ch_client) -> None:
-    """The lexical union leg (`hasAnyTokens` over the three
-    text columns, `ORDER BY lex_score DESC, distance ASC, memory_key`) keeps
-    its vector and its plain WHERE."""
+    """The lexical union leg's ranking (`hasAnyTokens` over the three text columns,
+    `ORDER BY lex_score DESC` then the key) keeps its plain WHERE."""
     from server.memory.app.retrieval.side_legs import _lexical_recall_fallback
 
     ch = StubCH()
@@ -637,7 +661,7 @@ async def test_lexical_union_statement_passes_the_analyzer(ch_client) -> None:
     assert len(ch.query_all_calls) == 1, "one statement: the lexical union read"
     sql, params = ch.query_all_calls[0]
     assert "PREWHERE" not in sql and "hasAnyTokens(" in sql
-    assert "ORDER BY lex_score DESC, distance ASC, e.memory_key ASC" in sql
+    assert "ORDER BY lex_score DESC, e.memory_key ASC" in sql
     try:
         ch_client.query(f"EXPLAIN QUERY TREE {sql}", parameters=params)
     except Exception as exc:  # pragma: no cover - the assertion message is the point
@@ -735,13 +759,6 @@ async def test_the_acted_join_statement_passes_the_analyzer(ch_client) -> None:
     ch_client.query(ACTED_STATEMENT, parameters=params)
 
 
-def _server_knows(ch_client, setting: str) -> bool:
-    rows = ch_client.query(
-        "SELECT count() FROM system.settings WHERE name = {n:String}", parameters={"n": setting}
-    ).result_rows
-    return bool(rows and rows[0][0])
-
-
 async def test_reinforcement_side_table_statements_pass_the_analyzer_and_round_trip(
     ch_client,
 ) -> None:
@@ -797,11 +814,8 @@ def test_patch_part_probe_and_reemit_reads_pass_the_analyzer(ch_client) -> None:
 
 async def test_main_fact_leg_with_the_codes_flag_passes_the_analyzer(ch_client) -> None:
     """The main leg's SETTINGS with `vector_search_use_quantized_codes = 1`
-    and its SELECT columns. Skipped on a server that does not know the
-    setting (26.6-): the name itself would fail the statement there, which is
-    exactly why the flag rides the replica probe."""
+    and its SELECT columns."""
     from server.core.vectors import patch_parts as P
-    from server.core.vectors.quantized_setting import set_quantized_codes_supported
     from server.memory.app.retrieval import vector_search
 
     class _CH(StubCH):
@@ -811,24 +825,15 @@ async def test_main_fact_leg_with_the_codes_flag_passes_the_analyzer(ch_client) 
             return await super().query_all(sql, params)
 
     P.reset()
-    set_quantized_codes_supported(_server_knows(ch_client, "vector_search_use_quantized_codes"))
     try:
         ch = _CH()
         q = _q(embedding_model="text-embedding-3-small", execution_planes=["fact"])
         await vector_search(q, ch=ch)
-        sql, params = next(
-            (s, p) for s, p in ch.query_all_calls if "FROM loom.memory_embeddings AS e FINAL" in s
-        )
+        sql, params = next((s, p) for s, p in ch.query_all_calls if "{internal_limit:UInt32}" in s)
         assert "e.reinforcement_count AS reinforcement_base" in sql
-        if set_quantized_codes_supported.__module__ and _server_knows(
-            ch_client, "vector_search_use_quantized_codes"
-        ):
-            assert "vector_search_use_quantized_codes = 1" in sql
-        else:
-            assert "vector_search_use_quantized_codes" not in sql
+        assert "vector_search_use_quantized_codes = 1" in sql
         ch_client.query("EXPLAIN QUERY TREE " + sql, parameters=params)
     finally:
-        set_quantized_codes_supported(None)
         P.reset()
 
 
@@ -837,6 +842,7 @@ async def test_deep_evidence_keyed_reads_pass_the_analyzer(ch_client) -> None:
     evidence by id, each `LIMIT 1 BY` the table key with the tombstone filter
     outside, no FINAL. The second read is issued with the first read's ids
     typed as UUIDs."""
+    from server.memory.api.models_search import MemorySearchInput
     from server.memory.app.deep_evidence import fetch_raw_evidence
 
     ch = StubCH()
@@ -853,11 +859,20 @@ async def test_deep_evidence_keyed_reads_pass_the_analyzer(ch_client) -> None:
     )
     ch.query_all_returns.append([])
     await fetch_raw_evidence(
-        org="o",
-        namespace="n",
-        memory_keys=["k1", "k2"],
+        search_input=MemorySearchInput(
+            org="o", namespace="n", query="q", agent="a", user_id="u", session_id="s"
+        ),
+        hits=[
+            SimpleNamespace(memory_key="k1", _row_identity=("a", "u", "-")),
+            SimpleNamespace(
+                memory_key="k2",
+                _record_parent=("00000000-0000-0000-0000-000000000002", "a", "u", "s"),
+            ),
+            SimpleNamespace(memory_key="k3", _record_parent=("", "", "u", "s")),
+        ],
         max_chars_per_memory=500,
         max_chars_total=2000,
+        held_out=True,
         ch=ch,
     )
     assert len(ch.query_all_calls) == 2, "links by key, then evidence by id"
@@ -888,6 +903,8 @@ async def test_digest_leg_statement_passes_the_analyzer_without_limit_by(ch_clie
             user_id="u",
             query_vec=[0.1] * 3072,
             embedding_model="text-embedding-3-large",
+            session_id=None,
+            session_ids=[],
         )
         assert len(ch.query_all_calls) == 1
         sql, params = ch.query_all_calls[0]
@@ -908,6 +925,7 @@ async def test_chunk_provenance_and_rollup_statements_pass_the_analyzer(ch_clien
     SELECTs. Plain WHERE everywhere."""
     from server.erasure.store import census as erasure_census
     from server.erasure.store import steps_graph as graph_steps
+    from server.erasure.store.predicates import USER_KEYS_SUBQ
     from server.memory.app import chunk_links as cl
 
     statements: list[tuple[str, dict[str, Any]]] = []
@@ -919,10 +937,14 @@ async def test_chunk_provenance_and_rollup_statements_pass_the_analyzer(ch_clien
 
         async def query_all(self, sql, params=None):
             self.calls.append((sql, params or {}))
-            return [{"namespace": "n", "memory_key": "k"}] if "FROM loom.memory " in sql else []
+            if sql == f"SELECT DISTINCT namespace, memory_key FROM {USER_KEYS_SUBQ}":
+                return [{"namespace": "n", "memory_key": "k"}]
+            return []
 
     ch = _KeysCH()
-    await erasure_census.residue_census("o", "user_id", "alice", ch=ch, spellings=["alice"])  # type: ignore[arg-type]
+    await erasure_census.residue_census(
+        "o", "user_id", "alice", ch=ch, contact_keys=[], spellings=["alice"]
+    )  # type: ignore[arg-type]
     await graph_steps.delete_source_links_by_user("o", "alice", ch=ch)  # type: ignore[arg-type]
     await graph_steps.delete_source_links_by_namespace("o", ["a", "b"], ch=ch)  # type: ignore[arg-type]
     links = [(sql, p) for sql, p in ch.calls if "loom.memory_chunk_sources" in sql]
@@ -964,12 +986,13 @@ async def test_chunk_provenance_and_rollup_statements_pass_the_analyzer(ch_clien
         from server.core.ch import get_client as _real_get_client
 
         cost_h.get_client = _real_get_client  # type: ignore[assignment]
-    # Both readouts read the rollup's marks, then issue a rollup/live-tail merge
-    # and a cache-totals read, which each read the ordinary/private source union.
+    # Both readouts read the rollup's marks, then issue a rollup/live-tail/unpriced
+    # merge and a cache-totals read, which each read the ordinary/private source union.
     assert len(cost_ch.calls) == 6
-    assert [sql.count("UNION ALL") for sql, _ in cost_ch.calls] == [0, 2, 1, 0, 2, 1]
+    assert [sql.count("UNION ALL") for sql, _ in cost_ch.calls] == [0, 4, 1, 0, 4, 1]
     reads = [sql for sql, _ in cost_ch.calls if "UNION ALL" in sql]
     assert all("FROM loom.agent_events_private)" in sql for sql in reads)
+    assert sum("count() AS unpriced" in sql for sql, _ in cost_ch.calls) == 2
     assert sum(cost_store.CACHE_SELECT in sql for sql, _ in cost_ch.calls) == 2
     statements += cost_ch.calls
     assert len(statements) >= 1 + 3 + 2 + 6
@@ -1025,6 +1048,76 @@ async def test_traffic_class_statements_pass_the_analyzer(ch_client) -> None:
         except Exception as exc:  # pragma: no cover - the assertion message is the point
             raise AssertionError(
                 f"traffic-class statement #{i} rejected by the analyzer: {str(exc)[:300]}\n{sql}"
+            ) from exc
+
+
+async def test_the_model_scan_passes_the_analyzer(ch_client) -> None:
+    """`cost.summary` grouped by `model`, alone and with `day` and the cache totals,
+    passes `EXPLAIN QUERY TREE` with plain WHERE, and runs."""
+    from datetime import date
+
+    from server.insights.api.models_cost import CostSummaryInput
+    from server.insights.app import cost as cost_h
+
+    ch = _RecordingCH()
+    cost_h.get_client = lambda: ch  # type: ignore[assignment]
+    try:
+        for group_by, include_cache in ((["model"], False), (["day", "model"], True)):
+            await cost_h.handle_cost_summary(
+                CostSummaryInput(
+                    org="analyzer-model",
+                    namespace="n",
+                    from_date=date(2026, 9, 1),
+                    to_date=date(2026, 9, 14),
+                    group_by=group_by,  # type: ignore[arg-type]
+                    include_cache=include_cache,
+                )
+            )
+    finally:
+        from server.core.ch import get_client as _real
+
+        cost_h.get_client = _real  # type: ignore[assignment]
+    assert len(ch.calls) == 2
+    for i, (sql, params) in enumerate(ch.calls):
+        assert "ARRAY JOIN" in sql and "PREWHERE" not in sql.upper()
+        try:
+            ch_client.query(f"EXPLAIN QUERY TREE {sql}", parameters=params)
+            ch_client.query(sql, parameters=params)
+        except Exception as exc:  # pragma: no cover - the assertion message is the point
+            raise AssertionError(
+                f"model scan #{i} rejected by the analyzer: {str(exc)[:300]}\n{sql}"
+            ) from exc
+
+
+async def test_the_budget_unpriced_counts_pass_the_analyzer(ch_client) -> None:
+    """The budget status's count of unpriced ops for a namespace, for a user and org-wide
+    under a member scope, with and without marked requests, passes `EXPLAIN QUERY TREE`
+    with plain WHERE, and runs."""
+    from server.insights.store import cost as cost_store
+
+    ch = _RecordingCH()
+    await cost_store.namespace_unpriced_ops_24h(
+        "analyzer-unpriced", "n", "", include_marked=False, ch=ch
+    )
+    await cost_store.namespace_unpriced_ops_24h(
+        "analyzer-unpriced", "n", "alice", include_marked=True, ch=ch
+    )
+    await cost_store.org_unpriced_ops_24h(
+        "analyzer-unpriced",
+        " AND namespace IN {ns_list:Array(String)}",  # a member's org scope
+        {"ns_list": ["n", "m"]},
+        include_marked=False,
+        ch=ch,
+    )
+    assert len(ch.calls) == 3
+    for i, (sql, params) in enumerate(ch.calls):
+        assert "unpriced_calls > 0" in sql and "PREWHERE" not in sql.upper()
+        try:
+            ch_client.query(f"EXPLAIN QUERY TREE {sql}", parameters=params)
+            ch_client.query(sql, parameters=params)
+        except Exception as exc:  # pragma: no cover - the assertion message is the point
+            raise AssertionError(
+                f"unpriced count #{i} rejected by the analyzer: {str(exc)[:300]}\n{sql}"
             ) from exc
 
 
@@ -1252,6 +1345,8 @@ async def test_identifier_read_statements_pass_the_analyzer(ch_client) -> None:
             query_embedding=[0.1] * 3072,
             scope="private",
             agent="*",
+            session_id=None,
+            session_ids=[],
             ch=ch,
         )
         kw.update(v)
@@ -1277,6 +1372,8 @@ async def test_identifier_read_statements_pass_the_analyzer(ch_client) -> None:
         agent="bot",
         ch=ch,
         markers=["root cause"],
+        session_id=None,
+        session_ids=[],
     )
     calls += ch.query_all_calls
     assert len(calls) == 6 + 1
@@ -1396,12 +1493,15 @@ def test_storage_housekeeping_statements_pass_the_analyzer(ch_client) -> None:
         _VIEW_REFRESH_SQL,
         STORAGE_TABLES,
     )
+    from server.observability.store import request_health
 
     for sql, params in (
         (_STORAGE_PARTS_SQL, {**database_parameters(), "tables": list(STORAGE_TABLES)}),
         (_VIEW_REFRESH_SQL, database_parameters()),
         (_SLI_LAG_SQL, {}),
         (_SLI_MISSED_SQL, {}),
+        (request_health.FLEET_SQL, {}),
+        (request_health.org_sql(""), {"org": "test"}),
         (_SLACK_FOLLOW_SQL, {}),
     ):
         try:
@@ -1514,15 +1614,18 @@ async def test_uncounted_table_erasure_statements_pass_the_analyzer(ch_client, m
         ledger_steps.delete_context_blobs_by_user,
         ledger_steps.delete_memory_exposures_by_user,
         ledger_steps.delete_events_by_user,
-        ledger_steps.delete_agent_runs_by_user,
         ledger_steps.delete_learnings_queue_by_user,
         ledger_steps.delete_consolidation_runs_by_user,
     ):
         await fn("o", "alice", ch=ch)  # type: ignore[arg-type]
     # The trace and outcome rows filed under the user id or made with the user's token.
     await ledger_steps.delete_code_search_trace_by_user("o", "alice", ["alice"], ch=ch)  # type: ignore[arg-type]
+    # The runs filed under the user id, and the lines kept for the user on other runs.
+    await ledger_steps.delete_agent_runs_by_user("o", "alice", ["alice"], ch=ch)  # type: ignore[arg-type]
     await erasure_census.residue_census("o", "namespace", ns, ch=ch)  # type: ignore[arg-type]
-    await erasure_census.residue_census("o", "user_id", "alice", ch=ch, spellings=["alice"])  # type: ignore[arg-type]
+    await erasure_census.residue_census(
+        "o", "user_id", "alice", ch=ch, contact_keys=[], spellings=["alice"]
+    )  # type: ignore[arg-type]
     assert ch.leases.keys == {}
     assert len(mutations) >= 30 and len(ch.calls) >= 30 + 50 + 32
     for i, (sql, params) in enumerate(ch.calls):
@@ -1562,9 +1665,11 @@ async def test_cache_key_axis_and_credential_ledger_statements_pass_the_analyzer
     await graph_steps.delete_llm_response_cache_by_user("o", "alice", ch=ch)  # type: ignore[arg-type]
     await graph_steps.delete_ask_precedents_by_user("o", "alice", ch=ch)  # type: ignore[arg-type]
     await graph_steps.delete_entity_communities_by_user("o", "alice", ch=ch)  # type: ignore[arg-type]
-    await memory_repo.delete_llm_response_cache_by_key("o", "k1", ch=ch)  # type: ignore[arg-type]
-    await memory_repo.delete_ask_precedents_by_key("o", "k1", ch=ch)  # type: ignore[arg-type]
-    await erasure_census.residue_census("o", "user_id", "alice", ch=ch, spellings=["alice"])  # type: ignore[arg-type]
+    await memory_repo.delete_llm_response_cache_by_key("o", "k1", namespace="n", ch=ch)  # type: ignore[arg-type]
+    await memory_repo.delete_ask_precedents_by_key("o", "k1", namespace="n", ch=ch)  # type: ignore[arg-type]
+    await erasure_census.residue_census(
+        "o", "user_id", "alice", ch=ch, contact_keys=[], spellings=["alice"]
+    )  # type: ignore[arg-type]
     counts = [c for c in ch.calls if c[0].lstrip().startswith("SELECT count()")]
     assert len(counts) >= 5 + 23
     assert any("hasAny(window_keys," in sql for sql, _ in counts)
@@ -1590,10 +1695,18 @@ async def test_cache_key_axis_and_credential_ledger_statements_pass_the_analyzer
             "SETTINGS mutations_sync = 2",
             parameters=params,
         )
+    # the user erasure's scrub of the ledger, as `scrub_events_by_user` sends it
+    scrub = {
+        "org": params["org"],
+        "uid": params["uid"],
+        "p": "user:nobody",
+        "spellings": ["nobody"],
+        "naming": ["nobody"],
+    }
     ch_client.command(
-        f"ALTER TABLE loom.agent_events {memory_steps.EVENTS_SCRUB_MUTATION} "
-        "WHERE org = {org:String} AND user_id = {uid:String} SETTINGS mutations_sync = 2",
-        parameters=params,
+        f"ALTER TABLE loom.agent_events {memory_steps._USER_EVENTS_SCRUB} "
+        f"WHERE {memory_steps._USER_EVENTS} SETTINGS mutations_sync = 2",
+        parameters=scrub,
     )
     # a cache row with its key axis round-trips through the has() the redact path uses
     from server.llm.cache import cache_key

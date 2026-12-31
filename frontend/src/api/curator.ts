@@ -22,6 +22,9 @@ export interface CuratorProposals {
   rejected_7d?: number;
   accepted_30d?: number;
   rejected_30d?: number;
+  /** Why the four counts above and `decided_7d` were not computed, or "". A server on an
+   *  earlier build sends none, and its counts are computed. */
+  decided_unavailable?: string;
   /** Decisions a person made against the model's stored opinion, in the last 30 days or
    *  since `overridden_since` when that is later. */
   overridden_30d?: number;
@@ -35,6 +38,8 @@ export interface CuratorProposals {
   /** Pending proposals whose stored opinion is not served, because the proposal or its
    *  evidence changed since. A server on an earlier build sends none. */
   opinion_withheld?: number;
+  /** Pending proposals with an opinion on their current text and the current guide. */
+  with_opinion?: number;
 }
 
 /** The tokens the guide and the pinned facts spend of their startup budgets. */
@@ -64,6 +69,10 @@ export interface CuratorCorrectionLink {
 export interface CuratorFinding {
   memory_id: string;
   memory_key: string;
+  /** The writer at this key. An older server can omit these fields. */
+  agent?: string | null;
+  user_id?: string | null;
+  session_id?: string | null;
   code: string;
   title: string;
   /** What the code counts for the fact; 0 for a code that counts nothing. For a pin
@@ -130,6 +139,7 @@ export interface CuratorFlagged extends CuratorFindings {
 
 /** The namespace's newest scheduled pass, from its row of the run ledger. */
 export interface CuratorLastPass {
+  maintenance?: Record<string, number>;
   run_id: string;
   started_at: string;
   /** The row's status: `active` while the pass runs, then `completed` or `failed`. */
@@ -233,6 +243,23 @@ export interface CuratorRequest {
 /** What the report says about one proposal's opinion: the verdict served, or why none is. */
 export type OpinionOnProposal = { served: CuratorOpinion } | { withheld: CuratorWithheldOpinion };
 
+/** Earlier servers accepted the verdict and reason independently. */
+export function consistentOpinion(o: CuratorOpinion): boolean {
+  const verdict = o.verdict.code;
+  switch (o.reason.code) {
+    case "in_scope":
+      return verdict === "fits";
+    case "outside_scope":
+    case "not_durable":
+    case "sensitive":
+      return verdict === "does_not_fit";
+    case "unclear":
+      return verdict === "unclear";
+    default:
+      return false;
+  }
+}
+
 /** The `opinions` section by proposal id: the served verdict or the withheld entry. A
  *  proposal with neither has no key. An item marked `earlier_guide` reads as withheld for
  *  `evidence_changed`, and an answer with no `withheld` list as one that withholds nothing
@@ -241,8 +268,17 @@ export function opinionsByProposal(answer: CuratorStatus): Map<string, OpinionOn
   const out = new Map<string, OpinionOnProposal>();
   for (const withheld of answer.opinions?.withheld ?? []) out.set(withheld.memory_id, { withheld });
   for (const o of answer.opinions?.items ?? []) {
-    const withheld = { memory_id: o.memory_id, reason: "evidence_changed", title: "Guide changed since opinion" };
-    out.set(o.memory_id, o.earlier_guide ? { withheld } : { served: o });
+    if (o.earlier_guide) {
+      out.set(o.memory_id, {
+        withheld: { memory_id: o.memory_id, reason: "evidence_changed", title: "Guide changed since opinion" },
+      });
+    } else if (!consistentOpinion(o)) {
+      out.set(o.memory_id, {
+        withheld: { memory_id: o.memory_id, reason: "inconsistent", title: "The verdict and reason disagree" },
+      });
+    } else {
+      out.set(o.memory_id, { served: o });
+    }
   }
   return out;
 }
@@ -356,6 +392,9 @@ export interface CuratorStatus {
   budget?: CuratorBudget | null;
   stewardship?: CuratorStewardship | null;
   drafts?: CuratorDrafts | null;
+  /** What the answer could not read, such as "curator.status: prerequisite_unread (guide)"
+   *  for a prerequisite whose read failed and which `setup` lists as not met. */
+  degraded?: string[];
 }
 
 /** POST /v1/curator.status (admin): what in the namespace needs a person. Every section,

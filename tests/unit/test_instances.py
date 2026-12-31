@@ -6,18 +6,31 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import time
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from server.core import deployment_config as dc
-from server.core import election_fence, instances, org_registry, pg, ratelimit
+from server.core import (
+    election_fence,
+    instances,
+    org_registry,
+    pg,
+    pg_instances,
+    ratelimit,
+    ttl_cache,
+)
+from server.core.background import create_deferred_task
 from server.core.ch import _heartbeat_slot_var
 from server.core.election_fence import NO_TERM
 from server.core.ratelimit import Limit, Limiter
 from server.settings import settings
+from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
+from tests.unit.clock_fake import ManualClock
 
 # The term `leader.leading_term()` gives an `auto` process that leads the deployment under
 # ClickHouse-only, as here: fenced, with no token, since only a Postgres take draws one.
@@ -31,9 +44,11 @@ class _Ch:
         self.rows: dict[str, dict[str, Any]] = {}
         self.extra_live = live or []
         self.executed: list[str] = []
+        self.read: list[str] = []
         self.config: dict[str, Any] | None = None
 
     async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> Any:
+        self.read.append(sql)
         if "system.tables" in sql:
             return {"engine": "KeeperMap"}
         if self.config is None:
@@ -44,6 +59,7 @@ class _Ch:
 
     async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> Any:
         assert params is not None
+        self.read.append(sql)
         mine = [
             {**r, "last_stopped": r["stopped"]}
             for r in self.rows.values()
@@ -64,35 +80,44 @@ class _Ch:
         self.executed.append(sql)
 
 
+# The instance row's columns in the order the beat's upsert binds them.
+_UPSERTED = tuple(name for name, _ in pg_instances._BEAT_COLUMNS)
+
+
 class _Postgres:
-    """The Postgres authority: a beat's transactions land their upserts in `rows`, and the
-    pooled statements outside a transaction (the leader's sweep) are recorded in `pooled`.
-    With `fail_beat` set every transaction is refused, as a pool whose connections stay held
-    refuses one; with `held` set every statement waits for it."""
+    """The Postgres authority: a beat's transactions land their upserts in `rows` (the
+    instance rows) and `cells`, the live read reads `rows`, and the pooled statements outside
+    a transaction (the leader's sweeps) are recorded in `pooled`. `placed` holds, for each
+    transaction, read and pooled statement in turn, whether it ran on the heartbeat place.
+    With `fail_beat` set every transaction is refused, as a Postgres that is down refuses
+    one."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.rows: dict[str, dict[str, Any]] = {}
+        self.cells: dict[str, dict[str, Any]] = {}
         self.transactions: list[list[str]] = []
+        self.reads: list[str] = []
         self.pooled: list[tuple[Any, ...]] = []
+        self.placed: list[tuple[str, bool]] = []
         self.fail_beat = False
-        self.held: asyncio.Event | None = None
         monkeypatch.setattr(settings, "storage_authority", "postgres")
 
         @contextlib.asynccontextmanager
         async def transaction() -> AsyncIterator[Any]:
+            self.placed.append(("transaction", pg._HEARTBEAT.held.get()))
             if self.fail_beat:
-                raise pg.PgPoolBusyError("every pooled connection is in use")
-            if self.held is not None:
-                await self.held.wait()
+                raise pg.PostgresUnavailableError("down")
             sent: list[str] = []
             self.transactions.append(sent)
 
             async def execute(sql: str, *args: Any) -> str:
-                assert not _heartbeat_slot_var.get(), "the cell beat took a ClickHouse slot"
+                assert not _heartbeat_slot_var.get(), "the beat took a ClickHouse slot"
                 sent.append(sql)
-                if sql == instances._UPSERT_CELL:
+                if sql == pg_instances._UPSERT:
+                    self.rows[args[0]] = dict(zip(_UPSERTED, args, strict=True))
+                elif sql == instances._UPSERT_CELL:
                     instance_id, cell, mode, fingerprint = args
-                    self.rows[instance_id] = {
+                    self.cells[instance_id] = {
                         "cell": cell,
                         "tenancy_mode": mode,
                         "fingerprint": json.loads(fingerprint),
@@ -101,18 +126,29 @@ class _Postgres:
 
             yield SimpleNamespace(execute=execute)
 
+        async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+            self.placed.append(("read", pg._HEARTBEAT.held.get()))
+            self.reads.append(sql)
+            assert sql == pg_instances._LIVE, sql
+            every, deployment, _window_s = args
+            return [
+                {**r, "last_stopped": r["stopped"]}
+                for r in self.rows.values()
+                if not r["stopped"] and (every or r["deployment"] == deployment)
+            ]
+
         async def pooled(sql: str, *args: Any) -> str:
-            if self.held is not None:
-                await self.held.wait()
+            self.placed.append(("pooled", pg._HEARTBEAT.held.get()))
             self.pooled.append((sql, *args))
             return "DELETE 0"
 
         monkeypatch.setattr(pg, "transaction", transaction)
+        monkeypatch.setattr(pg, "fetch", fetch)
         monkeypatch.setattr(pg, "execute", pooled)
 
 
 async def _its_tasks() -> None:
-    """Wait for the Postgres tasks a beat started (the cell upsert, the leader's sweep)."""
+    """Wait for the Postgres tasks a beat started (the leader's sweeps)."""
     await asyncio.gather(*(asyncio.all_tasks() - {asyncio.current_task()}))
 
 
@@ -148,22 +184,78 @@ def test_a_beat_writes_this_process_row_with_its_fingerprints() -> None:
     assert row["serving"] == 1 and row["schema_version"] == instances.schema_version() > 0
 
 
-def test_a_postgres_beat_upserts_its_cell_row_committed_locally(
+def test_a_postgres_beat_is_one_transaction_and_one_read_on_the_heartbeat_place(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """One transaction that commits after the local flush, so a stalled synchronous standby
-    holds no beat, and outside ClickHouse's heartbeat slot."""
+    """One transaction upserts the instance row and the cell row, committed after the local
+    flush, so a stalled synchronous standby holds no beat; then one read of the live rows.
+    Both take the heartbeat connection and no ClickHouse slot, and no ClickHouse statement
+    names loom.instances."""
     postgres = _Postgres(monkeypatch)
     ch = _Ch()
     _beat(ch)
-    assert postgres.transactions == [[org_registry.LOCAL_COMMIT, instances._UPSERT_CELL]]
-    row = instances.cell_row()
-    assert postgres.rows[instances.instance_id()] == {
-        "cell": row["cell"],
-        "tenancy_mode": row["tenancy_mode"],
-        "fingerprint": json.loads(row["fingerprint"]),
+    assert postgres.transactions == [
+        [org_registry.LOCAL_COMMIT, pg_instances._UPSERT, instances._UPSERT_CELL]
+    ]
+    assert postgres.reads == [pg_instances._LIVE]
+    assert postgres.placed == [("transaction", True), ("read", True)]
+    mine = postgres.rows[instances.instance_id()]
+    assert mine == {**instances.row(), "started_at": mine["started_at"]}
+    assert mine["serving"] == 1 and mine["stopped"] == 0
+    cell = instances.cell_row()
+    assert postgres.cells[instances.instance_id()] == {
+        "cell": cell["cell"],
+        "tenancy_mode": cell["tenancy_mode"],
+        "fingerprint": json.loads(cell["fingerprint"]),
     }
-    assert postgres.pooled == [] and list(ch.rows) == [instances.instance_id()]
+    assert [r["instance_id"] for r in instances.live_rows()] == [instances.instance_id()]
+    assert ch.rows == {} and not [sql for sql in ch.read if instances.TABLE in sql]
+    assert postgres.pooled == []
+
+
+def test_a_postgres_stop_marks_the_row_stopped_on_the_heartbeat_place(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    postgres = _Postgres(monkeypatch)
+    ch = _Ch()
+    _beat(ch)
+    asyncio.run(instances.stop(ch))
+    assert postgres.transactions[-1] == [org_registry.LOCAL_COMMIT, pg_instances._UPSERT]
+    assert postgres.placed[-1] == ("transaction", True)
+    assert postgres.rows[instances.instance_id()]["stopped"] is True
+    assert asyncio.run(instances.read_live(ch)) == []
+
+
+def test_the_beat_holds_its_place_for_its_own_statements_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the beat reads the workers lease, checks or publishes the configuration
+    on the heartbeat connection, or when a sweep it starts inherits the place: those take
+    request places, so the heartbeat connection stays free for the next beat."""
+    postgres = _Postgres(monkeypatch)
+    on_place: dict[str, bool] = {}
+
+    def noting(name: str) -> Any:
+        async def call(*_: Any, **__: Any) -> None:
+            on_place[name] = pg._HEARTBEAT.held.get()
+
+        return call
+
+    def readers(_term: Any) -> None:
+        create_deferred_task(noting("readers")(), name="test-readers")
+
+    monkeypatch.setattr(instances, "_on_beat", noting("on_beat"))
+    monkeypatch.setattr(dc, "check", noting("check"))
+    monkeypatch.setattr(dc, "publish", noting("publish"))
+    monkeypatch.setattr(instances.org_registry, "sweep_readers", readers)
+    _beat(_Ch(), election_fence.Term(7))
+    assert on_place == dict.fromkeys(("on_beat", "check", "publish", "readers"), False)
+    assert postgres.placed == [
+        ("transaction", True),
+        ("read", True),
+        ("pooled", False),
+        ("pooled", False),
+    ]
 
 
 def test_the_next_beat_carries_a_changed_mode_and_the_first_cell_state_read(
@@ -175,19 +267,19 @@ def test_the_next_beat_carries_a_changed_mode_and_the_first_cell_state_read(
     monkeypatch.setattr(instances.cell, "marked", lambda: marked[0])
     ch = _Ch()
     _beat(ch)
-    row = postgres.rows[instances.instance_id()]
+    row = postgres.cells[instances.instance_id()]
     assert (row["tenancy_mode"], row["fingerprint"]["marked"]) == ("recording", None)
     mode[0], marked[0] = "enforced", True
     _beat(ch)
-    row = postgres.rows[instances.instance_id()]
+    row = postgres.cells[instances.instance_id()]
     assert (row["tenancy_mode"], row["fingerprint"]["marked"]) == ("enforced", True)
 
 
-def test_a_failed_cell_beat_leaves_the_rest_of_the_beat_to_run(
+def test_a_failed_postgres_beat_leaves_the_rest_of_the_beat_to_run(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The beat still checks the configuration and, on the leader, publishes and sweeps;
-    the next beat writes the row."""
+    """The beat still checks the configuration and starts the reader sweep; with no live
+    rows read the leader neither publishes nor sweeps. The next beat writes the row."""
     postgres = _Postgres(monkeypatch)
     postgres.fail_beat = True
     ran: list[str] = []
@@ -203,43 +295,210 @@ def test_a_failed_cell_beat_leaves_the_rest_of_the_beat_to_run(
     monkeypatch.setattr(instances.org_registry, "sweep_readers", lambda _t: ran.append("readers"))
     ch = _Ch()
     _beat(ch, _LEADING)
-    assert ran == ["check", "publish", "readers"] and postgres.rows == {}
-    assert [sql for sql, *_ in postgres.pooled] == [instances._SWEEP_CELL_ROWS]
+    assert ran == ["check", "readers"] and postgres.rows == postgres.cells == {}
+    assert postgres.pooled == [] and instances.live_rows() == []
     postgres.fail_beat = False
     _beat(ch)
-    assert instances.instance_id() in postgres.rows
+    assert instances.instance_id() in postgres.rows and instances.instance_id() in postgres.cells
 
 
-def test_the_leader_sweeps_old_cell_rows_in_postgres_in_its_term(
+def test_the_leader_sweeps_old_rows_in_postgres_in_its_term(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Both tables' sweeps, in a task the beat starts, fenced by the leader's term; no
+    ClickHouse ALTER."""
     postgres = _Postgres(monkeypatch)
     ch = _Ch()
     _beat(ch, election_fence.Term(7))
-    assert postgres.pooled == [(instances._SWEEP_CELL_ROWS, instances.PRUNE_AFTER_S, False, 7)]
-    assert [sql.split()[2] for sql in ch.executed] == ["loom.instances"]
+    assert postgres.pooled == [
+        (pg_instances._PRUNE, instances.PRUNE_AFTER_S, False, 7),
+        (instances._SWEEP_CELL_ROWS, instances.PRUNE_AFTER_S, False, 7),
+    ]
+    assert ch.executed == []
 
 
-def test_a_cell_upsert_waiting_for_the_pool_holds_no_instance_beat(
+def test_one_failing_postgres_sweep_leaves_the_other_to_run(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when `tick` awaits the upsert or the leader's sweep: with request work holding
-    the pool, each instance row would go out an acquire wait late and could leave the live
-    window. While one upsert waits, the next beat starts none."""
     postgres = _Postgres(monkeypatch)
-    ch = _Ch()
+    sent: list[str] = []
+
+    async def pooled(sql: str, *args: Any) -> str:
+        sent.append(sql)
+        if sql == pg_instances._PRUNE:
+            raise pg.PostgresUnavailableError("down")
+        return "DELETE 0"
+
+    monkeypatch.setattr(pg, "execute", pooled)
+    _beat(_Ch(), election_fence.Term(7))
+    assert sent == [pg_instances._PRUNE, instances._SWEEP_CELL_ROWS]
+    assert postgres.transactions  # the beat itself was written
+
+
+def test_the_recent_read_binds_attach_time_on_postgres_clock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`since` is the time attach read on Postgres (step 4), bound beside the live window
+    and the boot allowance; tests/integration/test_instances_pg.py runs the statement."""
+    at = datetime(2026, 1, 1, tzinfo=UTC)
+    sent: list[tuple[Any, ...]] = []
+
+    async def fetch(sql: str, *args: Any) -> list[Any]:
+        sent.append((sql, *args))
+        return []
+
+    monkeypatch.setattr(pg, "fetch", fetch)
+    assert asyncio.run(instances.read_recent(window_s=60, since=at)) == []
+    live_s, boot_s = instances.live_window_s(), instances.boot_allowance_s()
+    assert sent == [(pg_instances._RECENT, live_s, boot_s, 60, at)]
+
+
+class _Rows:
+    """A Postgres connection of the beat's own: the instance rows, the cell rows and what it
+    sent, through pg's own pool and transaction code."""
+
+    def __init__(self) -> None:
+        self.rows: dict[str, dict[str, Any]] = {}
+        self.sent: list[str] = []
+
+    def is_closed(self) -> bool:
+        return False
+
+    async def execute(self, sql: str, *args: Any) -> str:
+        self.sent.append(sql)
+        if sql == pg_instances._UPSERT:
+            self.rows[args[0]] = dict(zip(_UPSERTED, args, strict=True))
+        return "OK"
+
+    async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
+        self.sent.append(sql)
+        return [{**r, "last_stopped": r["stopped"]} for r in self.rows.values()]
+
+    def transaction(self) -> Any:
+        class Tx:
+            async def start(self) -> None:
+                pass
+
+            async def commit(self) -> None:
+                pass
+
+            async def rollback(self) -> None:
+                pass
+
+        return Tx()
+
+
+class _Pool:
+    def __init__(self, conn: _Rows) -> None:
+        self.conn = conn
+        self.out = 0
+
+    async def acquire(self, *, timeout: float) -> _Rows:  # noqa: ASYNC109 — asyncpg's API
+        self.out += 1
+        return self.conn
+
+    async def release(self, conn: _Rows, *, timeout: float) -> None:  # noqa: ASYNC109
+        self.out -= 1
+
+
+def test_a_full_request_pool_never_holds_a_postgres_beat(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when the beat waits for a request place, as the earlier pooled cell beat did:
+    with every request place held for four beat intervals a request answers 503, and each
+    beat still writes the row and reads it live on the heartbeat connection."""
+    import weakref
+
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
+    monkeypatch.setattr(settings, "deployment", False)
+    monkeypatch.setattr(settings, "pg_pool_max_size", 2)
+    monkeypatch.setattr(settings, "pg_acquire_wait_ms", 20)
+    monkeypatch.setattr(settings, "instance_heartbeat_seconds", 0.05)
+    monkeypatch.setattr(pg, "_pool_places_by_loop", weakref.WeakKeyDictionary())
+    conn = _Rows()
+    pool = _Pool(conn)
+
+    async def opened() -> _Pool:
+        return pool
+
+    monkeypatch.setattr(pg, "_pool_for_loop", opened)
 
     async def run() -> None:
-        postgres.held = asyncio.Event()
-        await asyncio.wait_for(instances.tick(ch, term=election_fence.Term(7)), timeout=1)
-        await asyncio.wait_for(instances.tick(ch, term=None), timeout=1)
-        assert list(ch.rows) == [instances.instance_id()] and postgres.transactions == []
-        postgres.held.set()
-        await _its_tasks()
+        leave, entered = asyncio.Event(), [asyncio.Event() for _ in range(2)]
+
+        async def hold(i: int) -> None:
+            async with pg.connection():
+                entered[i].set()
+                await leave.wait()
+
+        holders = [asyncio.create_task(hold(i)) for i in range(2)]
+        await asyncio.gather(*(e.wait() for e in entered))
+        try:
+
+            async def request() -> None:
+                pg.answer_request()
+                await pg.fetch("SELECT 1")
+
+            with pytest.raises(pg.PgPoolBusyError):
+                await asyncio.create_task(request())
+            for _ in range(4):
+                conn.sent.clear()
+                await asyncio.sleep(settings.instance_heartbeat_seconds)
+                await instances.tick(_Ch(), term=None)
+                assert conn.sent[1:3] == [pg_instances._UPSERT, instances._UPSERT_CELL]
+                assert conn.sent[-1] == pg_instances._LIVE
+                assert [r["instance_id"] for r in instances.live_rows()] == [
+                    instances.instance_id()
+                ]
+                assert pg.pool_reading()["in_use"] == 2
+        finally:
+            leave.set()
+            await asyncio.gather(*holders)
 
     asyncio.run(run())
-    assert postgres.transactions == [[org_registry.LOCAL_COMMIT, instances._UPSERT_CELL]]
-    assert [sql for sql, *_ in postgres.pooled] == [instances._SWEEP_CELL_ROWS]
+
+
+def test_the_copy_reads_the_keepermap_without_final_a_page_at_a_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A KeeperMap refuses FINAL and holds one row a key; the pages go by instance id."""
+    from server.core import mode_steps
+
+    monkeypatch.setattr(instances, "_COPY_PAGE", 2)
+    keys = ["a", "b", "c"]
+    reads: list[tuple[str, dict[str, Any]]] = []
+
+    class _Keeper:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            reads.append((sql, params))
+            ids = [k for k in keys if k > params["after"]][: params["n"]]
+            return [{**instances.row(), "instance_id": k, "heartbeat_at": "t"} for k in ids]
+
+    copied: list[list[str]] = []
+
+    async def copy_rows(_conn: Any, found: list[dict[str, Any]]) -> int:
+        copied.append([r["instance_id"] for r in found])
+        return len(found)
+
+    monkeypatch.setattr(pg_instances, "copy_rows", copy_rows)
+
+    async def run() -> list[Any]:
+        step = instances.copy_step(_Keeper())
+        cursors: list[Any] = []
+        after = None
+        while True:
+            page: mode_steps.Page = await step.page(after)
+            if page.insert is not None:
+                await page.insert(object())
+            cursors.append(page.last)
+            if page.last is None:
+                return cursors
+            after = page.last
+
+    assert asyncio.run(run()) == ["b", None]
+    assert copied == [["a", "b"], ["c"]]
+    assert [p["after"] for _, p in reads] == ["", "b"]
+    for sql, _ in reads:
+        assert "FINAL" not in sql and "ORDER BY instance_id" in sql
+        assert sql.startswith(f"SELECT {', '.join(pg_instances.COLUMNS)} FROM {instances.TABLE} ")
 
 
 def test_a_clickhouse_only_beat_sends_no_cell_statement(
@@ -256,7 +515,7 @@ def test_a_clickhouse_only_beat_sends_no_cell_statement(
 
         return call
 
-    for name in ("transaction", "execute", "fetch", "fetchrow", "fetchval"):
+    for name in ("transaction", "execute", "fetch", "fetchrow", "fetchval", "heartbeat_place"):
         monkeypatch.setattr(pg, name, postgres(name))
     ch = _Ch()
     _beat(ch, _LEADING)
@@ -272,7 +531,7 @@ def test_a_draining_or_drifted_process_takes_no_rate_limit_share(
     if why == "draining":
         monkeypatch.setattr("server.core.readiness.draining", lambda: True)
     else:
-        monkeypatch.setattr(dc, "drift", lambda: ["LOOM_EMBEDDING_MODEL differs"])
+        monkeypatch.setattr(dc, "drifted", lambda: True)
     assert instances.row(stopped=False)["serving"] == 0
 
 
@@ -282,6 +541,210 @@ def test_a_stopped_process_stops_counting() -> None:
     assert asyncio.run(instances.read_live(ch))
     asyncio.run(instances.stop(ch))
     assert asyncio.run(instances.read_live(ch)) == []
+
+
+def test_a_fleet_that_cannot_be_read_is_read_again_after_one_heartbeat(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A gate asked on every request adds no failing read a request while the heartbeats
+    cannot be read, or name no live replica."""
+    reads: list[str] = []
+    answers: list[Any] = [RuntimeError("store down"), [], [{"schema_version": 5}]]
+
+    async def read_live(ch: Any) -> list[dict[str, Any]]:
+        reads.append("read")
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    now = [100.0]
+    monkeypatch.setattr(instances, "read_live", read_live)
+    monkeypatch.setattr(instances.time, "monotonic", lambda: now[0])
+    beat = float(settings.instance_heartbeat_seconds)
+    for _ in range(2):  # a failed read, then one that names no live replica
+        assert [asyncio.run(instances.live_replicas_at(None, 5)) for _ in range(3)] == [None] * 3
+        assert len(reads) == 1
+        reads.clear()
+        now[0] += beat
+    assert asyncio.run(instances.live_replicas_at(None, 5)) is True
+
+
+def _fleet_read(monkeypatch: pytest.MonkeyPatch, *answers: Any) -> list[bool]:
+    """`read_live` answering each of `answers` in turn, and the last one to every later
+    read: one row a version in a list, or the exception to raise; the list grows by one
+    entry a read, its `all_deployments`."""
+    reads: list[bool] = []
+
+    async def read_live(ch: Any, *, all_deployments: bool = False) -> list[dict[str, Any]]:
+        reads.append(all_deployments)
+        versions = answers[min(len(reads), len(answers)) - 1]
+        if isinstance(versions, Exception):
+            raise versions
+        return [{"schema_version": v} for v in versions]
+
+    monkeypatch.setattr(instances, "read_live", read_live)
+    return reads
+
+
+@pytest.mark.parametrize(
+    ("versions", "lowest"),
+    [([12, 10, 11], 10), ([12, None], 0), ([], None), (RuntimeError("store down"), None)],
+    ids=["lowest", "unversioned", "none-live", "unread"],
+)
+async def test_the_fleet_schema_version_is_the_lowest_live_one(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    versions: Any,
+    lowest: int | None,
+) -> None:
+    """One read of every deployment's live processes; a row without a version counts as
+    0, and a fleet that cannot be read, or names no live process, answers None."""
+    reads = _fleet_read(monkeypatch, versions)
+    with caplog.at_level("WARNING"):
+        assert await instances.fleet_schema_version(None) == lowest
+    assert reads == [True]
+    warned = [r.getMessage() for r in caplog.records if "fleet read failed" in r.getMessage()]
+    unread = isinstance(versions, Exception)
+    assert warned == (["fleet read failed: RuntimeError"] if unread else [])
+
+
+@pytest.mark.parametrize("migration", [9, 10, 11, 12, 13])
+@pytest.mark.parametrize(
+    "versions", [[10, 12], [12, 12], [11, None], [], RuntimeError("store down")]
+)
+async def test_fleet_state_answers_from_the_fleet_schema_version(
+    monkeypatch: pytest.MonkeyPatch, versions: Any, migration: int
+) -> None:
+    """Every live row at `migration` or later, from one read a call; None for a fleet
+    that cannot be read or names no live process."""
+    reads = _fleet_read(monkeypatch, versions)
+    if isinstance(versions, Exception) or not versions:
+        expected = None
+    else:
+        expected = instances.every_row_at([{"schema_version": v} for v in versions], migration)
+    assert await instances.fleet_state(None, migration) is expected
+    assert await instances.fleet_state(None, migration) is expected
+    assert reads == [True, True]
+
+
+@pytest.mark.parametrize(("migration", "ready"), [(10, True), (11, True), (12, False)])
+async def test_a_cached_gate_answers_from_the_fleet_schema_version(
+    monkeypatch: pytest.MonkeyPatch, migration: int, ready: bool
+) -> None:
+    """A miss reads the fleet's lowest schema version once and compares the migration
+    with it; the migration asked again inside `FLEET_CACHE_S` reads nothing."""
+    reads: list[Any] = []
+
+    async def fleet_schema_version(ch: Any) -> int | None:
+        reads.append(ch)
+        return 11
+
+    client = object()
+    monkeypatch.setattr(instances, "fleet_schema_version", fleet_schema_version)
+    monkeypatch.setattr(instances, "get_client", lambda: client)
+    assert await instances.fleet_state_cached(migration) is ready
+    assert await instances.fleet_state_cached(migration) is ready
+    assert await instances.fleet_at_cached(migration) is ready
+    assert reads == [client]
+
+
+async def test_every_migration_is_answered_from_one_read_a_window(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The gates of a process share one heartbeat read a `FLEET_CACHE_S`, whichever
+    migrations they ask; the first gate asked once the window is over reads the fleet
+    again."""
+    reads = _fleet_read(monkeypatch, [10, 12], [12, 12])
+    clock = ManualClock(t=100.0)
+    monkeypatch.setattr(ttl_cache, "time", clock)
+    monkeypatch.setattr(instances, "time", clock)
+    monkeypatch.setattr(instances, "get_client", lambda: None)
+    answers = [await instances.fleet_state_cached(m) for m in (9, 10, 11, 12)]
+    answers.append(await instances.fleet_at_cached(11))
+    assert reads == [True]
+    assert answers == [True, True, False, False, False]
+    clock.advance(instances.FLEET_CACHE_S - 1)
+    assert await instances.fleet_state_cached(11) is False
+    assert reads == [True]
+    clock.advance(1)
+    assert await instances.fleet_state_cached(11) is True
+    assert reads == [True, True]
+
+
+async def test_a_slow_read_is_kept_from_its_start(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The window counts from the start of the read, so no gate answers from a read begun
+    more than `FLEET_CACHE_S` ago."""
+    clock = ManualClock(t=100.0)
+    reads: list[float] = []
+
+    async def fleet_schema_version(_ch: Any) -> int:
+        reads.append(clock.t)
+        clock.advance(5)
+        return 10
+
+    monkeypatch.setattr(ttl_cache, "time", clock)
+    monkeypatch.setattr(instances, "time", clock)
+    monkeypatch.setattr(instances, "fleet_schema_version", fleet_schema_version)
+    monkeypatch.setattr(instances, "get_client", lambda: None)
+    assert await instances.fleet_state_cached(10) is True
+    clock.advance(instances.FLEET_CACHE_S - 6)
+    assert await instances.fleet_state_cached(10) is True
+    assert reads == [100.0]
+    clock.advance(1)
+    assert await instances.fleet_state_cached(10) is True
+    assert reads == [100.0, 100.0 + instances.FLEET_CACHE_S]
+
+
+async def test_an_unread_fleet_is_kept_for_no_later_call(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A fleet that cannot be read, or names no live process, answers None (False from
+    `fleet_at_cached`) and is read again by the next gate; the first answer read is then
+    kept for every migration."""
+    reads = _fleet_read(monkeypatch, RuntimeError("store down"), [], [5])
+    monkeypatch.setattr(instances, "get_client", lambda: None)
+    assert await instances.fleet_state_cached(5) is None
+    assert await instances.fleet_at_cached(5) is False  # no live process
+    assert await instances.fleet_state_cached(5) is True
+    assert await instances.fleet_state_cached(6) is False
+    assert len(reads) == 3
+
+
+@pytest.mark.parametrize(
+    ("authority", "keeper_reads", "postgres_reads"),
+    [("clickhouse", 1, 0), ("postgres", 0, 1)],
+)
+async def test_one_fleet_read_a_window_in_each_mode(
+    monkeypatch: pytest.MonkeyPatch, authority: str, keeper_reads: int, postgres_reads: int
+) -> None:
+    """Four gates asking four migrations send one heartbeat read between them, to the store
+    that holds the heartbeats and to no other: the KeeperMap under ClickHouse alone,
+    `pg_instances.live` under the Postgres authority."""
+    monkeypatch.setattr(settings, "storage_authority", authority)
+    rows = [{"schema_version": 10}, {"schema_version": 12}]
+    ch = _Ch(live=rows)
+    asked: list[bool] = []
+
+    async def live(*, all_deployments: bool, **_: Any) -> list[dict[str, Any]]:
+        asked.append(all_deployments)
+        return rows
+
+    monkeypatch.setattr(instances, "get_client", lambda: ch)
+    monkeypatch.setattr(pg_instances, "live", live)
+    answers = [await instances.fleet_state_cached(m) for m in (9, 10, 11, 12)]
+    assert answers == [True, True, False, False]
+    assert [instances.TABLE in sql for sql in ch.read] == [True] * keeper_reads
+    assert asked == [True] * postgres_reads
+
+
+def test_the_rows_below_a_migration_are_those_every_row_at_it_waits_for() -> None:
+    rows = [
+        {"host": "h1", "schema_version": 5},
+        {"host": "h2", "schema_version": 4},
+        {"host": "h3", "schema_version": None},
+    ]
+    assert [r["host"] for r in instances.rows_below(rows, 5)] == ["h2", "h3"]
+    assert not instances.every_row_at(rows, 5)
+    assert instances.rows_below(rows[:1], 5) == [] and instances.every_row_at(rows[:1], 5)
 
 
 def test_the_replica_count_is_the_live_hosts() -> None:
@@ -661,3 +1124,81 @@ def test_stale_publish_config_read_does_not_clobber_newer_live_rows(
         assert [r["instance_id"] for r in instances.live_rows()] == ["fresh"]
 
     asyncio.run(_run())
+
+
+def test_the_build_started_when_its_first_live_process_did(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The first start of this build among the live rows, read from ClickHouse's UTC string
+    or Postgres's datetime; another build's rows are not this build's change. With no row
+    of this build, no live read (the workers child, a process before its first beat) or a
+    read older than the live window there is no start: the process's own is no change."""
+    monkeypatch.setattr(settings, "build_commit", "abc123")
+    now = datetime.now(UTC)
+    first = (now - timedelta(hours=2)).replace(microsecond=250000)
+    rows = [
+        {"build_commit": "abc123", "started_at": first.strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]},
+        {"build_commit": "abc123", "started_at": now - timedelta(hours=1)},
+        {"build_commit": "old999", "started_at": now - timedelta(days=30)},
+        {"build_commit": "abc123", "started_at": None},
+    ]
+    monkeypatch.setattr(instances, "_live", (time.monotonic(), rows))
+    assert instances.build_started_s() == first.timestamp()
+    monkeypatch.setattr(instances, "_live", (time.monotonic(), rows[2:]))
+    assert instances.build_started_s() is None
+    monkeypatch.setattr(instances, "_live", None)
+    assert instances.build_started_s() is None
+    stale = time.monotonic() - instances.live_window_s() - 1
+    monkeypatch.setattr(instances, "_live", (stale, rows))
+    assert instances.build_started_s() is None
+
+
+class _Beats:
+    """`loom.instances` on clickhouse-local, its columns in a MergeTree, holding `rows`
+    (`VALUES` of its id, schema version, last beat and stopped flag)."""
+
+    def __init__(self, rows: str = "") -> None:
+        table = ddl("instances").replace(
+            "ENGINE = KeeperMap('/loom/instances')\nPRIMARY KEY instance_id",
+            "ENGINE = MergeTree ORDER BY instance_id",
+        )
+        self.setup = [table]
+        if rows:
+            columns = "(instance_id, schema_version, heartbeat_at, stopped)"
+            self.setup.append(f"INSERT INTO loom.instances {columns} VALUES {rows}")
+
+    async def query_one(self, sql: str, params: dict[str, Any]) -> dict[str, Any]:
+        [row] = run(self.setup, sql, params)
+        return row
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+async def test_one_read_of_the_processes_answers_every_migration_up_to_the_later_one() -> None:
+    """The read keeps the processes below the later migration: the newest beat below
+    each of the two, stopped processes included, and the lowest schema version of a live
+    one, which answers whether one below any migration up to the later one is live. With
+    no such process both beats are as old as the epoch and none is live."""
+    empty = await instances.read_below_both(_Beats(), 155, 457)
+    assert empty.lowest_live is None and empty.age_ms == empty.later_age_ms > 10**12
+    assert not empty.live(457)
+
+    beats = _Beats(
+        "('old', 100, now64(3) - INTERVAL 1 HOUR, 1), ('n1', 450, now64(3), 0), "
+        "('gone', 444, now64(3) - INTERVAL 1 MINUTE, 1), ('n', 457, now64(3), 0)"
+    )
+    below = await instances.read_below_both(beats, 155, 457)
+
+    assert 3_600_000 <= below.age_ms < 3_700_000 and below.later_age_ms < 60_000
+    assert below.lowest_live == 450
+    assert [below.live(m) for m in (155, 444, 450, 451, 457)] == [False] * 3 + [True] * 2
+    age_ms, live = await instances.read_below(beats, 445)
+    assert 60_000 <= age_ms < 3_600_000 and not live
+
+
+def test_two_migrations_named_out_of_order_are_refused_before_any_read() -> None:
+    """The read of the processes below two migrations keeps only those below the later
+    one: a caller that names the later one first is refused, with nothing read."""
+    ch = _Ch()
+    with pytest.raises(ValueError, match="comes before"):
+        asyncio.run(instances.read_below_both(ch, 444, 155))
+    assert ch.read == []

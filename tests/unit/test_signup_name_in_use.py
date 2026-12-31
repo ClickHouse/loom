@@ -24,6 +24,8 @@ import server.auth.self_signup as ss
 from server.erasure.store.census import census_tables, namespace_tables
 from server.identity.store import namespace_census
 from tests.unit import clickhouse_local
+from tests.unit.oauth_store_fake import password_sessions
+from tests.unit.test_in_use_coverage import copied_org_tables
 
 
 class _CH:
@@ -43,7 +45,7 @@ class _CH:
             return {"in_use": 1} if p.get("ns") in self.used else None
         if "count()" in sql:
             return {"n": 0}
-        if "FROM loom.namespaces FINAL" in sql and p.get("ns") in self.registered:
+        if "AS present FROM loom.namespaces" in sql and p.get("ns") in self.registered:
             return {"owner": "someone", "x": 1}
         return None
 
@@ -58,6 +60,7 @@ def ch(monkeypatch: pytest.MonkeyPatch, auth_attempts: Any) -> _CH:
     monkeypatch.setattr(settings, "self_signup", "open")
     monkeypatch.setattr(settings, "oauth_login_provider", "password")
     monkeypatch.setattr(settings, "self_signup_org", "dev")
+    password_sessions(monkeypatch)
     fake = _CH()
     monkeypatch.setattr(ss, "get_client", lambda: fake)
     return fake
@@ -262,6 +265,35 @@ def test_a_pending_join_request_does_not_mark_the_name_in_use() -> None:
 
 
 @needs_clickhouse
+def test_a_repository_s_audience_grants_mark_the_name_in_use_until_emptied() -> None:
+    """Fails when a retired repository's grants, which its erasure has not purged yet,
+    leave the name free: a repository registered again under it would be served to them."""
+
+    def audience(grants: str, version: int) -> str:
+        return (
+            "INSERT INTO loom.code_repo_audience (org, namespace, audience_grants, version)"
+            f" VALUES ('dev', 'team', {grants}, {version})"
+        )
+
+    assert _in_use(_local_ch(audience("['group:eng', 'public']", 1)))
+    assert not _in_use(_local_ch(audience("['public']", 1), audience("[]", 2)))
+
+
+@needs_clickhouse
+def test_a_decision_stratum_row_marks_the_name_in_use() -> None:
+    """Fails when a measurement task left under the name leaves it free: a new owner would
+    read the task back as the namespace's latest and be refused a draw while it is open."""
+    task = (
+        "INSERT INTO loom.decision_strata (org, namespace, task_id, row_kind, state, expires_at)"
+        " VALUES ('dev', 'team', 't1', 'task', 'closed', now() + INTERVAL 1 DAY)"
+    )
+    ch = _local_ch(task)
+    assert _in_use(ch)
+    assert not _in_use(ch, namespace="other")
+    assert not _in_use(ch, org="elsewhere")
+
+
+@needs_clickhouse
 def test_a_tombstoned_row_and_a_document_alone_each_mark_the_name_in_use() -> None:
     tombstoned = (
         "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, value,"
@@ -279,7 +311,7 @@ def test_the_lookup_leaves_out_only_the_tables_it_names() -> None:
     read = set(namespace_tables())
     left_out = set(census_tables("namespace")) - read
     assert left_out == {
-        "loom.idempotency",  # counted org-wide: no namespace column
+        "loom.idempotency",  # counted org-wide: it names a namespace only for a replay
         "loom.instance_transfer_orgs",  # counted org-wide: no namespace column
         "loom.memory_code_link_queue",  # a week-long queue, not ordered by org
         "loom.llm_response_cache",  # a week-long cache, not ordered by org
@@ -288,11 +320,27 @@ def test_the_lookup_leaves_out_only_the_tables_it_names() -> None:
         "loom.blob_uploads",  # beside loom.document_blobs rows
         "loom.memory_usage_events",  # a request's use of a memory, beside loom.memory rows
         "loom.code_answers",  # its own predicate: an answer cache quoting loom.memory rows
+        "loom.answer_feedback",  # its own predicate: an answer's record, by any namespace read
+        # its own predicate: a task's rows, by its namespace or an item's; a state table here
+        "loom.decision_strata",
+        "loom.decision_mining",  # its own predicate: a document's mining state, by either namespace
         "loom.document_anchors",  # beside loom.documents rows, ordered by code namespace
         "loom.document_mark_events",  # beside loom.documents rows, ordered by repository
         "loom.decision_sources",  # its own predicate: a decision's edges, by either namespace
         "loom.document_links",  # its own predicate: a page's edges, by either namespace
         "loom.document_link_targets",  # the same edges, ordered by their target
+        "loom.decision_proposals",  # its own predicate: proposed versions, by either namespace
+        "loom.delegation_consents",  # its own predicate: a consent, by any namespace in ns_roles
+        "loom.ontology_code_refs",  # its own predicate: vocabulary refs, by code namespace
+        "loom.item_link_ends",  # beside loom.item_links rows, ordered by end
+        "loom.address_aliases",  # beside loom.address_alias_owners rows, ordered by alias
+        "loom.link_audit_labels",  # its own predicate: a sample, by either namespace
+        "loom.run_reads",  # read back only by run key: no read serves it to the name's owner
+        "loom.label_item_sets",  # its own predicate: a label's items, by their mirror
+        # beside loom.knowledge_source_presenters rows, ordered by source and presenter
+        "loom.knowledge_presenter_listing",
+        # its own predicate: a mirror's presenter sets, by their mirror
+        "loom.knowledge_presenter_sets",
     }
     assert {"loom.memory", "loom.documents", "loom.chunks", "loom.code_chunks"} <= read
 
@@ -317,6 +365,10 @@ def test_every_table_the_lookup_reads_is_ordered_by_org_and_namespace() -> None:
         # a row per commit and pull request a run reports, kept until erasure: the org's
         # run history
         "loom.code_run_links": "org, repo_id",
+        # a row per state of each request a person of the org opened to publish a kept row
+        "loom.publication_requests": "org, request_id",
+        # a row per person who presents their account to an observed source of the org
+        "loom.knowledge_source_presenters": "org, source_id",
     }
     projected = {
         "loom.sso_links": "org, namespace",
@@ -413,6 +465,22 @@ def test_a_row_a_request_wrote_about_itself_counts_unless_the_caller_skips_them(
     assert not _directory_in_use(traced, skip_request_traces=True)
 
 
+_RUN_READ = (
+    "INSERT INTO loom.run_reads (org, run_key, kind, namespace, expires_at)"
+    " VALUES ('dev', 'r1', 'read', 'team', now() + INTERVAL 1 DAY)"
+)
+
+
+@needs_clickhouse
+def test_a_runs_read_of_a_name_alone_does_not_mark_it_in_use() -> None:
+    """A run's record of the namespaces it read is read back only by run key, so a read of
+    a name that holds nothing leaves the name free; a memory row beside it still counts."""
+    # `_local_ch` creates only the tables the lookup reads, and the lookup leaves this one out.
+    run_reads = clickhouse_local.ddl("run_reads").replace("TABLE", "TABLE IF NOT EXISTS", 1)
+    assert not _in_use(_local_ch(run_reads, _RUN_READ))
+    assert _in_use(_local_ch(run_reads, _RUN_READ, _MEMORY))
+
+
 @needs_clickhouse
 def test_data_a_grant_and_a_run_count_beside_a_request_trace() -> None:
     reading = (
@@ -449,15 +517,17 @@ def test_the_in_use_read_is_sequential_for_every_caller(monkeypatch: pytest.Monk
 def test_a_memory_only_postgres_holds_marks_the_name_in_use(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """With the Postgres authority, a memory committed but not yet delivered to
-    ClickHouse is in no census table there."""
-    from server.core import pg
+    """With the Postgres authority, a memory or repository entry committed but not yet
+    delivered to ClickHouse is in no census table there."""
+    from server.core import mode_steps, pg, pg_code_repos
     from server.identity.app.directory import IdentityDirectory
 
     asked: list[tuple[Any, ...]] = []
+    statements: list[str] = []
 
     async def _fetchrow(sql: str, *args: Any) -> Any:
         asked.append(args)
+        statements.append(sql)
         return {"?column?": 1} if args == ("dev", "team") else None
 
     async def _ch_finds_nothing(*_a: Any, **_k: Any) -> bool:
@@ -465,10 +535,75 @@ def test_a_memory_only_postgres_holds_marks_the_name_in_use(
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg, "fetchrow", _fetchrow)
+    monkeypatch.setattr(mode_steps, "_passed", {pg_code_repos.STEP})
     monkeypatch.setattr(namespace_census, "in_use", _ch_finds_nothing)
     assert asyncio.run(IdentityDirectory().in_use("dev", "team"))
     assert not asyncio.run(IdentityDirectory().in_use("dev", "other"))
     assert asked == [("dev", "team"), ("dev", "other")]
+    assert "FROM loom.code_repos WHERE org = $1 AND namespace = $2 AND active" in statements[0]
+
+
+class _OrgProbe:
+    """Lists `tables` as the org-keyed tables and keeps the probe's statement."""
+
+    def __init__(self, tables: set[str]) -> None:
+        self.tables = sorted(tables)
+        self.probes: list[str] = []
+
+    async def query_all(self, sql: str, params: Any = None) -> list[dict[str, str]]:
+        return [{"database": "loom", "name": t.removeprefix("loom.")} for t in self.tables]
+
+    async def query_one(self, sql: str, params: Any = None) -> None:
+        self.probes.append(sql)
+
+
+def _probe_statements(
+    monkeypatch: pytest.MonkeyPatch, *, postgres: bool
+) -> tuple[list[str], list[str]]:
+    """The ClickHouse and Postgres statements of a sign-up's org probe under the authority
+    `postgres` names."""
+    from server.core import pg
+    from server.identity.app.directory import IdentityDirectory
+
+    sent: list[str] = []
+
+    async def fetchrow(sql: str, *args: Any) -> None:
+        sent.append(sql)
+
+    probe = _OrgProbe(copied_org_tables() | {"loom.memory", "loom.agent_events"})
+    monkeypatch.setattr(pg, "enabled", lambda: postgres)
+    monkeypatch.setattr(pg, "fetchrow", fetchrow)
+    monkeypatch.setattr(namespace_census, "_default_client", lambda: probe)
+    assert not asyncio.run(IdentityDirectory().org_in_use("acme"))
+    return probe.probes, sent
+
+
+def test_under_postgres_the_org_probe_reads_no_table_a_boot_step_copied(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Once a `table_copied:` step passed, no server statement reads its ClickHouse table
+    (tests/integration/_moved_tables.py), and every serving process boots past the steps:
+    the probe leaves each such table out and Postgres answers for its rows."""
+    from server.erasure.store.steps_pg import PG_ORG_COPIES
+
+    probes, sent = _probe_statements(monkeypatch, postgres=True)
+    (statement,) = probes
+    assert "FROM loom.memory WHERE" in statement
+    assert [t for t in copied_org_tables() if f"FROM {t} WHERE" in statement] == []
+    (held,) = sent
+    for table in PG_ORG_COPIES.values():
+        assert f"FROM {table} WHERE org = $1 LIMIT 1" in held
+
+
+def test_under_clickhouse_only_the_org_probe_reads_every_org_table_but_the_logs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    probes, sent = _probe_statements(monkeypatch, postgres=False)
+    (statement,) = probes
+    for table in copied_org_tables() | {"loom.memory"}:
+        assert f"FROM {table} WHERE org = {{org:String}} LIMIT 1" in statement
+    assert "loom.agent_events" not in statement
+    assert sent == []
 
 
 def test_a_collection_name_is_not_signed_up(ch: _CH) -> None:
@@ -516,6 +651,27 @@ def test_a_task_inbox_the_name_owns_marks_it_in_use() -> None:
     assert not _in_use(_local_ch(inbox.format(version=1, deleted=0), gone))
 
 
+_COMPOSITE = (
+    "INSERT INTO loom.knowledge_composites (org, namespace, name, digest, state, set_at, version)"
+    " VALUES ('dev', 'team', 'c', '{digest}', {state}, now64(3), {version})"
+)
+
+
+@needs_clickhouse
+def test_a_composite_counts_by_each_digests_newest_state() -> None:
+    """A composite version not removed would reach the name's next admin; the newest row of
+    a digest decides, and a removed newer digest leaves an older superseded one counting."""
+
+    def _row(digest: str, state: str, version: int) -> str:
+        return _COMPOSITE.format(digest=digest, state=f"'{state}'", version=version)
+
+    assert not _in_use(_local_ch(_row("d1", "approved", 1), _row("d1", "removed", 2)))
+    assert _in_use(_local_ch(_row("d1", "removed", 1), _row("d1", "pending", 2)))
+    # d1 set, d2 set (d1 superseded), d2 discarded: d1's digest is in the audit log and can be
+    # approved again.
+    assert _in_use(_local_ch(_row("d1", "superseded", 2), _row("d2", "removed", 3)))
+
+
 @needs_clickhouse
 def test_a_tracker_source_feeding_the_name_marks_it_in_use() -> None:
     """A self-service source outlives its creator's grant and keeps feeding its
@@ -531,14 +687,15 @@ def test_a_tracker_source_feeding_the_name_marks_it_in_use() -> None:
 
 @needs_clickhouse
 def test_another_subjects_live_grant_holds_back_the_owners_completion() -> None:
-    """`grants.held_by_another`: the owner's own grant, under any case, and another's
+    """`grants.held_by_others`: the owner's own grant, under any case, and another's
     revoked grant do not count; another's live grant does."""
     from server.identity.store import grants as grants_repo
 
     def _held(*rows: str) -> bool:
         ch = _local_ch(*rows)
         subjects = ["kim", "kim@corp.test"]  # one person's spellings
-        return asyncio.run(grants_repo.held_by_another("dev", "team", subjects, ch=ch))  # type: ignore[arg-type]
+        held = asyncio.run(grants_repo.held_by_others("dev", ["team"], subjects, ch=ch))  # type: ignore[arg-type]
+        return held == {"team"}
 
     assert not _held(_grant("Kim", 1))
     assert not _held(_grant("Kim@Corp.test", 1))
@@ -565,6 +722,9 @@ def test_another_subjects_live_grant_holds_back_the_owners_completion() -> None:
             " VALUES ('dev', 'team', 'kim', {flag}, 1)",
             ("false", "true"),
         ),
+        (_COMPOSITE.format(digest="d1", state="{flag}", version=1), ("'approved'", "'removed'")),
+        (_COMPOSITE.format(digest="d1", state="{flag}", version=1), ("'pending'", "'removed'")),
+        (_COMPOSITE.format(digest="d1", state="{flag}", version=1), ("'superseded'", "'removed'")),
         (
             "INSERT INTO loom.sso_links (email, org, namespace, linked, version)"
             " VALUES ('kim@x.test', 'dev', 'team', {flag}, 1)",

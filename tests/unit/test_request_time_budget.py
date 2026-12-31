@@ -22,6 +22,7 @@ from server.transport.request_scope import HTTPApplication
 from tests.unit.mcp_probe import FLAT_PATH, FLAT_TOOL, _Out, serve_probe
 
 _DELAY_S = 0.06
+_BUDGET_MS = 50
 # The probe serves with `gates.admitted` stubbed; the gate-wait tests put it back.
 _ADMITTED = gates.admitted
 
@@ -39,11 +40,17 @@ class _Delay:
 
 
 def _recorded(monkeypatch: pytest.MonkeyPatch, handler: Any = None) -> dict[str, Any]:
-    """The probe op on both transports with a 50 ms budget, recording each ledger row's
-    latency and each budget violation; `handler` in place of the probe's own."""
+    """The probe op on both transports with a `_BUDGET_MS` budget, recording each ledger
+    row's latency, and each budget violation's elapsed time and the budget it was judged
+    by; `handler` in place of the probe's own."""
     probe = serve_probe(monkeypatch, handler)
-    monkeypatch.setitem(OP_BUDGETS_P99_MS, "test.refusal_probe", 50)
-    seen: dict[str, Any] = {"latency": [], "violations": [], "tokens": probe["tokens"]}
+    monkeypatch.setitem(OP_BUDGETS_P99_MS, "test.refusal_probe", _BUDGET_MS)
+    seen: dict[str, Any] = {
+        "latency": [],
+        "violations": [],
+        "judged": [],
+        "tokens": probe["tokens"],
+    }
 
     def _http_row(op: Any, request_id: str, raw_body: Any, latency_ms: int, **_: Any) -> None:
         seen["latency"].append(latency_ms)
@@ -53,11 +60,20 @@ def _recorded(monkeypatch: pytest.MonkeyPatch, handler: Any = None) -> dict[str,
 
     async def _violation(**kw: Any) -> None:
         seen["violations"].append(kw["elapsed_ms"])
+        seen["judged"].append(kw["budget_ms"])
 
     monkeypatch.setattr(http_mod, "_emit_event", _http_row)
     monkeypatch.setattr(mcp_outcome, "_emit_mcp_event", _mcp_row)
     monkeypatch.setattr(common, "emit_budget_violation", _violation)
     return seen
+
+
+def _judged_without_the_wait(seen: dict[str, Any]) -> list[int]:
+    """The budgets a violation of the probe was judged by that lack the wait of `_DELAY_S`.
+    Judged by the op's budget alone, the call violates it, since the wait alone is longer;
+    with the wait added, it violates it only when the rest of the request takes longer than
+    the budget, as on a loaded machine, which is not what these tests check."""
+    return [budget for budget in seen["judged"] if budget < _BUDGET_MS + _DELAY_S * 1000]
 
 
 @pytest.fixture
@@ -130,7 +146,7 @@ def test_the_admitted_calls_waits_do_not_count_against_the_op(
     assert r.status_code == 200, r.text
     (latency,) = rows["latency"]
     assert latency >= _DELAY_S * 1000
-    assert rows["violations"] == []
+    assert _judged_without_the_wait(rows) == []
 
 
 @pytest.mark.parametrize("transport", ["http", "mcp"])
@@ -170,7 +186,7 @@ def test_the_wait_for_the_row_of_a_namespace_the_handler_admitted_does_not_count
         assert out["result"]["isError"] is False, out
     (latency,) = seen["latency"]
     assert latency >= _DELAY_S * 1000
-    assert seen["violations"] == []
+    assert _judged_without_the_wait(seen) == []
 
 
 async def test_a_history_policy_wait_does_not_count_against_the_op(
@@ -180,13 +196,15 @@ async def test_a_history_policy_wait_does_not_count_against_the_op(
         await asyncio.sleep(_DELAY_S)
 
     monkeypatch.setattr("server.identity.app.policy_gate.gate", _policy)
+    # The transports ask the gate in every mode but `off`.
+    monkeypatch.setattr("server.settings.settings.policy_mode", "shadow")
     params = {"name": FLAT_TOOL, "arguments": {"org": "acme", "namespace": "n"}}
     with request_work.http_owner({}):
         out = await mcp_call._call_tool(1, params, auth=rows["tokens"]["alice"])
     assert out["result"]["isError"] is False, out
     (latency,) = rows["latency"]
     assert latency >= _DELAY_S * 1000
-    assert rows["violations"] == []
+    assert _judged_without_the_wait(rows) == []
 
 
 async def test_an_mcp_rate_limit_retry_sleep_does_not_count_against_the_op(
@@ -205,7 +223,7 @@ async def test_an_mcp_rate_limit_retry_sleep_does_not_count_against_the_op(
     assert out["result"]["isError"] is False, out
     (latency,) = rows["latency"]
     assert latency >= _DELAY_S * 1000
-    assert rows["violations"] == []
+    assert _judged_without_the_wait(rows) == []
 
 
 @pytest.mark.parametrize("postgres", [False, True])
@@ -225,7 +243,36 @@ async def test_an_idempotency_claim_and_read_are_a_gate_wait(
     monkeypatch.setattr(idempotency, "check_owned" if postgres else "check", _slow)
     request_work.begin()  # in this test's own task, so the bag goes with it
     target = gates.Target(org="acme", namespace="n", named_namespace="n", register_namespace="n")
-    await gates.idempotency_check(OPERATIONS_BY_NAME["memory.delete"], None, target, "k", {})
+    op = OPERATIONS_BY_NAME["memory.delete"]
+    await gates.idempotency_check(op, None, target, "k", {}, transport="http")
+    assert request_work.gate_wait_ms() >= _DELAY_S * 1000
+
+
+async def test_the_check_of_a_stored_answers_namespace_is_a_gate_wait(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the check of the namespace a stored answer of a call by a row's id
+    records counts against the op's budget."""
+    from server.auth import authz
+    from server.core import idempotency, pg
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    async def _hit(*_: Any) -> idempotency.CacheResult:
+        hit = idempotency.CacheHit(status_code=200, body={}, headers={}, row_namespace="n")
+        return idempotency.CacheResult(hit=hit, conflict=False)
+
+    async def _slow(*_: Any, **__: Any) -> bool:
+        await asyncio.sleep(_DELAY_S)
+        return True
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(idempotency, "check", _hit)
+    monkeypatch.setattr(authz, "row_in_scope", _slow)
+    request_work.begin()  # in this test's own task, so the bag goes with it
+    target = gates.Target(org="acme", namespace=None, named_namespace=None, register_namespace=None)
+    op = OPERATIONS_BY_NAME["memory.update_by_id"]
+    replay = await gates.idempotency_check(op, None, target, "k", {}, transport="http")
+    assert replay.hit is not None
     assert request_work.gate_wait_ms() >= _DELAY_S * 1000
 
 

@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "transport": "mcp",
+  "expect": {
+    "ids": ["doc-0001", "doc-0002", "doc-0003"],
+    "edited": "doc-0002",
+    "relations": ["parent", "references"],
+    "links": {
+      "doc-0001": [
+        {
+          "relation": "references",
+          "to": "doc-0002"
+        },
+        {
+          "relation": "references",
+          "to": "https://docs.example.com/guides/deploy"
+        }
+      ],
+      "doc-0002": [
+        {
+          "relation": "parent",
+          "to": "doc-0001"
+        },
+        {
+          "relation": "references",
+          "to": "doc-0003"
+        }
+      ]
+    }
+  }
+}

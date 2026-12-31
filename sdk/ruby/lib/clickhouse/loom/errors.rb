@@ -14,15 +14,19 @@ module ClickHouse
     CODE_NETWORK = "NETWORK"
 
     # 5xx codes never resent, with their category (the TypeScript SDK's NEVER_RETRIED):
-    # a deployment's configuration, a model call that names no customer, and a write
-    # already committed whose rows are still on their way.
+    # a deployment's configuration, a model call that names no customer, a write already
+    # committed whose rows are still on their way, and a model provider past the server's
+    # retry share (a resend adds to the load the share sheds).
     NEVER_RETRIED = {
       "ANALYSIS_UNAVAILABLE" => "configuration",
       "ASSISTANT_UNAVAILABLE" => "configuration",
       "CODED_WIDTH_MISMATCH" => "configuration",
+      "EGRESS_REFUSED" => "configuration",
       "GATEWAY_REQUIRED" => "configuration",
       "MODEL_CALL_UNATTRIBUTED" => "internal",
+      "MODEL_ENDPOINT_INSECURE" => "configuration",
       "PUBLICATION_PENDING" => "dependency",
+      "RETRY_BUDGET_EXHAUSTED" => "dependency",
       "TENANCY_REFUSED" => "configuration"
     }.freeze
 
@@ -53,6 +57,15 @@ module ClickHouse
 
       alias retryable? retryable
 
+      # The statuses of an answer that names another address to ask.
+      REDIRECT_STATUSES = [301, 302, 303, 307, 308].freeze
+
+      # The message of an Error for such an answer. It holds no part of the answer's body
+      # or of its Location header.
+      REDIRECT_MESSAGE = "the server answered a redirect, which the client does not follow: " \
+                         "set base_url to the address it redirects to"
+      private_constant :REDIRECT_STATUSES, :REDIRECT_MESSAGE
+
       def initialize(message, op:, status: 0, code: "", category: "input", retryable: false,
                      retry_after: nil, request_id: "", detail: {})
         super(message)
@@ -66,6 +79,13 @@ module ClickHouse
         @detail = detail
       end
 
+      # The server's detail["reason"]: which refusal of its code this is, the word to branch
+      # on (the errors reference lists each with its next step); "" when it named none.
+      def reason
+        named = detail["reason"]
+        named.is_a?(String) ? named : ""
+      end
+
       def to_s
         text = super
         return text if status.zero?
@@ -73,24 +93,38 @@ module ClickHouse
         code.empty? ? "#{op}: HTTP #{status}: #{text}" : "#{op}: HTTP #{status} #{code}: #{text}"
       end
 
-      # The Error for a non-2xx answer: the subclass of its code, else Error. +idempotent+
+      # The Error for a non-2xx answer: the class of its reason where the reason has one
+      # under its code (DelegationRequired, LabelRefused), else the subclass of its code,
+      # else Error. +idempotent+
       # false (an op the registry does not mark idempotent) makes a 5xx whose body names no
       # +retryable+ not retryable, since the handler may have written before it failed.
+      # Nothing of a redirect's body is read: its Error has REDIRECT_MESSAGE and no code,
+      # category, retry or wait of the body.
       def self.from_response(op, status, body, request_id, retry_after_header, idempotent: true)
-        detail = extract_detail(body)
+        redirect = REDIRECT_STATUSES.include?(status)
+        detail = redirect ? {} : extract_detail(body)
         code = detail["code"].to_s
         category, retryable = default_class(code, status)
         category = detail["category"] if CATEGORIES.include?(detail["category"])
         named = [true, false].include?(detail["retryable"])
         retryable = detail["retryable"] if named
         retryable = false if !idempotent && !named && status >= 500 && !NEVER_RAN_CODES.include?(code)
-        message = detail["message"].to_s
+        message = redirect ? REDIRECT_MESSAGE : detail["message"].to_s
         message = "HTTP #{status}" if message.empty?
-        klass = ERROR_CLASSES.fetch(code, Error)
+        klass = reason_class(detail["reason"], code) || ERROR_CLASSES.fetch(code, Error)
         klass.new(message, op: op, status: status, code: code, category: category, retryable: retryable,
                            retry_after: seconds(detail["retry_after_s"] || retry_after_header),
                            request_id: request_id.to_s, detail: detail)
       end
+
+      # The class of a refusal reason with one of its own (REASON_CLASSES), when +code+ is
+      # that class's code: a reason under another code is another refusal.
+      def self.reason_class(reason, code)
+        name = REASON_CLASSES[reason]
+        klass = name && Loom.const_get(name)
+        klass if klass && klass::CODE == code
+      end
+      private_class_method :reason_class
 
       # The Error for a call that never got an answer to read.
       def self.network(op, cause)
@@ -149,9 +183,10 @@ module ClickHouse
     end
 
     # A request asked an op for another time (known_as_of, as_of or version) and the
-    # answer carries no coverage block: the server that answered did not read the time
-    # field, as an older build during a rolling upgrade does not, and served today's
-    # state. The answer is not one for the time asked; send the request again.
+    # answer carries no coverage block for that time: the server that answered did not
+    # read the time field, as an older build during a rolling upgrade does not, and
+    # served today's state. The answer is not one for the time asked; send the request
+    # again.
     class PastTimeNotAnswered < Error
       CODE = "PAST_TIME_NOT_ANSWERED"
 
@@ -159,11 +194,42 @@ module ClickHouse
       attr_reader :fields
 
       def initialize(op, fields, block, status:, request_id:)
-        super("was sent #{fields.join(', ')} and its answer carries no #{block}: the server that answered " \
-              "did not read the time field and served today's state. Send the request again; during a " \
-              "rolling upgrade an older build answers this way.",
+        super("was sent #{fields.join(', ')} and its answer carries no #{block} for that time: the server " \
+              "that answered did not read the time field and served today's state. Send the request again; " \
+              "during a rolling upgrade an older build answers this way.",
               op: op, status: status, code: CODE, category: "dependency", retryable: true, request_id: request_id)
         @fields = fields
+      end
+    end
+
+    # A 2xx answer shows the server did not apply fields the request sent: it does not know
+    # them, as an older build during a rolling upgrade does not (see NotApplied). +fields+
+    # names them; +stored+ is true when a write was stored without them, and then a resend
+    # writes it again. Retryable only when nothing was stored.
+    class NotAppliedError < Error
+      CODE = "NOT_APPLIED"
+
+      # The request fields the answer shows were not applied, in the order the op lists them.
+      attr_reader :fields
+      # Whether the write was stored without them.
+      attr_reader :stored
+
+      alias stored? stored
+
+      # +text+ replaces the message for a call the client held back before sending it.
+      def initialize(op, fields, stored, status:, request_id:, text: nil)
+        done = stored ? "stored the write" : "answered"
+        @text = text || "#{op}: this server does not support #{fields.join(", ")}; it #{done} without " \
+                        "#{fields.size == 1 ? "it" : "them"}"
+        super(@text, op: op, status: status, code: CODE, category: "dependency", retryable: !stored,
+                     request_id: request_id)
+        @fields = fields.freeze
+        @stored = stored
+      end
+
+      # The message every Loom SDK prints: it names the op, and the answer was a 2xx.
+      def to_s
+        @text
       end
     end
   end

@@ -43,7 +43,7 @@ EXCERPT_CHARS: Final = 400
 # read per source (the plugin's stash, the run's read receipts).
 SERVED_HEADS: Final = 8
 SERVED_READ: Final = 32
-SUBJECT_RE: Final = re.compile(r"^[a-z0-9_]{3,80}$")
+SUBJECT_RE: Final = re.compile(r"[a-z0-9_]{3,80}")
 # A plugin switch turn ("loom: off-record") is an instruction to Loom, never a correction.
 SWITCH_PREFIX: Final = "loom:"
 OFFER_PREFIX: Final = "uc_"
@@ -190,7 +190,7 @@ def validate(
             drops["no_assistant_turn"] += 1
         elif is_switch_turn(msgs[turn].get("content")):
             drops["switch_turn"] += 1
-        elif not SUBJECT_RE.match(subject):
+        elif not SUBJECT_RE.fullmatch(subject):
             drops["subject"] += 1
         elif not instruction:
             drops["instruction"] += 1

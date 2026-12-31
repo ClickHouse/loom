@@ -31,13 +31,13 @@ const EFFECT =
 const READ_BACK_EFFECT =
   "Reads the description of each PR merged from now on with the namespace's model (at most 200 PRs " +
   "a day; acme/shop has no daily cost cap) and writes the decisions it finds as undecided decisions " +
-  "on acme/shop, citing the PR; coding agents are shown them before editing the PR's files, " +
-  "labelled undecided until a maintainer decides them; deleting one stops it; nothing is written " +
-  "to the forge.";
+  "on acme/shop, citing the PR; coding agents are shown one before editing the PR's files only " +
+  "once a maintainer decides it; deleting one stops it; nothing is written to the forge.";
 const NOT_READING = "Not reading: Loom reads no pull requests from git.example.com.";
 const SWITCH = "Decisions blocks in PR descriptions";
 const READ_BACK = "Read decisions from merged PR descriptions";
-const NOT_SAVED = "Read decisions from merged PR descriptions was not saved: this server does not support it.";
+const NOT_SAVED =
+  "Not applied by this server: Read decisions from merged PR descriptions. Try again after the upgrade.";
 const SET_AT = "2026-09-16T17:27:00.000Z";
 
 function entry(over: Partial<CodeRepoPrDecisions> = {}): CodeRepoPrDecisions {
@@ -342,7 +342,7 @@ describe("RepoPrDecisions", () => {
     await waitFor(() => expect(within(group()).getByRole("switch", { name: READ_BACK })).toBeEnabled());
   });
 
-  it("an older replica's 422 for read-back alone shows the not-saved line", async () => {
+  it("an older replica's 422 for read-back alone shows the not-applied line", async () => {
     const user = userEvent.setup();
     vi.mocked(setCodePrDecisions).mockRejectedValue(
       new ApiError({ status: 422, code: "NOTHING_TO_SET", message: "Send offers." }),

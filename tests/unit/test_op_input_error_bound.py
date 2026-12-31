@@ -31,7 +31,6 @@ from typing import (
 import annotated_types
 import pytest
 from fastapi import FastAPI
-from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 from pydantic import BaseModel, Field, ValidationError
 from pydantic.fields import FieldInfo
@@ -39,6 +38,7 @@ from pydantic.types import FailFast
 
 from server.core.errors import ERRORS_LISTED, register_exception_handler
 from server.core.input_bounds import ERRORS_BUILT_MAX, UNKNOWN_KEYS_NAMED, ClosedModel
+from server.core.naming import MINT_NAMESPACES_MAX
 from server.identity.api.models import (
     NamespaceRetrievalDefaults,
     NamespaceSnapshotOutput,
@@ -48,14 +48,23 @@ from server.identity.app import admin_account_routes as account_routes
 from server.insights.api import models_cell_admin
 from server.insights.app import admin_models
 from server.insights.app.admin_routes import admin_router, org_admin_router
-from server.knowledge.api.models_sources import KnowledgeSourceCrawlSubject
+from server.knowledge.api.models_source_worker import (
+    KnowledgeSourceWorkerMailboxEvidence,
+    KnowledgeSourceWorkerMailboxMembers,
+)
+from server.knowledge.api.models_sources import (
+    MAILBOXES_MAX,
+    KnowledgeSourceCrawlSubject,
+    KnowledgeSourceMailboxAttestation,
+)
 from server.memory.api.models_apply import ApplyRowRef
 from server.memory.api.models_bulk import _BulkSetEntry
 from server.memory.api.models_crud import MemorySetInput
+from server.operations.base import GRANT_ROLES
 from server.operations.registry import ALL_OPERATIONS
 from server.settings import settings
 from tests.unit.nesting_transports import IDENT, Transports, probe, wire
-from tests.unit.test_admission import _routes
+from tests.unit.served_routes import route_bodies
 
 _REAL = {op.name: op for op in ALL_OPERATIONS}
 _SETS = (set, frozenset)
@@ -224,39 +233,12 @@ def _errors(
     return 1
 
 
-def _route_bodies() -> dict[str, FieldInfo]:
-    """The declared body of every route of the server that is not an op route, by
-    `"<METHODS> <path>"`. A router a setting attaches is read from its router, since the
-    app holds it only where that setting is on."""
-    from server.auth import device, oauth, platform_signin, scim_routes
-    from server.identity.app import agent_claim, password_link
-    from server.main import app
-
-    op_paths = {op.http_path for op in ALL_OPERATIONS}
-    attached_by_a_setting = (
-        oauth.router,
-        oauth.connect_router,
-        platform_signin.router,
-        device.router,
-        agent_claim.router,
-        password_link.router,
-        scim_routes.router,
-    )
-    by_setting = [route for router in attached_by_a_setting for route in router.routes]
-    served = _routes([*app.routes, *by_setting])
-    return {
-        f"{','.join(sorted(route.methods))} {route.path}": route.body_field.field_info
-        for route in served
-        if isinstance(route, APIRoute) and route.path not in op_paths and route.body_field
-    }
-
-
 def _walked() -> tuple[dict[str, float], _Walk]:
     """The estimate of every op's input, by the op's name, and of every other route's
     declared body, by its route, and what the walk of all of them found."""
     walk = _Walk()
     estimates = {op.name: _model_errors(op.input_model, (), walk) for op in ALL_OPERATIONS}
-    for route, info in _route_bodies().items():
+    for route, info in route_bodies().items():
         estimates[route] = _errors(info.annotation, tuple(info.metadata), (), route, walk)
     return estimates, walk
 
@@ -336,6 +318,8 @@ _DEFAULTS_FIELDS = len(NamespaceRetrievalDefaults.model_fields)
 _DEFAULTS_KEYS = _DEFAULTS_FIELDS + UNKNOWN_KEYS_NAMED + 2
 # More unknown keys than a closed model names, on an object that holds no field.
 _UNKNOWN = _keyed(UNKNOWN_KEYS_NAMED + 2)
+# A source worker's commit with its required fields.
+_COMMIT = {"org": "o", "namespace": "n", "name": "s", "claim": "c", "seq": 1}
 _REFUSED = [
     _Refused(
         "memory.set",
@@ -427,6 +411,32 @@ _REFUSED = [
         collection="subjects",
         items={0},
         built=len(_UNKNOWN) + _required(KnowledgeSourceCrawlSubject),
+    ),
+    _Refused(
+        "knowledge.source.update",
+        {
+            "org": "o",
+            "namespace": "n",
+            "name": "s",
+            "mailbox_attestations": [_UNKNOWN] * MAILBOXES_MAX,
+        },
+        collection="mailbox_attestations",
+        items={0},
+        built=len(_UNKNOWN) + _required(KnowledgeSourceMailboxAttestation),
+    ),
+    _Refused(
+        "knowledge.source.worker.commit",
+        {**_COMMIT, "mailbox_evidence": [_UNKNOWN] * MAILBOXES_MAX},
+        collection="mailbox_evidence",
+        items={0},
+        built=len(_UNKNOWN) + _required(KnowledgeSourceWorkerMailboxEvidence),
+    ),
+    _Refused(
+        "knowledge.source.worker.commit",
+        {**_COMMIT, "mailbox_members": [_UNKNOWN] * MAILBOXES_MAX},
+        collection="mailbox_members",
+        items={0},
+        built=len(_UNKNOWN) + _required(KnowledgeSourceWorkerMailboxMembers),
     ),
     _Refused(
         "knowledge.source.set_rules",
@@ -522,7 +532,9 @@ def _answers(wired: Transports, op: Any, body: dict[str, Any]) -> list[dict[str,
     return [detail, over_mcp["structuredContent"]]
 
 
-@pytest.mark.parametrize("case", _REFUSED, ids=[case.op for case in _REFUSED])
+@pytest.mark.parametrize(
+    "case", _REFUSED, ids=[f"{case.op} {case.collection}" for case in _REFUSED]
+)
 def test_a_refusal_holds_the_errors_of_the_first_invalid_item(
     served: dict[str, Any], case: _Refused
 ) -> None:
@@ -619,6 +631,7 @@ _CLOSED_BODIES: list[tuple[str, type[BaseModel], dict[str, Any]]] = [
     ("bots.disable", account_routes.NameInput, {"name": "b"}),
     ("bots.provision_agent", account_routes.ProvisionAgentInput, {"name": "b", "agent": "a"}),
     ("revoke_subject", account_routes.RevokeSubjectInput, {"org": "o", "subject": "user:a"}),
+    ("content_embedding.set", admin_models.ContentEmbeddingSetInput, {"org": "o"}),
 ]
 
 
@@ -626,7 +639,12 @@ def _administration() -> TestClient:
     """The administration routers behind the app's own refusal handler."""
     app = FastAPI()
     register_exception_handler(app)
-    for router in (admin_router, org_admin_router, account_routes.router):
+    for router in (
+        admin_router,
+        org_admin_router,
+        account_routes.router,
+        account_routes.org_router,
+    ):
         app.include_router(router)
     return TestClient(app)
 
@@ -673,11 +691,12 @@ def test_a_route_body_that_takes_no_unknown_key_answers_one_error_past_its_bound
     keys = fields + UNKNOWN_KEYS_NAMED + 1
     over = administration.post("/v1/admin/" + route, json={**body, **_keyed(keys - fields)})
     assert over.status_code == 422, over.text
+    noun = "key" if fields == 1 else "keys"
     assert over.json()["detail"] == [
         {
             "type": "too_many_keys",
             "loc": ["body"],
-            "msg": f"Object should have at most {fields} keys, not {keys}",
+            "msg": f"Object should have at most {fields} {noun}, not {keys}",
             "ctx": {"max_keys": fields, "keys": keys},
         }
     ]
@@ -927,6 +946,24 @@ def test_a_closed_model_names_each_unknown_key_up_to_its_bound() -> None:
     assert _Two.model_config.get("extra") == "forbid"
 
 
+class _One(ClosedModel):
+    only: str = ""
+
+
+def test_a_closed_model_of_one_field_states_its_bound_as_one_key() -> None:
+    """Fails when the error of a closed model that has one field counts that one field
+    as `keys`: its message reads `at most 1 key`, and `ctx` holds the same numbers."""
+    over = 1 + UNKNOWN_KEYS_NAMED + 1
+    assert _errors_of(_One, _keyed(over)) == [
+        {
+            "type": "too_many_keys",
+            "loc": (),
+            "msg": f"Object should have at most 1 key, not {over}",
+            "ctx": {"max_keys": 1, "keys": over},
+        }
+    ]
+
+
 _UUID = "00000000-0000-4000-8000-00000000000"
 _SNAPSHOT = {
     "snapshot_id": _UUID + "0",
@@ -960,7 +997,8 @@ _ROW = {
 def test_a_long_valid_list_validates_whole() -> None:
     """Fails when a list a write stores, or a snapshot carries, is refused for its
     length: the server builds these models itself from stored rows and extracted facts.
-    A list of a route's declared body that states no maximum validates whole as well."""
+    A list of a route's declared body validates whole as well: at its maximum where it
+    states one, at any length where it states none."""
     words = [f"t{index}" for index in range(5000)]
     written = MemorySetInput.model_validate(
         {**IDENT, "memory_key": "k", "value": "v", "tags": words, "entities": words}
@@ -986,10 +1024,33 @@ def test_a_long_valid_list_validates_whole() -> None:
         {**_SNAPSHOT, "memories": [{**_ROW, "tags": words}]}
     )
     assert snapshot.memories[0].tags == words
-    minted = admin_models.TokenMintInput.model_validate({"org": "o", "namespaces": words})
-    assert minted.namespaces == words
+    most = words[:MINT_NAMESPACES_MAX]
+    minted = admin_models.TokenMintInput.model_validate({"org": "o", "namespaces": most})
+    assert minted.namespaces == most
     bot = account_routes.BotInput.model_validate({**_BOT, "namespace_roles": words})
     assert bot.namespace_roles == words
+
+
+_MINT_OVER = [f"n{index}" for index in range(MINT_NAMESPACES_MAX + 1)]
+
+
+@pytest.mark.parametrize(
+    ("name", "over"),
+    [
+        ("namespaces", _MINT_OVER),
+        ("ns_roles", dict.fromkeys(_MINT_OVER, "viewer")),
+        ("roles", [*GRANT_ROLES, "viewer"]),
+    ],
+    ids=["namespaces", "ns_roles", "roles"],
+)
+def test_the_mint_body_states_a_maximum_for_each_collection(name: str, over: Any) -> None:
+    """Fails when a list or the object of the `token.mint` body validates one entry over
+    its maximum, or answers more than the one `too_long` error at its own field. Each
+    stops at its first invalid item as well, so the walk counts one error for it."""
+    body = {"org": "o", "namespaces": ["n"], name: over}
+    errors = _errors_of(admin_models.TokenMintInput, body)
+    assert [(error["type"], error["loc"]) for error in errors] == [("too_long", (name,))]
+    assert _declared(admin_models.TokenMintInput, name) == (1, [""])
 
 
 def test_a_list_that_states_a_maximum_checks_its_length_before_its_items(

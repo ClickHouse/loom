@@ -1,0 +1,22 @@
+# A config in the shape the chart renders, with a token file, for the image smoke
+# (`chat-app check-config`); the secret files are placeholders the smoke mounts.
+loom:
+  url: https://loom.example.com
+  org: acme
+  namespace: handbook
+  token_file: /run/secrets/loom-chat-app/loom-token
+platform:
+  adapter: slack
+  credential_files:
+    app_token: /run/secrets/loom-chat-app/platform-app_token
+    bot_token: /run/secrets/loom-chat-app/platform-bot_token
+store:
+  embedded_file: /var/lib/chat-app/turns.db
+identity:
+  email_domains: [example.com]
+ui:
+  help_pointer: "#help"
+readiness:
+  status_file: /run/chat-app/ready.json
+telemetry:
+  service_name: loom-chat-app

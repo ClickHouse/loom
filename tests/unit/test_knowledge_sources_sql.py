@@ -3,10 +3,13 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 
+from server.core import label_scope
+from server.core.label_scope import LabelScope
 from server.knowledge.store import sources as store
 from tests.unit.clickhouse_local import CLICKHOUSE, FieldBoundCH, LocalCH, ddl
 
@@ -38,6 +41,57 @@ async def test_every_source_of_the_namespaces_is_named_active_or_not() -> None:
     ]
     assert await store.sources_in("other", names, ch=ch) == []
     assert await store.sources_in("o", [], ch=ch) == []
+
+
+@pytest.mark.asyncio
+async def test_the_sources_retired_since_a_time_are_read() -> None:
+    ch = LocalCH(
+        ddl("knowledge_sources"),
+        _row("team-a", "decks", True, 1),
+        _row("team-a", "decks", False, 2),
+        _row("team-b", "wiki", True, 1, "now() - INTERVAL 1 HOUR"),
+        _row("team-b", "wiki", False, 2, "now() - INTERVAL 1 HOUR"),
+        # Added again under the name since: its newest version is active.
+        _row("team-a", "notes", True, 1),
+        _row("team-a", "notes", False, 2),
+        _row("team-a", "notes", True, 3),
+        # Retired before the window.
+        _row("team-c", "old", True, 1, "now() - INTERVAL 2 DAY"),
+        _row("team-c", "old", False, 2, "now() - INTERVAL 2 DAY"),
+        _row("team-c", "live", True, 1),
+    )
+    since = datetime.now(UTC) - timedelta(days=1)
+    retired = await store.retired_since(since, ch=ch)
+    assert sorted((s.namespace, s.name, s.active) for s in retired) == [
+        ("team-a", "decks", False),
+        ("team-b", "wiki", False),
+    ]
+
+
+def _state(org: str, namespace: str, name: str, detail: str, version: int) -> str:
+    return (
+        "INSERT INTO loom.code_index_state (org, namespace, state_key, detail, version)"
+        f" VALUES ('{org}', '{namespace}', 'knowledge_source:{name}', '{detail}', {version})"
+    )
+
+
+@pytest.mark.asyncio
+async def test_the_removal_marks_of_an_orgs_sources_are_read_alone() -> None:
+    """Each source's newest sync state answers its removal mark across namespaces; a state
+    without one, a source with no state and another org's state are left out."""
+    mark = '{"source_id": "s1", "at": "2026-01-02T03:04:05+00:00"}'
+    ch = LocalCH(
+        ddl("code_index_state"),
+        _state("o", "team-a", "decks", '{"files": {"a.md": "1"}}', 1),
+        _state("o", "team-a", "decks", f'{{"files": {{"a.md": "1"}}, "removal": {mark}}}', 2),
+        _state("o", "team-b", "wiki", '{"files": {"b.md": "1"}}', 1),
+        _state("other", "team-c", "notes", f'{{"removal": {mark}}}', 1),
+    )
+    asked = {("team-a", "decks"): "s1", ("team-b", "wiki"): "s2", ("team-c", "notes"): "s3"}
+    assert await store.read_removal_marks("o", asked, ch=ch) == {
+        ("team-a", "decks"): {"source_id": "s1", "at": "2026-01-02T03:04:05+00:00"}
+    }
+    assert await store.read_removal_marks("o", {}, ch=ch) == {}
 
 
 @pytest.mark.asyncio
@@ -134,6 +188,30 @@ async def test_collection_sources_leave_out_more_names_than_one_parameter_carrie
     listed = await store.collection_sources("acme", hidden=many, limit=10, ch=ch)
     assert listed == [("col-a", "native", "notion")]
     assert ch.statements == 1
+
+
+@pytest.mark.asyncio
+async def test_removed_sources_are_the_names_whose_latest_row_is_inactive_by_kind() -> None:
+    ch = LocalCH(
+        ddl("knowledge_sources"),
+        _kinded("team", "live", source_kind="gdrive"),
+        _kinded("team", "gone", source_kind="gdrive"),
+        _kinded("team", "gone", source_kind="gdrive", active=False, version=2),
+        # Its legacy kind column alone names the kind.
+        _kinded("docs", "legacy", kind="gdrive", active=False),
+        # Added again: its latest row is active.
+        _kinded("team", "back", source_kind="gdrive", active=False),
+        _kinded("team", "back", source_kind="gdrive", version=2),
+        _kinded("team", "notes", source_kind="notion", active=False),
+        # The merged kind is the newer column's: not a removed Drive source.
+        _kinded("team", "moved", kind="gdrive", source_kind="notion", active=False),
+    )
+    found = await store.removed_sources(["gdrive"], ch=ch)
+    assert [(s.namespace, s.name, s.kind, s.active) for s in found] == [
+        ("docs", "legacy", "gdrive", False),
+        ("team", "gone", "gdrive", False),
+    ]
+    assert await store.removed_sources([], ch=ch) == []
 
 
 @pytest.mark.asyncio
@@ -265,3 +343,45 @@ async def test_a_source_add_waits_only_for_namespace_erasures_that_will_still_ru
     )
     rows = await ledger.open_namespace_erasures("o", ch=ch)
     assert sorted(r["scope_value"] for r in rows) == ['["queued"]', "retrying", "running"]
+
+
+@pytest.mark.asyncio
+async def test_the_sample_of_a_source_draws_only_the_copies_the_label_scope_admits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the sample's statement keeps the plain namespace filter: a copy the
+    caller's label scope leaves out would take one of the places the draw has."""
+    entry = "finance#0:default_label"
+    one, two, three = (f"doc://made-up/{n}" for n in ("one", "two", "three"))
+
+    def copy(uri: str, *removed: str) -> str:
+        return (
+            "INSERT INTO loom.documents (org, namespace, source_uri, tags, actor, version,"
+            f" reach_removed) VALUES ('org-a', 'a', '{uri}', ['source:plans'],"
+            f" '{store.SYNC_WORKER_ACTOR}', 1, {list(removed)})"
+        )
+
+    ch = LocalCH(ddl("documents"), copy(one, entry), copy(two), copy(three))
+    # no loader: the plain filter of the namespace, in the hash order of the addresses
+    monkeypatch.setattr(label_scope, "_loader", None)
+    assert await store.sample_source_uris("org-a", "a", "source:plans", 2, ch=ch) == [one, three]
+    assert await store.sample_source_uris("org-a", "b", "source:plans", 2, ch=ch) == []
+    assert await store.sample_source_uris("org-b", "a", "source:plans", 2, ch=ch) == []
+
+    async def hiding(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, unheld={"a": (entry,)})
+
+    monkeypatch.setattr(label_scope, "_loader", hiding)
+    assert await store.sample_source_uris("org-a", "a", "source:plans", 2, ch=ch) == [three, two]
+    # a scope the caller passes decides in place of the request's
+    every = label_scope.every_row("a")
+    assert await store.sample_source_uris("org-a", "a", "source:plans", 2, labels=every, ch=ch) == [
+        one,
+        three,
+    ]
+    # and names the sampled namespace alone
+    with pytest.raises(ValueError, match="its namespace alone"):
+        await store.sample_source_uris("org-a", "b", "source:plans", 2, labels=every, ch=ch)
+    for wider in (label_scope.every_row("a", "b"), LabelScope(targets=None)):
+        with pytest.raises(ValueError, match="its namespace alone"):
+            await store.sample_source_uris("org-a", "a", "source:plans", 2, labels=wider, ch=ch)

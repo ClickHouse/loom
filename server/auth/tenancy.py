@@ -2,16 +2,16 @@
 "The tenancy check and placement").
 
 The transports call `acted_for_and_held` for the org a verified call acts in, before
-anything is written: it draws the call's write deadline (`server.core.write_deadline`),
-then checks the subject the token acts for (`authz.check_acted_for`) on every deployment,
-then the cell (`ensure_held`). Only callers with no verified principal (the sign-ups, the
-agent claim, JIT sign-in, the CLI) call `ensure_held` alone, and `authz._check_restricted`,
-which runs after the gate's acted-for check. A route that admits only an org the cell
-holds (`is_held`) and then writes for it calls `check_registry` too. A request route that
-calls either alone draws the deadline first itself; the CLI and a worker draw none. With
-`LOOM_CELL` unset, under the ClickHouse authority with auth on, `ensure_held` refuses only
-an org the deployment's own directory suspended (403 `ORG_SUSPENDED`). With `LOOM_CELL`
-set, it decides:
+anything is written: it draws the call's write deadline (`server.core.write_deadline`), then
+checks the subject the token acts for (`authz.check_acted_for`) on every deployment, then
+the cell (`ensure_held`). Only callers with no verified principal (the sign-ups, the agent
+claim, JIT sign-in, the CLI) call `ensure_held` alone. A route that admits only an org the
+cell holds (`is_held`) and then writes for it calls `check_registry` too. A request route
+that calls either alone draws the deadline first itself; the CLI, a worker and
+`code_answers.connection_binding`, which admits no call, draw none. With `LOOM_CELL` unset,
+under the ClickHouse authority with auth on, `ensure_held` refuses only an org the
+deployment's own directory suspended (403 `ORG_SUSPENDED`). With `LOOM_CELL` set, it
+decides:
 
 - a principal that may not act in the org (a token of another org) is refused first,
   as the gate would refuse it, so it records, places and learns nothing;
@@ -20,8 +20,15 @@ set, it decides:
   Once the registry is required, an org with no row (404 `ORG_NOT_FOUND`) is refused only
   where this cell would serve, record or place it, so another cell's org still answers
   `WRONG_CELL`;
-- an org the cell holds (a `loom.tenancy` row, or one this process has already seen
-  held: a held org is never wrong to serve) passes with no further read;
+- an org a move lists (its tenancy row is not `held`, `server.core.org_move`) is answered by
+  its row's state before any cache, in a process that holds the registry: served while
+  `draining` (but a call that starts work the drain waits for, `batch`) and `moving` (reads
+  and revocations only), 503 `ORG_MOVING` while `sealed`, and 409 `WRONG_CELL` naming the
+  peer cell and host once `moved` or while `incoming`. A process that holds none (a CLI)
+  counts only a `held` row as held; the store's fence and the mutation check refuse what it
+  would write of a fenced org;
+- an org the cell holds (a `held` tenancy row, or one this process has already seen
+  held and no move lists since) passes with no further read;
 - in `recording` (the first cell before its attach finishes) the org is recorded by
   one statement that inserts its row only while the mode is still `recording`, and only
   while the directory answers that this cell is `attaching` (`server.core.cell_router`);
@@ -41,14 +48,14 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
 import functools
 import logging
-import math
 import time
 from collections.abc import Callable, Coroutine
 from typing import TYPE_CHECKING, Any, NoReturn
 
-from server.core import cell, cell_router, org_registry, write_deadline
+from server.core import cell, cell_router, org_move, org_registry, write_deadline
 from server.core.cell import ORG_FREE, TENANCY_ADD
 from server.core.errors import (
     BackendUnavailableError,
@@ -56,11 +63,10 @@ from server.core.errors import (
     DirectoryReconcilingError,
     DomainClaimedError,
     NotFoundError,
-    OrgDeleteGraceError,
     OrgExistsError,
+    OrgMovingError,
     OrgNameRetiredError,
     OrgNotFoundError,
-    OrgNotSuspendedError,
     OrgSuspendedError,
     OwnerClaimSpentError,
     PreconditionFailedError,
@@ -69,6 +75,7 @@ from server.core.errors import (
     WrongCellError,
     caller_text,
 )
+from server.core.listed_names import quoted_name
 from server.core.logging_config import log_value
 from server.core.ttl_cache import TtlCache
 from server.settings import settings
@@ -81,12 +88,15 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 
-# Orgs this process has seen held. Only grows: a tenancy row is never deleted.
+# Orgs this process has seen held. A cell-state read that finds an org's move listing
+# changed evicts it (`_evict`), as from the two caches below.
 _held: set[str] = set()
-# Orgs the router answered are placed in another cell, and where: a placement never
-# changes, so a client calling the wrong cell costs no router call after the first.
-# Past the cap the least recently used is forgotten and asked for again.
-_elsewhere: TtlCache[str, str] = TtlCache(math.inf, name="auth.tenancy_elsewhere", maxsize=10_000)
+# Orgs the router answered are placed in another cell, and where, for
+# LOOM_TENANCY_MODE_CACHE_S: a move changes a placement, so a client calling the wrong cell
+# costs one router call a window. Past the cap the least recently used is forgotten.
+_elsewhere: TtlCache[str, str] = TtlCache(
+    lambda: settings.tenancy_mode_cache_s, name="auth.tenancy_elsewhere", maxsize=10_000
+)
 # Orgs `is_held` read as not held, and when (monotonic): read again after
 # LOOM_TENANCY_MODE_CACHE_S, so a caller acting in another org reads it once a window.
 _not_held: TtlCache[str, float] = TtlCache(
@@ -104,31 +114,132 @@ _absent: TtlCache[str, float] = TtlCache(
 _placing: dict[str, asyncio.Task[tuple[str, str]]] = {}
 _placement_reads: dict[str, asyncio.Task[str | None]] = {}
 
-_HOLDS = "SELECT 1 FROM loom.tenancy WHERE org = $1"
+_HOLDS = "SELECT 1 FROM loom.tenancy WHERE org = $1 AND state = 'held'"
+# The request paths that only take access away, served while an org's writes are fenced.
+# The store's fence passes their writes there (schemas/pg_migrations/192_org_move.sql),
+# and refuses the widening a call of them may also ask for (a model-call switch-on).
+REVOCATIONS = frozenset(
+    {
+        "/v1/grants.revoke",
+        "/v1/delegation.revoke",
+        "/v1/delegation.admin_consent.revoke",
+        "/v1/admin/revoke_subject",
+        "/v1/admin/bots.disable",
+        "/v1/admin/sso.unlink",
+        "/v1/me/service_accounts.revoke",
+        "/v1/org.scim.revoke",
+        "/v1/org.set_model_calls",
+        "/oauth/revoke",
+    }
+)
+# The SCIM calls that only take access away, by method and path prefix: a group's removal
+# or change, whose added members and new name the store's fence refuses. A person's
+# deactivation writes `scim_users`, which the fence does not pass, so it waits for the move.
+SCIM_REVOCATIONS = (
+    ("PATCH", "/scim/v2/Groups/"),
+    ("DELETE", "/scim/v2/Groups/"),
+)
 # Records the org only while the mode is `recording`; the mode row is read FOR SHARE, so
-# attach's write of `enforced` waits for a running insert and a later insert reads it.
+# attach's write of `enforced` waits for a running insert and a later insert reads it. The
+# lock is held to the insert's commit, a round trip of the writer's own: a writer that stalls
+# before it holds attach's write back until Postgres ends its idle transaction
+# (`pg.idle_timeout_ms`).
 _RECORD = (
     "INSERT INTO loom.tenancy (org) SELECT $1::text FROM loom.tenancy_mode "
     "WHERE mode = 'recording' FOR SHARE ON CONFLICT (org) DO NOTHING RETURNING 1"
 )
+_HELD = "SELECT org FROM loom.tenancy WHERE state = 'held'"
+
+
+def _evict(orgs: set[str]) -> None:
+    """Forget what this process cached of `orgs`, whose move listing a read changed: the
+    next call reads each again."""
+    for org in orgs:
+        _held.discard(org)
+        _elsewhere.pop(org)
+        _not_held.pop(org)
+
+
+org_registry.on_listing_change(_evict)
+
+
+def call_class(path: str, method: str = "POST") -> str:
+    """How `ensure_held` judges a call to `path` for an org a move lists: `narrows` for a
+    revocation, `batch` for an op that starts work a move's drain waits for (an import, a
+    bulk load, a source's ingestion: any op not `interactive`), `read` for a read-only op or
+    any other GET, and `write` for every other call. A job an interactive op enqueues is
+    refused by the store's fence while the org drains."""
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    if path in REVOCATIONS or any(
+        method == m and path.startswith(prefix) for m, prefix in SCIM_REVOCATIONS
+    ):
+        return "narrows"
+    op = OPERATIONS_BY_NAME.get(path.removeprefix("/v1/")) if path.startswith("/v1/") else None
+    if op is None:
+        return "read" if method in ("GET", "HEAD") else "write"
+    if op.criticality != "interactive" or op.ingest:
+        return "batch"
+    return "read" if op.read_only else "write"
+
+
+# The class of the call this task serves (`call_class`), set by the transport before its
+# tenancy check (`serving`), so a check a handler makes for another org judges the same
+# call; a check outside any call counts as a write.
+_call: contextvars.ContextVar[str] = contextvars.ContextVar("loom_tenancy_call", default="write")
+
+
+def serving(call: str) -> None:
+    """Judge the rest of this task's tenancy checks as a call of class `call`."""
+    _call.set(call)
+
+
+def unrecorded(org: str) -> bool:
+    """Whether this task's call runs without an idempotency record filed under `org`: a
+    revocation while a move fences the org's writes, where the store refuses the record. A
+    revocation applied again is the same revocation."""
+    listed = org_registry.listing(org)
+    return listed is not None and listed.state == "moving" and _call.get() == "narrows"
+
+
+async def held_orgs() -> list[str]:
+    """Every org this cell holds, one for each `held` `loom.tenancy` row: an org with no
+    namespace yet and a deleted org, whose row is kept, among them. No org, and no read,
+    with `LOOM_CELL` unset. Read on every call, since `_held` knows only the orgs this
+    process has served and a list read once misses an org recorded since. A read that
+    fails raises."""
+    if not settings.cell:
+        return []
+    from server.core import pg
+
+    return [str(row["org"]) for row in await pg.fetch(_HELD)]
 
 
 def attributable(org: str) -> bool:
     """Whether a request row may name `org`: never a deleting or deleted org, and on a cell
-    only an org this process has seen held."""
+    only an org this process has seen held, or one a move lists that this cell still serves."""
     if org in ORG_FREE:
         return True
     if org_registry.retired(org):
         return False
-    return not settings.cell or org in _held
+    if not settings.cell:
+        return True
+    if (listed := org_registry.listing(org)) is not None:
+        return listed.state in org_move.SERVED
+    return org in _held
 
 
 async def is_held(org: str, *, unread_raises: bool = False) -> bool:
     """Whether this cell holds `org`, read from its row on a cache miss, placing and
     recording nothing; an unread row counts as not held (with `unread_raises`, raises the
-    cell check's 503), and a not-held answer may be up to LOOM_TENANCY_MODE_CACHE_S old.
-    An org known placed elsewhere is not held, with no read: a placement never changes."""
-    if not settings.cell or org in ORG_FREE or org in _held:
+    cell check's 503), and a not-held answer may be up to LOOM_TENANCY_MODE_CACHE_S old. An
+    org a move lists is held while this cell still serves it (`draining`, `moving`), and an
+    org known placed elsewhere is not held, with no read."""
+    if not settings.cell or org in ORG_FREE:
+        return True
+    if (listed := org_registry.listing(org)) is not None:
+        return listed.state in org_move.SERVED
+    if org in _held:
         return True
     if org in _elsewhere:
         return False
@@ -201,20 +312,22 @@ def refused_because(e: PermissionError, auth: AuthorizationClaims | None) -> str
 
     if isinstance(e, authz.ActedForRefused):
         return "the subject this token acts for is refused there"
-    return authz.unwielded_note("the token is for another org", authz.wielding_admits(auth), auth)
+    return authz.unwielded_note("the token is for another org", authz.holds_unwielded(auth), auth)
 
 
 async def ensure_held(org: str | None, auth: AuthorizationClaims | None) -> None:
-    """Pass when this cell holds `org`, recording or placing it as the mode allows.
-    Raise `PermissionError` (403) first for a principal that may not act in the org,
+    """Pass when this cell holds `org`, recording or placing it as the mode allows. An org a
+    move lists is answered by its row's state and the class of the call this task serves
+    (`serving`), before any cache or the registry (`_answer_listed`). Raise
+    `PermissionError` (403) first for a principal that may not act in the org,
     `OrgSuspendedError` (403) for an org whose registry row is not active,
     `OrgNotFoundError` (404) for one the required registry has no row for that this cell
     holds or would record or place, `WrongCellError` (409) for another cell's org,
     `ValidationError` (422) for a new org longer than `cell.ORG_MAX_BYTES`,
     `BackendUnavailableError` (503) when the cell cannot tell, `TenancyRefusedError` (503,
     not retried) when the `loom.tenancy` guard refuses its row because this process's
-    sessions lost the marker. Nothing is written for an org refused. With `LOOM_CELL`
-    unset only an org the deployment's own directory suspended is refused
+    sessions lost the marker. Nothing is written for an org refused. With `LOOM_CELL` unset
+    only an org the deployment's own directory suspended is refused
     (`org_registry.gates_locally`)."""
     if org is None or org in ORG_FREE:
         return
@@ -224,6 +337,9 @@ async def ensure_held(org: str | None, auth: AuthorizationClaims | None) -> None
     # it records, places and learns nothing: not whether this cell holds the org, nor
     # where it is placed.
     _refuse_another_org(org, auth)
+    if (listed := org_registry.listing(org)) is not None:
+        await _answer_listed(org, listed, _call.get())
+        return
     # An org with a row is judged by its state, held or not: a row that is not active is
     # refused here. A cell's registry holds only the orgs placed on it, so an org with no
     # row is refused below only where this cell would serve, record or place it.
@@ -252,7 +368,7 @@ async def ensure_held(org: str | None, auth: AuthorizationClaims | None) -> None
         await _require_attaching(org)
         try:
             # Recorded now, or by another process a moment ago (the insert then conflicts).
-            if await pg.fetchval(_RECORD, org) or await pg.fetchval(_HOLDS, org):
+            if await pg.fetchval_in_transaction(_RECORD, org) or await pg.fetchval(_HOLDS, org):
                 _held.add(org)
                 return
         except Exception as e:  # re-raised as 503: an unread tenancy refuses, never serves
@@ -265,8 +381,8 @@ async def ensure_held(org: str | None, auth: AuthorizationClaims | None) -> None
         if reason := cell.org_name_refusal(org):
             raise ValidationError(reason)
         raise BackendUnavailableError(
-            f"org {org!r} is configured for this cell and not placed yet (attach places it, "
-            "or `loom cell update` once the cell serves)",
+            f"org {quoted_name(org)} is configured for this cell and not placed yet (attach "
+            "places it, or `loom cell update` once the cell serves)",
             operation="tenancy",
         )
     if not scoped_to(auth, org):
@@ -280,21 +396,38 @@ async def ensure_held(org: str | None, auth: AuthorizationClaims | None) -> None
         # This cell's name, another deployment's stores: the directory's record of
         # the cell is not this process's. Nothing is written; the operator looks.
         raise BackendUnavailableError(
-            f"the router places org {org!r} in cell {winner!r} under another deployment "
+            f"the router places org {quoted_name(org)} in cell {winner!r} under another deployment "
             "id than this process verified; see loom doctor",
             operation="placement",
         )
     try:
-        await pg.execute(TENANCY_ADD, org)
+        await pg.execute_in_transaction(TENANCY_ADD, org)
     except TenancyRefusedError:
         raise  # the `loom.tenancy` guard: this process's sessions lost the marker; no retry
     except Exception as e:  # re-raised as 503: the placement stands; the row lands on retry
-        log.warning("tenancy: %s placed here, row unwritten: %s", log_value(org), log_value(e))
+        log.warning("tenancy: %s placed here, row unconfirmed: %s", log_value(org), log_value(e))
         raise BackendUnavailableError(
-            f"org {org!r} is placed in this cell but its row is not written yet: {caller_text(e)}",
+            f"org {quoted_name(org)} is placed in this cell but its row is not confirmed "
+            f"written yet: {caller_text(e)}",
             operation="tenancy",
         ) from e
     _held.add(org)
+
+
+async def _answer_listed(org: str, listed: org_move.Listing, call: str) -> None:
+    """Answer a call in an org a move lists, by its row's state: 409 `WRONG_CELL` naming the
+    peer once `moved` or while `incoming`; 503 `ORG_MOVING` while `sealed`, for a `batch`
+    call while `draining`, and for any call but a read or a revocation while `moving`;
+    otherwise the org is served, judged by the registry as a held org is."""
+    if listed.state in org_move.ELSEWHERE:
+        raise WrongCellError(org, cell=listed.peer_cell, host=listed.peer_host, reason=listed.state)
+    if (
+        listed.state not in org_move.SERVED
+        or (listed.state == "draining" and call == "batch")
+        or (listed.state == "moving" and call not in ("read", "narrows"))
+    ):
+        raise OrgMovingError(org, listed.state)
+    await _require_admitted(org, await org_registry.lookup(org))
 
 
 def _refuse_remembered(
@@ -321,10 +454,10 @@ async def _refuse_suspended(org: str, auth: AuthorizationClaims | None) -> None:
 
 
 def _refuse_another_org(org: str, auth: AuthorizationClaims | None) -> None:
-    from server.auth.authz import may_act_in_org
+    from server.auth.authz import another_org_refusal, may_act_in_org
 
     if auth is not None and not may_act_in_org(auth, org):
-        raise PermissionError("token is for another org")
+        raise PermissionError(another_org_refusal(auth, org))
 
 
 async def _require_admitted(org: str, found: org_registry.RegistryAnswer) -> None:
@@ -334,7 +467,7 @@ async def _require_admitted(org: str, found: org_registry.RegistryAnswer) -> Non
     if found.missing and org_registry.holds() and not _read_lately(_absent, org):
         if not await cell.read_again():
             raise BackendUnavailableError(
-                f"this cell could not read its org registry for org {org!r}",
+                f"this cell could not read its org registry for org {quoted_name(org)}",
                 operation="org_registry",
             )
         found = await org_registry.lookup(org)
@@ -354,6 +487,22 @@ async def _refuse_unregistered(org: str, found: org_registry.RegistryAnswer) -> 
     if placed is not None and placed != settings.cell:
         _wrong_cell(org, placed)
     await _require_admitted(org, found)
+
+
+async def placed_elsewhere(org: str) -> bool:
+    """Whether the router places `org` in another cell; the read places nothing. Another
+    cell's placement is read once a LOOM_TENANCY_MODE_CACHE_S window, since a move can
+    change it; an org on no cell, or on this one, is read again at each call, since it can
+    be placed, or held here, at any time.
+    False off a cell, for an org this cell holds, and for one no other cell holds."""
+    if not settings.cell or await is_held(org):
+        return False
+    if org not in _elsewhere:
+        placed = await _shared(_placement_reads, org, _read_placement)
+        if placed is None or placed == settings.cell:
+            return False
+        _elsewhere.put(org, placed)
+    return True
 
 
 def _wrong_cell(org: str, winner: str) -> NoReturn:
@@ -389,7 +538,7 @@ async def _require_attaching(org: str) -> None:
     """Refuse (503) a new org's recording unless the directory answers `attaching`."""
     if why := await _why_not_attaching():
         raise BackendUnavailableError(
-            f"org {org!r} is new to this cell, which records new orgs only while the "
+            f"org {quoted_name(org)} is new to this cell, which records new orgs only while the "
             f"directory answers that it is attaching ({why})",
             operation="tenancy",
         )
@@ -405,19 +554,19 @@ async def _refuse_unscoped(org: str) -> None:
             # No background reader and a router setting unset (a CLI past `recording` holds
             # no token, `_ch.check_orgs`): nothing to ask, so the org alone is named.
             raise BackendUnavailableError(
-                f"org {org!r} is not held by this cell", operation="tenancy"
+                f"org {quoted_name(org)} is not held by this cell", operation="tenancy"
             )
         answer = await cell_router.directory_answer()
         if answer == cell_router.ATTACHING:
             raise BackendUnavailableError(
-                f"org {org!r} is not held by this cell yet: attach in progress, which may "
-                "still place it here",
+                f"org {quoted_name(org)} is not held by this cell yet: attach in progress, which "
+                "may still place it here",
                 operation="tenancy",
             )
         if answer == cell_router.UNKNOWN:
             why = f"{', '.join(missing)} unset" if missing else "the directory is unreadable"
             raise BackendUnavailableError(
-                f"org {org!r} is not held by this cell, and {why}", operation="tenancy"
+                f"org {quoted_name(org)} is not held by this cell, and {why}", operation="tenancy"
             )
     raise WrongCellError(org)
 
@@ -425,7 +574,7 @@ async def _refuse_unscoped(org: str) -> None:
 def _unread(org: str, e: Exception) -> BackendUnavailableError:
     log.warning("tenancy: %s unread: %s", log_value(org), log_value(e))
     return BackendUnavailableError(
-        f"this cell cannot tell whether it holds org {org!r}: {caller_text(e)}",
+        f"this cell cannot tell whether it holds org {quoted_name(org)}: {caller_text(e)}",
         operation="tenancy",
     )
 
@@ -464,7 +613,7 @@ async def _place(org: str) -> tuple[str, str]:
     winner, deployment_id = answer.get("cell"), answer.get("deployment_id")
     if not isinstance(winner, str) or not winner or not isinstance(deployment_id, str):
         raise BackendUnavailableError(
-            f"the router's placement answer for org {org!r} names no cell",
+            f"the router's placement answer for org {quoted_name(org)} names no cell",
             operation="placement",
         )
     return winner, deployment_id
@@ -477,7 +626,8 @@ async def _read_placement(org: str) -> str | None:
     found = answer.get("cell")
     if found is not None and (not isinstance(found, str) or not found):
         raise BackendUnavailableError(
-            f"the router's placement read for org {org!r} names no cell", operation="placement"
+            f"the router's placement read for org {quoted_name(org)} names no cell",
+            operation="placement",
         )
     return found
 
@@ -485,9 +635,9 @@ async def _read_placement(org: str) -> str | None:
 def router_client() -> httpx.AsyncClient:
     """A client for many router calls in a row (`ask_router`'s `client`), which keeps its
     connection between them; the caller closes it."""
-    import httpx
+    from server.clients._http import new_client
 
-    return httpx.AsyncClient(timeout=float(settings.cell_router_timeout_s))
+    return new_client(timeout=float(settings.cell_router_timeout_s))
 
 
 async def ask_router(
@@ -509,7 +659,8 @@ async def ask_router(
     failures."""
     if missing := cell_router.unset():
         raise BackendUnavailableError(
-            f"this cell has no router for the {what} of org {org!r} ({', '.join(missing)} unset)",
+            f"this cell has no router for the {what} of org {quoted_name(org)} "
+            f"({', '.join(missing)} unset)",
             operation="placement",
         )
     import httpx
@@ -531,7 +682,7 @@ async def ask_router(
     except (httpx.HTTPError, httpx.InvalidURL, TimeoutError) as e:
         warn("%s of %s: router unreachable: %s", what, log_value(org), log_value(e))
         raise BackendUnavailableError(
-            f"the router did not answer the {what} of org {org!r}", operation="placement"
+            f"the router did not answer the {what} of org {quoted_name(org)}", operation="placement"
         ) from e
     try:
         answer = r.json()
@@ -542,14 +693,14 @@ async def ask_router(
     if r.status_code != 200:
         warn("%s of %s: router answered %s", what, log_value(org), r.status_code)
         raise BackendUnavailableError(
-            f"the router refused the {what} of org {org!r} ({r.status_code})",
+            f"the router refused the {what} of org {quoted_name(org)} ({r.status_code})",
             operation="placement",
             retry_after_s=_retry_after(r.headers.get("retry-after")),
         )
     if not isinstance(answer, dict):
         warn("%s of %s: router answered no JSON object", what, log_value(org))
         raise BackendUnavailableError(
-            f"the router's {what} answer for org {org!r} is not a JSON object",
+            f"the router's {what} answer for org {quoted_name(org)} is not a JSON object",
             operation="placement",
         )
     return answer
@@ -559,11 +710,9 @@ def _client(
     client: httpx.AsyncClient | None, limit: float
 ) -> contextlib.AbstractAsyncContextManager[httpx.AsyncClient]:
     """`client` as a context that leaves it open, else a new client closed after."""
-    import httpx
+    from server.clients._http import new_client
 
-    return (
-        contextlib.nullcontext(client) if client is not None else httpx.AsyncClient(timeout=limit)
-    )
+    return contextlib.nullcontext(client) if client is not None else new_client(timeout=limit)
 
 
 class IdentityIndexOff(BackendUnavailableError):
@@ -578,8 +727,9 @@ def _raise_router_refusal(
     its code: a new org past the length limit or outside the name rule, a name the org
     directory holds or retired, an org.delete of an org not suspended or in its grace, a
     full cell, a stale version, an org the directory has no row or placement for, a spent
-    owner claim, a mail domain another org verified, a cell still reading its feed (retried
-    after its Retry-After), and a router that keeps no email-to-org index."""
+    owner claim, a mail domain another org verified, a cell still reading its feed or an
+    org whose move is flipping (each retried after its Retry-After), and a router that
+    keeps no email-to-org index."""
     code, reason = answer.get("code"), str(answer.get("error", ""))
     if status == 400 and code in ("ORG_TOO_LONG", "VALIDATION_FAILED"):
         raise ValidationError(reason)
@@ -587,10 +737,6 @@ def _raise_router_refusal(
         raise OrgExistsError(reason, org)
     if status == 409 and code == "ORG_NAME_RETIRED":
         raise OrgNameRetiredError(org)
-    if status == 409 and code == "ORG_NOT_SUSPENDED":
-        raise OrgNotSuspendedError(reason, org)
-    if status == 409 and code == "ORG_DELETE_GRACE":
-        raise OrgDeleteGraceError(reason, org, str(answer.get("deletable_at", "")))
     if status == 409 and code == "CELL_FULL":
         raise CellFullError(reason)
     if status == 409 and code == "PRECONDITION_FAILED":
@@ -601,6 +747,10 @@ def _raise_router_refusal(
         raise DomainClaimedError(reason)
     if status == 409 and code == "DIRECTORY_RECONCILING":
         raise DirectoryReconcilingError(reason, retry_after_s=_retry_after(retry_after))
+    if status == 503 and code == "ORG_MOVING":
+        raise OrgMovingError(
+            org, str(answer.get("state") or "flipping"), retry_after_s=_retry_after(retry_after)
+        )
     if (status, code) in ((404, "ORG_NOT_FOUND"), (409, "ORG_NOT_PLACED")):
         raise NotFoundError(reason)
     if status == 503 and code == "IDENTITY_INDEX_OFF":

@@ -25,10 +25,11 @@ vector or a namespace name does not make a new shape), and
                         `SYSTEM …`, `OPTIMIZE` and VALUES inserts are listed
                         as unchecked.
 
-CLI (from the repo root, LOOM_CH_* pointing at a migrated ClickHouse):
+CLI (from the repo root; only `--check` needs LOOM_CH_* pointing at a migrated
+ClickHouse):
 
     python -m tests.analyzer.corpus --report              # coverage table
-    python -m tests.analyzer.corpus --write               # rewrite shapes.txt
+    LOOM_ENV_FILE= python -m tests.analyzer.corpus --write   # rewrite shapes.txt
     python -m tests.analyzer.corpus --check [--import capture.jsonl ...]
 
 `LOOM_CH_CAPTURE_STATEMENTS=<path>` on a server appends one JSON line per
@@ -55,15 +56,13 @@ from collections.abc import Awaitable, Callable, Iterator, Sequence
 from pathlib import Path
 from typing import Any
 
+from clickhouse_connect.driver.external import ExternalData
+
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from server.core.ch_statement_text import (  # noqa: E402
-    _DIGEST_LITERALS,
-    _DIGEST_WS,
-    statement_digest,
-)
+from server.core.ch_statement_text import masked_statement, statement_digest  # noqa: E402
 
 SHAPES_PATH = Path(__file__).with_name("shapes.txt")
 HEAD_CHARS = 200
@@ -76,8 +75,10 @@ MAX_COMBOS = 64
 _DEFECT_MESSAGE = re.compile(
     r"^module '[\w.]+' has no attribute"
     r"|unexpected keyword argument"
+    r"|got multiple values for argument"
     r"|missing \d+ required (?:positional|keyword-only) argument"
-    r"|takes \d+ positional arguments? but \d+ (?:was|were) given"
+    r"|takes (?:from \d+ to )?\d+ positional arguments? but \d+ "
+    r"(?:positional arguments? \(and \d+ keyword-only arguments?\) )?(?:was|were) given"
 )
 
 
@@ -127,7 +128,8 @@ class Rendered:
     combo: dict[str, Any]
     sql: str
     params: dict[str, Any]
-    kind: str  # query_all | query_one | execute | command
+    kind: str  # query_all | query_one | execute | command | raw_bytes
+    external_data: ExternalData | None = None
 
 
 @dataclasses.dataclass
@@ -138,6 +140,7 @@ class Shape:
     params: dict[str, Any]
     cases: set[str] = dataclasses.field(default_factory=set)
     modules: set[str] = dataclasses.field(default_factory=set)
+    external_data: ExternalData | None = None
 
 
 class _Row(dict[str, Any]):
@@ -150,17 +153,19 @@ class _Row(dict[str, Any]):
 
 class RecordingCH:
     """Async stub for `server.core.ch.CHClient`: records every statement, returns
-    what `rows(sql, params)` says (default: nothing)."""
+    what `rows(sql, params)` says (default: nothing, but the grant map's read answers its
+    one row: no grants)."""
 
     def __init__(self, rows: Callable[[str, dict[str, Any]], list[dict[str, Any]]] | None = None):
-        self.calls: list[tuple[str, str, dict[str, Any]]] = []
+        self.calls: list[tuple[str, str, dict[str, Any], ExternalData | None]] = []
         self._rows = rows
         self.inserts: list[tuple[str, int]] = []
 
     def _answer(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        if self._rows is None:
-            return []
-        return [r if isinstance(r, _Row) else _Row(r) for r in self._rows(sql, params)]
+        rows = [] if self._rows is None else self._rows(sql, params)
+        if not rows and "groupArray((namespace, rank, classes))" in sql:
+            rows = [{"grants": [], "expires_at": None}]
+        return [r if isinstance(r, _Row) else _Row(r) for r in rows]
 
     async def query_all(
         self,
@@ -168,16 +173,17 @@ class RecordingCH:
         params: dict[str, Any] | None = None,
         *,
         settings: dict[str, Any] | None = None,
+        external_data: ExternalData | None = None,
     ) -> list[dict[str, Any]]:
         p = dict(params or {})
-        self.calls.append(("query_all", sql, p))
+        self.calls.append(("query_all", sql, p, external_data))
         return self._answer(sql, p)
 
     async def query_one(
         self, sql: str, params: dict[str, Any] | None = None
     ) -> dict[str, Any] | None:
         p = dict(params or {})
-        self.calls.append(("query_one", sql, p))
+        self.calls.append(("query_one", sql, p, None))
         rows = self._answer(sql, p)
         return rows[0] if rows else None
 
@@ -187,13 +193,24 @@ class RecordingCH:
         params: dict[str, Any] | None = None,
         *,
         settings: dict[str, Any] | None = None,
-        external_data: Any = None,
+        external_data: ExternalData | None = None,
+        dedup: bool = True,
     ) -> None:
-        # The real client's keywords: its settings and external data change no statement.
-        self.calls.append(("execute", sql, dict(params or {})))
+        self.calls.append(("execute", sql, dict(params or {}), external_data))
 
     async def command(self, sql: str, params: dict[str, Any] | None = None) -> None:
-        self.calls.append(("command", sql, dict(params or {})))
+        self.calls.append(("command", sql, dict(params or {}), None))
+
+    async def raw_bytes(
+        self,
+        sql: str,
+        params: dict[str, Any] | None = None,
+        *,
+        settings: dict[str, Any] | None = None,
+    ) -> bytes:
+        # An empty response: a RowBinary reader reads it as no row.
+        self.calls.append(("raw_bytes", sql, dict(params or {}), None))
+        return b""
 
     async def insert(self, table: str, rows: list[dict[str, Any]], *a: Any, **kw: Any) -> None:
         self.inserts.append((table, len(rows)))
@@ -258,8 +275,11 @@ def _client_patched(ch: RecordingCH) -> Iterator[None]:
 
 @contextlib.contextmanager
 def _auth_context(claim: str = "listed") -> Iterator[None]:
-    """An org admin's token: its claim lists two namespaces, or (`claim="*"`)
-    spans the org, which renders an org-wide rollup's other branch."""
+    """An org admin's token. `listed`, its own, claims two namespaces and reads past them
+    by the org admin's reach (`authz.org_reach`); `member` claims the same two but was
+    minted in a third-party client's sign-in session, so no reach applies: an org-wide
+    read takes its member branch, the namespaces the caller holds, and the gate reads its
+    grants; `*` spans the org, the whole-org branch."""
     from server.auth.context import current_auth_var
     from server.auth.jwt import AuthInfo
     from server.operations.base import Role
@@ -271,6 +291,7 @@ def _auth_context(claim: str = "listed") -> Iterator[None]:
             namespaces=("*",) if claim == "*" else ("n", "n2"),
             roles=(Role.ORG_ADMIN,),
             is_service_account=False,
+            session_id="corpus-client-session" if claim == "member" else "",
         )
     )
     try:
@@ -292,8 +313,12 @@ def _drop_read_caches() -> None:
     to minutes) answer from the cache when anything earlier in the same
     process filled it (a previous case, a second render, unit tests
     collected into the same run), and the statement behind them would drop
-    out of the corpus as "gone". Every combo starts from empty caches."""
+    out of the corpus as "gone". Every combo starts from empty caches. The
+    grant cache is one of them: it keeps an org's value for
+    `grant_cache_ttl_seconds`, so a read an earlier case filled would send
+    its statement only in a render slow enough for the value to lapse."""
     from server.auth import aliases
+    from server.core import grant_cache
     from server.identity.app import namespace_classification, namespace_kinds, namespace_visibility
     from server.insights.app import agents
     from server.knowledge.app import copy_freshness
@@ -318,6 +343,7 @@ def _drop_read_caches() -> None:
     key_axis._KEY_AXIS_AUTO.clear()
     copy_freshness.reset()
     scan_ceiling.reset()
+    grant_cache.clear()
 
 
 async def run_case(case: Case) -> CaseRun:
@@ -342,8 +368,10 @@ async def run_case(case: Case) -> CaseRun:
                 errors.append(message)
                 if is_drive_defect(exc):
                     defects.append(message)
-        for kind, sql, params in ch.calls:
-            rendered.append(Rendered(case.name, case.module, combo, sql, params, kind))
+        for kind, sql, params, external_data in ch.calls:
+            rendered.append(
+                Rendered(case.name, case.module, combo, sql, params, kind, external_data)
+            )
     return CaseRun(case, rendered, errors, defects)
 
 
@@ -396,8 +424,7 @@ def shape_of(sql: str) -> str:
 
 
 def masked_head(sql: str) -> str:
-    flat = _DIGEST_WS.sub(" ", str(sql or "")).strip()
-    return _DIGEST_LITERALS.sub("?", flat)[:HEAD_CHARS].rstrip()
+    return masked_statement(sql)[:HEAD_CHARS].rstrip()
 
 
 def collect(runs: Sequence[CaseRun]) -> dict[str, Shape]:
@@ -407,7 +434,9 @@ def collect(runs: Sequence[CaseRun]) -> dict[str, Shape]:
             s = shape_of(r.sql)
             entry = shapes.get(s)
             if entry is None:
-                entry = shapes[s] = Shape(s, masked_head(r.sql), r.sql, r.params)
+                entry = shapes[s] = Shape(
+                    s, masked_head(r.sql), r.sql, r.params, external_data=r.external_data
+                )
             entry.cases.add(r.case)
             entry.modules.add(r.module)
     return shapes
@@ -415,31 +444,26 @@ def collect(runs: Sequence[CaseRun]) -> dict[str, Shape]:
 
 async def render_all(cases: Sequence[Case] | None = None) -> tuple[list[CaseRun], dict[str, Shape]]:
     from server.core.vectors import patch_parts
-    from server.core.vectors.quantized_setting import set_quantized_codes_supported
     from server.wiring import wire
 
     # The platform seams hold their domain pieces, as in every server process.
     wire()
     # Render the production form of every vector-ranked read: the codes flag
-    # on and the patch-part probe answered "patch-free".
-    # `check()` strips the flag for a server that does not know the setting,
-    # exactly as `server/core/ch.py` does at run time. The builders AND the
+    # on and the patch-part probe answered "patch-free". The builders AND the
     # server-side answer with the deployment flag
     # (`settings.vector_search_quantized_codes`), so that flag is pinned on
-    # for the render too: a `.env` that turns it off would otherwise move
+    # for the render: a `.env` that turns it off would otherwise move
     # every vector-ranked shape (142 of them) between the CLI and CI. A case
     # that enumerates the flag as an axis still renders both forms.
     # `auth_required` is pinned off, the value of the CI step that checks
     # `shapes.txt`: handlers read it at call time and send other statements
     # with sign-in on, so the file would otherwise depend on the environment.
-    set_quantized_codes_supported(True)
     patch_parts.reset()
     pinned = {"vector_search_quantized_codes": True, "auth_required": False}
     with _flushers_held(), _settings_applied(pinned):
         try:
             runs = [await run_case(c) for c in (cases or all_cases())]
         finally:
-            set_quantized_codes_supported(None)
             patch_parts.reset()
             await _drop_detached_flushers()
     return runs, collect(runs)
@@ -499,7 +523,7 @@ def shapes_text(heads: dict[str, str]) -> str:
     lines = [
         "# Statement shapes the analyzer corpus renders.",
         "# <shape12>\\t<first 200 chars, literals masked>; sorted. Regenerate with",
-        "#   python -m tests.analyzer.corpus --write",
+        "#   LOOM_ENV_FILE= python -m tests.analyzer.corpus --write",
         "# and review the diff: a new line is a new statement shape.",
     ]
     lines += [f"{s}\t{heads[s]}" for s in sorted(heads)]
@@ -696,13 +720,6 @@ def analyzable(sql: str) -> tuple[str, str | None]:
     return UNCHECKED, None
 
 
-def server_knows_setting(client: Any, name: str) -> bool:
-    rows = client.query(
-        "SELECT count() FROM system.settings WHERE name = {n:String}", parameters={"n": name}
-    ).result_rows
-    return bool(rows and rows[0][0])
-
-
 @dataclasses.dataclass
 class Verdict:
     shape: str
@@ -712,16 +729,10 @@ class Verdict:
     ms: float = 0.0
 
 
-def check(
-    shapes: dict[str, Shape], client: Any, *, quantized_known: bool | None = None
-) -> list[Verdict]:
+def check(shapes: dict[str, Shape], client: Any) -> list[Verdict]:
     """Every shape through the analyzer on `client` (a sync clickhouse_connect
     client against a migrated database). Returns one verdict per shape;
     `unchecked` shapes are listed with ok=True and no round trip."""
-    from server.core.ch_errors import strip_quantized_setting
-
-    if quantized_known is None:
-        quantized_known = server_knows_setting(client, "vector_search_use_quantized_codes")
     out: list[Verdict] = []
     for s in sorted(shapes):
         entry = shapes[s]
@@ -729,13 +740,13 @@ def check(
         if stmt is None:
             out.append(Verdict(s, cls, True))
             continue
-        if not quantized_known:
-            stmt = strip_quantized_setting(stmt)
         params = params_for(stmt, entry.params)
         t0 = time.perf_counter()
         try:
             # Keep an explicit stream FORMAT; query() appends a second FORMAT Native.
-            client.raw_query(f"EXPLAIN QUERY TREE {stmt}", parameters=params)
+            client.raw_query(
+                f"EXPLAIN QUERY TREE {stmt}", parameters=params, external_data=entry.external_data
+            )
             out.append(Verdict(s, cls, True, ms=(time.perf_counter() - t0) * 1000))
         except Exception as exc:  # noqa: BLE001 — the message is the finding
             out.append(Verdict(s, cls, False, str(exc)[:400], (time.perf_counter() - t0) * 1000))

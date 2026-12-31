@@ -1,6 +1,11 @@
+import { fileURLToPath } from "node:url";
 import { defineConfig } from "vitest/config";
 
 export default defineConfig({
+  // The examples import the package by its name; their tests run them on the sources.
+  resolve: {
+    alias: [{ find: /^@clickhouse\/loom$/, replacement: fileURLToPath(new URL("./src/index.ts", import.meta.url)) }],
+  },
   test: {
     include: ["src/**/*.test.ts"],
     environment: "node",

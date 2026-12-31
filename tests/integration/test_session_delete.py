@@ -136,6 +136,7 @@ async def test_a_writer_deletes_their_session_for_good_and_its_memories_stay(
     _say(team, "ana", mine, f"walrus {nonce} rollback plan")
     key = f"user/fact/{nonce}"
     fact = {"agent": "ana-agent", "session_id": mine, "memory_key": key, "value": "keep me"}
+    fact["labels"] = []  # ana's bot declares content from outside Loom
     _ok(team, "ana", "memory.set", **fact)
 
     # The namespace records everyone, so Ben finds Ana's turns, but they are not his.
@@ -196,7 +197,7 @@ async def test_a_session_two_writers_wrote_needs_an_admin(
 
     refused = _delete(team, "ana", shared)
     assert refused.status_code == 403, refused.text[:400]
-    assert f"an admin of {team['ns']} can delete it" in refused.text
+    assert f"an admin of '{team['ns']}' can delete it" in refused.text
     assert "ben" not in refused.text  # it names no other writer
     assert _rows_left(ch_client, team, shared)["conversations"] == 2
 

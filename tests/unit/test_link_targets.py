@@ -11,22 +11,29 @@ first revision of its text; a namespace's addresses bound in one list past what 
 field carries; a document replaced in a namespace the writer only reads, also where a
 source or another document names the same address; a link to a document deleted since
 that the replacer's next save ends; a frontmatter entry that refuses its write; a worker's
-parse that links another namespace's document with no caller to check."""
+parse that links another namespace's document with no caller to check; a list longer than
+its setting read before it is refused, refused under another reason, or bounded by a value
+other than the setting's current one; a draft's review that cuts a field stored under a
+higher setting, naming its later entries as links the document stops holding."""
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 import pytest
 
+from server.auth import authz
 from server.auth.authz import Role
-from server.core import ch_params
+from server.auth.jwt import AuthInfo
+from server.core import ch_params, request_work
 from server.core.errors import BackendUnavailableError, ValidationError
 from server.knowledge.api.models_anchors import DerivedFromIn
 from server.knowledge.app import link_targets
 from server.knowledge.domain import document_links as rules
 from server.knowledge.domain.document_links import TargetHead
 from server.knowledge.store.documents import DocumentHead
+from tests.unit.principals import acting_as
 
 ORG, NS, PAGE = "acme", "docs", "kb/summary.md"
 HIDDEN = "private"
@@ -46,11 +53,13 @@ class _World:
         self.edges: list[dict[str, Any]] = []
         self.parses: dict[tuple[str, str], dict[str, Any]] = {}
         self.reads: list[list[str]] = []  # the addresses of each heads read
+        self.grants: list[str] = []  # the namespace of each permission check
         self.parse_reads: list[list[tuple[str, str]]] = []  # those of each parse-record read
         self.transport = "http"
 
     def install(self, monkeypatch: pytest.MonkeyPatch) -> None:
         async def row_reach(org: str, ns: str, role: Role) -> bool | None:
+            self.grants.append(ns)
             held = self.writes if role is Role.WRITER else self.reach
             return held.get(ns, False)
 
@@ -246,6 +255,63 @@ async def test_a_bulk_refusal_names_the_first_malformed_entry_whichever_field_it
 
 
 @pytest.mark.asyncio
+async def test_a_list_past_its_setting_is_refused_before_any_read(world: _World) -> None:
+    """The page itself as the first source is an address fault, and a source in another
+    namespace needs a permission check: the size is refused before either."""
+    sent = [_src(PAGE, 1), *[_src(f"kb/{i}.md", 1, HIDDEN) for i in range(50)]]
+    refusal = await _refusal(*sent)
+    assert refusal.extra == {"reason": "derived_from_limit", "count": 51, "limit": 50}
+    assert refusal.message == (
+        "Not written: derived_from names 51 sources; a write may name at most 50 "
+        "(setting knowledge_derived_from_max)."
+    )
+    assert world.reads == world.parse_reads == world.grants == []
+    replaced = await _replaces_refusal(*[f"kb/{i}.md" for i in range(11)])
+    assert replaced.extra == {"reason": "replaces_limit", "count": 11, "limit": 10}
+    assert "replaces names 11 documents" in replaced.message
+    assert "setting knowledge_replaces_max" in replaced.message
+
+
+@pytest.mark.asyncio
+async def test_a_bulk_list_past_its_setting_names_its_entry_before_any_address_fault(
+    world: _World,
+) -> None:
+    with pytest.raises(ValidationError) as caught:
+        await link_targets.resolve_many(
+            ORG,
+            NS,
+            [
+                link_targets.LinkEntry("kb/one.md", [_src("kb/one.md", 1)]),
+                link_targets.LinkEntry("kb/two.md", replaces=["kb/a.md"]),
+                link_targets.LinkEntry("kb/three.md", replaces=[f"kb/{i}.md" for i in range(11)]),
+            ],
+        )
+    assert caught.value.extra == {"reason": "replaces_limit", "count": 11, "limit": 10, "entry": 2}
+    assert caught.value.message.startswith("Not written: entries[2].replaces names 11 documents")
+    assert world.reads == world.grants == []
+
+
+@pytest.mark.asyncio
+async def test_the_live_setting_bounds_each_list(
+    world: _World, settings_override: Callable[..., None]
+) -> None:
+    world.heads |= {(NS, f"kb/{i}.md"): DocumentHead(50 + i, "h", "-", 1) for i in range(4)}
+    settings_override(knowledge_derived_from_max=3, knowledge_replaces_max=3)
+    sources = [_src(f"kb/{i}.md", 1) for i in range(4)]
+    plan = await link_targets.resolve(ORG, NS, PAGE, derived_from=sources[:3])
+    assert plan is not None and len(plan.derived_from or ()) == 3
+    refusal = await _refusal(*sources)
+    assert refusal.extra == {"reason": "derived_from_limit", "count": 4, "limit": 3}
+    replaced = await _replaces_refusal(*[f"kb/{i}.md" for i in range(4)])
+    assert replaced.extra == {"reason": "replaces_limit", "count": 4, "limit": 3}
+    doc = _declared(*[("replaces", f"kb/{i}.md") for i in range(4)])
+    got = await link_targets.frontmatter_targets(ORG, [doc], {})
+    assert [r.target_uri for r in got.resolved[doc.key]] == ["kb/0.md", "kb/1.md", "kb/2.md"]
+    (limit,) = got.warnings[doc.key]
+    assert (limit.code, limit.key, limit.detail) == ("limit_exceeded", "replaces", "4")
+
+
+@pytest.mark.asyncio
 async def test_a_reindexed_source_reads_the_first_revision_of_its_text(world: _World) -> None:
     world.heads[(NS, "kb/a.md")] = DocumentHead(44, "h3", "-", 4)
     world.parses[(NS, "kb/a.md")] = {
@@ -270,6 +336,40 @@ async def test_readable_leaves_out_what_the_caller_cannot_read(world: _World) ->
     assert got == {(NS, "kb/a.md")}
     with pytest.raises(BackendUnavailableError):
         await link_targets.readable(ORG, [("unverified", "kb/x.md")], verified=True)
+
+
+async def test_a_confirm_s_unverified_check_keeps_what_the_checks_that_admitted_noted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the retryable 503 for a permission that could not be verified drops what
+    the checks that admitted noted: an operator whom a platform grant admits on `ops`
+    names a source there and one in `flaky`, whose check could not be verified. The call
+    answers 503 and still leaves the `namespace.platform_access` pair of `ops` and the
+    check a repeat asks again, as every check that admits a namespace a caller names
+    does."""
+    operator = AuthInfo(
+        subject="sa:operator",
+        org="operators",
+        namespaces=("*",),
+        roles=(Role.PLATFORM_ADMIN,),
+        is_service_account=True,
+    )
+
+    async def claims(auth: object, role: Role, org: str, namespace: str, **_: object) -> bool:
+        if namespace == "flaky":
+            request_work.note_unreadable()  # the grant read failed
+            raise PermissionError("no grant read")
+        return True  # a platform grant admits the operator
+
+    monkeypatch.setattr(authz, "_check_authorized_claims", claims)
+    with acting_as(operator), request_work.http_owner({}):
+        request_work.begin()
+        with request_work.handler_checks_noted(), pytest.raises(BackendUnavailableError):
+            await link_targets.readable(ORG, [("ops", "a.md"), ("flaky", "b.md")], verified=True)
+        audit = request_work.take_platform_access()
+        checks = request_work.handler_checks()
+    assert audit == [(ORG, "ops")]
+    assert checks == {(ORG, "ops"): ("VIEWER", int(Role.VIEWER))}
 
 
 async def _replaces_refusal(*sent: str) -> ValidationError:
@@ -541,3 +641,22 @@ async def test_a_drafts_review_lists_only_what_publishing_newly_replaces(world: 
     assert gone[1] == [("team", "kb/gone.md")]
     typo_fix = _declared(("supersedes", "knowledge:team/kb/old.md"))
     assert await link_targets.newly_replaced(ORG, typo_fix, []) == ([], [])
+
+
+@pytest.mark.asyncio
+async def test_a_drafts_review_reads_every_entry_of_a_field_past_a_lowered_setting(
+    world: _World, settings_override: Callable[..., None]
+) -> None:
+    """A draft stored under a higher setting: its review names every document its field
+    names and every entry its publish would be refused for, as `resolve` reads the field
+    whole, while its frontmatter stays bounded by the setting, as its parse is."""
+    world.heads |= {(NS, f"kb/{i}.md"): DocumentHead(50 + i, "h", "-", 1) for i in range(8)}
+    settings_override(knowledge_replaces_max=3)
+    doc = _declared(*[("replaces", f"kb/{i}.md") for i in range(4, 8)])
+    field = [f"kb/{i}.md" for i in range(4)]
+    frontmatter, sent = link_targets.named(doc, field)
+    assert frontmatter == {(NS, f"kb/{i}.md") for i in range(4, 7)}
+    assert sent == {(NS, uri) for uri in field}
+    newly, refused = await link_targets.newly_replaced(ORG, doc, [*field, "kb/missing.md"])
+    assert sorted(t.source_uri for t in newly) == [f"kb/{i}.md" for i in range(7)]
+    assert refused == [(NS, "kb/missing.md")]

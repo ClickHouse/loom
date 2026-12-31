@@ -19,7 +19,8 @@ Against a single-user install on this machine (`http://localhost:7777`, `dev/loc
 using ClickHouse.Loom;
 
 using var loom = new LoomClient(new LoomClientOptions { BaseUrl = "http://localhost:7777", Org = "dev", Namespace = "local", Agent = "dotnet-demo" });
-await loom.SetAsync("seat_pref", "Prefers an aisle seat on long flights.");
+// wait_for_verdict: answers once a search finds the memory
+await loom.SetAsync("seat_pref", "Prefers an aisle seat on long flights.", new Dictionary<string, object?> { ["wait_for_verdict"] = true });
 Console.WriteLine((await loom.GetAsync("seat_pref")).Value);
 foreach (var hit in (await loom.SearchAsync("which seat should I book?", 5)).Hits) Console.WriteLine(hit.MemoryKey);
 await loom.DeleteAsync("seat_pref");
@@ -28,6 +29,16 @@ await loom.DeleteAsync("seat_pref");
 For a team server, set `Token` and your org and namespace, or call
 `LoomClient.FromEnvironment(org, ns, agent)` to read `LOOM_BASE_URL` and `LOOM_API_KEY`. A
 `BaseUrl` or `Token` left unset falls back to its variable.
+
+Writes carry the client's agent. A read whose `agent` defaults to every agent's rows, such
+as `SearchAsync(...)` and `CallAsync("procedure.list", ...)`, sends `"*"` unless the call
+names an `agent`.
+
+The server's address is an http(s) URL with a host and no `@`: it carries no
+`user:password@`, and an `@` in its path is written `%40`. Any other address is refused when
+the client is constructed: the constructor throws `ArgumentException`, whose message names the
+option and holds no part of the address. White space at the ends of the address is trimmed
+with `Trim()` before that check.
 
 The token is trimmed with `Trim()`. A token that then holds a character outside printable
 ASCII, such as a line break inside it, is refused: the constructor throws `ArgumentException`,
@@ -38,10 +49,10 @@ A key that holds nothing is not an error: `GetAsync` returns a result whose `Fou
 `GetAsync(key, knownAsOf, asOf)` reads what the key held at another time: `knownAsOf` is
 the record time, `asOf` the date in the world, and either may be null. The answer's `Raw`
 carries the `verdict` and the `coverage` block
-([past-time reads](../../docs/features/memory/past-time-reads.md)). An answer without the
-block throws `LoomException` with code `PAST_TIME_NOT_ANSWERED`: the server that answered
-did not read the time field and served today's state, as an older build does during a
-rolling upgrade.
+([past-time reads](../../docs/features/memory/past-time-reads.md)). An answer whose block
+has no `clock` throws `LoomException` with code `PAST_TIME_NOT_ANSWERED`: the server
+that answered did not read the time field and served today's state, as an older build
+does during a rolling upgrade.
 
 `CallAsync(op, input)` reaches any op by name, for the ops this client has no typed
 method for: `input` is a dictionary of the op's input fields and the answer is its JSON
@@ -185,6 +196,14 @@ on the message. `Category` says whose move it is (`input`, `auth`, `capacity`, `
 reached, `TIMEOUT` when the call ran past `Timeout` (30 s by default). Cancelling through your own
 `CancellationToken` throws `OperationCanceledException`, as elsewhere in .NET.
 
+A save sent with `private` true, through `SetAsync` or as `memory.set` or `memory.pin` through
+`CallAsync`, throws `LoomException` with code `PRIVATE_NOT_KEPT` when the answer does not say
+`private: true`. A server that keeps no
+[private notes](../../docs/features/namespaces-and-sharing.md#private-notes), such as an older
+build during a rolling upgrade, stored the text for everyone who reads the namespace. The message
+names the namespace and the key, and `Detail` is the answer. The client deletes nothing: delete
+the memory there or tell the person. The error is not retryable, and a `dry_run` is not checked.
+
 ```csharp
 try
 {
@@ -199,7 +218,10 @@ catch (LoomException e) when (e.Code == "RATE_LIMITED")
 ## Redirects
 
 The `HttpClient` the client creates does not follow redirects: a 3xx answer throws a
-`LoomException`, so a memory write is never sent on to another address. With a store, a 3xx
+`LoomException`, so a memory write is never sent on to another address. For status 301, 302,
+303, 307 or 308 the exception keeps that status, is not retryable, and its message is one fixed
+sentence that names `BaseUrl`: no code, category or retry is read from the answer's body, and no
+part of the body or of the `Location` header is in the exception. With a store, a 3xx
 answer the client cannot check throws `SessionProtectionUnavailableException` and marks the store
 ([session protection](#session-protection)). An `HttpClient` you pass
 to the constructor keeps its own settings. .NET's default handler follows a 307 or 308 and sends

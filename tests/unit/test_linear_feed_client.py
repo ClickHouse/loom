@@ -130,6 +130,7 @@ async def test_refusal_never_quotes_the_body_or_follows_a_redirect(transport, st
     ],
     ids=["data", "a not-found error", "a rate-limit error"],
 )
+@pytest.mark.usefixtures("draw_scope")
 async def test_a_redirect_is_an_error_for_a_read_that_is_not_strict(transport, body):
     """Fails when a read that passes no `strict`, answered a redirect, takes the `data`
     of the redirect's body as its answer, or reads an error class from that body: the

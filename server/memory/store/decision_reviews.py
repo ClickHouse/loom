@@ -15,13 +15,19 @@ from collections.abc import Collection, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any, Final, NamedTuple
 
-from server.core import ch_params
+from server.core import ch_params, label_scope
 from server.core.ch_writes import encodable_row
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.domain.scopes import ERASED
 from server.memory.domain import trust
 from server.memory.domain.lineage import EXTRACTOR_ACTORS, EXTRACTOR_AGENT
-from server.memory.domain.review_state import AS_ADMIN, CORRECTABLE_FIELDS, ReviewRecord
+from server.memory.domain.review_state import (
+    AS_ADMIN,
+    AS_AGENT,
+    CORRECTABLE_FIELDS,
+    PEOPLE_FIELDS,
+    ReviewRecord,
+)
 from server.memory.store.sql import attested_sql
 
 log = logging.getLogger(__name__)
@@ -43,6 +49,20 @@ _COMMITTED: Final = {"async_insert": 0, "wait_for_async_insert": 1}
 _SYNC: Final = " SETTINGS lightweight_deletes_sync = 2"
 
 Pair = tuple[str, str]  # (namespace, memory_id)
+
+
+class Apart(NamedTuple):
+    """A decision stored in a derived shadow, as `records_of` reads its records: the name
+    and identity its row is stored under, its id, and the version of it the request was
+    served (0: none known)."""
+
+    namespace: str
+    agent: str
+    user_id: str
+    session_id: str
+    memory_key: str
+    memory_id: str
+    served: int
 
 
 class RecordsTooMany(ValueError):
@@ -69,6 +89,22 @@ class RecordsRead(NamedTuple):
         """The decision is over the cap: its records were not read."""
         return _uuid_text(memory_id) in self.over_cap
 
+    def with_read(self, again: RecordsRead, memory_ids: Collection[str]) -> RecordsRead:
+        """This read, with the decisions `memory_ids` as `again`, a read of them, found
+        them."""
+        ids = {_uuid_text(m) for m in memory_ids}
+        by_id = {m: r for m, r in self.by_id.items() if m not in ids}
+        by_id |= {m: r for m, r in again.by_id.items() if m in ids}
+        return RecordsRead(by_id, (self.over_cap - ids) | (again.over_cap & ids))
+
+
+# The `fields` values a record of each action may hold; none for any other action.
+_RECORD_FIELDS: Final[Mapping[str, tuple[str, ...]]] = {
+    "confirm": (*PEOPLE_FIELDS, AS_AGENT),
+    "correct": (*CORRECTABLE_FIELDS, AS_AGENT),
+    "withdraw": (AS_ADMIN,),
+}
+
 
 def record_row(
     org: str,
@@ -83,18 +119,19 @@ def record_row(
     participant: bool = False,
     sha_before: str,
     sha_after: str,
+    reviewed_version: int,
     fields: Sequence[str] = (),
     reason: str = "",
     note: str = "",
     withdraws: str = "",
 ) -> dict[str, Any]:
     """One record's row. `identity` holds the decision row's namespace, agent, user_id,
-    session_id and memory_key. `fields` holds names only, never text: ValueError for any
-    other value. The actor is stored case-folded (or ERASED), since the user scrub's
-    `label_actors` and every fold compare folded strings."""
-    allowed: tuple[str, ...] = (
-        CORRECTABLE_FIELDS if action == "correct" else (AS_ADMIN,) if action == "withdraw" else ()
-    )
+    session_id and memory_key, and `reviewed_version` the version of that row the record
+    was made on (`records_of` reads a shadow-stored decision's records by it). `fields`
+    holds names only, never text: ValueError for any other value. The actor is stored
+    case-folded (or ERASED), since the user scrub's `label_actors` and every fold compare
+    folded strings."""
+    allowed = _RECORD_FIELDS.get(action, ())
     if not set(fields) <= set(allowed):
         raise ValueError(f"a {action} record names no field {sorted(set(fields) - set(allowed))}")
     return {
@@ -113,6 +150,7 @@ def record_row(
         "participant": 1 if participant else 0,
         "sha256_before": sha_before,
         "sha256_after": sha_after,
+        "reviewed_version": reviewed_version,
         "fields": list(fields),
         "reason": reason,
         "note": note,
@@ -137,6 +175,7 @@ def record_of(row: Mapping[str, Any]) -> ReviewRecord:
         reason=str(row.get("reason") or ""),
         note=str(row.get("note") or ""),
         withdraws=str(row.get("withdraws") or ""),
+        reviewed_version=int(row.get("reviewed_version") or 0),
     )
 
 
@@ -150,13 +189,35 @@ async def insert_records(rows: Sequence[Mapping[str, Any]], *, ch: _CHClient | N
 
 _RECORDS_SQL: Final = f"""
 SELECT namespace, toString(memory_id) AS mid, at, review_id, action, via, actor,
-       participant, sha256_before, sha256_after, fields, reason, note, withdraws
+       participant, sha256_before, sha256_after, fields, reason, note, withdraws,
+       reviewed_version
 FROM {TABLE}
 WHERE org = {{org:String}}
   AND (namespace, memory_id) IN {{pairs:Array(Tuple(String, UUID))}}
+  /*readable*/
 ORDER BY namespace, mid, at, review_id
 LIMIT {{per_decision_plus_one:UInt32}} BY namespace, mid
 LIMIT {{read_plus_one:UInt32}}
+"""
+# At `/*readable*/`, with decisions stored in a derived shadow (`records_of`'s `apart`):
+# a record of one of them only when made on the version of its row the request was served
+# or on one the request's label scope admits (`{in_label}`, `label_scope.where_stored`),
+# each matched on the record's own row key too, so a record of another row key of the id
+# (a person's kept version) folds for no other row holding the same version number.
+# That term names no table, so it lets in no version an open publication request names,
+# which only a read of the live heads does (`label_scope.REQUESTED_TABLES`), as no history
+# read admits one. Version 0, which a build before migration 535 stores, names neither.
+_READABLE_SQL: Final = """
+  AND ((namespace, memory_id) NOT IN {apart_pairs:Array(Tuple(String, UUID))}
+       OR (namespace, agent, user_id, session_id, memory_key, memory_id, reviewed_version)
+          IN {served:Array(Tuple(String, String, String, String, String, UUID, UInt64))}
+       OR (namespace, agent, user_id, session_id, memory_key, memory_id, reviewed_version) IN (
+           SELECT namespace, agent, user_id, session_id, memory_key, memory_id, version
+           FROM loom.memory_versions FINAL
+           WHERE org = {org:String} AND {in_label}
+             AND (namespace, agent, user_id, session_id, memory_key)
+                 IN {keys:Array(Tuple(String, String, String, String, String))}
+             AND memory_id IN {ids:Array(UUID)}))
 """
 
 
@@ -170,34 +231,65 @@ def _uuid_text(memory_id: str) -> str:
 
 
 async def records_of(
-    org: str, pairs: Sequence[Pair], *, ch: _CHClient | None = None
+    org: str,
+    pairs: Sequence[Pair],
+    *,
+    ch: _CHClient | None = None,
+    apart: Sequence[Apart] = (),
 ) -> RecordsRead:
-    """The records of each decision of `pairs`. A decision past
-    MAX_RECORDS_PER_DECISION is named in `over_cap` with no records. An answer past
-    MAX_RECORDS_READ was cut inside its last pair: the pairs before it are complete, and
-    that pair and the later ones are read again."""
+    """The records of each decision of `pairs`, the pairs bound a slice at a time
+    (`ch_params.chunks`). A decision past MAX_RECORDS_PER_DECISION is named in `over_cap`
+    with no records. An answer past MAX_RECORDS_READ was cut inside its last pair: the
+    pairs before it are complete, and that pair and the later ones of its slice are read
+    again. `apart` names the decisions of `pairs` stored in a derived shadow: a row key
+    there holds the versions of one label set after another (a person's kept version, then
+    their labelled revision of it, which may keep its text) and this table holds no label,
+    so each of their records is read only where its `reviewed_version` is the version the
+    request was served or one of that row the request's label scope admits
+    (`_READABLE_SQL`). The test runs in the statement, so the cap and the bound count no
+    other record. A decision whose id is no UUID has no records and is left out of that
+    test too."""
     client = ch or _default_client()
-    todo = sorted({(ns, mid) for ns, mid in ((ns, _uuid_text(m)) for ns, m in pairs) if mid})
-    rows_by: dict[Pair, list[dict[str, Any]]] = {}
-    while todo:
-        rows = await client.query_all(
-            _RECORDS_SQL,
-            {
-                "org": org,
-                "pairs": todo,
-                "per_decision_plus_one": MAX_RECORDS_PER_DECISION + 1,
-                "read_plus_one": MAX_RECORDS_READ + 1,
-            },
+    apart = [
+        a._replace(memory_id=mid, served=int(a.served or 0))
+        for a in apart
+        if (mid := _uuid_text(a.memory_id))
+    ]
+    readable, extra = "", dict[str, Any]()
+    if apart:
+        extra = {
+            "apart_pairs": sorted({(a.namespace, a.memory_id) for a in apart}),
+            "served": sorted({(*a[:5], a.memory_id, a.served) for a in apart if a.served}),
+            "keys": sorted({a[:5] for a in apart}),
+            "ids": sorted({a.memory_id for a in apart}),
+        }
+        in_label = await label_scope.where_stored(
+            extra, org=org, stored={a.namespace for a in apart}
         )
-        cut = len(rows) > MAX_RECORDS_READ
-        if cut:
-            last: Pair = (str(rows[-1]["namespace"]), str(rows[-1]["mid"]))
-            rows = [r for r in rows if (str(r["namespace"]), str(r["mid"])) < last]
-            todo = todo[todo.index(last) :] if last in todo else []
-        else:
-            todo = []
-        for r in rows:
-            rows_by.setdefault((str(r["namespace"]), str(r["mid"])), []).append(r)
+        readable = _READABLE_SQL.replace("{in_label}", in_label)
+    statement = _RECORDS_SQL.replace("/*readable*/", readable)
+    wanted = sorted({(ns, mid) for ns, mid in ((ns, _uuid_text(m)) for ns, m in pairs) if mid})
+    rows_by: dict[Pair, list[dict[str, Any]]] = {}
+    for todo in ch_params.chunks(wanted):
+        while todo:
+            rows = await client.query_all(
+                statement,
+                {
+                    **extra,
+                    "org": org,
+                    "pairs": todo,
+                    "per_decision_plus_one": MAX_RECORDS_PER_DECISION + 1,
+                    "read_plus_one": MAX_RECORDS_READ + 1,
+                },
+            )
+            if len(rows) > MAX_RECORDS_READ:
+                last: Pair = (str(rows[-1]["namespace"]), str(rows[-1]["mid"]))
+                rows = [r for r in rows if (str(r["namespace"]), str(r["mid"])) < last]
+                todo = todo[todo.index(last) :] if last in todo else []
+            else:
+                todo = []
+            for r in rows:
+                rows_by.setdefault((str(r["namespace"]), str(r["mid"])), []).append(r)
     by_id: dict[str, list[ReviewRecord]] = {}
     over: set[str] = set()
     for (_ns, mid), rows in rows_by.items():
@@ -213,8 +305,10 @@ async def records_of(
 # attests it. The actor of the row's first version proves the extractor mined it: the
 # server sets every actor from the token or the pipeline, while the identity a row is
 # written under is a request field, and a lineage edge is backfilled for any row under
-# that identity that cites a document. Every IN tuple reads the raw UUID column; `n` is
-# the number of candidates, which bounds the distinct ids answered.
+# that identity that cites a document. The first version is read by the namespaces'
+# names alone: the candidates are rows a search already served, and the answer is a fact
+# of each one's history. Every IN tuple reads the raw UUID column; `n` is the number of
+# candidates, which bounds the distinct ids answered.
 _CORRECTED_SQL: Final = f"""
 SELECT DISTINCT toString(memory_id) AS mid
 FROM {TABLE}
@@ -225,7 +319,7 @@ WHERE org = {{org:String}}
       IN {{quads:Array(Tuple(String, UUID, String, String))}}
   AND (namespace, memory_id) IN (
       SELECT namespace, memory_id FROM loom.memory_versions
-      WHERE org = {{org:String}} AND agent = {{agent:String}}
+      WHERE org = {{org:String}} AND /*key*/ AND agent = {{agent:String}}
         AND user_id = '-' AND session_id = '-'
         AND (namespace, memory_key) IN {{keys:Array(Tuple(String, String))}}
       GROUP BY namespace, memory_id
@@ -263,18 +357,20 @@ async def corrected_in_review(
     if not read:
         return set()
     quads = sorted({(c.namespace, c.memory_id, c.actor, c.content_sha256) for c in read})
-    rows = await (ch or _default_client()).query_all(
-        _CORRECTED_SQL,
-        {
-            "org": org,
-            "agent": EXTRACTOR_AGENT,
-            "pairs": sorted({(c.namespace, c.memory_id) for c in read}),
-            "quads": quads,
-            "keys": sorted({(c.namespace, c.memory_key) for c in read}),
-            "extractors": sorted(EXTRACTOR_ACTORS),
-            "n": len(quads),
-        },
+    params: dict[str, Any] = {
+        "org": org,
+        "agent": EXTRACTOR_AGENT,
+        "pairs": sorted({(c.namespace, c.memory_id) for c in read}),
+        "quads": quads,
+        "keys": sorted({(c.namespace, c.memory_key) for c in read}),
+        "extractors": sorted(EXTRACTOR_ACTORS),
+        "n": len(quads),
+    }
+    targets = {c.namespace for c in read}
+    sql = await label_scope.filled(
+        _CORRECTED_SQL, params, org=org, targets=targets, table="loom.memory_versions"
     )
+    rows = await (ch or _default_client()).query_all(sql, params)
     return {named[str(r["mid"])] for r in rows if str(r["mid"]) in named}
 
 

@@ -1,30 +1,30 @@
 """Statement fragments and the read-your-writes switch shared by the reads
 and writes of the package: the served-value expression, the full-row projection
 over loom.memory FINAL, the reads of heads in one step or by sort key, the
-sequential-consistency suffix, and the identity-key tuple type.
+sequential-consistency suffix, the shared-version term, and the identity-key tuple type.
 """
 
 from __future__ import annotations
 
 import sys
 import unicodedata
-from typing import Any
+from typing import Any, Final
 
+from server.core import label_scope
+from server.core.label_scope import LabelScope, kept_entry
+from server.core.naming import shadow_of, target_of
+from server.core.per_item_scope import OwnKept
 
-def _served_value(text: str) -> str:
-    """The value memory.get serves, `text` naming the stored `value` column. An object is
-    the stored text parsed as the JSON column parses it, with every string kept as
-    written (`ch.JSON_STRINGS_AS_WRITTEN`): the column of a row stored with date inference
-    on holds a string that reads as a date as a Date, and renders it in another spelling.
-    The column serves a row whose text is no object (an import keeps one beside a
-    string), and a text the JSON type cannot parse; any other value is the stored text."""
-    parsed = f"toString(accurateCastOrNull({text}, 'JSON'))"
-    return f"if(length(toString(value_json)) > 2, ifNull({parsed}, toString(value_json)), {text})"
-
-
-SERVED_VALUE = _served_value("value")
-# The file projection also names its display column `value`. Read the stored column here.
-_PROCEDURE_BODY = _served_value("memory.value")
+# The value memory.get serves. An object is the stored text parsed as the JSON column parses
+# it, with every string kept as written (`ch.JSON_STRINGS_AS_WRITTEN`): the column of a row
+# stored with date inference on holds a string that reads as a date as a Date, and renders
+# it in another spelling. The column serves a row whose text is no object (an import keeps
+# one beside a string), and a text the JSON type cannot parse; any other value is the stored
+# text.
+SERVED_VALUE = (
+    "if(length(toString(value_json)) > 2, "
+    "ifNull(toString(accurateCastOrNull(value, 'JSON')), toString(value_json)), value)"
+)
 
 
 # Preserve short scalar values for the classifier without transferring arbitrary JSON.
@@ -46,7 +46,7 @@ PROCEDURE_INTEGER_TARGET = "".join(
 
 
 def _procedure_field(path: str, oversized: str) -> str:
-    raw = f"JSONExtractRaw({_PROCEDURE_BODY}, {path})"
+    raw = f"JSONExtractRaw({SERVED_VALUE}, {path})"
     integer = (
         f"trimBoth(translateUTF8(JSONExtractString({raw}), "
         f"unhex('{PROCEDURE_INTEGER_SOURCE_HEX}'), '{PROCEDURE_INTEGER_TARGET}'))"
@@ -75,21 +75,21 @@ _PROCEDURE_TOTAL = _procedure_field(
 _PROCEDURE_TAGS = _procedure_field("'tags'", "'true'")
 
 PROCEDURE_GUIDANCE_FIELDS = f"""
-    if(memory_type = 'procedural' AND JSONType({_PROCEDURE_BODY}) = 'Object',
+    if(memory_type = 'procedural' AND JSONType({SERVED_VALUE}) = 'Object',
         concat(
             '{{"quarantined":',
-                if(JSONType({_PROCEDURE_BODY}, 'quarantined') = 'Object', '{{}}', 'null'),
+                if(JSONType({SERVED_VALUE}, 'quarantined') = 'Object', '{{}}', 'null'),
             ',"template":', {_PROCEDURE_TEMPLATE},
             ',"run_stats":',
-                if(JSONType({_PROCEDURE_BODY}, 'run_stats') = 'Object',
+                if(JSONType({SERVED_VALUE}, 'run_stats') = 'Object',
                    concat('{{"total":', {_PROCEDURE_TOTAL}, '}}'),
                    {_procedure_field("'run_stats'", "'true'")}),
             ',"tags":',
-                if(JSONType({_PROCEDURE_BODY}, 'tags') IN ('Array', 'Object', 'String'),
+                if(JSONType({SERVED_VALUE}, 'tags') IN ('Array', 'Object', 'String'),
                     if(arrayExists(tag -> JSONExtractString(tag) = 'mined',
-                                   JSONExtractArrayRaw({_PROCEDURE_BODY}, 'tags'))
-                       OR JSONHas({_PROCEDURE_BODY}, 'tags', 'mined')
-                       OR position(JSONExtractString({_PROCEDURE_BODY}, 'tags'), 'mined') > 0,
+                                   JSONExtractArrayRaw({SERVED_VALUE}, 'tags'))
+                       OR JSONHas({SERVED_VALUE}, 'tags', 'mined')
+                       OR position(JSONExtractString({SERVED_VALUE}, 'tags'), 'mined') > 0,
                        '["mined"]', '[]'),
                     {_PROCEDURE_TAGS}),
             '}}'
@@ -119,7 +119,7 @@ _MEMORY_FINAL_PROJECTION = f"""
             -- reads the alias above.
             memory.value AS value_text,
             toString(value_json) AS value_json,
-            confidence, version, pinned,
+            confidence, version, pinned, pinned_by,
             created_at, updated_at, expires_at, valid_at, valid_to, invalid_at,
             status, requires_review, run_id, source_trace,
             tags, entities, recall_count, last_recalled_at, char_limit,
@@ -132,16 +132,67 @@ _MEMORY_FINAL_PROJECTION = f"""
             reinforcement_count, last_reinforced_at, mentioned_at,
             source_resource_id, content_sha256,
             files, concepts,
-            verified_by, verified_at, verified_sha256,
-            sensitivity, actor, source_class,
+            verified_by, verified_at, verified_sha256, verified_via, confirmed_at,
+            sensitivity, actor, source_class, evidence_class,
             grounding, evidence,
             lock_mode, lock_reason, lock_until, locked_by, locked_at,
-            on_expire, expire_reason, capture_origin, capture_sha256
+            on_expire, expire_reason, capture_demote_days,
+            capture_origin, capture_sha256, client_op_id,
+            input_namespaces, label_set_id, reach_removed, derived_from_run
         FROM loom.memory FINAL"""
 
 
 # `loom.memory`'s sort key after (org, namespace).
 ROW_KEY = "agent, user_id, session_id, memory_key"
+
+
+def own_kept_read(own_kept: OwnKept | None, label: LabelScope, namespace: str) -> OwnKept | None:
+    """`own_kept` for a read of `namespace` under `label` that may serve one of those rows:
+    the namespace's derived shadow, where a kept row is stored, is readable on `loom.memory`
+    (its sets read on the reader's own rows alone included), and one of its label sets the
+    read reads holds the person's kept entry (`LabelScope.kept_person_entries`), or the
+    loader could not read its sets whole. None for any other read, which keeps its user's
+    statement and what it costs: the term reads every row the agent holds in the shadow, of
+    every user, since it matches a row by its label rather than by a sort key column."""
+    target = target_of(namespace)
+    if own_kept is None or not label_scope.reads_shadows(label, [target], table="loom.memory"):
+        return None
+    shadow = shadow_of(target)
+    entry = kept_entry(own_kept.person)
+    held = entry in label.kept_person_entries.get(shadow, ()) or shadow in label.capped
+    return own_kept if held else None
+
+
+# A row of a shared version: its label holds no kept entry (`label_scope.holds_kept`). A
+# person's kept version keeps the memory's id beside the shared version and is its person's
+# own, so a read that judges the version every reader is served leaves it out. The term
+# reads a label column outside the sort key: a read under FINAL applies it after the merge.
+SHARED_ROW_SQL: Final = (
+    f"NOT arrayExists(e -> startsWith(e, '{label_scope.PERSON_ENTRY_PREFIX}')"
+    f" AND endsWith(e, '{label_scope.KEPT_SUFFIX}'), input_namespaces)"
+)
+
+
+def own_kept_sql(namespace: str, own_kept: OwnKept, params: dict[str, Any]) -> str:
+    """The caller's own kept rows of a read of `namespace`, whatever user they are filed
+    under (`per_item_scope.OwnKept`): rows of the namespace's derived shadow its writer
+    actor wrote whose label holds its person's kept entry. The term reads columns outside
+    the sort key: a read under FINAL applies it after the merge, never in PREWHERE."""
+    params["kept_shadow"] = shadow_of(target_of(namespace))
+    params["kept_entry"], params["kept_actor"] = kept_entry(own_kept.person), own_kept.actor
+    return (
+        "(namespace = {kept_shadow:String}"
+        " AND has(input_namespaces, {kept_entry:String}) AND actor = {kept_actor:String})"
+    )
+
+
+def user_sql(user_id: str, namespace: str, own_kept: OwnKept | None, params: dict[str, Any]) -> str:
+    """The user predicate of a read of `namespace` under `user_id`, and with `own_kept` the
+    caller's own kept rows beside it (`own_kept_sql`)."""
+    params["uid"] = user_id
+    if own_kept is None:
+        return "user_id = {uid:String}"
+    return f"(user_id = {{uid:String}} OR {own_kept_sql(namespace, own_kept, params)})"
 
 
 def heads_sql(columns: str, found: str, kept: str) -> str:
@@ -185,6 +236,12 @@ def attested_sql(alias: str = "") -> str:
     )
 
 
+def probationary_sql(alias: str = "") -> str:
+    """ClickHouse form of `memory.domain.probation.row_is_probationary`: an `external`
+    row whose attestation binds no content of it (`attested_sql`)."""
+    return f"({alias}source_class = 'external' AND NOT {attested_sql(alias)})"
+
+
 # On ClickHouse Cloud (Shared*MergeTree, several replicas) a SELECT that lands
 # on a different replica than the INSERT can miss a row written moments ago,
 # even with synchronous inserts. `select_sequential_consistency = 1` forces a fresh
@@ -199,9 +256,10 @@ _SEQUENTIAL = "SETTINGS select_sequential_consistency = 1"
 # 200,000 keys); past this many it filters by the set unpruned.
 # not a setting: follows the cost of ClickHouse's index set, not a deployment's load
 _INDEX_SET_MAX_KEYS = 10_000
-# Ends a statement whose key-tuple pass finds the keys holding a pinned version: past the
-# cap the keys filter it unpruned.
-PINNED_KEYS_CAP = f"SETTINGS use_index_for_in_with_subqueries_max_values = {_INDEX_SET_MAX_KEYS}"
+# Ends a statement whose key-tuple pass hands the primary index its keys (those holding a
+# pinned version, those a change window touches, those of the rows that name a file): past
+# the cap the keys filter it unpruned.
+INDEX_SET_CAP = f"SETTINGS use_index_for_in_with_subqueries_max_values = {_INDEX_SET_MAX_KEYS}"
 
 
 def read_your_writes_enabled() -> bool:
@@ -211,8 +269,8 @@ def read_your_writes_enabled() -> bool:
 
 
 def _is_full_row(row: dict[str, Any] | None) -> bool:
-    """A client that answers the whole row to a locating read (tests, a
-    future combined read) short-circuits the fetch."""
+    """Whether a located head holds the whole row: a head the Postgres authority serves
+    carries every column, so `whole_rows` does not read it again."""
     return row is not None and "value" in row
 
 

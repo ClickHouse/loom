@@ -1,6 +1,7 @@
 """`loom sources`: one source's retention and exclusion rules, read, previewed, confirmed
-and cancelled, a Zoom source's recording links turned on or off, and a Slack source's
-opt-out reaction set or cleared.
+and cancelled, its held values listed, released or purged, a Zoom source's recording links
+turned on or off, a Slack source's opt-out reaction set or cleared, and the catalogue's
+cards printed with their lint findings.
 
   loom sources show --namespace legal --name board-calls
   loom sources retention --namespace legal --name board-calls --retention-days 30 --dry-run
@@ -9,18 +10,20 @@ opt-out reaction set or cleared.
   loom sources rules add --namespace legal --name board-calls --title-contains '[privileged]' \\
       --dry-run
   loom sources rules cancel --namespace legal --name board-calls --cancel-pending pc_32
+  loom sources held --namespace eng --name wiki
   loom sources links --namespace legal --name board-calls --on
   loom sources optout-reaction --namespace eng --name eng-chat --reaction no_entry_sign \\
       --confirm eng-chat
+  loom sources catalog --namespace eng --lint
 
 Signs in with the `loom login` session (pip install clickhouse-loom). `show` prints what the
-caller may read of the source; every other command needs a namespace admin. A change that
-deletes stored documents is previewed first and confirmed with the source's name and the
-preview's hash; turning recording links on and setting an opt-out reaction are confirmed
-with the source's name. Adding a
-source, its items or channels, and letting an excluded document back in are the server
-CLI's `loom knowledge source` (in the server package and image; it reaches a remote server
-with --server-url and a minted token).
+caller may read of the source, and `catalog` the cards of the sources the caller reads;
+every other command needs a namespace admin. A change that deletes stored documents is
+previewed first and confirmed with the source's name and the preview's hash; turning
+recording links on and setting an opt-out reaction are confirmed with the source's name.
+Adding a source, its items or channels, and letting an excluded document back in are the
+server CLI's `loom knowledge source` (in the server package and image; it reaches a remote
+server with --server-url and a minted token).
 """
 
 from __future__ import annotations
@@ -35,10 +38,11 @@ from datetime import UTC, datetime
 from types import MappingProxyType
 from typing import Any, Final, TextIO
 
-from loom import cli_output, cli_source_rules
+from loom import cli_catalog, cli_output, cli_source_held, cli_source_rules
 from loom.cli_curator import _line, _session_options
 from loom.cli_docs import CLI_TEXT, docs_session, on_terminal
 from loom.cli_holds import cause_words
+from loom.cli_output import utc_minute
 from loom.errors import LoomError, NotAppliedError, NotFound
 
 SET_RETENTION: Final = "knowledge.source.set_retention"
@@ -52,6 +56,7 @@ KIND_NOUNS: Final[Mapping[str, str]] = MappingProxyType(
         "gdrive": "Google Drive",
         "notion": "Notion",
         "linear": "Linear",
+        "github": "GitHub issues",
     }
 )
 # Item types as a count names them: (one, many).
@@ -60,6 +65,7 @@ TYPE_NOUNS: Final[Mapping[str, tuple[str, str]]] = MappingProxyType(
         "meeting_transcript": ("meeting transcript", "meeting transcripts"),
         "slack_thread": ("Slack thread", "Slack threads"),
         "slack_channel_day": ("Slack channel day", "Slack channel days"),
+        "issue_thread": ("issue", "issues"),
         "other_document": ("document", "documents"),
     }
 )
@@ -73,6 +79,8 @@ KEPT_WHILE: Final[Mapping[str, str]] = MappingProxyType(
         "slack": "while Slack has them",
         "notion": "while Notion has them",
         "linear": "while Linear has them",
+        "github": "while GitHub has them",
+        "mcp": "until its worker reports them gone",
     }
 )
 # What a recording source that follows the store keeps, after "kept".
@@ -88,16 +96,19 @@ _SHOW_UNREADABLE: Final = (
 _RETENTION_HELP: Final = """\
 Change one source's retention: how many days after its own time (a meeting's start, a
 document's last change) each document is deleted for good, and what that reaches
-(knowledge.source.set_retention). Only what is given changes. A change that deletes stored
-documents is previewed first: at a terminal without --preview-sha256 the command previews,
-prints the counts and asks for the source's name; elsewhere --dry-run prints the counts and
-the exact command that applies them, with the full hash. A confirmed deletion waits one hour;
-stop it with --cancel-pending and the id it printed. --follow-store deletes the transcripts
-Zoom has deleted, once a Zoom check (--check-store) has finished. Needs a namespace admin.
-Exit 0 when the change was applied, made pending, cancelled or previewed, or the check
-started; 1 when the server refused it (the counts changed since the preview, a change
-already waits, a missing confirm, no finished check), does not support it yet, or did not
-answer; 2 for flags that do not go together.
+(knowledge.source.set_retention; knowledge.source.inspect reads the source's kind for the
+summary). Only what is given changes. A change that deletes stored documents is previewed
+first: at a terminal without --preview-sha256 the command previews, prints the counts and
+asks for the source's name; elsewhere --dry-run prints the counts and the exact command that
+applies them, with the full hash. A confirmed deletion waits one hour; stop it with
+--cancel-pending and the id it printed. --follow-store deletes the transcripts Zoom has
+deleted, once a Zoom check (--check-store) has finished. On a source assigned to a worker,
+--backfill-days and --backfill-all set how far back its first run reads, at once: the
+window deletes nothing stored. Needs a namespace admin. Exit 0
+when the change was applied, made pending, cancelled or previewed, or the check started; 1
+when the server refused it (the counts changed since the preview, a change already waits, a
+missing confirm, no finished check), does not support it yet, or did not answer; 2 for flags
+that do not go together.
 
   loom sources retention --namespace legal --name board-calls --retention-days 30 --dry-run
   loom sources retention --namespace legal --name board-calls --retention-days 30 \\
@@ -106,6 +117,7 @@ answer; 2 for flags that do not go together.
   loom sources retention --namespace legal --name board-calls --no-retention
   loom sources retention --namespace legal --name board-calls --check-store
   loom sources retention --namespace legal --name board-calls --follow-store --dry-run
+  loom sources retention --namespace eng --name tickets --backfill-days 730
 """
 _SHOW_HELP: Final = (
     "Print one source's retention, its pending deletions with the commands that stop them, "
@@ -149,10 +161,6 @@ _OPTOUT_CLEARED: Final = (
     "when the hold ends; removed threads come back at their channel's next read."
 )
 _NOTICE_CHANGED: Final = "The notice changed. Post the new text in each channel:"
-_OPTOUT_NOT_APPLIED: Final = (
-    "The server that answered did not apply optout_reaction: a Loom process runs an older "
-    "build; retry once the rollout is done."
-)
 _CONFIRM_WITH_CLEAR: Final = (
     "loom sources optout-reaction: --confirm goes with --reaction: clearing needs no confirm"
 )
@@ -164,8 +172,8 @@ EXIT_OK, EXIT_REFUSED, EXIT_USAGE = 0, 1, 2
 def add_parser(sub: Any) -> None:
     p = sub.add_parser(
         "sources",
-        help="one source's retention and exclusion rules, previewed and confirmed, and a "
-        "Zoom source's links",
+        help="one source's retention, exclusion rules and held values, previewed and "
+        "confirmed, a Zoom source's links, and the catalogue's cards",
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -231,6 +239,19 @@ def add_parser(sub: Any) -> None:
         action="store_true",
         help="Zoom sources: start a Zoom check of every stored transcript; send it alone",
     )
+    window = retention.add_mutually_exclusive_group()
+    window.add_argument(
+        "--backfill-days",
+        type=int,
+        metavar="M",
+        help="on the first run, also read items from up to M days before the source was "
+        "added; 0 reads only items from after it was added; deletes nothing stored",
+    )
+    window.add_argument(
+        "--backfill-all",
+        action="store_true",
+        help="read every item on the first run, the default for a source never given a window",
+    )
 
     show = cmds.add_parser("show", help="print one source's retention", description=_SHOW_HELP)
     _common(show)
@@ -247,6 +268,8 @@ def add_parser(sub: Any) -> None:
     )
     _add_optout_reaction(cmds)
     cli_source_rules.add_parser(cmds, _common)
+    cli_source_held.add_parser(cmds, _common)
+    cli_catalog.add_parser(cmds)
 
 
 def _add_optout_reaction(cmds: Any) -> None:
@@ -287,16 +310,6 @@ def _plural(n: object, one: str, many: str = "") -> str:
     return f"{count} {one}" if count == 1 else f"{count} {many or one + 's'}"
 
 
-def _when(value: object) -> str:
-    """A time of an answer as `2026-12-13 15:05 UTC`."""
-    try:
-        at = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
-    except ValueError:
-        return _line(value)
-    at = at.replace(tzinfo=UTC) if at.tzinfo is None else at.astimezone(UTC)
-    return at.strftime("%Y-%m-%d %H:%M UTC")
-
-
 def typed_counts(by_type: object) -> str:
     """`214 meeting transcripts and 3 documents`: the counts of `by_type` above 0."""
     counts = by_type if isinstance(by_type, Mapping) else {}
@@ -310,10 +323,28 @@ def typed_counts(by_type: object) -> str:
     return parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " and " + parts[-1]
 
 
+def _change_counts(change: Mapping[str, Any], kind: str) -> str:
+    """What a pending change deletes: its documents by type, or, for a chat source's
+    retention change that deletes none, the older messages of the threads it cuts."""
+    if kind == "slack" and change.get("cause") == "retention" and not change.get("documents"):
+        return "older messages of chat threads past retention"
+    return typed_counts(change.get("by_type"))
+
+
+def window_words(days: object) -> str:
+    """How far back an assigned source's first run reads, after "First run reads": a
+    number of days, none from before it was added (0), or every item (null)."""
+    if isinstance(days, bool) or not isinstance(days, int):
+        return "every item"
+    if days == 0:
+        return "only items from after the source was added"
+    return f"back {_plural(days, 'day')}"
+
+
 def retention_clause(days: object, scope: object, kind: str) -> str:
     """`30 days after the meeting`, or `none`: counted from the kind's item time, a
-    meeting's start on a recording source and a file's or page's last change elsewhere
-    (a Meet transcript in Drive included)."""
+    meeting's start on a recording source, an issue's last change on a GitHub one and a
+    file's or page's last change elsewhere (a Meet transcript in Drive included)."""
     if not isinstance(days, int) or days <= 0:
         return "none"
     span = _plural(days, "day")
@@ -321,6 +352,8 @@ def retention_clause(days: object, scope: object, kind: str) -> str:
         return f"{span} after the meeting"
     if kind == "slack":
         return f"{span} after the conversation"
+    if kind == "github":
+        return f"{span} after the issue's last change"
     if scope == "discussions":
         return f"{span} after each document's last change, for meeting transcripts"
     return f"{span} after each document's last change"
@@ -411,21 +444,58 @@ def _stop_line(
 
 
 def would_delete_lines(would: Mapping[str, Any]) -> list[str]:
-    """What a change deletes, then what it keeps."""
-    deleted = int(would.get("decisions_deleted") or 0)
-    decisions = f"{'at least ' if would.get('decisions_exact') is False else ''}{deleted}"
-    lines = [
-        f"  Would delete {typed_counts(would.get('by_type'))} and {decisions} decisions mined "
-        "only from them, for good, 1 hour after you confirm."
-    ]
-    if kept := int(would.get("decisions_kept") or 0):
-        lines.append(f"  {_plural(kept, 'decision')} a person kept stay, marked 'Source gone'.")
-    if held := int(would.get("documents_on_hold") or 0):
+    """What a change deletes and the threads it cuts, then what it keeps."""
+    lines: list[str] = []
+    found = _found(would)
+    if found:
+        deleted = int(would.get("decisions_deleted") or 0)
+        decisions = f"{'at least ' if would.get('decisions_exact') is False else ''}{deleted}"
         lines.append(
-            f"  {_plural(held, 'document')} on legal hold are deleted when the hold is released."
+            f"  Would delete {typed_counts(would.get('by_type'))} and {decisions} decisions "
+            "mined only from them, for good, 1 hour after you confirm."
         )
+        if kept := int(would.get("decisions_kept") or 0):
+            lines.append(f"  {_plural(kept, 'decision')} a person kept stay, marked 'Source gone'.")
+        if held := int(would.get("documents_on_hold") or 0):
+            lines.append(
+                f"  {_plural(held, 'document')} on legal hold are deleted when the hold is "
+                "released."
+            )
+    held_threads = int(would.get("shortened_on_hold") or 0)
+    lines += shortened_lines(_shortened(would), timed=not found, held=held_threads)
     if unknown := int(would.get("unknown_time") or 0):
         lines.append(f"  {_plural(unknown, 'document')} have no date and are kept.")
+    return lines
+
+
+def _found(would: Mapping[str, Any]) -> int:
+    """The documents a preview deletes, the held ones included."""
+    return int(would.get("documents") or 0) + int(would.get("documents_on_hold") or 0)
+
+
+def _shortened(would: Mapping[str, Any]) -> int:
+    return int(would.get("shortened") or 0)
+
+
+def _cuts(would: Mapping[str, Any]) -> int:
+    """The threads a preview cuts older messages from, the held ones included."""
+    return _shortened(would) + int(would.get("shortened_on_hold") or 0)
+
+
+def shortened_lines(n: int, *, timed: bool = False, held: int = 0) -> list[str]:
+    """The `n` chat threads a change keeps that lose their messages past retention, then
+    the `held` ones that lose them once the hold is released; `timed` says when, where no
+    line of deleted documents says it."""
+    lines: list[str] = []
+    if n:
+        what = "1 thread loses" if n == 1 else f"{n:,} threads lose"
+        when = ", 1 hour after you confirm" if timed else ""
+        lines.append(f"  {what} older messages, from every earlier version too{when}.")
+    if held:
+        what = (
+            "1 thread on legal hold loses" if held == 1 else f"{held:,} threads on legal hold lose"
+        )
+        lines.append(f"  {what} older messages when the hold is released.")
     return lines
 
 
@@ -477,6 +547,10 @@ def _body(args: argparse.Namespace) -> dict[str, Any]:
         body["retention_days"] = args.retention_days
     if args.retention_scope:
         body["retention_scope"] = args.retention_scope
+    if args.backfill_all:
+        body["backfill_all"] = True
+    elif args.backfill_days is not None:
+        body["backfill_days"] = args.backfill_days
     if args.dry_run:
         body["dry_run"] = True
     if args.confirm:
@@ -497,7 +571,15 @@ def _value_flags(args: argparse.Namespace) -> list[str]:
         flags += ["--retention-days", str(args.retention_days)]
     if args.retention_scope:
         flags += ["--retention-scope", args.retention_scope]
+    if args.backfill_all:
+        flags.append("--backfill-all")
+    elif args.backfill_days is not None:
+        flags += ["--backfill-days", str(args.backfill_days)]
     return flags
+
+
+def _window_asked(args: argparse.Namespace) -> bool:
+    return args.backfill_all or args.backfill_days is not None
 
 
 def _say(out: TextIO, lines: Sequence[str]) -> None:
@@ -525,13 +607,12 @@ def follow_preview_lines(
         f"Delete the transcripts Zoom has deleted, for {_line(name)}: Zoom no longer has "
         f"{missing} of {total} transcripts."
     ]
-    found = int(would.get("documents") or 0) + int(would.get("documents_on_hold") or 0)
     flags = ["--follow-store"]
-    if found:
+    if _found(would):
         lines += would_delete_lines(would)
         digest = str(would.get("preview_sha256") or "")
         flags += ["--confirm", name, "--preview-sha256", digest]
-        expires = f" This preview expires at {_when(would.get('expires_at'))}."
+        expires = f" This preview expires at {utc_minute(would.get('expires_at'))}."
     else:
         expires = ""
     lines.append(f"Nothing was changed (--dry-run).{expires} Apply it with:")
@@ -570,19 +651,21 @@ def preview_lines(
     )
     now = retention_clause(answer.get("retention_days"), answer.get("retention_scope"), kind)
     lines = [f"Retention of {_line(name)}: {asked} (now: {now})."]
+    if _window_asked(args):
+        window = None if args.backfill_all else args.backfill_days
+        lines.append(
+            f"First run reads {window_words(window)} "
+            f"(now: {window_words(answer.get('backfill_days'))})."
+        )
     would = answer.get("would_delete") or {}
-    found = int(would.get("documents") or 0) + int(would.get("documents_on_hold") or 0)
-    if found:
-        lines += would_delete_lines(would)
-    elif unknown := int(would.get("unknown_time") or 0):
-        lines.append(f"  {_plural(unknown, 'document')} have no date and are kept.")
+    lines += would_delete_lines(would)
     if answer.get("retention_unreadable"):
         lines.append(UNREADABLE)
     flags = _value_flags(args)
-    if found:
+    if _found(would) or _cuts(would):
         digest = str(would.get("preview_sha256") or "")
         flags += ["--confirm", name, "--preview-sha256", digest]
-        expires = f" This preview expires at {_when(would.get('expires_at'))}."
+        expires = f" This preview expires at {utc_minute(would.get('expires_at'))}."
     else:
         expires = ""
     lines.append(f"Nothing was changed (--dry-run).{expires} Apply it with:")
@@ -591,9 +674,15 @@ def preview_lines(
 
 
 def answer_lines(
-    answer: Mapping[str, Any], namespace: str, args: argparse.Namespace, kind: str
+    answer: Mapping[str, Any],
+    namespace: str,
+    args: argparse.Namespace,
+    kind: str,
+    *,
+    shortened: int = 0,
 ) -> list[str]:
-    """What an applied call did."""
+    """What an applied call did; `shortened`, the threads its confirmed preview counted
+    as losing older messages."""
     name = str(answer.get("name") or args.name)
     lines: list[str] = []
     change = answer.get("pending_change") if args.cancel_pending == "" else None
@@ -617,10 +706,9 @@ def answer_lines(
             if change.get("cause") == "store_check"
             else f"Retention change {change_id}"
         )
-        lines.append(
-            f"{lead}: {typed_counts(change.get('by_type'))} "
-            f"will be deleted at {_when(change.get('deletes_at'))}."
-        )
+        when = utc_minute(change.get("deletes_at"))
+        lines.append(f"{lead}: {_change_counts(change, kind)} will be deleted at {when}.")
+        lines += shortened_lines(shortened)
         lines += _stop_line(namespace, name, args, change)
     elif answer.get("changed"):
         clause = retention_clause(answer.get("retention_days"), answer.get("retention_scope"), kind)
@@ -628,6 +716,8 @@ def answer_lines(
     else:
         clause = retention_clause(answer.get("retention_days"), answer.get("retention_scope"), kind)
         lines.append(f"Retention of {_line(name)} already reads {clause}; nothing was changed.")
+    if _window_asked(args) and answer.get("changed"):
+        lines.append(f"First run reads {window_words(answer.get('backfill_days'))}.")
     if answer.get("retention_unreadable"):
         lines.append(UNREADABLE)
     return lines
@@ -639,6 +729,7 @@ async def _retention(args: argparse.Namespace, base_url: str | None) -> int:
         namespace = str(agent.namespace)
         body = _body(args)
         kind = ""
+        shortened = 0
         at_terminal = (
             not (args.dry_run or args.preview_sha256 or args.cancel_pending or args.check_store)
             and args.follow_store is not False
@@ -647,10 +738,13 @@ async def _retention(args: argparse.Namespace, base_url: str | None) -> int:
         try:
             if at_terminal:
                 preview = await agent.call(SET_RETENTION, {**body, "dry_run": True})
+                if missed := _missed(preview, body):
+                    return _not_applied(missed)
                 kind = await _kind(agent, args.name)
                 would = preview.get("would_delete") or {}
-                found = int(would.get("documents") or 0) + int(would.get("documents_on_hold") or 0)
-                if found:
+                shortened = _shortened(would)
+                # Cutting older messages from threads takes the confirm, as deleting does.
+                if _found(would) or _cuts(would):
                     _say(out, preview_lines(preview, namespace, args, kind)[:-2])
                     with contextlib.redirect_stdout(out):  # input() prompts there
                         prompt = "Type the source's name to confirm: "
@@ -660,9 +754,6 @@ async def _retention(args: argparse.Namespace, base_url: str | None) -> int:
                         return EXIT_REFUSED
                     body |= {"confirm": typed, "preview_sha256": would.get("preview_sha256")}
             answer = await agent.call(SET_RETENTION, body)
-        except NotAppliedError as e:
-            print(_not_supported(", ".join(e.fields)), file=sys.stderr)
-            return EXIT_REFUSED
         except NotFound as e:
             if not e.detail.get("code"):  # a server a release behind: no route for the op
                 print(_not_supported(SET_RETENTION), file=sys.stderr)
@@ -672,13 +763,15 @@ async def _retention(args: argparse.Namespace, base_url: str | None) -> int:
         except LoomError as e:
             print("\n".join(refusal_lines(e, namespace, args.name, args)), file=sys.stderr)
             return EXIT_REFUSED
+        if missed := _missed(answer, body):
+            return _not_applied(missed)
         if args.json:
             print(json.dumps(answer, indent=2, default=str))
         kind = kind or await _kind(agent, args.name)
         if args.dry_run:
             _say(out, preview_lines(answer, namespace, args, kind))
         else:
-            _say(out, answer_lines(answer, namespace, args, kind))
+            _say(out, answer_lines(answer, namespace, args, kind, shortened=shortened))
     cli_output.print_notes(answer)
     return EXIT_OK
 
@@ -694,6 +787,29 @@ async def _kind(agent: Any, name: str) -> str:
 
 def _not_supported(what: str) -> str:
     return CLI_TEXT["cli.not_supported"].format(field=what, what="changed")
+
+
+def _not_applied(fields: Sequence[str]) -> int:
+    """Fields of the change that the server answered without: the line both CLIs print for
+    them, and exit 1. The same change sent after the upgrade applies the field and leaves
+    what the server applied as it is, so the line asks for that, whatever the server
+    stored. It names the setting, not the `confirm` that only guards it, as the dashboard
+    does."""
+    named = [f for f in fields if f != "confirm"] or fields
+    print(f"loom sources: {cli_output.not_applied_line(named)}", file=sys.stderr)
+    return EXIT_REFUSED
+
+
+# What a retention body carries beside the settings it changes: the source it names and the
+# guard of a confirmed change.
+_NOT_SETTINGS: Final = frozenset({"name", "confirm", "preview_sha256"})
+
+
+def _missed(answer: Mapping[str, Any], body: Mapping[str, Any]) -> list[str]:
+    """The settings of `body` the answer names in `ignored_args`. The op has no entry in
+    `APPLIED_FIELDS`, so the transport raises `NotAppliedError` for none of them: the
+    command reads the answer itself before it words the change as made."""
+    return cli_output.unapplied(answer, (k for k in body if k not in _NOT_SETTINGS))
 
 
 # ---------------------------------------------------------------- show
@@ -724,14 +840,17 @@ def show_lines(answer: Mapping[str, Any], namespace: str, args: argparse.Namespa
         lines.append(f"{no_retention_label(kind, following=following)}.")
     if kind == "recording" and "follow_store" in answer:
         lines += _follow_lines(answer, namespace, name, args)
+    # A source assigned to a worker: the only `mcp` source whose retention is read back.
+    if kind == "mcp" and answer.get("retention_scope") and not answer.get("retention_unreadable"):
+        lines.append(f"First run reads {window_words(answer.get('backfill_days'))}.")
     for change in answer.get("pending_changes") or []:
         if not isinstance(change, Mapping):
             continue
         cause = str(change.get("cause") or "")
         lines.append(
             f"Pending {_line(change.get('id'))} ({_line(cause)}): "
-            f"{typed_counts(change.get('by_type'))} will be deleted at "
-            f"{_when(change.get('deletes_at'))}."
+            f"{_change_counts(change, kind)} will be deleted at "
+            f"{utc_minute(change.get('deletes_at'))}."
         )
         if change.get("confirmed_by") is not None:  # an admin's view
             lines += [f"  {line}" for line in _stop_line(namespace, name, args, change)]
@@ -739,6 +858,8 @@ def show_lines(answer: Mapping[str, Any], namespace: str, args: argparse.Namespa
         lines.append(f"Recording links: {'on' if answer.get('recording_links') else 'off'}.")
     if holds := [str(h) for h in answer.get("hold_ids") or []]:
         lines.append(f"On legal holds: {', '.join(_line(h) for h in holds)}.")
+    if "secret_policy" in answer:
+        lines.append(_secrets_line(answer))
     deferred = answer.get("deferred_deletions")
     if isinstance(deferred, Mapping):
         counts = {str(c): n for c, n in deferred.items() if isinstance(n, int) and n > 0}
@@ -748,17 +869,55 @@ def show_lines(answer: Mapping[str, Any], namespace: str, args: argparse.Namespa
     return lines + cli_source_rules.excluded_lines(answer, namespace, args)
 
 
+# What a source's documents do with a credential-shaped value, by its secret policy.
+_SECRET_WORDS = {
+    "redact": "masked",
+    "hold": "held apart behind a placeholder",
+    "refuse": "the document is not stored",
+}
+
+
+def _secrets_line(answer: Mapping[str, Any]) -> str:
+    """The source's secret policy ('' follows the deployment's default) and how many
+    allow patterns it keeps."""
+    policy = str(answer.get("secret_policy") or "")
+    words = _SECRET_WORDS.get(policy, "as the deployment's default policy says")
+    allowed = answer.get("secret_allow_pattern_count")
+    tail = f"; {_plural(allowed, 'allow pattern')}" if isinstance(allowed, int) and allowed else ""
+    return f"Secrets: {words}{tail}."
+
+
 def _follow_lines(
     answer: Mapping[str, Any], namespace: str, name: str, args: argparse.Namespace
 ) -> list[str]:
-    """A recording source's follow-the-store switch, then its store check when served."""
+    """A recording source's follow-the-store switch, the deletions held while it is on,
+    then its store check when served."""
     following = answer.get("follow_store") is True
     lines = [f"Delete transcripts Zoom has deleted: {'on' if following else 'off'}."]
+    sync = answer.get("sync")
+    held = sync.get("store_deleted_held") if isinstance(sync, Mapping) else None
+    if following and isinstance(held, int) and held > 0:
+        lines += held_lines(held, namespace, name, args)
     check = answer.get("store_check")
     if isinstance(check, Mapping):
         if line := store_check_line(check, namespace, name, args, following=following):
             lines.append(line)
     return lines
+
+
+def held_lines(held: int, namespace: str, name: str, args: argparse.Namespace) -> list[str]:
+    """The copies (transcripts and summaries) of meetings Zoom deleted or trashed that Loom
+    holds, more than it removes at once, and the three commands out of the hold."""
+    off = command(namespace, name, args, "--no-follow-store")
+    check = command(namespace, name, args, "--check-store")
+    on = command(namespace, name, args, "--follow-store", "--dry-run")
+    return [
+        f"  Loom holds {_plural(held, 'copy', 'copies')} of meetings Zoom deleted or trashed, "
+        "more than it removes on its own: none was removed.",
+        f"  To remove them, turn it off: {off}",
+        f"  then check Zoom: {check}",
+        f"  then turn it on again and confirm what the check found: {on}",
+    ]
 
 
 async def _show(args: argparse.Namespace, base_url: str | None) -> int:
@@ -871,9 +1030,8 @@ async def _links(args: argparse.Namespace, base_url: str | None) -> int:
                     ),
                     apply=links_command(args.name, args),
                 )
-        except NotAppliedError:
-            print(_LINKS_UNSUPPORTED, file=sys.stderr)
-            return EXIT_USAGE
+        except NotAppliedError as e:
+            return _not_applied(e.fields)
         except LoomError as e:
             if e.code == "BAD_KIND":  # a replica a release behind refuses the update
                 print(_LINKS_UNSUPPORTED, file=sys.stderr)
@@ -922,9 +1080,8 @@ async def _optout(args: argparse.Namespace, base_url: str | None) -> int:
             answer: Mapping[str, Any] | int = (
                 await send("") if args.clear else await _optout_confirmed(send, args)
             )
-        except NotAppliedError:
-            print(_OPTOUT_NOT_APPLIED, file=sys.stderr)
-            return EXIT_REFUSED
+        except NotAppliedError as e:
+            return _not_applied(e.fields)
         except LoomError as e:
             message = e.detail.get("message") if isinstance(e.detail, Mapping) else None
             print(f"loom sources: {e.code}: {_line(message or e)}", file=sys.stderr)
@@ -974,8 +1131,12 @@ async def _optout_confirmed(
 
 def run(args: argparse.Namespace, base_url: str | None) -> int:
     """Run `loom sources`."""
+    if args.sources_cmd == "catalog":
+        return cli_catalog.run(args, base_url)
     if args.sources_cmd == "rules":
         return cli_source_rules.run(args, base_url)
+    if args.sources_cmd == "held":
+        return cli_source_held.run(args, base_url)
     if args.sources_cmd == "optout-reaction":
         if args.clear and args.confirm:
             print(_CONFIRM_WITH_CLEAR, file=sys.stderr)
@@ -996,6 +1157,7 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
         or args.dry_run
         or args.confirm
         or args.preview_sha256
+        or _window_asked(args)
     )
     if args.cancel_pending and (values or args.check_store):
         print("loom sources retention: --cancel-pending goes alone", file=sys.stderr)
@@ -1007,6 +1169,13 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
         print(
             "loom sources retention: --retention-days takes 1 to 36500; clear it with "
             "--no-retention",
+            file=sys.stderr,
+        )
+        return EXIT_USAGE
+    if args.backfill_days is not None and not 0 <= args.backfill_days <= 36500:
+        print(
+            "loom sources retention: --backfill-days takes 0 to 36500; read every item with "
+            "--backfill-all",
             file=sys.stderr,
         )
         return EXIT_USAGE

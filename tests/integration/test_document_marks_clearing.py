@@ -322,7 +322,7 @@ async def test_an_agent_needs_a_note_and_its_channel_is_mcp(repo: _Repo) -> None
         await _confirm(repo, uri, ("Billing", changed))
     assert e.value.extra["reason"] == "note_required"
     with as_agent(repo.ns, repo.trunk):
-        with invocation.mcp_call({}, {}, "knowledge.update_metadata"):
+        with invocation.mcp_call({}, {}, "knowledge.update_metadata", toolset="core"):
             out = await _confirm(
                 repo, uri, ("Billing", changed), note=NOTE, client_channel="dashboard"
             )

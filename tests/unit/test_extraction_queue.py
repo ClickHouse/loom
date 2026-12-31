@@ -9,6 +9,7 @@
   contract), claims carry a lease, and failures back off to `pending` until
   `max_attempts` parks the row `failed`.
 - `pending_extraction` on search/ask is cached per scope and fail-quiet.
+- A session waits while a window its caller queued is pending, running or held.
 
 CH-free: the CH client is a stub.
 """
@@ -38,6 +39,7 @@ from server.memory.workers import extraction_queue as worker
 from server.observability import cost_accumulator, degradations
 from server.observability.budget import budget_snapshot
 from server.workers.status import get_registry
+from tests.fixtures.ledger_rows import insert_sql
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 from tests.unit.principals import principal
 
@@ -706,6 +708,71 @@ def test_extraction_status_for_a_user_bound_token_lists_only_its_users_batches()
     assert "user_id = {scope_uid:String}" in sql and params["scope_uid"] == "u1"
 
 
+def _session_window(**kw: Any) -> str:
+    """An insert of one queue row of session `s1`, its columns overridden by `kw`."""
+    from clickhouse_connect.driver.binding import format_query_value
+
+    row = {
+        "org": "o",
+        "namespace": "n",
+        "agent": "a",
+        "user_id": "u1",
+        "session_id": "s1",
+        "queue_id": "q1",
+        "payload": "{}",
+        "status": q.STATUS_PENDING,
+        "last_error": "",
+        "version": 1,
+        "enqueued_by": "sa:x",
+        **kw,
+    }
+    values = ", ".join(str(format_query_value(v)) for v in row.values())
+    return f"INSERT INTO {q.TABLE} ({', '.join(row)}) VALUES ({values})"
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("rows", "waiting"),
+    [
+        ([{}], True),
+        ([{"status": q.STATUS_RUNNING}], True),
+        ([{"status": q.STATUS_RUNNING, "last_error": "held: refused"}], True),
+        ([{"status": q.STATUS_DONE}], False),
+        ([{"status": q.STATUS_FAILED}], False),
+        ([{"session_id": "s2"}], False),
+        ([{"user_id": "u2"}], False),
+        ([{"agent": "b"}], False),
+        ([{"enqueued_by": "sa:y"}], False),
+        ([{}, {"status": q.STATUS_DONE, "version": 2}], False),
+    ],
+    ids=[
+        "pending",
+        "running",
+        "held",
+        "done",
+        "failed",
+        "another session",
+        "another user",
+        "another agent",
+        "another principal's",
+        "extracted since",
+    ],
+)
+async def test_a_session_waits_while_a_window_its_caller_queued_is_not_yet_extracted(
+    rows: list[dict[str, Any]], waiting: bool
+) -> None:
+    """Fails when the ClickHouse queue answers that session `s1` waits for a window done,
+    failed or of another identity, which would refuse its attributed captures until the
+    queue's TTL, or for one another principal queued, which would tell the caller whether
+    that session has any; or misses a pending, running or held window the caller queued,
+    which a later window would then overtake."""
+    from tests.unit.clickhouse_local import LocalCH
+
+    ch = LocalCH(ddl("memory_extraction_queue"), *(_session_window(**row) for row in rows))
+    assert await q.session_waiting("o", "n", "a", "u1", "s1", enqueued_by="sa:x", ch=ch) is waiting
+
+
 # ------------------------------------------------- ordering
 
 
@@ -902,8 +969,9 @@ def _ledger(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
     return emitted
 
 
-def _session_row(org: str, namespace: str, session: str) -> dict[str, Any]:
-    """One claimed request of `session`, whose stored payload names the row's scope."""
+def _session_row(org: str, namespace: str, session: str, run_id: str = "-") -> dict[str, Any]:
+    """One claimed request of `session`, whose stored payload names the row's scope and the
+    run it was sent under."""
     row = _stored_row(
         queue_id=f"q-{session}",
         org=org,
@@ -913,7 +981,7 @@ def _session_row(org: str, namespace: str, session: str) -> dict[str, Any]:
         session_id=session,
     )
     payload = json.loads(row["payload"])
-    payload.update(org=org, namespace=namespace, session_id=session)
+    payload.update(org=org, namespace=namespace, session_id=session, run_id=run_id)
     row["payload"] = json.dumps(payload)
     return row
 
@@ -944,14 +1012,19 @@ def _spending(
 
 
 @pytest.mark.asyncio
-async def test_each_replayed_request_bills_its_own_tenant_and_session(
+async def test_each_replayed_request_bills_its_own_tenant_session_and_run(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Two namespaces replay at once. Each request's spend lands on its own ledger row,
     and the pass, which the supervisor bills to no tenant, keeps none of it."""
     emitted = _ledger(monkeypatch)
-    rows = [_session_row("org-a", "one", "s1"), _session_row("org-b", "two", "s2")]
+    rows = [_session_row("org-a", "one", "s1", "run-1"), _session_row("org-b", "two", "s2")]
     _spending(monkeypatch, rows, {"s1": (1000, 100), "s2": (7000, 700)})
+
+    async def not_closed(*_run: str) -> str:
+        return ""
+
+    monkeypatch.setattr("server.tasks.app.run.closed_retain", not_closed)
 
     with cost_accumulator.isolated_op() as of_the_pass:
         res = await worker.run_pass(worker.ExtractionQueueConfig(namespace_concurrency=2))
@@ -959,7 +1032,7 @@ async def test_each_replayed_request_bills_its_own_tenant_and_session(
     assert res.done_count == 2 and len(emitted) == 2
     assert {(e.operation, e.kind) for e in emitted} == {("worker.extraction_queue", "worker")}
     billed = {
-        (e.org, e.namespace, e.agent, e.user_id, e.session_id): (
+        (e.org, e.namespace, e.agent, e.user_id, e.session_id, e.run_id): (
             e.input_tokens,
             e.output_tokens,
             e.llm_calls,
@@ -967,8 +1040,8 @@ async def test_each_replayed_request_bills_its_own_tenant_and_session(
         for e in emitted
     }
     assert billed == {
-        ("org-a", "one", "agent-s1", "user-s1", "s1"): (1000, 100, 1),
-        ("org-b", "two", "agent-s2", "user-s2", "s2"): (7000, 700, 1),
+        ("org-a", "one", "agent-s1", "user-s1", "s1", "run-1"): (1000, 100, 1),
+        ("org-b", "two", "agent-s2", "user-s2", "s2", ""): (7000, 700, 1),
     }
     assert (of_the_pass.llm_calls, of_the_pass.llm_input_tokens) == (0, 0)
 
@@ -1009,8 +1082,8 @@ async def test_a_replays_stored_row_is_spend_of_its_namespace_and_its_user(
     tables = ("agent_events", "agent_events_private", "agent_spend_hourly", "namespaces")
     ch = KeptCH(tmp_path, *(ddl(t) for t in tables))
     (row,) = (event.to_row() for event in emitted)
-    del row["args"]  # empty, the column's default: the local insert cannot type an empty map
-    await ch.insert("loom.agent_events", [row])
+    # typed by the table's columns: JSON inference reads `cost_by_model`'s tuples as arrays
+    ch.create(insert_sql("loom.agent_events", [row]))
 
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
 
@@ -1775,8 +1848,7 @@ class _RunWorld:
             user_id="u1",
             memory_id=_memory_id(n),
             memory_key=f"k{n}",
-            run_id=RUN,
-            **{"confidence": 0.8, **cols},
+            **{"run_id": RUN, "confidence": 0.8, **cols},
         )
         return _memory_id(n)
 
@@ -1813,9 +1885,18 @@ class _RunWorld:
         return None
 
     async def write_versions_by_ids(
-        self, org: str, ids: list[str], update: Any, *, namespace: str, ch: Any = None
+        self,
+        org: str,
+        ids: list[str],
+        update: Any,
+        *,
+        namespace: str,
+        ch: Any = None,
+        skip: Any,
+        strong: bool,
     ) -> int:
-        self.revised.append(list(ids))
+        ids = [mid for mid in ids if not skip(self.heads[mid])]
+        self.revised.append(ids)
         for mid in ids:
             changed = dict(update(self.heads[mid]))
             self.versions[self.heads[mid].memory_key] = changed.pop("version")
@@ -2040,6 +2121,60 @@ async def test_a_replay_whose_run_closes_mid_handler_demotes_once(
     assert world.confidence() == {"k2": 0.4}
     assert world.revised == [[_memory_id(2)]]  # the close's write, and no second one
     assert world.reemitted == {"k2": [{"confidence": 0.4, "version": world.versions["k2"]}]}
+
+
+async def test_a_deferred_call_not_yet_published_is_done_and_its_rows_demoted(
+    monkeypatch: pytest.MonkeyPatch, run_world: Any
+) -> None:
+    """Fails when a replay whose rows are committed but not yet in ClickHouse is a failed
+    attempt, which extracts the turns again, or when those rows keep full confidence under a
+    run closed with `demote`: Postgres holds them. Their vectors are not there to demote
+    yet, so the copy is recorded for the projection repair."""
+    import server.memory.app.extract.handler as mx
+    from server.core import pg
+    from server.core.pg_lease import PublicationPending
+    from server.memory import store as memory_repo
+    from server.memory.api.models_bulk import MemorySetFromMessagesOutput
+    from server.memory.app import expiry
+
+    world = run_world(_run("completed", retain="demote"))
+    recorded: list[Any] = []
+
+    async def heads(_org: str, _ns: str, ids: list[str]) -> dict[str, Any]:
+        return {mid: world.heads[mid] for mid in ids}
+
+    async def no_vector(*_: Any, **__: Any) -> int:
+        return 0
+
+    async def record(items: list[Any], *_: Any, **__: Any) -> None:
+        recorded.extend(items)
+
+    async def none_shared(*_: Any, **__: Any) -> set[str]:
+        return set()
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(memory_repo, "heads_by_ids_for_write", heads)
+    monkeypatch.setattr(memory_repo, "reemit_embedding_rows_for_keys", no_vector)
+    monkeypatch.setattr("server.memory.app.run_retention.promoted_keys_of", none_shared)
+    monkeypatch.setattr(expiry, "record_mirror_failures", record)
+    asked = []
+
+    async def pending(_input: Any, **_: Any) -> Any:
+        asked.append(1)
+        refusal = PublicationPending()
+        refusal.answer = MemorySetFromMessagesOutput(
+            written=[_wrote(world, 2), _wrote(world, 3, run_id="another"), _restated(1)]
+        )
+        raise refusal
+
+    monkeypatch.setattr(mx, "handle_memory_set_from_messages", pending)
+    payload, _, _ = q.payload_for(_input(run_id=RUN), scope=OWN_USER)
+    row = {"org": "o", "namespace": "n", "user_id": "u1", "payload": payload}
+    assert await queue.replay_row(row) == 3
+    assert (asked, world.confidence()) == ([1], {"k2": 0.4, "k3": 0.8})
+    assert world.retention_reads == []  # ClickHouse is not asked for a row it may not hold
+    [(key, version, action)] = recorded
+    assert (key[-1], version, action) == ("k2", world.versions["k2"], "demote")
 
 
 async def test_a_late_retention_that_fails_keeps_the_replays_count(

@@ -5,7 +5,7 @@ last key of the page before, the checks whose key has a head are enqueued due no
 transaction that locks those heads first, unstorable and headless checks are skipped and
 counted, an unfinished erasure's scope is not left out, nothing is written to ClickHouse
 and no cursor is recorded; a second boot reads nothing, and under the ClickHouse
-authority the boot sends no statement."""
+authority the boot sends no statement. A carried check keeps its choice (`refuse_value`)."""
 
 from __future__ import annotations
 
@@ -13,7 +13,6 @@ import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
-from uuid import uuid4
 
 import pytest
 
@@ -53,8 +52,8 @@ def _ident(check: dict[str, Any]) -> tuple[str, ...]:
 
 class _ClickHouse:
     """The owed rows of loom.delete_version_checks, read a page at a time in sort-key order
-    past the key a read binds; each read's tag and consistency are kept. Every write
-    fails."""
+    past the key a read binds, each row holding the columns the read selects; each read's
+    tag and consistency are kept. Every write fails."""
 
     def __init__(self, owed: list[dict[str, Any]]) -> None:
         self.owed = sorted(owed, key=lambda c: tuple(c[k] for k in SORT_KEY))
@@ -69,7 +68,8 @@ class _ClickHouse:
         )
         after = tuple(params[k] for k in SORT_KEY) if "org" in params else None
         rows = [c for c in self.owed if after is None or tuple(c[k] for k in SORT_KEY) > after]
-        return rows[: params["limit"]]
+        selected = sql.split("SELECT", 1)[1].split("FROM", 1)[0].replace(",", " ").split()
+        return [{k: c[k] for k in selected if k in c} for c in rows[: params["limit"]]]
 
     async def insert(self, *_: Any, **__: Any) -> None:
         raise AssertionError("the carry writes nothing to ClickHouse")
@@ -97,7 +97,15 @@ class _Postgres:
         yield _Conn(self)
 
     def jobs(self) -> list[tuple[Any, ...]]:
-        return [args for t in self.committed for sql, args in t if sql == jobs._INSERT]
+        """Each job enqueued, as (org, id, kind, namespace, fair_key, dedup_key, payload,
+        delay_s): the rows of `jobs._INSERT_ALL`'s first eight arrays."""
+        return [
+            job
+            for t in self.committed
+            for sql, args in t
+            if sql == jobs._INSERT_ALL
+            for job in zip(*args[:8], strict=True)
+        ]
 
 
 class _Conn:
@@ -110,14 +118,11 @@ class _Conn:
         self.statements.append((sql, args))
         return sorted(k for k in set(zip(*args, strict=True)) if k in self.db.heads)
 
-    async def fetchval(self, sql: str, *args: Any) -> Any:
-        assert sql == jobs._INSERT
-        self.statements.append((sql, args))
-        return uuid4()
-
-    # The step's record, on the boot's own session.
+    # The page's jobs, and the step's record on the boot's own session.
     async def execute(self, sql: str, *args: Any) -> None:
-        if sql == mode_steps._PASS:
+        if sql == jobs._INSERT_ALL:
+            self.statements.append((sql, args))
+        elif sql == mode_steps._PASS:
             self.db.passed = True
         else:
             assert sql == mode_steps._LOCK, "the step records no cursor"
@@ -152,6 +157,9 @@ def stores(monkeypatch: pytest.MonkeyPatch) -> Any:
         monkeypatch.setattr(pg, "transaction", db.transaction)
         monkeypatch.setattr(pg, "migration_session", db.session)
         monkeypatch.setattr(mode_steps, "open_steps", open_steps)
+        # The one step these fakes hold: the boot runs no other.
+        step = delete_checks_boot.STEP
+        monkeypatch.setattr(boot, "MODE_STEPS", {step: boot.MODE_STEPS[step]})
         monkeypatch.setattr(pg_ledger, "uncompleted_scopes", scopes)
         monkeypatch.setattr(delete_checks_boot, "_PAGE", 2)
         monkeypatch.setattr(settings, "ch_read_your_writes", False)
@@ -183,12 +191,13 @@ async def test_the_boot_carries_each_owed_check_with_a_head_and_a_second_boot_re
     assert len(db.committed) == 3
     for statements in db.committed:
         assert statements[0][0] == pg_delete_checks._HEADS
-        assert {sql for sql, _ in statements[1:]} <= {jobs._INSERT}
+        # The page's jobs in one statement.
+        assert len(statements) <= 2 and {sql for sql, _ in statements[1:]} <= {jobs._INSERT_ALL}
     carried = [c for c in owed if c["memory_key"] != "k4"]
-    assert sorted(args[9] for args in db.jobs()) == sorted(
+    assert sorted(job[5] for job in db.jobs()) == sorted(
         pg_delete_checks.dedup_key(c) for c in carried
     )
-    assert {args[12] for args in db.jobs()} == {0.0}  # due now
+    assert {job[7] for job in db.jobs()} == {0.0}  # due now
     assert db.passed
     # The carry logs its counts, and the step's closing line claims no copy.
     logged = [r.getMessage() for r in caplog.records]
@@ -198,6 +207,41 @@ async def test_the_boot_carries_each_owed_check_with_a_head_and_a_second_boot_re
     again = _ClickHouse(owed + odd)
     await boot.carry_moved_queues(again)
     assert again.reads == [] and len(db.jobs()) == 4
+
+
+async def test_a_carried_check_keeps_its_choice(stores: Any) -> None:
+    """Fails when the carry reads the owed checks without their choice, or enqueues a
+    withdrawal's job as a refusing delete's: the worker under the Postgres authority would
+    then record a refusal for a withdrawal whose tombstone is missing. A row with no
+    choice, as one of a build that does not write it reads back, is carried as refusing."""
+    owed = [_check(1, refuse_value=0), _check(2, refuse_value=1), _check(3)]
+    ch, db = stores(owed, heads=owed)
+    await delete_checks_boot.carry(ch)
+    choices = {job[5]: job[6]["users"]["u"]["refuse_value"] for job in db.jobs()}
+    assert choices == {
+        pg_delete_checks.dedup_key(owed[0]): False,
+        pg_delete_checks.dedup_key(owed[1]): True,
+        pg_delete_checks.dedup_key(owed[2]): True,
+    }
+    assert [type(choice) for choice in choices.values()] == [bool] * 3
+
+
+async def test_a_carry_keeps_two_checks_of_one_version_with_different_choices(
+    stores: Any,
+) -> None:
+    """ClickHouse-only holds one row a removal, its sort key ending in the tombstone, so a
+    withdrawal's check and a delete's of one version can both be owed. Fails when the
+    carry names both jobs alike: the batch enqueues the first of two specs that share a
+    dedup key, so one removal's check would never run."""
+    owed = [_check(1, tombstone=21, refuse_value=0), _check(1, tombstone=22, refuse_value=1)]
+    ch, db = stores(owed, heads=owed[:1])
+    assert (await delete_checks_boot.carry(ch)).carried == 2
+    carried = {job[5]: job[6]["users"]["u"] for job in db.jobs()}
+    assert {name: owed["refuse_value"] for name, owed in carried.items()} == {
+        pg_delete_checks.dedup_key(owed[0]): False,
+        pg_delete_checks.dedup_key(owed[1]): True,
+    }
+    assert sorted(owed["tombstone"] for owed in carried.values()) == [21, 22]
 
 
 async def test_a_carry_counts_what_it_skipped(stores: Any) -> None:

@@ -50,6 +50,7 @@ from server.identity.api.models_instance import (
     TransferListInput,
 )
 from server.identity.app import instance_transfers as h
+from server.identity.app import transfers_restore
 from server.identity.domain.instance_map import (
     DELETED_VERSION,
     MAP_ORGS_MAX,
@@ -60,6 +61,7 @@ from server.identity.domain.instance_map import (
     quoted,
 )
 from server.identity.store import instance_transfers as store
+from server.identity.store import pg_transfers
 from server.observability.event_args import bounded_error
 from server.operations.base import Role
 from server.settings import settings
@@ -114,9 +116,20 @@ class _Store:
                 r["status"] in ("queued", "running")
                 or (r["status"] == "receiving" and r["updated_at"] < idle_before)
             )
-            and (r["kind"] == "upload" or r["id"] not in waiting)
+            and (r["kind"] in ("upload", "absorb") or r["id"] not in waiting)
         ]
         return sorted(rows, key=lambda r: r["created_at"])[:limit]
+
+    async def open_absorbs(self) -> list[dict[str, Any]]:
+        rows = [
+            r
+            for r in self.rows.values()
+            if r["kind"] == "absorb" and r["apply"] and r["status"] in ("queued", "running")
+        ]
+        return [
+            {"id": r["id"], "source": r["source"]}
+            for r in sorted(rows, key=lambda r: r["created_at"])
+        ]
 
     async def put_part(self, transfer_id: str, seq: int, data: bytes, expires_at: Any) -> None:
         self.parts[(transfer_id, seq)] = data
@@ -183,6 +196,7 @@ def ledger(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[_Store]:
         "get",
         "recent",
         "open_transfers",
+        "open_absorbs",
         "put_part",
         "part",
         "held_parts",
@@ -737,7 +751,11 @@ async def test_an_upload_that_stops_taking_parts_is_failed_and_dropped(ledger: _
 
 
 def _planned(problems: list[str], digest: str = "d1" * 8) -> Any:
-    plan = SimpleNamespace(problems=problems, digest=digest)
+    plan = SimpleNamespace(
+        problems=problems,
+        digest=digest,
+        namespaces=[SimpleNamespace(target_org="t", action="merge")],
+    )
     return SimpleNamespace(
         plan=plan, targets={}, orgs=["t"], lines=["  namespace a/n → create t/n"]
     )
@@ -751,6 +769,7 @@ async def _imported(
     *,
     erase: bool = False,
     erase_org: str = "t",
+    refuse_during: str = "",
     suspend_at_hold: bool = False,
     **inp: Any,
 ) -> dict[str, Any]:
@@ -764,12 +783,32 @@ async def _imported(
 
     async def plan_import(ch: Any, bundle: Any, rules: Any) -> Any:
         assert bundle.manifest["orgs"] == ["a"] and rules.orgs == {"a": "t"}
-        if erase:
+        if erase or refuse_during == "plan":
             ledger.erase("e1", orgs=[erase_org])
+        if refuse_during == "plan":
+            raise TransferRefused("destination erasure")
         return planned
 
     async def apply(ch: Any, bundle: Any, p: Any, targets: Any) -> dict[str, Any]:
         assert held == ["t"]  # the target orgs are admitted first
+        if refuse_during == "busy":
+            from server.cli.instance_bundle import ImportBusy
+
+            raise ImportBusy("still draining")
+        if refuse_during == "pending":
+            from server.cli.instance_bundle import DestinationErasure
+
+            ledger.erase("e1", orgs=[erase_org])
+            raise DestinationErasure("registered and waiting")
+        if refuse_during == "apply":
+            ledger.erase("e1", orgs=[erase_org])
+            raise TransferRefused("destination erasure")
+        if refuse_during == "same_label":
+            # A session deletion in each org with the same namespace and minute.
+            ledger.erase("a session delete in team", orgs=["a", "t"])
+            raise TransferRefused("interrupted")
+        if refuse_during == "finish":
+            ledger.erase("e1", orgs=[erase_org])
         return {"namespaces": 1}
 
     async def ensure_held(org: str, auth: Any) -> None:
@@ -855,6 +894,59 @@ async def test_an_import_is_not_applied_after_an_erasure_in_its_orgs(
     # Nor an older version holding the map; the outcome itself stays.
     assert ledger.pruned[row["id"]] == row["version"] and row["id"] not in ledger.mapped
     assert ledger.rows[row["bundle_id"]]["status"] == "ready"  # it holds no target org
+
+
+async def test_an_import_waits_out_its_previous_lease_without_spending_an_attempt(
+    ledger: _Store, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    row = await _imported(
+        ledger,
+        monkeypatch,
+        tmp_path,
+        _planned([]),
+        refuse_during="busy",
+        apply=True,
+        expect_plan="d1" * 8,
+    )
+    assert (row["status"], row["attempts"], row["error"]) == ("queued", 0, "")
+
+
+@pytest.mark.parametrize("phase", ["plan", "apply", "pending", "finish"])
+async def test_a_destination_erasure_drops_the_map_and_needs_no_second_request(
+    ledger: _Store, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog, phase: str
+) -> None:
+    row = await _imported(
+        ledger,
+        monkeypatch,
+        tmp_path,
+        _planned([]),
+        refuse_during=phase,
+        apply=True,
+        expect_plan="d1" * 8,
+    )
+    assert (row["status"], row["map_yaml"], row["result"]) == ("failed", "", "")
+    assert row["id"] not in ledger.mapped
+    assert "(e1)" in row["error"]
+    assert "request them again" not in caplog.text
+    assert "rows already written" not in row["error"]
+
+
+@pytest.mark.parametrize("phase", ["apply", "same_label"])
+async def test_a_remapped_source_erasure_does_not_claim_it_covered_destination_writes(
+    ledger: _Store, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog, phase: str
+) -> None:
+    row = await _imported(
+        ledger,
+        monkeypatch,
+        tmp_path,
+        _planned([]),
+        refuse_during=phase,
+        erase_org="a",
+        apply=True,
+        expect_plan="d1" * 8,
+    )
+    assert "request them again" in caplog.text
+    assert "rows already written" in row["error"]
 
 
 async def test_an_import_an_erasure_of_its_source_ended_drops_the_bundle_too(
@@ -1148,6 +1240,210 @@ async def test_the_erasure_read_takes_its_orgs_in_parts_that_each_fit_a_field() 
     assert all(len(format_bind_value(part).encode()) <= FIELD_BYTES for part in ch.parts)
     every = sorted(f"e{9 - n}-{i}" for n in range(1, len(ch.parts) + 1) for i in range(6))
     assert ids == every[:10] and ids[0] == f"e{9 - len(ch.parts)}-0"
+
+
+def test_the_orgs_of_an_import_job_include_those_its_map_names() -> None:
+    """Its bundle's orgs, each org an entry of its map names and the target orgs they land
+    in, as the org index was written for it. A job with no map names its `orgs` alone."""
+    mapped = json.dumps(
+        {"orgs": {"acme": "acme-eu"}, "subjects": {"globex/u1@example.com": "keep"}}
+    )
+    row = {"kind": "import", "orgs": ["acme"], "map_yaml": mapped}
+    assert sorted(transfers_restore.named(row)) == ["acme", "acme-eu", "globex"]
+    assert sorted(transfers_restore.named(row)) == sorted(named_orgs(["acme"], load_map(mapped)))
+    for kind in ("import", "export", "upload"):
+        bare = {"kind": kind, "orgs": ["acme", "globex"], "map_yaml": ""}
+        assert transfers_restore.named(bare) == ["acme", "globex"]
+
+
+async def test_a_reconcile_finds_each_job_the_org_index_does_not_name_for_one_of_its_orgs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The org index decides. A job that names an org the index holds no row of it for is
+    found, and one whose stored map does not parse is found and listed apart. A job the
+    index names for each of its orgs, and one that names no org, are left."""
+    mapped = json.dumps({"orgs": {"acme": "acme-eu"}})
+    held: dict[str, tuple[dict[str, Any], set[str]]] = {
+        "t1-export-named": ({"orgs": ["acme", "globex"], "map_yaml": ""}, {"acme", "globex", "x"}),
+        "t2-export-short": ({"orgs": ["acme", "globex"], "map_yaml": ""}, {"globex"}),
+        "t3-import-named": ({"orgs": ["acme"], "map_yaml": mapped}, {"acme", "acme-eu"}),
+        "t4-import-short": ({"orgs": ["acme"], "map_yaml": mapped}, {"acme"}),
+        "t5-import-unparsed": ({"orgs": ["acme"], "map_yaml": "orgs: ["}, {"acme"}),
+        "t6-upload-open": ({"orgs": [], "map_yaml": ""}, set()),
+        "t7-export-unnamed": ({"orgs": ["acme"], "map_yaml": ""}, set()),
+    }
+    asked: list[list[str]] = []
+
+    async def page(after: str, limit: int) -> list[dict[str, Any]]:
+        later = sorted(i for i in held if i > after)[:limit]
+        return [{"id": i, **held[i][0]} for i in later]
+
+    async def indexed_orgs(ids: list[str], *, ch: Any) -> dict[str, set[str]]:
+        asked.append(ids)
+        return {i: held[i][1] for i in ids if held[i][1]}
+
+    monkeypatch.setattr(pg_transfers, "page", page)
+    monkeypatch.setattr(store, "indexed_orgs", indexed_orgs)
+    monkeypatch.setattr(transfers_restore, "_PAGE", 3)
+    found = await transfers_restore.unindexed(object())
+    assert found.ids == [
+        "t2-export-short",
+        "t4-import-short",
+        "t5-import-unparsed",
+        "t7-export-unnamed",
+    ]
+    assert found.unparsed == ["t5-import-unparsed"]
+    assert asked == [sorted(held)[:3], sorted(held)[3:6], sorted(held)[6:]]
+
+
+async def test_a_reconcile_finds_no_job_when_a_read_of_the_org_index_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A page whose index read fails is not read as a page the index names no org for: the
+    error leaves the function, and no job of that page or a later one is found."""
+    ids = [f"t{n}" for n in range(1, 6)]
+    asked: list[list[str]] = []
+
+    async def page(after: str, limit: int) -> list[dict[str, Any]]:
+        later = [i for i in ids if i > after][:limit]
+        return [{"id": i, "orgs": ["acme"], "map_yaml": ""} for i in later]
+
+    async def indexed_orgs(some: list[str], *, ch: Any) -> dict[str, set[str]]:
+        asked.append(some)
+        if len(asked) == 2:
+            raise RuntimeError("the index read failed")
+        return {i: {"acme"} for i in some}
+
+    monkeypatch.setattr(pg_transfers, "page", page)
+    monkeypatch.setattr(store, "indexed_orgs", indexed_orgs)
+    monkeypatch.setattr(transfers_restore, "_PAGE", 2)
+    with pytest.raises(RuntimeError, match="the index read failed"):
+        await transfers_restore.unindexed(object())
+    assert asked == [ids[:2], ids[2:4]]
+
+
+async def test_the_job_page_reads_every_transfer_job_in_id_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under the store's org and kind, whatever the job's state, from the first id and then
+    after the last one read; a row holds its map and no result."""
+    from server.core import pg
+    from server.identity.domain.transfer_jobs import KIND, ORG
+
+    row = store.new_row("import", "done", "user:admin", 24, orgs=["acme"], map_yaml="orgs: {}")
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        sent.append((sql, args))
+        return [{"id": uuid.UUID(int=7), "payload": pg_transfers.payload(row)}]
+
+    monkeypatch.setattr(pg, "fetch", fetch)
+    [read] = await pg_transfers.page("", 50)
+    assert read == {**{f: row[f] for f in pg_transfers.FIELDS}, "id": str(uuid.UUID(int=7))}
+    await pg_transfers.page(read["id"], 50)
+    assert [args for _, args in sent] == [
+        (ORG, KIND, uuid.UUID(int=0), 50),
+        (ORG, KIND, uuid.UUID(int=7), 50),
+    ]
+    sql = sent[0][0]
+    assert "WHERE org = $1 AND kind = $2 AND id > $3 ORDER BY id LIMIT $4" in sql
+    assert "state" not in sql and "jsonb_build_object('result', '')" in sql
+
+
+async def test_the_index_read_takes_its_transfers_in_parts_that_each_fit_a_field() -> None:
+    """Each read binds what one form field carries, and the orgs of every part are merged
+    by transfer; a transfer the index names no org for has no entry."""
+
+    class _Ch:
+        def __init__(self) -> None:
+            self.parts: list[list[str]] = []
+
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            assert (
+                "FROM loom.instance_transfer_orgs WHERE transfer_id IN {ids:Array(String)}" in sql
+            )
+            self.parts.append(params["ids"])
+            first = params["ids"][0]
+            return [{"transfer_id": first, "org": o} for o in ("acme", f"org-{len(self.parts)}")]
+
+    ch = _Ch()
+    ids = [f"{i:05d}-" + "x" * 40 for i in range(3000)]  # about 150 KB
+    named = await store.indexed_orgs(ids, ch=ch)  # type: ignore[arg-type]
+    assert len(ch.parts) > 1 and [i for part in ch.parts for i in part] == ids
+    assert all(len(format_bind_value(part).encode()) <= FIELD_BYTES for part in ch.parts)
+    assert named == {part[0]: {"acme", f"org-{n}"} for n, part in enumerate(ch.parts, 1)}
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse not installed")
+async def test_the_open_absorbs_are_those_that_apply_queued_or_running(tmp_path: Path) -> None:
+    """`open_absorbs`, which keeps a second absorb pass or abandon from being queued beside
+    one (`instance_transfers._refuse_beside`), reads the absorb transfers that apply and
+    are queued or running, oldest first, each at its latest version: no plan, no transfer
+    that ended and no other kind."""
+    ch = KeptCH(tmp_path, ddl("instance_transfers"))
+    for tid, kind, apply, status, minute, version in (
+        ("a3", "absorb", True, "running", 3, 1),
+        ("a1", "absorb", True, "queued", 1, 1),
+        ("a2", "absorb", False, "queued", 2, 1),
+        ("a4", "absorb", True, "queued", 4, 1),
+        ("a4", "absorb", True, "done", 4, 2),
+        ("e1", "export", True, "queued", 0, 1),
+    ):
+        await ch.execute(
+            "INSERT INTO loom.instance_transfers (id, version, kind, status, requested_by, "
+            "apply, source, created_at, updated_at, expires_at) VALUES ({id:String}, "
+            "{v:UInt64}, {k:String}, {s:String}, 'root', {a:Bool}, {src:String}, "
+            "toDateTime64('2030-01-01 00:00:00', 3, 'UTC') + toIntervalMinute({m:UInt32}), "
+            "now64(3), toDateTime64('2099-01-01 00:00:00', 3, 'UTC'))",
+            {
+                "id": tid,
+                "v": version,
+                "k": kind,
+                "s": status,
+                "a": apply,
+                "src": f"{{{tid}}}",
+                "m": minute,
+            },
+        )
+    assert await store.open_absorbs(ch=ch) == [  # type: ignore[arg-type]
+        {"id": "a1", "source": "{a1}"},
+        {"id": "a3", "source": "{a3}"},
+    ]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse not installed")
+async def test_an_absorb_is_a_leftover_for_its_credentials_only_once_it_ended(
+    tmp_path: Path,
+) -> None:
+    """An absorb that ended, done or failed, with an older version that still holds its
+    sealed credentials is a leftover, whose older versions the worker drops. A queued or
+    running absorb is none, whatever its latest version's `sealed` reads. The rows go in
+    one part that the insert does not collapse, so no merge drops an older version before
+    the read."""
+    ch = KeptCH(tmp_path, ddl("instance_transfers"), ddl("instance_transfer_parts"))
+    rows = (
+        ("done", "queued", "x", 1),
+        ("done", "done", "", 2),
+        ("failed", "running", "x", 1),
+        ("failed", "failed", "", 2),
+        ("live", "queued", "x", 1),
+        ("live", "running", "", 2),
+        ("held", "queued", "x", 1),
+        ("held", "running", "x", 2),
+    )
+    await ch.execute(
+        "INSERT INTO loom.instance_transfers (id, version, kind, status, requested_by, apply, "
+        "sealed, created_at, updated_at, expires_at) SELECT r.1, r.2, 'absorb', r.3, 'root', "
+        "true, r.4, now64(3), now64(3), toDateTime64('2099-01-01 00:00:00', 3, 'UTC') "
+        "FROM (SELECT arrayJoin({rows:Array(Tuple(String, UInt64, String, String))}) AS r) "
+        "SETTINGS optimize_on_insert = 0",
+        {"rows": [(tid, version, status, sealed) for tid, status, sealed, version in rows]},
+    )
+    left = await store.leftovers(10, ch=ch)  # type: ignore[arg-type]
+    assert sorted((r["id"], r["status"], r["version"]) for r in left) == [
+        ("done", "done", 2),
+        ("failed", "failed", 2),
+    ]
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse not installed")
@@ -1656,6 +1952,7 @@ def test_no_transfer_answer_is_kept_in_the_replay_cache() -> None:
 
     by_name = {o.name: o for o in OPERATIONS}
     assert {n for n, o in by_name.items() if not o.idempotent} == {
+        "instance.absorb",
         "instance.export",
         "instance.import",
     }
@@ -1670,6 +1967,7 @@ def test_every_op_that_queues_drops_or_serves_a_bundle_is_audited() -> None:
 
     by_name = {o.name: o for o in OPERATIONS}
     assert {n for n, o in by_name.items() if o.audit} == {
+        "instance.absorb",
         "instance.export",
         "instance.import",
         "instance.transfer.delete",

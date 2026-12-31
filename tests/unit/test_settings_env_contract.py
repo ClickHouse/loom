@@ -26,6 +26,7 @@ import pytest
 from pydantic import ValidationError
 from pydantic.fields import FieldInfo
 
+from server.core.mcp_revisions import BUILT_PROTOCOL_VERSIONS
 from server.settings import Settings
 from server.settings._env import JsonArray, JsonObject, RoutePrior
 from server.settings.catalog import BackoffSteps
@@ -40,6 +41,8 @@ _CROSS_CHECKED = {
     "workers_child_pg_pool_max_size",
     # 0 or at least 31, so its sweep value is refused (test_usage_window.py).
     "retention_memory_usage_events_days",
+    # 0 or at least 7, so its sweep value 1 is refused (test_tasks_pg_mode.py).
+    "retention_ended_tasks_days",
     # Its sweep value would exceed half the pass deadline (test_conflict_resolver.py).
     "memory_conflict_resolver_burst_seconds",
     # Checked against each other (test_model_calls_switch.py).
@@ -49,10 +52,15 @@ _CROSS_CHECKED = {
     "jwt_public_keys_json",
     # Read with the issuer and the federated keys (test_sharing.py).
     "jwt_end_user_issuers_json",
+    # Read with the token issuers (test_settings_security_events.py).
+    "auth_security_event_transmitters_json",
     "llm_model",
     "llm_provider",
-    # Names and URLs checked by a model validator (test_rerank_names.py).
+    # Names and URLs checked by a model validator (test_rerank_names.py), and the token
+    # and options entries checked by it (test_rerank_outcome.py).
     "rerank_endpoints_json",
+    "rerank_endpoint_tokens_json",
+    "rerank_endpoint_options_json",
     # Refuses the team and second-process settings the sweep sets (test_chdb.py).
     "storage",
     # URLs checked by a model validator (test_knowledge_extractors.py).
@@ -104,8 +112,12 @@ def _bounded(f: FieldInfo, value: float) -> bool:
     return True
 
 
-# Strings of one fixed form (a field pattern), given a valid value of that form.
+# Values of one fixed form (a field pattern, or a number range with a gap), given a valid
+# value of that form.
 _VALID = {
+    "embedding_max_input_tokens": 8192,  # 0 or at least 64
+    "content_embedding_max_input_tokens": 8192,  # 0 or at least 64
+    "admission_share_background": 0.9,  # at least admission_share_batch's sweep value, 0.75
     "cell_router_token": "lcr_" + "0" * 128,
     "router_operator_sha256": "0" * 64,
     "router_operator_token": "lco_" + "0" * 128,
@@ -114,6 +126,43 @@ _VALID = {
     # The four other code_git_proxy_* settings load only beside it, and the bundle for
     # the proxy's own certificate only beside an https one.
     "code_git_proxy_url": "https://proxy.example:8443",
+    # Each host needs a reason.
+    "model_endpoint_insecure_allowed": '{"emb.internal": "lab model server"}',
+    # Pinned aliases only.
+    "local_rerankers": "jina-v1-turbo",
+    # ClickHouse identifiers.
+    "ch_profile_analyst": "analyst_work",
+    "ch_profile_live": "live_work",
+    # s3:<named collection> or disk:<backup disk>.
+    "backup_destination": "s3:loom_backups",
+    # An http(s) URL of a bucket prefix, a key `<id>:<secret>` and an http(s) URL.
+    "content_backup_destination": "https://bkt.s3.us-east-1.amazonaws.com/content",
+    "content_cloud_api_key": "key-id:key-secret",
+    "content_cloud_api_url": "https://api.example",
+    # A window, a backup interval and three hours within the batch logs' 9 days.
+    "content_backup_window_days": 6,
+    "content_backup_hours": 25,
+    # Exactly two distinct ordinary namespace names.
+    "security_canary_namespaces": '["probe-canary-a", "probe-canary-b"]',
+    # Absolute directories or ones under ~/.
+    "code_local_roots": "/srv/probe-code",
+    # Class names: lowercase letters, digits and _, starting with a letter.
+    "field_classes_custom": "probe_class",
+    # A time zone name.
+    "deployment_time_zone": "Europe/Berlin",
+    # Decision mining accepts a comma-separated list of known origins.
+    "knowledge_mine_decisions_default_origins": "meeting,chat",
+    # The three thresholds must satisfy clear < report <= check.
+    "vector_method_clear_share": 0.25,
+    "vector_method_report_share": 0.75,
+    "vector_method_check_share": 1.25,
+    # Revisions this build speaks, comma-separated, each once.
+    "mcp_protocol_versions": ",".join(BUILT_PROTOCOL_VERSIONS[:2]),
+    # A probe table: exactly its five keys, each list of points in order.
+    "content_probe_table": (
+        '{"lists": [[64, 21]], "slope": 0.75, "shares": [[1, 1.0]], "slices": [[1, 1.0]], '
+        '"coarse": 8}'
+    ),
 }
 
 

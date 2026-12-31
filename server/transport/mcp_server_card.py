@@ -12,7 +12,7 @@ from fastapi.responses import JSONResponse
 
 from server import __version__
 from server.auth.public_url import own_origin
-from server.transport.mcp_config import MCP_SUPPORTED_PROTOCOL_VERSIONS
+from server.transport.mcp_config import served_versions
 
 SERVER_CARD_PATH = "/mcp/server-card"
 MEDIA_TYPE = "application/mcp-server-card+json"
@@ -23,8 +23,7 @@ _LISTING: dict[str, Any] = {
     "name": "io.github.ClickHouse/loom",
     "title": "ClickHouse Loom",
     "description": (
-        "Memory for coding agents, linked to your code: "
-        "a code index, documents, decisions and run history."
+        "The context plane for coding agents: memory, code and docs, flagged when code changes."
     ),
     "websiteUrl": "https://loom.clickhouse.com/docs/",
     "repository": {"url": "https://github.com/ClickHouse/loom", "source": "github"},
@@ -68,7 +67,7 @@ def server_card(mcp_url: str) -> dict[str, Any]:
                 "type": "streamable-http",
                 "url": mcp_url,
                 "headers": [copy.deepcopy(_AUTHORIZATION)],
-                "supportedProtocolVersions": list(MCP_SUPPORTED_PROTOCOL_VERSIONS),
+                "supportedProtocolVersions": list(served_versions()),
             }
         ],
     }

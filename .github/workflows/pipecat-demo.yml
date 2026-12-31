@@ -102,11 +102,17 @@ jobs:
         run: >-
           uv pip install --python "$PWD/.venv/bin/python"
           --target "$RUNNER_TEMP/loom-pipecat-filming" './sdk/python[pipecat]' 'pipecat-ai==1.16.0'
+      - name: Install Pillow build headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libfreetype-dev libjpeg-dev zlib1g-dev
       - name: Install the pinned visualization renderer
         run: >-
           uv pip install --python "$PWD/.venv/bin/python"
           --target "$RUNNER_TEMP/loom-pipecat-renderer"
-          --require-hashes --only-binary=:all:
+          --require-hashes --only-binary=imageio-ffmpeg
+          --config-settings-package pillow:freetype=enable
+          --build-constraints "$GITHUB_WORKSPACE/dev/pipecat_demo/renderer-build-constraints.txt"
           -r "$GITHUB_WORKSPACE/dev/pipecat_demo/renderer-requirements.txt"
       - name: Record one real text turn
         timeout-minutes: 6

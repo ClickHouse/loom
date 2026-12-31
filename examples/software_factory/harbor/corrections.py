@@ -538,7 +538,7 @@ class Controller:
             "namespace.register",
             {
                 "namespace": namespace,
-                "owner_email": "sa:setup-" + namespace,
+                "owner_email": "sa:corr-register-" + namespace,
                 "kind": "memory",
                 "visibility": "private",
                 "join_policy": "closed",

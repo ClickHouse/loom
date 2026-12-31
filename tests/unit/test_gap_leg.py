@@ -1,20 +1,25 @@
 """The gap leg scores a search document the search overlay carries as the fact leg scores
 the same document once ClickHouse holds it, sending the documents as external tables and
 never in the statement's text, and the merge drops the fact leg's rows of a key the
-overlay replaces (`server.memory.app.retrieval.gap_leg`)."""
+overlay replaces (`server.memory.app.retrieval.gap_leg`). Both legs join one WHERE list
+with AND, so each of its entries is one term and every filter holds in every mode."""
 
 from __future__ import annotations
 
 import re
+from dataclasses import replace
+from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args
 
 import pytest
 
-from server.memory.app.retrieval import gap_leg, vector_search
+from server.memory.api.models_search import MemorySearchInput
+from server.memory.app.retrieval import gap_leg, search, vector_search
 from server.memory.domain.search_types import Overlay, SearchQuery
 from server.memory.store.rows import build_embedding_row
 from server.settings import settings
+from tests.unit.ch_fake import RecordingCH
 from tests.unit.clickhouse_local import CLICKHOUSE, EMBEDDINGS, FieldBoundCH, ddl
 
 _VECTORS = ("embedding", "memory_key_embedding")
@@ -51,25 +56,25 @@ def test_the_documents_columns_are_the_tables() -> None:
 
 
 def _document(key: str, vector: list[float], version: int, **extra: Any) -> dict[str, Any]:
-    return build_embedding_row(
-        org="o",
-        namespace="n",
-        agent="a",
-        user_id="u",
-        session_id="-",
-        memory_key=key,
-        memory_type="semantic",
-        content_excerpt=f"the deploy window for {key} is friday",
-        embedding_model="m",
-        embedding_dim=len(vector),
-        embedding=vector,
-        memory_key_embedding=[v / 2 for v in vector],
-        memory_key_embedding_dim=len(vector),
-        version=version,
-        tags=["ops"],
-        entities=["deploy"],
-        **extra,
-    )
+    columns: dict[str, Any] = {
+        "org": "o",
+        "namespace": "n",
+        "agent": "a",
+        "user_id": "u",
+        "session_id": "-",
+        "memory_key": key,
+        "memory_type": "semantic",
+        "content_excerpt": f"the deploy window for {key} is friday",
+        "embedding_model": "m",
+        "embedding_dim": len(vector),
+        "embedding": vector,
+        "memory_key_embedding": [v / 2 for v in vector],
+        "memory_key_embedding_dim": len(vector),
+        "version": version,
+        "tags": ["ops"],
+        "entities": ["deploy"],
+    }
+    return build_embedding_row(**(columns | extra))
 
 
 def _vector(seed: int) -> list[float]:
@@ -206,6 +211,59 @@ def test_the_merge_keeps_the_legs_order_and_limit(mode: str) -> None:
     ]
 
 
+def _ranked(key: str, distance: float, value_distance: float) -> dict[str, Any]:
+    return {**_row(key, 1, distance, 0.5), "value_distance": value_distance}
+
+
+@pytest.mark.parametrize(
+    ("keyed_rows", "page"), [(2, ["near", "new"]), (1, ["near", "new"])], ids=["keyed", "fell"]
+)
+async def test_the_gap_leg_merges_into_the_graphs_keys_as_into_the_scan(
+    keyed_rows: int, page: list[str]
+) -> None:
+    """The gap leg runs once beside the fact leg, whichever statement serves it: the keys
+    a graph proposed, or the scan when a short page of them falls to it. Both order by the
+    value distance, so the merge cuts the same page from either."""
+    from server.core.vectors.index import domain as vi
+    from server.knowledge.app.vector_index_read import LegPlan
+    from server.memory.app.retrieval import memory_vector_leg
+
+    rows = {
+        "graph": [_ranked("near", 0.2, 0.2), _ranked("by_key", 0.1, 0.6)][:keyed_rows],
+        "scan": [_ranked("near", 0.2, 0.2), _ranked("far", 0.5, 0.5)],
+        "gap": [_ranked("new", 0.3, 0.3)],
+    }
+    asked: list[str] = []
+
+    class _CH:
+        async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[Any]:
+            asked.append(sql)
+            return [dict(r) for r in rows[sql]]
+
+    async def plan() -> memory_vector_leg.MemoryLegPlan:
+        leg = LegPlan("n", "hnsw", count=vi.CANDIDATE_FLOOR)
+        return memory_vector_leg.MemoryLegPlan(
+            leg, "codes_first", (("a", "u", "-", "k"),), True, scope="shared"
+        )
+
+    async def keyed_sql() -> str:
+        return "graph"
+
+    q = _query(gap_leg.overlay((), {}), "semantic", True)
+    got = await search._fact_rows_task(
+        _CH(),  # type: ignore[arg-type]
+        q,
+        {"internal_limit": 2},
+        "scan",
+        ("gap", None),  # type: ignore[arg-type]
+        plan=plan,
+        keyed_sql=keyed_sql,
+    )
+    assert asked.count("gap") == 1
+    assert ("scan" in asked) is (keyed_rows == 1)
+    assert [r["memory_key"] for r in got] == page
+
+
 @pytest.mark.parametrize("key_axis", [False, True])
 def test_a_documents_content_goes_in_the_tables_and_not_in_the_statement(key_axis: bool) -> None:
     """ClickHouse writes a statement's parameters into its text in system.query_log and
@@ -224,3 +282,117 @@ def test_a_documents_content_goes_in_the_tables_and_not_in_the_statement(key_axi
     assert b"secret-key" in data.files[0].data
     # Each vector as its 3,072 BFloat16 values, two bytes each, not as text.
     assert len(data.files[1].data) == 4 + 2 + 2 * 3072
+
+
+# A temporal search's anchor, and a date inside its 7-day window.
+_ANCHOR = "2023-05-05"
+_IN_WINDOW = datetime(2023, 5, 7)
+
+
+# The OR keyword, as a word: not the start of ORDER, not the end of color.
+_OR = re.compile(r"\bOR\b", re.IGNORECASE)
+
+
+def _top_level_or(term: str) -> bool:
+    """Whether `term` holds an OR outside every parenthesis and quoted literal."""
+    depth, quoted = 0, False
+    for i, c in enumerate(term):
+        if c == "'":
+            quoted = not quoted
+        elif quoted:
+            continue
+        elif c in "([{":
+            depth += 1
+        elif c in ")]}":
+            depth -= 1
+        elif depth == 0 and _OR.match(term, i):
+            return True
+    return False
+
+
+@pytest.mark.parametrize(
+    ("term", "top_level"),
+    [
+        ("(a) OR (b)", True),
+        ("(a)OR(b)", True),
+        ("x OR(y)", True),
+        ("a\nor b", True),
+        ("(a OR b)", False),
+        ("x = 'a OR b'", False),
+        ("ORDER BY color", False),
+        ("e.or_flag = 1", False),
+    ],
+)
+def test_a_top_level_or_is_found_in_any_spelling(term: str, top_level: bool) -> None:
+    assert _top_level_or(term) is top_level
+
+
+@pytest.mark.parametrize(
+    "type_filter", [{}, {"memory_type": "semantic"}, {"memory_types": ("semantic",)}]
+)
+@pytest.mark.parametrize("mode", get_args(MemorySearchInput.model_fields["search_mode"].annotation))
+async def test_each_entry_of_the_legs_where_is_one_term(
+    monkeypatch: pytest.MonkeyPatch, mode: str, type_filter: dict[str, Any]
+) -> None:
+    """An entry with an OR outside parentheses, joined with AND, would let a row its last
+    arm matches skip every entry before it. The list is the one `vector_search`'s own
+    phases hand both legs, for a search of today's rows that sets a date anchor, every
+    filter `_build_where` reads, each form of the memory type filter, and the lexical,
+    graph and temporal planes, so no mode falls back to semantic."""
+    handed: list[tuple[str, list[str]]] = []
+
+    def gap_leg_sql(q: SearchQuery, where: list[str], *args: Any) -> Any:
+        handed.append((q.search_mode, list(where)))
+        return gap_leg.gap_leg_sql(q, where, *args)
+
+    monkeypatch.setattr(search, "gap_leg_sql", gap_leg_sql)
+    q = replace(
+        _query(None, mode, False),
+        tags=["ops"],
+        query_anchor_iso=_ANCHOR,
+        anchor_window_days=7,
+        category="ops",
+        since=datetime(2023, 5, 1),
+        until=datetime(2023, 5, 31),
+        session_id="s",
+        session_ids=["s"],
+        run_id="r",
+        reviewed_only=True,
+        execution_planes=["fact", "lexical", "graph", "temporal"],
+        **type_filter,
+    )
+    await vector_search(q, ch=RecordingCH(strict=False))
+    [(searched_mode, where)] = handed
+    assert searched_mode == mode
+    assert [w for w in where if _top_level_or(w)] == []
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+@pytest.mark.parametrize("leg", ["fact", "gap"])
+async def test_a_temporal_searchs_date_window_keeps_the_other_filters(
+    tmp_path: Path, leg: str
+) -> None:
+    """A row dated inside the window by its valid_at alone is still bound by the user,
+    the hard tag and the tombstone, on the fact leg and on the gap leg."""
+    documents = [
+        _document("kept", _vector(5), 10, valid_at=_IN_WINDOW),
+        _document("another_user", _vector(5), 11, valid_at=_IN_WINDOW, user_id="v"),
+        _document("untagged", _vector(5), 12, valid_at=_IN_WINDOW, tags=["misc"]),
+        _document("deleted", _vector(5), 13, valid_at=_IN_WINDOW, tombstoned_at=_IN_WINDOW),
+    ]
+    stored = FieldBoundCH(tmp_path / "stored", *EMBEDDINGS)
+    overlay = None
+    if leg == "fact":
+        await stored.insert("loom.memory_embeddings", documents)
+    else:
+        overlay = gap_leg.overlay(documents, {})
+    q = replace(
+        _query(overlay, "temporal", False),
+        tags=["ops"],
+        query_anchor_iso=_ANCHOR,
+        anchor_window_days=7,
+        # The temporal plane on, or the search falls back to semantic.
+        execution_planes=["fact", "temporal"],
+    )
+    hits = await vector_search(q, ch=_Legs(stored))
+    assert [h.memory_key for h in hits] == ["kept"]

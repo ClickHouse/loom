@@ -276,7 +276,7 @@ export function PatternsInspector(p: PatternsInspectorProps) {
                         className="text-left break-words"
                         onClick={() => p.onPickIssue(n)}
                       >
-                        {titled(n)} <span className="text-danger text-xs">named by graph</span>
+                        {titled(n)} <span className="text-text-muted text-xs">caused_by edge</span>
                       </Link>
                     ))}
                   </span>
@@ -337,11 +337,11 @@ export function PatternsInspector(p: PatternsInspectorProps) {
               </span>
             </MetaRow>
           )}
-          {p.duplicates.filter((d) => d.rel_type === "related_to").length > 0 && (
+          {p.duplicates.filter((d) => d.rel_type === "references").length > 0 && (
             <MetaRow label="related">
               <span className="flex flex-col gap-0.5">
                 {p.duplicates
-                  .filter((d) => d.rel_type === "related_to")
+                  .filter((d) => d.rel_type === "references")
                   .map((d) => (
                     <button
                       key={d.number}

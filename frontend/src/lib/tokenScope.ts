@@ -54,8 +54,8 @@ function groupRepos(rows: MyNamespaceEntry[], facts: Record<string, RepoFacts>):
 }
 
 /** Whether the token form offers `r` under Collections: a collection the person holds a
- *  grant on directly, the one the mint accepts (not a claim-only row, nor one a client token
- *  reads through its creator). */
+ *  grant on directly (a `namespace.list_mine` row), not a claim-only row nor one read
+ *  through a parent, a group, everyone or a client token's creator. */
 export function offersCollection(r: MyNamespaceEntry): boolean {
   return (
     isCollectionName(r.namespace) && (r.role === "viewer" || r.role === "writer" || r.role === "admin") && !r.inherited

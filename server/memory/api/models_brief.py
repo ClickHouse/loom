@@ -16,12 +16,16 @@ a memory).
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Annotated, Any
 
 from pydantic import BaseModel, Field, PrivateAttr
 
+from server.core.content_tag import CONTENT
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.memory.api.models_common import _Identity
 from server.memory.domain.memory_stage import MemoryStage, SaidBy
+from server.operations.arguments import PerItemInput
+from server.operations.reply_shape import ReplyChars
 
 
 class BriefEvidence(BaseModel):
@@ -42,7 +46,7 @@ class BriefEvidence(BaseModel):
     stage: MemoryStage = ""
 
 
-class MemoryBriefInput(_Identity):
+class MemoryBriefInput(_Identity, ReplyChars, PerItemInput, AudienceInput):
     """A task or question to orient on. Same identity as every memory op."""
 
     # The task or question to orient on, passed to `memory.ask`.
@@ -53,7 +57,7 @@ class MemoryBriefInput(_Identity):
     tags: list[str] = Field(default_factory=list, max_length=64)
 
 
-class MemoryBriefOutput(BaseModel):
+class MemoryBriefOutput(AudienceEcho):
     # Not on the wire: the search hits `evidence` was made from, for the read receipts
     # (an evidence entry names a key, not the row or its version).
     _evidence_hits: list[Any] = PrivateAttr(default_factory=list)
@@ -64,6 +68,10 @@ class MemoryBriefOutput(BaseModel):
     query: str = ""
     # The answer `memory.ask` synthesised from the memories; '' when none.
     answer: str = ""
+    # `memory.ask`'s `source_class` of the answer: `imported` or `external` when a record
+    # it was built from was copied from outside Loom, so a reader treats it as data; ''
+    # when every one was written in Loom, or there is no answer.
+    source_class: str = ""
     # True when `memory.ask` abstained: the memories did not answer it.
     abstained: bool = False
     # "memory" = every sentence from the memories; "mixed" = an inferred /
@@ -74,7 +82,7 @@ class MemoryBriefOutput(BaseModel):
     evidence: list[BriefEvidence] = Field(default_factory=list)
     # What the memories did NOT cover: the abstain reason when the ask
     # abstained.
-    unknowns: list[str] = Field(default_factory=list)
+    unknowns: Annotated[list[str], CONTENT] = Field(default_factory=list)
     # Concrete next steps: the sessions the answer cited (open them), and
     # searches for the unknowns.
-    next_reads: list[str] = Field(default_factory=list)
+    next_reads: Annotated[list[str], CONTENT] = Field(default_factory=list)

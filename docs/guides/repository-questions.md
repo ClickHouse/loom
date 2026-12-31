@@ -208,10 +208,16 @@ provider requests clear the failure state.
 Synthesis keeps the provider-bounded response without a second character cut. An
 output-token limit sets `partial`; filtering or a provider refusal abstains. Failed
 synthesis returns `abstain: true`, `abstain_reason: "synthesis_unavailable"` and
-`coverage: "none"` with the available citations. Answers from
-failed retrieval legs or interrupted synthesis are not stored in the answer cache,
-including as negative answers. Fix provider credentials or limits and make a fresh
-request; no cache purge is needed for those failed responses.
+`coverage: "none"` with the available citations. Answers from failed retrieval legs or
+interrupted synthesis are not stored in the answer cache, including as negative answers.
+Fix provider credentials or limits and make a fresh request; no cache purge is needed
+for those failed responses.
+
+`code.ask` sends nothing for a question embedding or synthesis held for its model
+endpoint ([model endpoint posture](../architecture/security.md#model-endpoint-posture))
+and answers as when that call fails; the answer cache keeps nothing of it. To clear the
+hold, serve the endpoint over https with a key, or allow its host with a reason in
+`LOOM_MODEL_ENDPOINT_INSECURE_ALLOWED`.
 
 Finding the expected file is a retrieval result. Producing a complete, correct answer
 is a separate result. Keep both measures when evaluating a repository assistant.

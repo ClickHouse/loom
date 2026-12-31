@@ -35,7 +35,7 @@ logger = logging.getLogger("loom.workers.tracker_test_daily")
 
 # The tables this pass fills. A configured namespace with no
 # rolled day in the ledger (written last, so a half-rolled day is not one)
-# or no test row runs at boot instead of after the 761 s stagger.
+# or no test row runs at boot instead of after the boot wait.
 OWNED_TABLES = (
     OwnedTable("loom.qa_rollup_days", namespace_column="qa_namespace"),
     OwnedTable("loom.qa_test_daily", namespace_column="qa_namespace"),
@@ -68,14 +68,18 @@ def _source(org: str, ns: str) -> Any:
 
 
 def _namespaces() -> list[tuple[str, str]]:
-    """(org, namespace) of every configured tracker namespace that serves the
-    public repository — the only ones with a checks history."""
+    """(org, namespace) of every configured tracker namespace whose source has a
+    credential and that serves the public repository — the only ones with a checks
+    history."""
+    from server.tracker.domain import sources
     from server.tracker.domain.namespaces import configured_namespaces
     from server.tracker.store.source import checks_config
 
     out: list[tuple[str, str]] = []
-    for cfg in configured_namespaces().values():
-        frm, repo = checks_config(cfg.org, cfg.namespace)
+    for cfg in configured_namespaces():
+        if not sources.credential_configured(cfg.source):
+            continue
+        frm, repo = checks_config(cfg)
         if frm and (not repo or repo in cfg.repos):
             out.append((cfg.org, cfg.namespace))
     return sorted(set(out))
@@ -112,17 +116,17 @@ async def run_pass() -> TrackerTestDailyResult:
 
 async def _run(result: TrackerTestDailyResult) -> None:
     from server.settings import settings
-    from server.tracker.domain import sources
 
-    if not sources.credential_configured():
-        result.stopped = "qa credential not configured"
+    namespaces = _namespaces()
+    if not namespaces:
+        result.stopped = "no tracker credential configured for a checks history"
         return
     repo = _repo()
     now = datetime.now(UTC).replace(tzinfo=None)
     refused = await org_registry.work_refused()
     if refused is None:  # a shut cell gate: nothing may be taken
         return
-    for org, ns in _namespaces():
+    for org, ns in namespaces:
         if not org_registry.takes_work(org, refused):
             continue  # its org is not active on this cell
         result.namespaces += 1
@@ -189,7 +193,6 @@ async def roll_day(
     half-written day reads as not rolled."""
     from server.tracker.domain import test_daily as td
     from server.tracker.store.daily import version_now
-    from server.tracker.store.source import checks_source_label
 
     t0 = time.monotonic()
     fold = await src.test_day_fold(org, ns, since=day.since, until=day.until)
@@ -235,7 +238,7 @@ async def roll_day(
             "runs": sum(int(r["runs"]) for r in rows),
             "statements": 2,
             "remote_ms": remote_ms,
-            "source": checks_source_label(org, ns)[:200],
+            "source": (await src.checks_source())[:200],
             "rolled_at": stamp,
             "created_at": stamp,
             "version": version,

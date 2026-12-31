@@ -29,7 +29,7 @@ class _Org:
         self.client = client
         self.org = unique_org("curator-mode")
         self._mint = mint_test_token
-        self.admin = self.token("org_admin", "admin", subject="mode-admin")
+        self.admin = self.token("org_admin", "admin", subject=OWNER)
 
     def token(self, *roles: str, subject: str, namespace: str = "*") -> str:
         return self._mint(org=self.org, namespaces=[namespace], roles=list(roles), subject=subject)
@@ -44,8 +44,18 @@ class _Org:
         return r.json()
 
     async def register(self, namespace: str, *, expect: int = 200, **fields: Any) -> Any:
-        body = {"namespace": namespace, "owner_email": OWNER, **fields}
-        return await self.call("namespace.register", expect=expect, **body)
+        # A fresh org has no directory entry for another owner. Register as the owner,
+        # including the person whose namespace takes its own name at signup.
+        owner = fields.pop("owner_email", OWNER)
+        token = self.admin if owner == OWNER else self.token("org_admin", "admin", subject=owner)
+        return await self.call(
+            "namespace.register",
+            token=token,
+            expect=expect,
+            namespace=namespace,
+            owner_email=owner,
+            **fields,
+        )
 
     async def mode(self, namespace: str) -> str:
         """The mode `namespace.get` serves; `namespace.list` serves the same one."""
@@ -70,6 +80,9 @@ def _name(prefix: str) -> str:
 async def test_an_admin_sets_the_mode_and_get_and_list_return_it(org: _Org) -> None:
     team = _name("team")
     await org.register(team, description="what the team knows", tags=["billing"])
+    assert await org.mode(team) == "findings"
+    await org.register(team, curator_mode="off")
+    await org.register(team, description="still off")
     assert await org.mode(team) == "off"
     await org.register(team, curator_mode="findings")
     assert await org.mode(team) == "findings"
@@ -154,17 +167,35 @@ async def test_a_deleted_personal_namespace_refuses_a_mode(org: _Org) -> None:
 
 async def test_a_stored_mode_refuses_a_call_that_leaves_it_where_none_is_taken(org: _Org) -> None:
     # A call that omits the mode keeps the stored one, so the row it writes is judged.
-    for kind, change in (("code", {"kind": "code"}), ("bench", {"traffic_class": "bench"})):
-        team = _name("team")
-        await org.register(team, curator_mode="findings")
-        refused = await org.register(team, expect=422, **change)
-        assert refused["detail"]["code"] == "VALIDATION_FAILED", refused
+    team = _name("team")
+    await org.register(team, curator_mode="findings")
+    refused = await org.register(team, expect=422, kind="code")
+    assert refused["detail"]["code"] == "VALIDATION_FAILED", refused
+    got = await org.call("namespace.get", namespace=team)
+    assert (got["kind"], got["curator_mode"]) == ("memory", "findings"), got
+    # The same change is taken with the mode turned off in the call.
+    await org.register(team, curator_mode="off", kind="code")
+    got = await org.call("namespace.get", namespace=team)
+    assert (got["kind"], got["curator_mode"]) == ("code", "off"), got
+    # A bench traffic class leaves a registered namespace's kind, so its mode is taken.
+    team = _name("team")
+    await org.register(team, curator_mode="findings")
+    await org.register(team, traffic_class="bench")
+    got = await org.call("namespace.get", namespace=team)
+    assert (got["kind"], got["curator_mode"]) == ("memory", "findings"), got
+    assert "traffic_class:bench" in got["tags"], got
+    # `kind: bench` is a new name's only: the registered namespace refuses it, with the
+    # mode turned off in the call too, and keeps its kind and its mode.
+    for mode in ({}, {"curator_mode": "off"}):
+        refused = await org.register(team, expect=422, kind="bench", **mode)
+        detail = refused["detail"]
+        assert (detail["code"], detail["field"], detail["reason"]) == (
+            "VALIDATION_FAILED",
+            "kind",
+            "bench_on_registered",
+        ), refused
         got = await org.call("namespace.get", namespace=team)
         assert (got["kind"], got["curator_mode"]) == ("memory", "findings"), got
-        # The same change is taken with the mode turned off in the call.
-        await org.register(team, curator_mode="off", **change)
-        got = await org.call("namespace.get", namespace=team)
-        assert (got["kind"], got["curator_mode"]) == (kind, "off"), got
     # A shared namespace that would name itself its owner.
     team = _name("team")
     await org.register(team, curator_mode="findings")
@@ -176,7 +207,7 @@ async def test_a_stored_mode_refuses_a_call_that_leaves_it_where_none_is_taken(o
 
 async def test_a_caller_below_the_register_role_cannot_set_it(org: _Org) -> None:
     team = _name("team")
-    await org.register(team)
+    await org.register(team, curator_mode="off")
     for role in ("writer", "viewer"):
         below = org.token(role, subject=f"mode-{role}", namespace=team)
         refused = await org.call(

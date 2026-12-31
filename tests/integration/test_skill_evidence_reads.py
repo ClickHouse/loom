@@ -25,13 +25,11 @@ import pytest
 
 from tests.integration._consolidation import (
     AGENT,
-    VALUES,
     Call,
     caller,
     consolidated,
     merge_answer,
     run_rows,
-    written,
 )
 from tests.integration._eventually import eventually
 from tests.integration._skills import folder
@@ -87,7 +85,7 @@ async def test_get_marks_a_deleted_entry_gone_and_a_consolidated_one_available(
     run. Fails if the merged memory is answered gone or the deleted one available, an
     entry loses its stored position, a plain read answers a field, or a reviewer with
     no grant on the cited namespace is answered an entry, its namespace or an id."""
-    ids = await written(bench.author, bench.cited, VALUES)
+    ids = await bench.seasons()
     lone = await bench.memory("lone", "the loading dock closes at six on fridays")
     run_id = await bench.run()
     entries = [bench.memory_entry(ids["k1"]), bench.memory_entry(lone), bench.run_entry(run_id)]
@@ -156,17 +154,16 @@ async def test_usage_marks_a_blocked_draft_for_a_writer_and_for_nobody_else(
     the report of a writer of the skill's namespace lacks the code or its sentence once
     the memory is deleted, has it before, or if a viewer of both namespaces is answered
     the code, the sentence or a word of the draft."""
+    # The evidence is independent of the skill and must predate reads of it.
+    memory_id = await bench.memory()
     first = await bench.save([])
     assert (await bench.publish(first)).status_code == 200
-    memory_id = await bench.memory()
-    await bench.ok(
-        bench.author,
-        "skill.save",
-        namespace=bench.home,
+    draft = await bench.save(
+        [bench.memory_entry(memory_id)],
         files=folder(bench.name, "A second cut."),
         expected_revision=1,
-        evidence=[bench.memory_entry(memory_id)],
     )
+    assert draft["revision"] == 2
     viewer = _call(bench, control_plane_url, "sa:viewer", [bench.home, bench.cited], "viewer")
 
     [before] = (await _usage(bench, bench.author))["skills"]
@@ -207,7 +204,9 @@ async def test_the_capped_report_answers_within_one_second(
         "memory.bulk_set",
         namespace=bench.cited,
         agent=AGENT,
-        entries=[{"memory_key": key, "value": value} for key, value in values.items()],
+        entries=[
+            {"memory_key": key, "value": value, "labels": []} for key, value in values.items()
+        ],
     )
     ids = {w["memory_key"]: w["memory_id"] for w in wrote["written"]}
     assert len(ids) == _CITED and all(ids.values()), wrote

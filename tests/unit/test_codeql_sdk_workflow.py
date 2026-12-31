@@ -30,7 +30,7 @@ _WORKFLOW = _ROOT / ".github/workflows/codeql.yml"
 _BOT = {"login": "github-actions[bot]"}
 # The size one source file may have in both checking steps of the SDK analysis job.
 # Each step runs below at the bound and one byte over it: a step with another bound fails.
-_PER_FILE_BOUND = 4 * 1024 * 1024
+_PER_FILE_BOUND = 6 * 1024 * 1024
 
 
 def _step_run(step: str) -> str:
@@ -211,8 +211,11 @@ class TrackedSDKSource(unittest.TestCase):
             self.exercise(_PER_FILE_BOUND + 1)
 
     def test_the_generated_rust_wire_models_fit_the_per_file_bound(self) -> None:
-        size = (_ROOT / "sdk/rust/src/wire_models.rs").stat().st_size
-        self.assertLess(size, _PER_FILE_BOUND)
+        for name in ("wire_models.rs", "wire_defaults.rs"):
+            with self.subTest(name=name):
+                size = (_ROOT / "sdk/rust/src" / name).stat().st_size
+                self.assertGreater(size, 0)
+                self.assertLess(size, _PER_FILE_BOUND)
 
 
 class ExtractedSDKSource(unittest.TestCase):
@@ -227,7 +230,9 @@ class ExtractedSDKSource(unittest.TestCase):
     ) -> None:
         script = _step_script("Require actual SDK bytes in the extracted source archive")
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
+            # The step names files by their resolved path; macOS keeps temporary files under
+            # a link (/var -> /private/var).
+            root = Path(directory).resolve()
             workspace = root / "checkout"
             name = "sdk/go/client.go"
             expected_name = str(workspace / name).lstrip("/")
@@ -243,13 +248,17 @@ class ExtractedSDKSource(unittest.TestCase):
                 "RUNNER_TEMP": directory,
                 "GITHUB_WORKSPACE": str(workspace),
                 "SDK_DATABASE": "go",
+                "SDK_BUNDLE_VERSION": "1.2.3",
                 "SDK_ANCHOR": name,
                 "GITHUB_STEP_SUMMARY": str(root / "summary"),
             }
             with patch.dict(os.environ, env, clear=True):
                 if success:
                     exec(compile(script, str(_WORKFLOW), "exec"), {})
-                    self.assertIn("1 matching production SDK", (root / "summary").read_text())
+                    self.assertIn(
+                        "CodeQL 1.2.3 extracted 1 matching production SDK",
+                        (root / "summary").read_text(),
+                    )
                 else:
                     with self.assertRaisesRegex(AssertionError, refusal):
                         exec(compile(script, str(_WORKFLOW), "exec"), {})

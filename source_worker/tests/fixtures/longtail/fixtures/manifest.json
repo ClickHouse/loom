@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "transport": "http",
+  "scope": "notes",
+  "epochs": ["e0"],
+  "expect": {
+    "ids": ["n-1", "n-2"]
+  }
+}

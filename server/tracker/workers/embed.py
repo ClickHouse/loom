@@ -59,16 +59,17 @@ PAGE = 2000
 CHARS_PER_TOKEN = 4.0
 
 # The table this pass fills; a configured namespace it holds
-# no row for makes the first pass due at boot instead of after the stagger.
+# no row for makes the first pass due at boot instead of after the boot wait.
 OWNED_TABLES = (OwnedTable("loom.qa_item_embeddings", namespace_column="namespace"),)
 
 
 def due_scope() -> list[tuple[str, str]]:
-    """(org, namespace) of every configured tracker namespace, restricted ones
-    included — each is embedded from its own source into its own rows."""
+    """(org, namespace) of every configured tracker namespace on an external source,
+    restricted ones included — each is embedded from its own source into its own rows. A
+    binding on Loom's store is searched through Loom's own indexes, so it has none here."""
     from server.tracker.domain.namespaces import configured_namespaces
 
-    return sorted((cfg.org, ns) for ns, cfg in configured_namespaces().items())
+    return [(cfg.org, cfg.namespace) for cfg in configured_namespaces() if cfg.store == "external"]
 
 
 # namespaces whose upstream column turned out populated: said once per process
@@ -153,8 +154,10 @@ async def _run(
     make = source_factory or tracker_source
     emb = embedder or _embedder()
     refused = await org_registry.work_refused()
-    namespaces = sorted(configured_namespaces().items())
-    for ns, cfg in org_registry.taken(namespaces, refused, lambda item: item[1].org):
+    for cfg in org_registry.taken(configured_namespaces(), refused, lambda cfg: cfg.org):
+        ns = cfg.namespace
+        if cfg.store != "external":
+            continue  # a binding on Loom's store keeps no index of its own (`due_scope`)
         if await customer.switched_off(cfg.org):
             continue  # its cursor stays put: the pages wait until the org is back on
         # every configured namespace, restricted included: its own source, its

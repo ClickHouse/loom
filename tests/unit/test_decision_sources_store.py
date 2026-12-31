@@ -5,6 +5,7 @@ form field."""
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import replace
 from typing import Any
@@ -135,6 +136,8 @@ async def test_scrub_text_empties_the_quotes_and_flags_only() -> None:
     )
     outer = _outer_list(ch.statements()[0].sql)
     assert "'[]'" in outer and outer.count("'[]'") == 2
+    # The speaker and its person keys go with the quotes.
+    assert outer.count("''") == 1 and ", [], " in outer
     for column in ("section", "source_uri", "doc_user_id", "outcome_quote_sha256"):
         assert re.search(rf"(^|, ){column}(,|$)", outer.strip()), column
     ch = RecordingCH().on("SELECT namespace, agent", _plain_answer)
@@ -156,7 +159,8 @@ async def test_the_deleted_form_writes_the_address_less_row_then_deletes_the_rea
     assert n == 1
     insert, delete, back = ch.statements()
     outer = _outer_list(insert.sql)
-    assert outer.count("'[]'") == 2 and outer.count("''") == 3
+    # quotes, check flags; section, address, uploader and speaker; speaker keys
+    assert outer.count("'[]'") == 2 and outer.count("''") == 4 and ", [], " in outer
     assert delete.sql.lstrip().startswith("DELETE FROM loom.decision_sources")
     assert "version <= arrayElement({vers:Array(UInt64)}" in delete.sql
     assert back.params["keys"] == [store.edge_key(edge)]
@@ -174,6 +178,61 @@ async def test_the_erasure_form_deletes_the_keys_then_reads_what_is_left() -> No
     assert delete.sql.lstrip().startswith("DELETE FROM loom.decision_sources")
     assert "version <= {now:UInt64}" in delete.sql and delete.params["keys"] == ["decision:k"]
     assert "FINAL" not in read.sql
+
+
+def _said(text: str, record_id: str = "") -> Quote:
+    return Quote(text, None, "", None, None, None, "", record_id=record_id)
+
+
+def _stamped(edge: LineageEdge, ids: list[str], active: str | None = None) -> Any:
+    """The quotes' texts and the speaker a version stamp leaves, None when untouched."""
+    values = store._unstamped(edge, ids, active, "redact")
+    if values is None:
+        return None
+    quotes, _flags, speaker, keys, _cause = values
+    return [q["text"] for q in json.loads(quotes)], speaker, keys
+
+
+def test_a_version_stamp_takes_each_quote_whose_versions_it_names_all_of() -> None:
+    """Fails when a stamp keeps a quote that supports only stamped versions (an untagged
+    one included), takes one another version still holds, keeps the speaker once no
+    quote is left or no other version is supported, or rewrites an edge it changes
+    nothing on."""
+    tagged = _edge(
+        quotes=(_said("two", "v1"), _said("one", "v2")),
+        record_ids=("v1", "v2"),
+        speaker="Ben",
+        speaker_keys=("k-ben",),
+    )
+    assert _stamped(tagged, ["v1"]) == (["one"], "Ben", ["k-ben"])
+    once = replace(tagged, quotes=(_said("one", "v2"),))
+    # One version at a time: once no quote is left, the speaker goes too.
+    assert _stamped(once, ["v2"]) == ([], "", [])
+    assert _stamped(tagged, ["v3"]) is None
+
+    # An untagged quote supports the edge's versions: it goes with the last of them.
+    shared = replace(tagged, quotes=(_said("both"),))
+    assert _stamped(shared, ["v1"]) is None
+    assert _stamped(shared, ["v1", "v2"]) == ([], "", [])
+    # Every quote another version holds and the speaker kept: nothing to rewrite.
+    other = replace(tagged, quotes=(_said("one", "v2"), _said("two", "v2")))
+    assert _stamped(other, ["v1"]) is None
+    # A speaker no quote is left to label goes; an edge with neither is left alone.
+    bare = replace(tagged, quotes=())
+    assert _stamped(bare, ["v1"]) == ([], "", [])
+    assert _stamped(replace(bare, speaker="", speaker_keys=()), ["v1"]) is None
+    alone = replace(tagged, quotes=(_said("only"),), record_ids=("v1",))
+    assert _stamped(alone, ["v1"]) == ([], "", [])
+
+    # An edge naming no version supports the key's active one.
+    early = _edge(quotes=(_said("ship it"),), speaker="Ana", speaker_keys=("k-ana",))
+    assert _stamped(early, ["v9"], active="v9") == ([], "", [])
+    assert _stamped(early, ["v9"], active="v8") is None
+    assert _stamped(early, ["v9"]) is None
+
+    # A mined change stored as a proposal leaves an edge naming it, emptied by its id.
+    proposed = replace(tagged, quotes=(_said("later", "prop-1"),), record_ids=("prop-1",))
+    assert _stamped(proposed, ["prop-1"]) == ([], "", [])
 
 
 async def test_rewrite_edges_is_one_statement_and_one_read_back_a_slice() -> None:
@@ -256,6 +315,16 @@ async def test_drop_edges_deletes_only_live_edges_by_key_and_version() -> None:
     assert ch.calls == []
 
 
+@pytest.mark.parametrize(("wait", "sync"), [(False, 0), (True, 2)])
+async def test_a_drop_that_waits_returns_once_its_delete_applied(wait: bool, sync: int) -> None:
+    """Fails when a drop asked to wait returns before ClickHouse applied its delete: the
+    next run on the decision would still read the edge as one of its live sources."""
+    ch = RecordingCH()
+    await store.drop_edges("o", [_edge()], wait=wait, ch=ch)
+    (delete,) = ch.statements()
+    assert delete.sql.rstrip().endswith(f"SETTINGS lightweight_deletes_sync = {sync}")
+
+
 async def test_a_live_edge_read_with_its_erasure_stamp_is_not_dropped() -> None:
     """Fails when a row's delete drops a live edge an erasure stamped: the stamp is the
     mark the cascade purges the key's versions by."""
@@ -324,8 +393,11 @@ async def test_write_edges_lands_at_the_version_given() -> None:
     ch = RecordingCH()
     await store.write_edges([_edge()], version=123, ch=ch)
     await store.write_edges([_edge()], ch=ch)
-    (given,), (now,) = (call.rows for call in ch.calls)
+    await store.write_edges([_edge(version=7), _edge(uri="b.md", version=9)], at_read=True, ch=ch)
+    (given,), (now,), read = (call.rows for call in ch.calls)
     assert given["version"] == 123 and now["version"] > 123
+    # A write-back: each edge at the version it was read at, in one insert.
+    assert [r["version"] for r in read] == [7, 9]
 
 
 async def test_kept_edges_names_served_rows_by_key_and_id() -> None:
@@ -398,3 +470,112 @@ async def test_content_authors_slices_its_pairs() -> None:
     assert got == {"k": "a"}
     _bound_fits(ch)
     assert len(ch.statements()) > 1
+
+
+def _heads(**values: Any):
+    """The heads read back after a rewrite that landed at version + 1 for every key."""
+
+    def answer(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        return [
+            dict(zip(store._KEY_COLUMNS.split(", "), key, strict=True), version=ver + 1, **values)
+            for key, ver in zip(params["keys"], params["vers"], strict=True)
+        ]
+
+    return answer
+
+
+async def test_a_fold_empties_the_edge_in_place_and_keeps_its_state_and_address() -> None:
+    ch = RecordingCH()
+    ch.on("SELECT namespace, agent", _heads_of(ch, stance="folded", quotes="[]"))
+    edge = _edge(stance="restates", speaker="Ana", speaker_keys=("email:ana@example.com",))
+    assert await store.fold_edges("o", [edge], ch=ch) == [edge]
+    insert, back = ch.statements()
+    outer = _outer_list(insert.sql)
+    assert "'folded'" in outer and outer.count("'[]'") == 2 and ", [], " in outer
+    for column in ("state", "source_uri", "section", "record_ids", "doc_user_id"):
+        assert re.search(rf"(^|, ){column}(,|$)", outer.strip()), column
+    assert "version = arrayElement({vers:Array(UInt64)}, i)" in insert.sql
+    assert insert.params["vers"] == [10] and "stance" in back.sql.split("FROM")[0]
+
+
+async def test_a_fold_another_writer_moved_is_left() -> None:
+    ch = RecordingCH()
+    ch.on("SELECT namespace, agent", _heads_of(ch, stance="restates", quotes="[]"))
+    assert await store.fold_edges("o", [_edge(stance="restates")], ch=ch) == []
+
+
+async def test_a_pin_names_the_version_on_edges_that_name_none() -> None:
+    ch = RecordingCH()
+    ch.on("SELECT namespace, agent", _heads_of(ch, record_ids=["r1"]))
+    named = _edge(uri="b.md", record_ids=("r0",))
+    assert await store.pin_edges("o", [_edge(), named], "r1", ch=ch) == 1
+    insert, _back = ch.statements()
+    assert insert.params["keys"] == [store.edge_key(_edge())]
+    assert insert.params["rids"] == ["r1"] and "{rids:Array(String)}" in _outer_list(insert.sql)
+    assert await store.pin_edges("o", [named], "r1", ch=RecordingCH()) == 0
+
+
+def _heads_of(ch: RecordingCH, **values: Any):
+    """Heads at version + 1 for the keys and versions of the last rewrite `ch` ran."""
+
+    def answer(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        rewrite = [s for s in ch.calls if s.kind == "execute"][-1]
+        return _heads(**values)(sql, rewrite.params)
+
+    return answer
+
+
+async def _rewrite_insert(**kw: Any) -> Any:
+    """The INSERT of one edge's rewrite made with `kw`."""
+    edge = _edge(record_ids=("v2",), stance="changes", speaker="Ana", speaker_keys=("k-ana",))
+    ch = RecordingCH(strict=False)
+    await store.rewrite_edges([(edge, 10)], ch=ch, **kw)
+    (insert,) = [s for s in ch.statements() if "INSERT" in s.sql]
+    return insert
+
+
+def _outer_values(sql: str) -> dict[str, str]:
+    """Each table column's expression in a rewrite's INSERT ... SELECT list."""
+    parts, depth, part = [], 0, ""
+    for c in _outer_list(sql):
+        depth += {"(": 1, ")": -1}.get(c, 0)
+        if c == "," and depth == 0:
+            parts.append(part.strip())
+            part = ""
+        else:
+            part += c
+    return dict(zip(store._TABLE_COLUMNS, [*parts, part.strip()], strict=True))
+
+
+def _bound(insert: Any, form: store.RewriteForm) -> dict[str, tuple[int, Any]]:
+    """Each column of the one edge's tuple in {vals}: its place in the tuple and value."""
+    (values,) = insert.params["vals"]
+    columns = [column for column, _type in store._REWRITE_COLUMNS[form]]
+    return {c: (n, v) for n, (c, v) in enumerate(zip(columns, values, strict=True), 1)}
+
+
+async def test_a_rewrite_before_the_versions_gate_keeps_the_stored_lineage_columns() -> None:
+    """Fails when a rewrite made while the versions gate is closed writes the said time,
+    speaker, person keys or scope of the caller's edge, which holds none then: a placed
+    edge's would be lost, where an older build's rewrite keeps the stored ones."""
+    kept, wrote = await _rewrite_insert(), await _rewrite_insert(form="lineage")
+    lineage = [column for column, _type in store._LINEAGE]
+    assert lineage == ["said_at", "speaker", "speaker_keys", "scope"]
+    assert not set(lineage) & set(_bound(kept, "plain"))
+    assert all(_outer_values(kept.sql)[column] == column for column in lineage)
+    bound = _bound(wrote, "lineage")
+    assert (bound["speaker"][1], bound["speaker_keys"][1]) == ("Ana", ["k-ana"])
+    outer = _outer_values(wrote.sql)
+    assert all(outer[c] == f"tupleElement(v, {bound[c][0]})" for c in lineage)
+
+
+async def test_a_placements_rewrite_writes_the_versions_and_stance_it_names() -> None:
+    """Fails when a placement's rewrite of this document's stored edge keeps the versions
+    and stance it stored: the edge would go on naming the version the document no longer
+    states, so the retire step keeps that version and the next mining places the change
+    again."""
+    wrote = await _rewrite_insert(form="placed")
+    bound, outer = _bound(wrote, "placed"), _outer_values(wrote.sql)
+    for column in ("record_ids", "stance"):
+        assert outer[column] == f"tupleElement(v, {bound[column][0]})"
+    assert (bound["record_ids"][1], bound["stance"][1]) == (["v2"], "changes")

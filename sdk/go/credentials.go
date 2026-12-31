@@ -115,6 +115,11 @@ func resolveCredentials(cfg Config, baseURL, path string) (string, string, *stor
 		baseURL = entry.Server
 	}
 	if found && sameCredentialServer(baseURL, entry.Server) {
+		if strings.Contains(server, "@") {
+			// No session is taken for a given address that holds an "@": the client keeps
+			// that address, and a call on it returns the address option's error.
+			return server, "", nil, nil
+		}
 		u, _ := url.Parse(baseURL)
 		u.RawQuery, u.ForceQuery = "", false
 		baseURL = u.String()
@@ -526,7 +531,8 @@ const shellBare = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz012345678
 // own a parser reads it as an option. A character that is not printable is written as
 // its escape. The profile is always named: the shell that runs the line need not hold
 // this process's LOOM_PROFILE. An empty server is a client that holds none, and the
-// line names the profile alone. The server is shown by shownAddress, and by
+// line names the profile alone. The server is shown by shownAddress, so the line names
+// a host outside ASCII in the ASCII form this client connects to, and by
 // serverURLPlaceholder when it is no http or https URL: no call is sent to such an
 // address, and no error holds a part of it.
 func loginCommand(profile, server string) string {

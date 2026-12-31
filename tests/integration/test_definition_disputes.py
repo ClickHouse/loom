@@ -19,6 +19,10 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "sdk" / "python"))
 sys.path.insert(0, str(ROOT))
 
+from server.core import pg  # noqa: E402
+from tests.integration import _knowledge_reports  # noqa: E402
+from tests.integration._resources import from_outside  # noqa: E402
+
 THIRTY = {"term": "Active user", "body": "Signed in during the last 30 days."}
 NINETY = {"term": "active  USER", "aliases": ["AU"], "body": "Signed in during the last 90 days."}
 
@@ -32,7 +36,7 @@ def _space(label: str) -> tuple[str, str]:
 async def _define(agent: Any, key: str, value: Any, **more: Any) -> None:
     """A definition saved for the whole namespace: agent, user and session `-`."""
     body = {"memory_key": key, "value": value, "memory_type": "definition", **more}
-    await agent.call("memory.set", body, agent_id="-")
+    await agent.call("memory.set", from_outside("memory.set", body), agent_id="-")
 
 
 def _shape(out: dict[str, Any]) -> list[tuple[list[str], list[str]]]:
@@ -462,7 +466,7 @@ class _Calls:
 
         sent = {"org": self.org, "namespace": self.ns, **body}
         return await past_rate_limit(
-            lambda: self.client.post(f"/v1/{op}", json=sent, headers=self.headers)
+            lambda: self.client.post(f"/v1/{op}", json=from_outside(op, sent), headers=self.headers)
         )
 
     async def define(self, key: str, value: Any) -> None:
@@ -505,12 +509,20 @@ class _Calls:
         return await self.post("conflicts.resolve", {**body, **more})
 
 
-def _pair_rows(ch_client: Any, org: str, ns: str, *, final: bool) -> list[tuple[Any, ...]]:
-    """The namespace's pair rows as stored, or its live ones as a read merges them."""
+async def _pair_rows(ch_client: Any, org: str, ns: str, *, final: bool) -> list[tuple[Any, ...]]:
+    """The namespace's pair rows where the server keeps them: under the Postgres authority
+    each pair's one row there, else ClickHouse's, as stored or its live ones as a read
+    merges them."""
+    columns = (
+        "memory_key_a, memory_key_b, content_sha256_a, content_sha256_b,"
+        " confirmed_sha256_a, confirmed_sha256_b, reason"
+    )
+    if pg.enabled():
+        sql = f"SELECT {columns} FROM loom.conflict_allowlist WHERE org = $1 AND namespace = $2"
+        return [tuple(row) for row in await pg.fetch(sql, org, ns)]
     live = "FINAL WHERE tombstoned_at IS NULL AND" if final else "WHERE"
     found = ch_client.query(
-        "SELECT memory_key_a, memory_key_b, content_sha256_a, content_sha256_b,"
-        f" confirmed_sha256_a, confirmed_sha256_b, reason FROM loom.conflict_allowlist {live}"
+        f"SELECT {columns} FROM loom.conflict_allowlist {live}"
         " org = {org:String} AND namespace = {ns:String}",
         parameters={"org": org, "ns": ns},
     )
@@ -547,7 +559,7 @@ async def test_confirm_then_edit_reopens_the_dispute(
             plain["content_sha256"],
             finance["content_sha256"],
         )
-        assert _pair_rows(ch_client, org, ns, final=False) == []
+        assert await _pair_rows(ch_client, org, ns, final=False) == []
 
         r = await a.confirm(plain, finance, resolved_by="somebody else")
         assert r.status_code == 200, r.text
@@ -556,7 +568,7 @@ async def test_confirm_then_edit_reopens_the_dispute(
         assert (out["affected_memory_ids"], out["total"]) == ([], None)
         assert out["resolved_at"] and out["ignored_args"] == ["resolved_by"]
         # The stored row, every field: both confirmed hashes in key order, no content hash.
-        assert _pair_rows(ch_client, org, ns, final=True) == [
+        assert await _pair_rows(ch_client, org, ns, final=True) == [
             (
                 FINANCE_KEY,
                 PLAIN_KEY,
@@ -648,7 +660,7 @@ async def test_twenty_rounds_of_a_confirm_racing_an_edit_never_confirm_text_the_
                 ), f"round {n}"
             else:
                 assert r.status_code == 200 and r.json()["resolved"] is True, f"round {n}: {r.text}"
-                (row,) = _pair_rows(ch_client, org, ns, final=True)
+                (row,) = await _pair_rows(ch_client, org, ns, final=True)
                 assert row[2:] == (
                     "",
                     "",
@@ -666,7 +678,7 @@ async def test_twenty_rounds_of_a_confirm_racing_an_edit_never_confirm_text_the_
         await a.define(FINANCE_KEY, {**NINETY, "body": "Signed in after the last round."})
         late = await a.confirm(by_key[PLAIN_KEY], by_key[FINANCE_KEY], reason="late")
         assert late.status_code == 409, late.text
-        assert all(row[6] != "late" for row in _pair_rows(ch_client, org, ns, final=False))
+        assert all(row[6] != "late" for row in await _pair_rows(ch_client, org, ns, final=False))
 
 
 @pytest.mark.asyncio
@@ -700,11 +712,11 @@ async def test_fifty_parallel_confirms_of_one_pair_leave_one_live_row(
         assert all(r.json()["resolved"] is True for r in answers)
 
         # Every row a call wrote, merged or not, holds each hash under its own key.
-        stored = _pair_rows(ch_client, org, ns, final=False)
+        stored = await _pair_rows(ch_client, org, ns, final=False)
         assert stored and {row[6] for row in stored} <= set(reasons)
         hashes = ("", "", finance["content_sha256"], plain["content_sha256"])
         assert {row[:6] for row in stored} == {(FINANCE_KEY, PLAIN_KEY, *hashes)}
-        assert len(_pair_rows(ch_client, org, ns, final=True)) == 1
+        assert len(await _pair_rows(ch_client, org, ns, final=True)) == 1
         dispute = await a.dispute()
         assert (dispute["state"], [c["current"] for c in dispute["confirmations"]]) == (
             "confirmed",
@@ -713,28 +725,7 @@ async def test_fifty_parallel_confirms_of_one_pair_leave_one_live_row(
         assert dispute["exceptions"] == []
 
 
-_REQUEST_ROW = (
-    "org",
-    "namespace",
-    "agent",
-    "user_id",
-    "session_id",
-    "report_id",
-    "version",
-    "kind",
-    "state",
-    "target_kind",
-    "target_key",
-    "target_version",
-    "target_sha256",
-    "problem",
-    "reporter",
-    "created_at",
-    "updated_at",
-)
-
-
-def _stored_requests(
+async def _stored_requests(
     ch_client: Any, org: str, ns: str, claims: list[dict[str, Any]], prefix: str
 ) -> list[str]:
     """One open correction request per entry of `claims`, written as a submit stores it:
@@ -743,28 +734,28 @@ def _stored_requests(
     start = datetime.now(UTC).replace(tzinfo=None, microsecond=0) - timedelta(hours=1)
     ids = [f"{prefix}-{n:03d}" for n in range(len(claims))]
     rows = [
-        [
-            org,
-            ns,
-            "-",
-            "-",
-            "-",
-            report_id,
-            1,
-            "incorrect",
-            "open",
-            "memory",
-            claim["memory_key"],
-            claim["version"],
-            claim["content_sha256"],
-            "The window is wrong.",
-            f"reporter-{n % 7}",
-            start + timedelta(seconds=n),
-            start + timedelta(seconds=n),
-        ]
+        {
+            "org": org,
+            "namespace": ns,
+            "agent": "-",
+            "user_id": "-",
+            "session_id": "-",
+            "report_id": report_id,
+            "version": 1,
+            "kind": "incorrect",
+            "state": "open",
+            "target_kind": "memory",
+            "target_key": claim["memory_key"],
+            "target_version": claim["version"],
+            "target_sha256": claim["content_sha256"],
+            "problem": "The window is wrong.",
+            "reporter": f"reporter-{n % 7}",
+            "created_at": start + timedelta(seconds=n),
+            "updated_at": start + timedelta(seconds=n),
+        }
         for n, (report_id, claim) in enumerate(zip(ids, claims, strict=True))
     ]
-    ch_client.insert("loom.knowledge_reports", rows, column_names=_REQUEST_ROW)
+    await _knowledge_reports.insert(ch_client, *rows)
     return ids
 
 
@@ -860,7 +851,7 @@ async def test_two_hundred_requests_on_one_claim_do_not_hide_another_claims(
         await a.define(PLAIN_KEY, THIRTY)
         await a.define(FINANCE_KEY, NINETY)
         by_key = (await a.dispute())["by_key"]
-        many = _stored_requests(ch_client, org, ns, [by_key[FINANCE_KEY]] * 200, "many")
+        many = await _stored_requests(ch_client, org, ns, [by_key[FINANCE_KEY]] * 200, "many")
         one = await a.request(by_key[PLAIN_KEY], "The window is 28 days.")
 
         by_key = (await a.dispute())["by_key"]
@@ -926,10 +917,11 @@ async def test_five_hundred_definitions_and_two_hundred_open_requests_cost_one_r
     control_plane_url: str, mint_test_token, ch_client
 ) -> None:
     """A namespace at the ceiling of the definitions one read compares, two of every
-    name, with two hundred open requests spread over their claims. Fails when a read
-    runs more or fewer than one statement over the report table, when that statement
-    returns more rows than the requests the claims hold, or when a request changes a
-    dispute. With `-s` the run prints the read's time with and without the requests."""
+    name, with two hundred open requests spread over their claims. Fails when the claims
+    do not list the two hundred requests or a request changes a dispute, and under
+    ClickHouse-only when a read runs more or fewer than one statement over the report
+    table or that statement returns more rows than the requests the claims hold. With
+    `-s` the run prints the read's time with and without the requests."""
     import time
 
     import httpx
@@ -975,7 +967,7 @@ async def test_five_hundred_definitions_and_two_hundred_open_requests_cost_one_r
         # Two hundred requests: one on every fifth claim and two more on every tenth.
         asked = claims[::5] + 2 * claims[::10]
         assert len(asked) == 200
-        _stored_requests(ch_client, org, ns, asked, "load")
+        await _stored_requests(ch_client, org, ns, asked, "load")
 
         loaded = [await read(f"{tag}-full-{n:02d}") for n in range(READS)]
         after = loaded[-1][1]
@@ -988,9 +980,10 @@ async def test_five_hundred_definitions_and_two_hundred_open_requests_cost_one_r
             claim["reports"] = []
         assert after == before, "a request changes no dispute, state, order or count"
 
-        # One statement over the report table for each read, inside its limits.
-        assert _report_reads(ch_client, f"{tag}-bare-") == [("QueryFinish", 0)] * READS
-        assert _report_reads(ch_client, f"{tag}-full-") == [("QueryFinish", 200)] * READS
+        # One statement over the ClickHouse report table for each read, inside its limits.
+        if not pg.enabled():
+            assert _report_reads(ch_client, f"{tag}-bare-") == [("QueryFinish", 0)] * READS
+            assert _report_reads(ch_client, f"{tag}-full-") == [("QueryFinish", 200)] * READS
 
         def p95(runs: list[tuple[float, dict[str, Any]]]) -> float:
             return sorted(took for took, _ in runs)[int(0.95 * READS) - 1] * 1000

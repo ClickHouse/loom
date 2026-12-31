@@ -19,6 +19,7 @@ from typing import Any
 
 import pytest
 
+from server.core.label_scope import names_param
 from server.settings import settings
 from server.transport.mcp_config import _DEFAULT_MCP_AGENT
 from server.transport.mcp_identity import (
@@ -135,10 +136,13 @@ def test_remember_ignores_blank_and_default() -> None:
     assert _session("sess-default") not in _MCP_AGENT_BY_SESSION
 
 
-def test_past_its_cap_a_recent_session_without_a_slug_keeps_its_client(monkeypatch) -> None:
+def test_past_its_callers_share_a_recent_session_without_a_slug_keeps_its_client(
+    monkeypatch,
+) -> None:
     """A session id the client chose carries no slug: only the cache names its agent, so
-    the cap drops the least recent session, never every one."""
-    monkeypatch.setattr(_MCP_AGENT_BY_SESSION, "_maxsize", 2)
+    past its holder's share of the cap, two sessions of 128, the least recent session is
+    dropped, never every one."""
+    monkeypatch.setattr(_MCP_AGENT_BY_SESSION, "_maxsize", 128)
     call = {"method": "tools/call", "params": {"name": "loom_memory_set"}}
     _remember_client_for_session(_session("own-a"), "Cursor")
     _remember_client_for_session(_session("own-b"), "Cursor")
@@ -312,7 +316,8 @@ async def test_loom_search_uses_grant_namespace_and_fans_profile_across_membersh
     }
     assert captured["memory_input"].namespace == "team-grant"
     assert captured["memory_input"].namespace_scope == "all_mine"
-    assert captured["profile_params"]["ns"] == ["team-grant", "personal-token"]
+    # The profile leg locates keys in both memberships, bound as the label scope's names.
+    assert captured["profile_params"][names_param()] == ["personal-token", "team-grant"]
     profile_hits = resp["result"]["structuredContent"]["profile"]["results"]
     assert {h["namespace"] for h in profile_hits} == {"team-grant", "personal-token"}
 

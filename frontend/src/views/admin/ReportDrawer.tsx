@@ -11,13 +11,22 @@ import { Modal } from "../../components/ui/Modal";
 import { errorLine } from "../../lib/errorWords";
 import { useAbortableEffect } from "../../lib/hooks";
 import { focusViewHeading } from "../../lib/place";
-import { kindLabel, noItemWords, removalAsk, requesterOutcome, stateLabel, stateTone } from "../../lib/reportWords";
+import {
+  hasReportedWriter,
+  kindLabel,
+  noItemWords,
+  removalAsk,
+  requesterOutcome,
+  stateLabel,
+  stateTone,
+} from "../../lib/reportWords";
 import { REVISION_RUNS_RELEASE_BEHIND, RUNS_OF_REVISION } from "../../lib/runsWords";
 import { useStore } from "../../lib/state";
 import { versionTime } from "../../lib/versionTime";
 import { ReportActions } from "./ReportActions";
 import { ReportCorrections, useReportCorrections } from "./ReportCorrections";
 import { ReportSearch } from "./ReportSearch";
+import { useReportNames } from "./reportNames";
 
 // The served revisions of the item a report is about load when the section first opens.
 const ServedRevisions = lazy(() => import("../../flows/ServedRevisions").then((m) => ({ default: m.ServedRevisions })));
@@ -308,6 +317,8 @@ function ReportBody({
   const inspect = useStore((s) => s.inspect);
   const openDocument = useStore((s) => s.openDocument);
   const corrections = useReportCorrections(org, namespace, report.report_id);
+  // A related report is served by its id: it is linked by what it is about.
+  const relatedName = useReportNames(org, namespace, (report.related ?? []).length > 0);
   // Only a correction the read listed as open warns: a failed, absent, pending or refused
   // read says nothing of one.
   const correctionOpen = corrections.read.at === "read" && corrections.read.rows.some((row) => row.state === "open");
@@ -321,7 +332,7 @@ function ReportBody({
 
   let item: ReactNode;
   if (noItem !== null) item = noItem;
-  else if (!isDocument && report.target_agent)
+  else if (hasReportedWriter(report))
     // The whole identity the server served, exactly: the row the report is about, and no
     // other holder of the key.
     item = (
@@ -442,15 +453,6 @@ function ReportBody({
       ) : changed ? (
         <Alert state="info" text="This item changed after the report was filed." />
       ) : null}
-      {/* One report's form is not another's: a report opened in this one's place starts with none. */}
-      <ReportActions
-        key={report.report_id}
-        org={org}
-        namespace={namespace}
-        report={report}
-        correctionOpen={correctionOpen}
-        onChanged={onChanged}
-      />
       {removal ? (
         // A request's note, which its requester may leave out.
         report.problem && (
@@ -475,6 +477,15 @@ function ReportBody({
           <p className={TEXT}>{report.suggested_correction}</p>
         </section>
       )}
+      {/* Opening a different report resets the action form. */}
+      <ReportActions
+        key={report.report_id}
+        org={org}
+        namespace={namespace}
+        report={report}
+        correctionOpen={correctionOpen}
+        onChanged={onChanged}
+      />
       {report.search && <ReportSearch search={report.search} namespace={namespace} />}
       {(evidence.length > 0 || !!report.run_id) && (
         <section className="space-y-1">
@@ -528,11 +539,10 @@ function ReportBody({
                   component="button"
                   type="button"
                   size="sm"
-                  weight="mono"
-                  className="max-w-full break-all text-left"
+                  className="max-w-full text-left [overflow-wrap:anywhere]"
                   onClick={() => onOpen(id)}
                 >
-                  {id}
+                  {relatedName(id)}
                 </Link>
               </li>
             ))}

@@ -35,6 +35,13 @@ def test_every_stamped_module_has_a_language_or_shapes_every_file():
     assert "edges_treesitter.py" not in MODULE_LANGUAGES and "treesitter.py" not in MODULE_LANGUAGES
 
 
+def test_script_call_evidence_moves_only_the_script_family(tmp_path):
+    before = compute_language_stamps(_tree(tmp_path), {})
+    for path in ("ts_call_sites.py", "ts_receivers.py"):
+        after = compute_language_stamps(_tree(tmp_path, **{path: "NAME = 'changed'"}), {})
+        assert moved_languages(before, after) == {"typescript"}
+
+
 def test_a_python_only_change_moves_only_the_python_stamp(tmp_path):
     grammars = {"tree-sitter": "0.25", "tree-sitter-python": "0.23", "tree-sitter-cpp": "0.23"}
     before = compute_language_stamps(_tree(tmp_path), grammars)

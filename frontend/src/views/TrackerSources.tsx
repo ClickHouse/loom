@@ -22,8 +22,9 @@ import { savePick, useStore } from "../lib/state";
 import { patchEntry } from "../lib/place";
 import { useAbortableEffect } from "../lib/hooks";
 import { humanizeError } from "../lib/errorWords";
-import { forgetSavedNamespace, getSavedNamespace, listTrackerSources, listMine, setSavedNamespace } from "../api";
-import { resetNamespaceRoleCache } from "../lib/namespaceRole";
+import { forgetSavedNamespace, getSavedNamespace, listTrackerSources, setSavedNamespace } from "../api";
+import { recoverMemberships } from "../lib/recoverMemberships";
+import { forgetShared } from "../lib/sharedReads";
 import { joinTarget, withdrawTarget, leaveTarget, type JoinTarget } from "../lib/joinActions";
 import { isOpAbsent } from "../lib/opAbsent";
 import {
@@ -31,19 +32,23 @@ import {
   feedErrorText,
   feedProviderLabel,
   FILLED_BY_LABEL,
+  keptLine,
   LAST_FEED_ERROR_LABEL,
   LAST_FILLED_LABEL,
   namespaceLabel,
   namespaceState,
+  onLoom,
   operatorOwned,
   sortSources,
+  storeLine,
+  templatesLine,
   trackerAnchor,
   trackerStatus,
   type TrackerSource,
   type TrackerSourceNamespace,
 } from "../lib/trackerSources";
 
-import { MetaList, MetaRow, TextClamp } from "../components/ui";
+import { MetaList, MetaRow, Summary, TextClamp } from "../components/ui";
 import { ListTime } from "../components/ui/ListTime";
 import { confirmAction } from "../components/ConfirmDialog";
 import { toast } from "../components/Toast";
@@ -79,7 +84,6 @@ export function useTrackerSources(org: string): {
   refresh: (opts?: { fresh?: boolean }) => Promise<void>;
 } {
   const whoami = useStore((s) => s.whoami);
-  const setMyNamespaces = useStore((s) => s.setMyNamespaces);
   const [status, setStatus] = useState<TrackerSourcesStatus>({ kind: "idle" });
   const [selfService, setSelfService] = useState(false);
   const [nonce, setNonce] = useState(0);
@@ -110,14 +114,14 @@ export function useTrackerSources(org: string): {
     async (opts: { fresh?: boolean } = {}) => {
       if (opts.fresh) freshNext.current = true;
       setNonce((n) => n + 1);
-      resetNamespaceRoleCache();
+      forgetShared(`mine:${org}`);
       try {
-        setMyNamespaces(await listMine(org));
+        await recoverMemberships(org);
       } catch {
         /* the picker refetches on open */
       }
     },
-    [org, setMyNamespaces],
+    [org],
   );
 
   return {
@@ -267,6 +271,32 @@ function FeedRows({ feed }: { feed: TrackerSource["feed"] }) {
   );
 }
 
+/** How many answer templates the tracker provides, opening to each one it does not and
+ *  the inputs it needs. Nothing while unchecked, or from a server a release behind. */
+function TemplatesRow({ readiness }: { readiness: TrackerSource["contract"]["readiness"] }) {
+  if (!readiness) return null;
+  const line = templatesLine(readiness.ready, readiness.not_provided.length);
+  return (
+    <MetaRow label="templates">
+      {readiness.not_provided.length === 0 ? (
+        line
+      ) : (
+        <details>
+          <Summary>{line}</Summary>
+          <ul className="mt-1 space-y-0.5" aria-label="Templates not provided">
+            {readiness.not_provided.map((n) => (
+              <li key={n.template} className="break-words">
+                <span className="font-mono">{n.template}</span> needs{" "}
+                <span className="font-mono">{n.missing.join(", ")}</span>
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+    </MetaRow>
+  );
+}
+
 /**
  * A tracker's diagnostics in the card's Details disclosure: name, host, database, origin
  * and its state in plain words. Its verbs (Check now, and for its admin Edit mapping /
@@ -282,6 +312,9 @@ export function RecordSourceDetails({
   manageable?: boolean;
 }) {
   const status = trackerStatus(s);
+  const kept = keptLine(s);
+  // On Loom's store, the host and database are those it keeps for switching back, if any
+  const endpoint = !onLoom(s) || !!kept;
   return (
     // biome-ignore lint/a11y/useSemanticElements: a labelled block of read-only facts, not form fields
     <div role="group" aria-label={`Tracker ${s.name}`}>
@@ -289,12 +322,17 @@ export function RecordSourceDetails({
         <MetaRow label="tracker" mono>
           {s.name}
         </MetaRow>
-        <MetaRow label="host" mono>
-          <TextClamp text={s.port ? `${s.host}:${s.port}` : s.host} reach="tooltip" mono />
-        </MetaRow>
-        <MetaRow label="database" mono>
-          {s.database || "—"}
-        </MetaRow>
+        <MetaRow label="store">{kept ? `${storeLine(s)} · ${kept}` : storeLine(s)}</MetaRow>
+        {endpoint && (
+          <MetaRow label="host" mono>
+            <TextClamp text={s.port ? `${s.host}:${s.port}` : s.host} reach="tooltip" mono />
+          </MetaRow>
+        )}
+        {endpoint && (
+          <MetaRow label="database" mono>
+            {s.database || "—"}
+          </MetaRow>
+        )}
         <MetaRow label="origin">{operatorOwned(s) ? "set up by the operator" : "added from the dashboard"}</MetaRow>
         <MetaRow
           label="state"
@@ -310,6 +348,7 @@ export function RecordSourceDetails({
         >
           {status.label} — {status.detail}
         </MetaRow>
+        <TemplatesRow readiness={s.contract.readiness} />
         <FeedRows feed={s.feed} />
       </MetaList>
       {manageable && (

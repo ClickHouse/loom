@@ -22,7 +22,7 @@ import server.auth.bearer as bearer_mod
 from server.auth import authz, context, fail_closed
 from server.auth.directory import ClassificationUnavailable
 from server.auth.jwt import AuthInfo
-from server.core import request_work
+from server.core import org_admins, request_work
 from server.identity.api.models_admin_users import AdminUsersInput, AdminUsersOutput
 from server.identity.api.ops_admin_users import admin_users as admin_users_op
 from server.identity.app import admin_users
@@ -43,6 +43,7 @@ _ROWS = (
     ddl("namespaces"),
     ddl("namespace_grants"),
     ddl("sso_links"),
+    ddl("person_aliases"),
     ddl("audit_log"),
     "INSERT INTO loom.namespaces (org, namespace, owner_email, contact_email, classification,"
     " active, created_at, updated_at) VALUES"
@@ -96,6 +97,12 @@ class _Recording(LocalCH):
     async def query_all(self, sql: str, params: dict[str, Any] | None = None, **kw: Any) -> Any:
         self.sent.append((sql, dict(params or {})))
         return await super().query_all(sql, params, **kw)
+
+
+@pytest.fixture(autouse=True)
+def _no_org_admins(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The org holds no org admin row; the rows here hold no `loom.org_admins`."""
+    monkeypatch.setattr(org_admins, "admins", AsyncMock(return_value=set()))
 
 
 @pytest.fixture
@@ -247,8 +254,9 @@ async def test_more_restricted_namespaces_than_one_parameter_carries_are_all_lef
     out = await _users(_caller("boss", "*"))
     assert _memberships(out) == _OUTSIDE_VAULT
     assert (out.total, out.total_pending_elevations) == (4, 0)
-    # the subjects, their count, their memberships, their last activity, their contacts
-    assert client.statements == 5
+    # the subjects, their count, their memberships, their last activity, their contacts,
+    # their aliases
+    assert client.statements == 6
 
 
 @needs_clickhouse
@@ -309,21 +317,17 @@ async def test_a_caller_who_may_not_read_it_leaves_no_access_row_when_it_names_i
     assert noted == []
 
 
-def _sent(served: Transports, transport: str, key: str, **arguments: Any) -> dict[str, Any]:
-    """The answer to an `admin.users` call sent over `transport` with an idempotency key,
-    as the caller `served.auth` holds, service accounts included."""
+def _sent(served: Transports, key: str, **arguments: Any) -> dict[str, Any]:
+    """The answer to `POST /v1/admin.users` with an idempotency key, as the caller
+    `served.auth` holds, service accounts included. MCP does not serve the op."""
     arguments = {"org": "o", "include_service_accounts": True, **arguments}
-    if transport == "http":
-        answer = served.post(admin_users_op, arguments, key)
-        assert answer.status_code == 200, answer.text
-        return answer.json()  # type: ignore[no-any-return]
-    result = served.call(admin_users_op, arguments, key)
-    assert result["isError"] is False, result
-    return result["structuredContent"]  # type: ignore[no-any-return]
+    answer = served.post(admin_users_op, arguments, key)
+    assert answer.status_code == 200, answer.text
+    return answer.json()  # type: ignore[no-any-return]
 
 
 def _listed(answer: dict[str, Any]) -> dict[str, list[tuple[str, str, bool, str | None]]]:
-    """`_memberships` of an answer as a transport serves it; MCP leaves an unset field out."""
+    """`_memberships` of an answer as the router serves it."""
     return {
         u["subject"]: [
             (g["namespace"], g["role"], g["is_owner"], g.get("pending_role")) for g in u["grants"]
@@ -333,18 +337,16 @@ def _listed(answer: dict[str, Any]) -> dict[str, list[tuple[str, str, bool, str 
 
 
 @needs_clickhouse
-@pytest.mark.parametrize("transport", ["http", "mcp"])
 def test_a_call_repeated_with_one_idempotency_key_runs_the_handler_again(
     handler_client: _Recording,
     noted: list[_Noted],
     monkeypatch: pytest.MonkeyPatch,
-    transport: str,
 ) -> None:
-    """Behind the real router and MCP dispatch, two tokens of ann send one body under one
-    key. The token that names `vault` lists every membership; the `*` token, which the
-    restricted gate refuses there, is answered by a run of its own, without the
-    memberships of `vault`. The naming token then names `vault` twice under one key and
-    leaves two access rows. No answer is kept for a later call."""
+    """Behind the real router, two tokens of ann send one body under one key. The token
+    that names `vault` lists every membership; the `*` token, which the restricted gate
+    refuses there, is answered by a run of its own, without the memberships of `vault`.
+    The naming token then names `vault` twice under one key and leaves two access rows.
+    No answer is kept for a later call."""
     served = wire(monkeypatch, [admin_users_op])
     monkeypatch.setattr(
         bearer_mod, "authenticate_token", AsyncMock(side_effect=lambda _token: served.auth)
@@ -354,14 +356,14 @@ def test_a_call_repeated_with_one_idempotency_key_runs_the_handler_again(
     for caller, memberships in ((names_vault, _EVERY_MEMBERSHIP), (star, _OUTSIDE_VAULT)):
         served.auth = caller
         handler_client.sent.clear()
-        assert _listed(_sent(served, transport, "one-key")) == memberships
-        assert len(handler_client.sent) == 5  # the handler's statements, sent for this call
+        assert _listed(_sent(served, "one-key")) == memberships
+        assert len(handler_client.sent) == 6  # the handler's statements, sent for this call
     assert noted == []
 
     served.auth = names_vault
     for _ in range(2):
         handler_client.sent.clear()
-        assert _listed(_sent(served, transport, "another-key", namespace="vault")) == _IN_VAULT
+        assert _listed(_sent(served, "another-key", namespace="vault")) == _IN_VAULT
     assert noted == [("vault", "admin.users", "op", "human:ann", 0)] * 2
     assert served.stored == {}
 
@@ -410,3 +412,89 @@ async def test_with_no_caller_nothing_is_left_out_and_no_access_row_is_written(
     assert _memberships(named) == _IN_VAULT
     assert named.total == 5
     assert noted == []
+
+
+# Who reads as a person, as a service account, or as neither, by the evidence each leaves:
+# ann's contact email, pat's provisioned namespace, gil's audit row as a person; the
+# service-account form of `sa:bot`. ivy was granted before any call, and the `process:` row
+# of ci-bot is a token's claim, not the subject's form: neither shows which it is.
+# `everyone` and `group:eng` are a collection's grant principals, no one's account, and
+# `platform:sa:operator` an operator of the deployment's platform grant, as is
+# `Platform:sa:legacy`, a row granted before the form was reserved.
+_KINDS_ROWS = (
+    ddl("namespaces"),
+    ddl("namespace_grants"),
+    ddl("sso_links"),
+    ddl("person_aliases"),
+    ddl("audit_log"),
+    "INSERT INTO loom.namespaces (org, namespace, owner_email, contact_email, classification,"
+    " active, created_at, updated_at) VALUES"
+    " ('o', 'ann', 'ann', 'ann@example.com', 'standard', 1, now(), now()),"
+    " ('o', 'personal-pat', 'pat', '', 'standard', 1, now(), now())",
+    "INSERT INTO loom.namespace_grants (org, namespace, subject, role, status, granted_by,"
+    " pending_role, version) VALUES"
+    " ('o', 'ann', 'ci-bot', 'writer', 'active', 'ann', NULL, 1),"
+    " ('o', 'ann', 'everyone', 'viewer', 'active', 'ann', NULL, 1),"
+    " ('o', 'ann', 'group:eng', 'viewer', 'active', 'ann', NULL, 1),"
+    " ('o', 'ann', 'gil', 'writer', 'active', 'ann', NULL, 1),"
+    " ('o', 'ann', 'ivy', 'viewer', 'active', 'ann', NULL, 1),"
+    " ('o', 'ann', 'platform:sa:operator', 'viewer', 'active', 'ann', NULL, 1),"
+    " ('o', 'ann', 'Platform:sa:legacy', 'viewer', 'active', 'ann', NULL, 1),"
+    " ('o', 'ann', 'sa:bot', 'writer', 'active', 'ann', NULL, 1)",
+    "INSERT INTO loom.audit_log (event_type, org, namespace, actor, subject, request_id) VALUES"
+    " ('memory.set', 'o', 'ann', 'human:gil', '{}', 'r1'),"
+    " ('memory.set', 'o', 'ann', 'process:ci-bot', '{}', 'r2')",
+)
+
+
+@needs_clickhouse
+async def test_an_account_is_a_person_or_a_service_account_only_by_evidence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a person granted before their first call (no provisioned namespace, no
+    email, no password) is left out of the listing of people or called a service account,
+    or when a service account's subject, a collection's grant principal or an operator's
+    platform grant is listed without `include_service_accounts`."""
+    client = LocalCH(*_KINDS_ROWS)
+    monkeypatch.setattr(admin_users, "get_client", lambda: client)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: LocalCH(*_KINDS_ROWS))
+    nc.reset()
+    boss = _caller("boss", "*")
+    try:
+        everyone = await _users(boss)
+        people = await _users(boss, include_service_accounts=False)
+    finally:
+        nc.reset()
+    assert {u.subject: u.is_service_account for u in everyone.users} == {
+        "ann": False,
+        "ci-bot": None,
+        "everyone": None,
+        "gil": False,
+        "group:eng": None,
+        "ivy": None,
+        "pat": False,
+        "Platform:sa:legacy": None,
+        "platform:sa:operator": None,
+        "sa:bot": True,
+    }
+    assert [u.subject for u in people.users] == ["ann", "ci-bot", "gil", "ivy", "pat"]
+    assert people.total == 5
+
+
+async def test_on_postgres_the_listing_of_people_leaves_out_an_operator_in_any_case(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the Postgres listing without service accounts matches `platform:` in one
+    case only, so a row granted before the form was reserved (`Platform:sa:legacy`) lists
+    as a person, as the ClickHouse case above checks there."""
+    sent: list[str] = []
+
+    async def fetch_rows(sql: str, *_args: Any) -> list[dict[str, Any]]:
+        sent.append(sql)
+        return []
+
+    monkeypatch.setattr(admin_users.pg, "fetch_rows", fetch_rows)
+    await admin_users._pg_page(AdminUsersInput(org="o", include_service_accounts=False), "", [])
+    page, total = sent
+    for sql in (page, total):
+        assert "NOT starts_with(lower(subject), 'platform:')" in sql

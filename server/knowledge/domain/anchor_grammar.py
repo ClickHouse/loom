@@ -49,10 +49,9 @@ from server.knowledge.domain.sections import DOCUMENT_KEY, DocSection, SectionLo
 from server.memory.domain import pr_block
 from server.memory.domain.instruction_lines import LEARNED, MARKER_RE, SETUP_END, SETUP_START
 
-# Raised by one each time what a parse yields changes, so stored records re-parse. 7: a
-# parse writes the decisions pairs in fm_links; a build writes 7 only once every replica
-# reads them (`parse_version_for`).
-PARSE_VERSION = 7
+# Version 8 refreshes stored links after a change to multiline spans and comments.
+# A closed decision gate still writes version 6 (see parse_version_for).
+PARSE_VERSION = 8
 # The first version whose records found automatic anchors and say whether they were on.
 AUTO_SINCE_PARSE_VERSION = 2
 # The first version whose parses write the decisions pairs: the version before it yields
@@ -74,8 +73,10 @@ INLINE_AUTO_OFF = re.compile(r"^[ \t]{0,3}<!--[ \t]*loom:auto-anchors[ \t]+off[ 
 _TOKEN = re.compile(r'"([^"]*)"|\'([^\']*)\'|(\S+)')
 _REPO_TAG = re.compile(r"repo:[0-9a-f]{10}")
 # A repository reference as `--repo` takes it: an id, a remote URL, host/owner/name,
-# owner/name or a code namespace. Anything else is no reference at all.
-_REPO_REF = re.compile(r"[\w.@:/+~-]{1,256}")
+# owner/name or a code namespace. Anything else is no reference at all. A `%` is a
+# character of one: a reference whose part holds a percent-encoded `@`, `?` or `#`
+# names no id by itself and is resolved by name, as one with an `@` in a part is.
+_REPO_REF = re.compile(r"[\w.@:/+~%-]{1,256}")
 _QUOTES = ('"', "'", "`")
 # A setup block's first line: the start marker, alone or with a note after a space.
 _SETUP_START_LINE = re.compile(rf"{re.escape(SETUP_START)}(?:[ \t][^\n]*)?-->")
@@ -90,7 +91,7 @@ WarningCode = Literal[
     "repository_unknown",
     "symbol_unresolved",
 ]
-ScopeVia = Literal["none", "trunk", "tag", "frontmatter", "default"]
+ScopeVia = Literal["none", "trunk", "tag", "frontmatter", "default", "placed"]
 # the switch that turned a document's automatic anchors off, by level
 AutoOffBy = Literal["repository", "excluded_path", "namespace", "document", "frontmatter"]
 
@@ -133,9 +134,10 @@ class Declared:
 class RepoScope:
     repo_ids: tuple[str, ...]
     via: ScopeVia
-    # the reference as written when via is frontmatter (the `loom-repo:` value) or default
-    # (the namespace's `document_repo`): it names the repository to a reader who cannot
-    # read it
+    # how a reader who cannot read the repository is told of it: the `loom-repo:` value
+    # as written when via is frontmatter; when via is default, the name the administrator
+    # used for the namespace's `document_repo`, when the code registry holds that name
+    # for the repository, else ''
     ref: str = ""
 
 
@@ -279,13 +281,18 @@ def repository_scope(
     frontmatter_repo_id: str,
     document_repo: str = "",
     document_repo_ref: str = "",
+    placed: bool = False,
 ) -> RepoScope:
     """The repositories a document's names live in; the first level that applies wins:
     the trunk the document is a file of, its `repo:` tags (all of them), its `loom-repo:`
     value, its namespace's `document_repo`. `frontmatter_repo_id` is the id the app
     resolved the `loom-repo:` value to ('' none). A well-formed value applies resolved or
     not, so a name the registry lacks and a repository the writer cannot read answer
-    alike, and neither falls through to the default."""
+    alike, and neither falls through to the default. A repository's own document written
+    into a collection (`placed`) has none: the code-linked features stay with the
+    repository's code namespace."""
+    if placed:
+        return RepoScope((), "placed")
     if trunk_repo:
         return RepoScope((trunk_repo,), "trunk")
     if ids := sorted({t.removeprefix("repo:") for t in tags if _REPO_TAG.fullmatch(t)}):
@@ -589,15 +596,18 @@ def parse_document(
     previous_sections: Sequence[DocSection],
     previous_text: str = "",
     hidden: Sequence[tuple[int, int]] = (),
+    placed: bool = False,
 ) -> ParsedDocument:
     """The sections (keys carried from `previous_sections`), the repository scope, the
     explicit anchors, the automatic candidates and the text warnings of one revision.
-    `frontmatter` is `read_frontmatter(text)`, read once by the caller; `repo_path` the
-    file's path for a repository's own document ('' otherwise). `hidden`: the ranges of
-    the passages the original hid (`hidden_text.row_ranges`), the ranges its chunks were
-    cut apart at. Headings, markers and names are read with them blanked, so hidden text
-    opens no section and declares or anchors nothing; bodies and their hashes come from
-    `text`."""
+    `frontmatter` is `read_frontmatter` of `text` with the passages a default read cuts
+    blanked (`hidden_text.cut_ranges`), read once by the caller; `repo_path` the file's
+    path for a repository's own document ('' otherwise). `hidden`: the ranges of the
+    passages the original hid (`hidden_text.row_ranges`), the ranges its chunks were cut
+    apart at. Headings, markers and names are read with them blanked, so hidden text opens
+    no section and declares or anchors nothing; bodies and their hashes come from `text`.
+    `placed`: a repository's own document written into a collection, whose names are no
+    anchors (`repository_scope`)."""
     seen = blank_ranges(text, hidden)  # `text` itself when nothing is hidden
     sections = keyed(source_uri, text, previous_sections, previous_text=previous_text, shape=seen)
     fm = frontmatter
@@ -608,6 +618,7 @@ def parse_document(
         frontmatter_repo_id=frontmatter_repo_id,
         document_repo=rules.document_repo,
         document_repo_ref=rules.document_repo_ref,
+        placed=placed,
     )
     decl = _Declarations(sections)
     decl.frontmatter(fm)

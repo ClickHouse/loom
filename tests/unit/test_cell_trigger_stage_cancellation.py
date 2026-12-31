@@ -129,6 +129,7 @@ def stage_case(monkeypatch, tmp_path, run_driver):
             assert kwargs == {
                 "writer": gate.SUBJECT,
                 "rules": {("owned", "scratch"): ""},
+                "protection": frozenset(),
                 "targets": 7,
                 "documents": block.documents,
             }
@@ -139,6 +140,7 @@ def stage_case(monkeypatch, tmp_path, run_driver):
                 targets=[7, 7],
                 rows=rows,
                 audits=block.audits,
+                due=0.0,
             )
 
         monkeypatch.setattr(conn, "fetchval", fetchval, raising=False)

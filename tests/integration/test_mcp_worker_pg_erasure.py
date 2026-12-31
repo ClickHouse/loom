@@ -420,13 +420,13 @@ async def test_owner_erasure_waits_for_the_token(
     from server.knowledge.app import connected_accounts
 
     source_passes: list[str] = []
-    erase_sources = connected_accounts._erase_worker_sources
+    erase_sources = connected_accounts.erase_worker_sources
 
     async def sources(org: str, owner: str, before: int | None) -> None:
         source_passes.append(owner)
         await erase_sources(org, owner, before)
 
-    monkeypatch.setattr(connected_accounts, "_erase_worker_sources", sources)
+    monkeypatch.setattr(connected_accounts, "erase_worker_sources", sources)
     team = await fleet.seed("team", ("erased", "kept"))
     elsewhere = await fleet.seed("elsewhere", ("erased",))
     owned = {team["erased"], elsewhere["erased"]}
@@ -857,7 +857,7 @@ async def test_an_orgs_deletion_deletes_each_token_before_its_batches(fleet: _Fl
         assert await fleet.accounts() == {team["bob"], unreached["dave"]}
         fleet.worker.silent = set()
         await run_pass()
-        assert (record.step, record.rounds) == ("erase", 1)
+        assert (record.step, record.rounds) == ("content_shards", 1)
         assert await fleet.accounts() == set() and fleet.tokens() == set()
         assert await org_scope.pg_counts(fleet.org) == {}
     finally:

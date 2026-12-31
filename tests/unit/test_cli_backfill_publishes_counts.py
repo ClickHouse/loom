@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import io
 import json
 from typing import Any
 
@@ -17,6 +18,7 @@ from server.cli import code_backfill
 from server.code.store.index import CodeRepo
 from server.code.store.index.status import counts_fingerprint, parse_shared_coverage
 from server.core.ch import sequential_reads, sequential_reads_active
+from tests.unit.code_fixtures import free_leases
 from tests.unit.test_code_history_head_bound import chain as chain
 
 
@@ -153,7 +155,7 @@ def declared(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     out: list[str] = []
 
     class _Embedder:
-        model_name, dim = "m", 2
+        model_name, dim = "local:bge-small", 2
 
         async def embed_many(self, texts: list[str]) -> list[list[float]]:
             return [[0.5, 0.5] for _ in texts]
@@ -325,6 +327,7 @@ def _index(
     repo: _Namespace,
     *,
     held: str = "",
+    embed: bool = False,
     paths_file: str = "",
     suffix: str = "",
     commit: str = "new",
@@ -347,7 +350,9 @@ def _index(
     cfg = argparse.Namespace(
         org="acme", namespace="code-a", git_dir=git_dir, git_branch="main", path_prefixes=("",)
     )
+    cfg.label = "acme/code-a"
     cfg.embed_reuse_from = ""
+    cfg.source = "config"  # an operator entry, as RepoConfig defaults
     from server.code.store import index as code_index
 
     monkeypatch.setattr(code_index, "CodeRepo", lambda: repo)
@@ -357,11 +362,12 @@ def _index(
     monkeypatch.setattr(code_backfill, "_backfill_paths", paths)
     monkeypatch.setattr(code_backfill, "_held_batch", batch)
     monkeypatch.setattr("server.code.app.index.denylist.load_denylist", no_denylist)
+    free_leases(monkeypatch)
     args = argparse.Namespace(
         org="acme",
         namespace="code-a",
         phase="index",
-        embed=False,
+        embed=embed,
         limit=0,
         paths_file=paths_file,
         embedding_model_suffix=suffix,
@@ -370,6 +376,42 @@ def _index(
         no_edges_second_pass=True,
     )
     return asyncio.run(code_backfill._backfill(args))
+
+
+@pytest.mark.parametrize("lagging", ["chunks", "stage"])
+def test_a_full_embed_reads_its_own_index_and_settles_the_stage(
+    declared: list[str], monkeypatch: pytest.MonkeyPatch, lagging: str
+) -> None:
+    from server.code.domain.index.state import STAGE_KEY
+
+    class _Lagging(_Namespace):
+        async def pending_embed_chunks(self, *a: Any, **k: Any) -> list[dict[str, Any]]:
+            if lagging == "chunks" and not sequential_reads_active():
+                return []
+            return await super().pending_embed_chunks(*a, **k)
+
+    replica = _Replica({STAGE_KEY: "queued"}, chunks=2)
+    repo = _Lagging(replica, pages=2)
+    assert _index(monkeypatch, repo, embed=True) == 0
+    state = _read_back(repo)
+    assert _published(state)["code_chunks_embedded"] == 2
+    assert state[STAGE_KEY]["value"] == "ready"
+
+
+def test_a_piped_command_reports_searchability_before_the_fill(
+    declared: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pipe = io.BytesIO()
+
+    class _Pending(_Namespace):
+        async def pending_embed_chunks(self, *a: Any, **k: Any) -> list[dict[str, Any]]:
+            assert b"searchable at new before embeddings" in pipe.getvalue()
+            return await super().pending_embed_chunks(*a, **k)
+
+    monkeypatch.setattr("sys.stdout", io.TextIOWrapper(pipe, encoding="utf-8"))
+    repo = _Pending(_Replica({}, chunks=1), pages=1)
+    assert _index(monkeypatch, repo, embed=True) == 0
+    assert _published(_read_back(repo))["code_chunks_embedded"] == 1
 
 
 @pytest.mark.parametrize("cursor", ["", "1"], ids=["fresh", "resumed-at-the-end"])

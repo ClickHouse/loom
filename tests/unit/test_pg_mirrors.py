@@ -17,6 +17,7 @@ import pytest
 from clickhouse_connect.driver.exceptions import DatabaseError, OperationalError
 
 from server.core import ch, leases, pg, pg_lease, pg_mirrors
+from server.core.tenant_pool import TenantPool
 from server.memory.app import pg_lanes
 from server.settings import settings
 
@@ -163,7 +164,7 @@ class _Inserts:
         self.replica_reads: list[dict[str, Any]] = []
 
     async def query_one(self, sql: str, params: dict[str, Any]) -> dict[str, Any]:
-        assert sql is pg_mirrors._REPLICAS
+        assert sql is ch.TOTAL_REPLICAS
         self.replica_reads.append(params)
         if isinstance(self.replicas, Exception):
             raise self.replicas
@@ -349,6 +350,7 @@ async def test_an_insert_through_the_client_into_a_mirror_raises_outside_publish
         "EXPLAIN SELECT * FROM loom.test_grants",
         "CHECK TABLE loom.test_grants",
         "/* tag */ SYSTEM SYNC REPLICA loom.test_grants LIGHTWEIGHT",
+        "BACKUP TABLE loom.test_grants TO Disk('backups', 'governance/1/') ASYNC",
         "INSERT INTO loom.test_grants_staging SELECT * FROM loom.memory",
     ],
 )
@@ -816,21 +818,23 @@ async def test_the_backlog_counts_owed_and_parked_rows_of_one_table(table: _Deli
 # -- ClickHouse-only mode and the client's guard list ------------------------------------
 
 
-async def test_clickhouse_only_registers_no_statement_guard(
+async def test_wire_registers_the_statement_guard_and_mirrors_only_in_postgres_mode(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from server import wiring
 
     monkeypatch.setattr(ch, "_STATEMENT_GUARDS", [])
+    monkeypatch.setattr(pg_mirrors, "_mirrors", {})
     monkeypatch.setattr(pg, "enabled", lambda: False)
     wiring.wire()
-    assert ch._STATEMENT_GUARDS == []
+    assert ch._STATEMENT_GUARDS == [] and pg_mirrors.tables() == []
     sql = "SELECT * FROM loom.namespaces"
     assert await ch._guard_statement(sql, None, {"a": 1}) == {"a": 1}
     monkeypatch.setattr(pg, "enabled", lambda: True)
     wiring.wire()
     wiring.wire()
     assert ch._STATEMENT_GUARDS == [pg_mirrors.guard]
+    assert pg_mirrors.tables() == ["loom.code_repos", "loom.namespaces"]
 
 
 async def test_a_registered_mirror_is_not_one_without_postgres(
@@ -876,7 +880,7 @@ async def test_every_client_entry_sends_the_settings_the_guard_returns(
     monkeypatch.setattr(client, "_with_retry", passthrough, raising=False)
     monkeypatch.setattr(client, "_retry_ladder", passthrough, raising=False)
     monkeypatch.setattr(client, "_ensure_state", lambda: None, raising=False)
-    monkeypatch.setattr(client, "_stream_slots", asyncio.Semaphore(1), raising=False)
+    monkeypatch.setattr(client, "_stream_slots", TenantPool(lambda: 1), raising=False)
     monkeypatch.setattr(client, "_generation", 0, raising=False)
     monkeypatch.setattr(client, "_insert_batch", record_batch, raising=False)
     sql = "SELECT 1 FROM loom.test_grants"
@@ -991,6 +995,33 @@ async def test_one_process_sends_each_mirror_table_and_another_takes_over_a_lost
         await b.stop(timeout_s=1)
     assert rows.rows == {}  # a stop deletes the sender rows
     assert pg_mirrors.sender_readings() == {}
+
+
+async def test_run_senders_sends_each_mirror_table_and_takes_no_lane_or_presence(
+    table: _Deliveries, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rows = _Leases()
+    passes: list[str] = []
+
+    async def release_shielded(lease: Any) -> None:
+        await lease.release()
+
+    async def send_pass(name: str, **_: Any) -> pg_mirrors.Pass:
+        passes.append(name)
+        return pg_mirrors.Pass()
+
+    monkeypatch.setattr(leases, "take", rows.take)
+    monkeypatch.setattr(leases, "release_shielded", release_shielded)
+    monkeypatch.setattr(pg_mirrors, "_senders", {})
+    monkeypatch.setattr(pg_mirrors, "send_pass", send_pass)
+    monkeypatch.setattr(settings, "pg_publish_interval_ms", 10)
+    running = asyncio.create_task(pg_lanes.run_senders())
+    await asyncio.sleep(0.05)
+    assert set(rows.rows) == {"mirror_sender/" + TABLE, "mirror_sender/" + OTHER}
+    assert set(passes) == {TABLE, OTHER}
+    running.cancel()
+    await asyncio.gather(running, return_exceptions=True)
+    assert rows.rows == {}  # the cancel releases the sender rows
 
 
 async def test_a_sender_pass_that_landed_a_full_batch_passes_again_at_once(

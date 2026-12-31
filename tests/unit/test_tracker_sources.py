@@ -15,6 +15,7 @@ import server.tracker.domain.namespaces as qn
 import server.tracker.domain.sources as qs
 import server.tracker.store.source as src
 import server.tracker.store.source.qa_intel as qi
+from server.core import remote_ch
 from server.settings import settings
 from server.tracker.domain import contract as rc
 from server.tracker.domain.columns import COLUMNS_READ
@@ -54,12 +55,11 @@ CREDS = {"clickstack": {"user": "cs_ro", "password": "s3cret"}}
 def _cfg(monkeypatch):
     qi.reset_for_tests()
     src.reset_cache_for_tests()
-    qs.reset_warnings_for_tests()
-    monkeypatch.setattr(settings, "tracker_org", ORG)
+    qs.reset_for_tests()
     monkeypatch.setattr(
         settings,
         "tracker_sources_json",
-        tracker_sources_json({REPO: PUB, PREPO: PRIV}, restricted=PRIV),
+        tracker_sources_json({REPO: PUB, PREPO: PRIV}, restricted=PRIV, org=ORG),
     )
     monkeypatch.setattr(settings, "tracker_credentials_json", tracker_credentials_json())
     monkeypatch.setattr(settings, "tracker_live_serve", True)
@@ -68,16 +68,17 @@ def _cfg(monkeypatch):
     src.reset_cache_for_tests()
 
 
-def _with_sources(monkeypatch) -> None:
-    monkeypatch.setattr(settings, "tracker_org", ORG)
+def _with_sources(monkeypatch, audience: dict[str, list[str]] | None = None) -> None:
     monkeypatch.setattr(
         settings,
         "tracker_sources_json",
         tracker_sources_json(
             {REPO: PUB, PREPO: PRIV},
             restricted=PRIV,
+            audience=audience,
             extra_sources=SOURCES["sources"],
             extra_namespaces=SOURCES["namespaces"],
+            org=ORG,
         ),
     )
     monkeypatch.setattr(
@@ -94,17 +95,23 @@ def test_the_sources_json_alone_configures_qa_intelligence_like_any_source() -> 
     eps = qs.endpoints()
     assert list(eps) == ["qa"]
     assert eps["qa"] == qs.TrackerEndpoint(
-        name="qa", host="qa.example", port=8443, secure=True, database="qa_intelligence"
+        name="qa",
+        host="qa.example",
+        port=8443,
+        secure=True,
+        database="qa_intelligence",
+        org=ORG,
+        key="qa",
     )
     entries = qs.namespace_entries()
-    assert entries[PUB] == qs.NamespaceEntry(PUB, "qa", (REPO,), False)
-    assert entries[PRIV] == qs.NamespaceEntry(PRIV, "qa", (PREPO,), True)
+    assert entries[(ORG, PUB)] == qs.NamespaceEntry(ORG, PUB, "qa", (REPO,), False)
+    assert entries[(ORG, PRIV)] == qs.NamespaceEntry(ORG, PRIV, "qa", (PREPO,), True)
     assert qs.credentials_for("qa") == ("ro", "pw")
-    cfg = qn.configured_namespaces()
+    cfg = qn.org_namespaces(ORG)
     assert cfg[PUB].credential == "qa" and cfg[PUB].database == "qa_intelligence"
     assert cfg[PRIV].restricted and not cfg[PUB].restricted
-    assert qn.repo_namespaces() == {REPO: PUB, PREPO: PRIV}
-    assert qn.restricted_namespaces() == frozenset({PRIV})
+    assert qn.repo_namespaces(ORG) == {REPO: PUB, PREPO: PRIV}
+    assert {c.namespace for c in qn.configured_namespaces() if c.restricted} == {PRIV}
     assert qi.credentials() == ("qa",) and qi.CREDENTIALS == ("qa",)
 
 
@@ -113,8 +120,9 @@ def test_sources_json_adds_endpoints_and_namespaces_and_drops_the_unservable(mon
     eps = qs.endpoints()
     assert set(eps) == {"qa", "clickstack"}  # `broken` has no host
     assert eps["clickstack"].host == "cs.example" and eps["clickstack"].database == "loom_qa"
-    entries = qs.namespace_entries()
+    entries = qs.namespace_entries_for(ORG)
     assert set(entries) == {PUB, PRIV, "tracker-clickstack", "tracker-stack-private"}
+    assert set(qs.namespace_entries()) == {(ORG, ns) for ns in entries}
     assert entries["tracker-clickstack"].source == "clickstack"
     assert entries["tracker-stack-private"].restricted
     assert not entries["tracker-clickstack"].restricted
@@ -128,10 +136,11 @@ def test_sources_json_adds_endpoints_and_namespaces_and_drops_the_unservable(mon
     assert qs.credentials_for("clickstack") == ("cs_ro", "s3cret")
     assert qs.credentials_for("qa") == ("ro", "pw")
     assert qs.credentials_for("broken") == ("", "")
-    cfg = qn.configured_namespaces()
+    cfg = qn.org_namespaces(ORG)
     assert cfg["tracker-clickstack"].credential == "clickstack"
     assert cfg["tracker-clickstack"].database == "loom_qa"
-    assert qn.restricted_namespaces() == frozenset({PRIV, "tracker-stack-private"})
+    restricted = {c.namespace for c in qn.configured_namespaces() if c.restricted}
+    assert restricted == {PRIV, "tracker-stack-private"}
     assert qi.credentials() == ("clickstack", "qa")
 
 
@@ -168,9 +177,7 @@ async def test_client_connects_to_the_sources_endpoint(monkeypatch) -> None:
         captured.update(kw)
         return object()
 
-    import clickhouse_connect
-
-    monkeypatch.setattr(clickhouse_connect, "get_async_client", _fake)
+    monkeypatch.setattr(remote_ch, "driver_client", _fake)
     await qi._get_client("clickstack")
     assert captured["host"] == "cs.example" and captured["database"] == "loom_qa"
     assert captured["username"] == "cs_ro" and captured["password"] == "s3cret"
@@ -243,7 +250,7 @@ def _hidden_catalogue(
     denied = RuntimeError("Code: 497. DB::Exception: Not enough privileges. (ACCESS_DENIED)")
 
     async def _q(sql, params=None, *, credential="qa", **kw):
-        if "system.columns" in sql:
+        if "system.columns" in sql or "AS sampled" in sql:  # the check's sample reads no row
             return []
         if sql.startswith("DESCRIBE TABLE"):
             table = sql.rsplit(".", 1)[-1]
@@ -321,6 +328,8 @@ class _Schema:
         self.calls = 0
 
     async def __call__(self, sql, params=None, *, credential="qa", **kw):
+        if "AS sampled" in sql:  # the check's feature sample: no row
+            return []
         self.calls += 1
         assert "system.columns" in sql and credential == "clickstack"
         assert params["db"] == "loom_qa"
@@ -482,7 +491,7 @@ async def test_frames_leg_says_not_provided_when_the_source_has_no_incidents(mon
     reports.mark_for_tests("clickstack", rc.diff("clickstack", "loom_qa", described))
 
     class _Src:
-        cfg = qn.configured_namespaces()["tracker-stack-private"]
+        cfg = qn.tracker_namespace(ORG, "tracker-stack-private")
 
         async def similar_frames(self, *a, **kw):
             return []
@@ -495,3 +504,106 @@ async def test_frames_leg_says_not_provided_when_the_source_has_no_incidents(mon
     out = await _similar_frames_leg(_Src(), _In(), q, None, ["issue", "incident"], None, "", status)
     assert out == [] and status["frames_incident"] == "not_provided"
     assert status["frames"] == "empty"
+
+
+def test_a_registry_key_is_told_from_an_operator_source_s_name() -> None:
+    key = qs.registry_key("acme", "code")
+    assert qs.is_registry_key(key) and qs.key_name(key) == "code"
+    assert not qs.is_registry_key("qa") and qs.key_name("qa") == "qa"
+
+
+# ---------------------------------------------------------------- a binding on Loom's store
+
+
+def test_a_registry_row_on_loom_s_store_is_a_source_without_an_endpoint(monkeypatch) -> None:
+    from server.tracker.app import registry_sources
+    from server.tracker.domain import store_loom
+    from tests.unit import _tracker_loom as tl
+
+    spec = store_loom.default_spec(["team"])
+    try:
+        registry_sources.reset_for_tests([tl.loom_row(spec=spec)])
+        monkeypatch.setattr(settings, "tracker_self_service_enabled", True)
+        qs.reset_for_tests()
+        key = qs.registry_key(tl.ORG, tl.NAME)
+        ep = qs.endpoints()[key]
+        assert (ep.store, ep.host, ep.database, ep.configured) == ("loom", "", "", False)
+        assert store_loom.parse_spec(ep.store_spec_json) == spec
+        assert not qs.credential_configured(key)  # no client is ever built for it
+        cfg = qn.tracker_namespace(tl.ORG, tl.NAMESPACE)
+        assert cfg is not None and cfg.store == "loom" and cfg.store_spec == spec
+        assert cfg.database == store_loom.LOOM_STORE_DB
+    finally:
+        registry_sources.reset_for_tests()
+        qs.reset_for_tests()
+
+
+@pytest.mark.asyncio
+async def test_the_check_of_a_binding_on_loom_s_store_reports_its_health(monkeypatch) -> None:
+    """`health` counts the binding under the caller's reach, in bounded statements run
+    side by side, and names no namespace the caller cannot read; a count that cannot be read
+    leaves it null and the report stands."""
+    from server.observability import degradations
+    from server.tracker.api.models import TrackerSourceCheckInput
+    from server.tracker.app import loom_gate, registry_sources
+    from server.tracker.app.sources import handle_tracker_source_check
+    from server.tracker.domain import store_loom
+    from tests.unit import _tracker_loom as tl
+
+    spec = store_loom.default_spec(["team", "hidden-team"])
+    tl.bind(monkeypatch, tl.loom_row(spec=spec))
+    tl.reach(monkeypatch, {"team": True})
+    statements: list[tuple[str, str]] = []
+
+    async def active_store(org: str, name: str) -> Any:
+        return registry_sources.ActiveStore("loom", spec.stored, True)
+
+    monkeypatch.setattr(registry_sources, "active_store", active_store)
+
+    async def query_rows(sql: str, params: Any, *, scope: Any, tag: str, **kw: Any) -> Any:
+        statements.append((sql, tag))
+        assert scope.namespaces == ("team",)
+        unkeyed = "uniqExactIf(source_uri, host_document_id = '')" in sql
+        return [{"family": "issue", "n": 5, "unkeyed": 2}] if unkeyed else []
+
+    monkeypatch.setattr(loom_gate, "query_rows", query_rows)
+    check = TrackerSourceCheckInput(org=tl.ORG, name=tl.NAME)
+    try:
+        out = await handle_tracker_source_check(check)
+        assert out.store == "loom" and out.contract["ok"]
+        assert out.health is not None
+        assert (out.health.ids_follow_addresses, out.health.unreadable_namespaces) == (2, 1)
+        assert "hidden-team" not in out.model_dump_json()
+        tags = sorted(tag for _, tag in statements)
+        assert tags == ["health_columns", "health_items", "health_links"]
+        assert sum("host_document_id = ''" in sql for sql, _ in statements) == 1
+        # no signed-in caller where auth is required, or tracker reads switched off: no
+        # count, and the report stands
+        for switch, value in (("auth_required", True), ("tracker_live_serve", False)):
+            statements.clear()
+            with monkeypatch.context() as m:
+                m.setattr(settings, switch, value)
+                degradations.begin()
+                out = await handle_tracker_source_check(check)
+            assert out.health is None and out.contract["ok"] and statements == []
+            assert degradations.current() == ["tracker: loom_health_unread (TrackerUnavailable)"]
+    finally:
+        registry_sources.reset_for_tests()
+        qs.reset_for_tests()
+
+
+def test_the_operator_s_json_declares_external_sources_only(monkeypatch) -> None:
+    """A source the operator's JSON marks `store: loom` still needs a host and a
+    database: no deployment setting binds Loom's store."""
+    monkeypatch.setattr(
+        settings,
+        "tracker_sources_json",
+        tracker_sources_json(
+            {REPO: PUB},
+            extra_sources={"mine": {"store": "loom", "store_spec": '{"read_namespaces":["x"]}'}},
+            org=ORG,
+        ),
+    )
+    qs.reset_for_tests()
+    assert "mine" not in qs.endpoints()
+    assert qs.endpoints()["qa"].store == "external"

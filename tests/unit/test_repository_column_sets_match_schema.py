@@ -26,13 +26,32 @@ CASES: list[tuple[str, str, str, frozenset[str]]] = [
         "loom.document_rules",
         frozenset(),
     ),
+    ("server.knowledge.store.composites", "COLUMNS", "loom.knowledge_composites", frozenset()),
     ("server.knowledge.store.document_links", "COLUMNS", "loom.document_links", frozenset()),
+    ("server.knowledge.store.item_links", "LINK_COLUMNS", "loom.item_links", frozenset()),
+    ("server.knowledge.store.item_links", "ALIAS_COLUMNS", "loom.address_aliases", frozenset()),
+    (
+        "server.knowledge.store.item_links",
+        "DERIVATION_COLUMNS",
+        "loom.item_derivations",
+        frozenset(),
+    ),
+    ("server.knowledge.store.document_facets", "COLUMNS", "loom.document_facets", frozenset()),
+    ("server.insights.store.compliance", "_COLUMNS", "loom.compliance_exports", frozenset()),
+    ("server.knowledge.store.link_audits", "COLUMNS", "loom.link_audit_labels", frozenset()),
+    ("server.knowledge.store.link_checks", "COLUMNS", "loom.link_target_checks", frozenset()),
+    ("server.identity.store.ontology", "ROW_COLUMNS", "loom.namespace_ontology", frozenset()),
+    ("server.identity.store.ontology_files", "ROW_COLUMNS", "loom.ontology_files", frozenset()),
+    ("server.memory.store.entity_records", "COLUMNS", "loom.entity_records", frozenset()),
+    ("server.memory.store.entity_pairs", "COLUMNS", "loom.entity_pairs", frozenset()),
     ("server.knowledge.store.document_drafts", "COLUMNS", "loom.document_drafts", frozenset()),
     ("server.auth.local_orgs", "COLUMNS", "loom.org_directory", frozenset()),
     ("server.core.org_admins", "CH_COLUMNS", "loom.org_admins", frozenset()),
     ("server.erasure.store.org_deletions", "_CH_COLUMNS", "loom.org_deletions", frozenset()),
     ("server.knowledge.store.query_history", "_COLUMNS", "loom.query_history_sources", frozenset()),
-    ("server.knowledge.store.reports", "COLUMNS", "loom.knowledge_reports", frozenset()),
+    ("server.live.store.sources", "COLUMNS", "loom.live_sources", frozenset()),
+    ("server.live.store.sources", "SPEC_COLUMNS", "loom.live_specs", frozenset()),
+    ("server.knowledge.domain.reports", "COLUMNS", "loom.knowledge_reports", frozenset()),
     (
         "server.identity.store.instance_transfers",
         "COLUMNS",
@@ -41,6 +60,18 @@ CASES: list[tuple[str, str, str, frozenset[str]]] = [
     ),
     ("server.knowledge.store.corrections", "COLUMNS", "loom.corrections", frozenset()),
     ("server.memory.store.copy_rules", "_COLUMNS", "loom.memory_copy_rules", frozenset()),
+    (
+        "server.memory.store.decision_proposals",
+        "COLUMNS",
+        "loom.decision_proposals",
+        frozenset(),
+    ),
+    (
+        "server.memory.store.decision_rederivations",
+        "COLUMNS",
+        "loom.decision_rederivations",
+        frozenset(),
+    ),
     (
         "server.memory.store.session_briefs",
         "MARK_COLUMNS",
@@ -57,6 +88,18 @@ CASES: list[tuple[str, str, str, frozenset[str]]] = [
         "server.memory.store.finding_counts",
         "COLUMNS",
         "loom.namespace_finding_counts",
+        frozenset(),
+    ),
+    (
+        "server.memory.store.stored_advice",
+        "COLUMNS",
+        "loom.stored_advice",
+        frozenset(),
+    ),
+    (
+        "server.memory.store.stored_advice",
+        "SCOPED_COLUMNS",
+        "loom.scoped_advice",
         frozenset(),
     ),
     (
@@ -130,6 +173,12 @@ CASES: list[tuple[str, str, str, frozenset[str]]] = [
         frozenset(),
     ),
     (
+        "server.code.store.index.paths_staging",
+        "BATCH_COLS",
+        "loom.code_paths_batches",
+        frozenset(),
+    ),
+    (
         "server.code.store.index.rows",
         "CODE_COVERAGE_FILE_COLS",
         "loom.code_coverage_files",
@@ -139,6 +188,12 @@ CASES: list[tuple[str, str, str, frozenset[str]]] = [
         "server.code.store.index.rows",
         "CODE_CONTRACT_FACETS_COLS",
         "loom.code_contract_facets",
+        frozenset(),
+    ),
+    (
+        "server.code.store.index.rows",
+        "CODE_REGISTRATIONS_COLS",
+        "loom.code_registrations",
         frozenset(),
     ),
     (
@@ -162,10 +217,24 @@ CASES: list[tuple[str, str, str, frozenset[str]]] = [
     ),
     # `version` is stamped by the DDL (now64 nanoseconds), never by a writer.
     (
+        "server.code.store.index.ingest_refusals",
+        "INGEST_REFUSAL_COLUMNS",
+        "loom.code_ingest_refusals",
+        frozenset({"version"}),
+    ),
+    (
         "server.identity.store.policy",
         "_RULE_COLUMNS",
         "loom.namespace_policies",
         frozenset({"version"}),
+    ),
+    # The columns a replacing chunk row takes from the row it replaces; its builder sets
+    # the row's place and its two stamps itself (`set_chunks._chunk_state_row`).
+    (
+        "server.memory.app.set_chunks",
+        "_CHUNK_COLUMNS",
+        "loom.memory_chunks",
+        frozenset({"org", "namespace", "created_at", "tombstoned_at"}),
     ),
 ]
 
@@ -197,6 +266,7 @@ ROW_TYPES: list[tuple[str, str, str]] = [
     ("server.knowledge.store.document_links", "LinkRow", "loom.document_links"),
     ("server.knowledge.store.discussion_turns", "TurnRow", "loom.discussion_turns"),
     ("server.code.store.index.pr_decision_reads", "ReadRow", "loom.code_pr_decision_reads"),
+    ("server.identity.store.ontology_refs", "RefRow", "loom.ontology_code_refs"),
 ]
 
 
@@ -205,6 +275,42 @@ def test_the_row_type_is_the_tables(module: str, row: str, table: str) -> None:
     keys = set(get_type_hints(getattr(importlib.import_module(module), row)))
     schema = set(column_names(table.removeprefix("loom."), materialized=False))
     assert keys == schema, keys ^ schema
+
+
+# (row type, its keyed read, table): the newest version of an owned link or alias as the
+# write path reads it. With the owner's (org, namespace, owner_uri) it is every column of
+# the tombstone, the re-sent tombstone or the moved row `item_links.owned_row` builds.
+OWNED_ROWS: list[tuple[str, str, str]] = [
+    ("LiveRow", "_LIVE_OWNED", "loom.item_links"),
+    ("LiveAlias", "_LIVE_ALIASES", "loom.address_aliases"),
+]
+
+
+@pytest.mark.parametrize(("row", "read", "table"), OWNED_ROWS)
+def test_an_owned_row_with_its_owner_is_the_tables(row: str, read: str, table: str) -> None:
+    from server.knowledge.domain import item_links
+    from server.knowledge.store import item_links as store
+
+    fields = get_type_hints(getattr(item_links, row))
+    keys = {"org", "namespace", "owner_uri", *fields}
+    schema = set(column_names(table.removeprefix("loom."), materialized=False))
+    assert keys == schema, keys ^ schema
+    listed = getattr(store, read).split("SELECT ", 1)[1].split(" FROM ", 1)[0]
+    selected = {c.rsplit(" AS ", 1)[-1].strip() for c in listed.split(",")}
+    assert selected == {"owner_uri", *fields}, selected ^ {"owner_uri", *fields}
+
+
+def test_a_decision_stratum_row_is_read_and_written_over_every_column() -> None:
+    """A close writes the task row again as `COLUMNS` read it, with its org and namespace:
+    a column of loom.decision_strata left out would read its DEFAULT after every close.
+    The DDL stamps `ts` and `version`."""
+    from server.knowledge.store import decision_strata
+
+    cols = ["org", "namespace", *decision_strata.COLUMNS]
+    assert len(cols) == len(set(cols)), "COLUMNS repeats a column"
+    schema = set(column_names("decision_strata", materialized=False)) - {"ts", "version"}
+    assert set(cols) == schema, set(cols) ^ schema
+    assert set(decision_strata.BLANK) | decision_strata.REQUIRED <= schema
 
 
 async def test_source_push_put_carries_every_persisted_registration_column() -> None:
@@ -235,3 +341,24 @@ async def test_source_push_put_carries_every_persisted_registration_column() -> 
     assert set(row) == set(schema) - {"updated_at", "version"}
     assert schema["updated_at"] == "DateTime64(3) DEFAULT now64(3)"
     assert schema["version"] == "UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9)))"
+
+
+def test_an_export_row_carries_every_column_of_loom_compliance_exports() -> None:
+    """`fail_running` re-inserts the rows it read through `_COLUMNS`: the builder and that
+    list both hold the table's every column, so none lands as its DEFAULT under FINAL."""
+    from datetime import UTC, datetime
+
+    from server.insights.domain.compliance import Window
+    from server.insights.store import compliance
+
+    at = datetime(2026, 1, 1, tzinfo=UTC)
+    row = compliance.row(
+        "acme",
+        "e-1",
+        actor="human:ana@example.com",
+        window=Window(at, at),
+        sections=["audit"],
+        state="running",
+        created_at=at,
+    )
+    assert set(row) == set(column_names("compliance_exports"))

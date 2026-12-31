@@ -33,9 +33,15 @@ CHECK_INTERVAL_S = 60.0
 # Ops that never take the session run: the ledger's own verbs (an explicit
 # `run.begin` must mint its own id; a `run.complete` without an id must not
 # close the session's run by accident), the code plane (its identity is
-# the deployment's, resolved in the handler) and questions (a question is asked
-# on the run the call names or claims, never on the session's own).
+# the deployment's, resolved in the handler; its receipted reads are labelled by
+# name, `_LABELLED_READS`) and questions (a question is asked on the run the call
+# names or claims, never on the session's own).
 _NEVER_STAMPED_PREFIXES = ("run.", "code.", "question.")
+# Ops that take the run the X-Loom-Run-Id header claims when they name none
+# (`mcp_call._stamp_claimed_run`), so an agent whose plugin or application began the run
+# reports on it without knowing its id, and leaves it open. Neither the listed schema nor
+# the `loom_op` catalog requires it.
+CLAIM_RUN_OPS = frozenset({"run.complete"})
 # Ops whose `run_id` is part of the row's SCOPE, not its
 # provenance. A working-memory block written with the session's run lands at
 # run scope, where no other connection, the primer, or a later `replace`
@@ -51,19 +57,35 @@ _RUN_SCOPED_OPS = frozenset({"conversation.update", "session.brief_save"})
 # namespace, so such an op takes it only in a call addressed there (`addressed_home`),
 # and only once the run's row is written (`row_written`). They stay labelled on the ledger.
 _RUN_READ_OPS = frozenset({"knowledge.reports.submit"})
-# Reads the session run labels although their input carries no `run_id`: every op of
-# that kind that writes a read receipt. A receipt is filed under the label of its request
-# and cannot take one later, so one written without it joins no run. An assistant call of
-# `knowledge.search` is filed under its answer instead.
+# Reads the session run labels although their input carries no `run_id` of the caller's:
+# every op of that kind that writes a read receipt or a citation credit. A receipt or a
+# credit is filed under the label of its request and cannot take one later, so one written
+# without it joins no run. The `run_id` of `run.get` names the run it reads, and its
+# receipts take the label. An assistant call of `knowledge.search` is filed under its
+# answer instead.
 _LABELLED_READS = frozenset(
     {
+        "run.get",
         "search.query",
         "knowledge.search",
         "knowledge.get",
+        "knowledge.list",
+        "knowledge.grep",
+        "knowledge.citations.check",
         "memory.get_by_id",
         "procedure.match",
         "memory.for_file",
         "skill.get",
+        "live.query",
+        "code.search",
+        "code.symbol",
+        "code.edit_context",
+        "code.trace",
+        "code.ask",
+        "code.why",
+        "code.catch_up",
+        "code.review_brief",
+        "memory.inspect",
     }
 )
 
@@ -130,15 +152,28 @@ class CallerSession(NamedTuple):
     # The end user the token is pinned to (`read_scope.pinned_user`); "" for a token with
     # no pin and with no verified token.
     pinned_user: str
+    # Whose share of what is kept the session counts under, the root of the token's chain:
+    # the first of its `parent_subjects` (the person a token was minted from, directly or
+    # through another minted token, or the workload trust of an agent), else its `creator`,
+    # else its subject; "" with no verified token. It follows from the token, so two tokens
+    # of one org claim, subject, pin and root are one caller.
+    holder: str
 
 
 def caller_session(auth: AuthInfo | None, session_id: str | None) -> CallerSession:
     """The caller's session a request names: the one place a `CallerSession` is built.
-    `auth` is the request's verified token, None when it has none."""
+    `auth` is the request's verified token, None when it has none. Every mint that signs a
+    parent chain puts the root first (`delegation.delegate`, `oauth._machine_tokens`), so
+    the tokens under one root name one holder."""
     from server.identity.domain.read_scope import pinned_user
 
-    org, subject = ("", "") if auth is None else (auth.org, auth.subject)
-    return CallerSession(org, subject, session_id or "", pinned_user(auth))
+    if auth is None:
+        org = subject = root = ""
+    else:
+        org, subject = auth.org, auth.subject
+        chain = getattr(auth, "parent_subjects", ())
+        root = str(next(iter(chain), "") or getattr(auth, "creator", "") or subject)
+    return CallerSession(org, subject, session_id or "", pinned_user(auth), root)
 
 
 @dataclass
@@ -155,8 +190,9 @@ class SessionRun:
     started_at: datetime
     # When this process last asked the ledger whether the run is still open.
     checked_at: float
-    # The caller's ClickHouse quota key, which the detached begins and checks carry.
-    quota_key: str = ""
+    # The verified token of the call that last began or checked the run, which the
+    # detached begin binds: the run's begin row names its writer from it.
+    auth: AuthInfo | None = None
     begin_task: asyncio.Task[None] | None = None
 
 
@@ -172,6 +208,8 @@ _BEGIN_FAILED_AT: TtlCache[str, float] = TtlCache(
     math.inf, name="transport.mcp_begin_failed", maxsize=SESSION_RUN_CAP, fresh_s=CHECK_INTERVAL_S
 )
 _PENDING = TaskSet()  # in-flight begins and checks
+# The tag of the begins', checks' and closes' statements, which run in tasks of their own.
+SESSION_RUN_TAG = "mcp.session_run"
 
 
 def reset() -> None:
@@ -283,13 +321,17 @@ async def ensure(
     run_id = run_id_for(session_id, defaults, caller, now=now)
     if run_id is None:
         return None
+    from server.auth.context import current_auth
+
     run = _RUNS.get(run_id)
     if run is not None:
         if now - run.checked_at >= CHECK_INTERVAL_S:
             # A DELETE or the idle sweep may have closed it since: re-open it if so.
-            run.checked_at = now
+            run.checked_at, run.auth = now, current_auth()
             run.begin_task = _PENDING.spawn(
-                _begin(run, now=now, first=False), name=f"mcp-run-check:{run_id}", detached=True
+                _begin(run, now=now, first=False),
+                name=f"mcp-run-check:{run_id}",
+                keep_keys=True,
             )
         return run
     from server.core.datetimes import naive_utc_now
@@ -305,20 +347,31 @@ async def ensure(
         row_session_id=caller.session_id if caller.session_id != "-" else session_id,
         started_at=naive_utc_now(),
         checked_at=now,
-        quota_key=quota_key_var.get(),
+        auth=current_auth(),
     )
     _RUNS.put(run_id, run)
     _BEGIN_FAILED_AT.pop(run_id)
     run.begin_task = _PENDING.spawn(
-        _begin(run, now=now, first=True), name=f"mcp-run-begin:{run_id}", detached=True
+        _begin(run, now=now, first=True),
+        name=f"mcp-run-begin:{run_id}",
+        keep_keys=True,
     )
     return run
 
 
 async def _begin(run: SessionRun, *, now: float, first: bool) -> None:
-    """`run.begin` for a registered run unless a web process began it already. A
-    failed `first` begin forgets the run for CHECK_INTERVAL_S; a failed check keeps it."""
-    _attribute(run.quota_key)
+    """`run.begin` for a registered run unless a web process began it already, as the
+    caller whose call began or checked it, so its begin row names that caller's run
+    family. A failed `first` begin forgets the run for CHECK_INTERVAL_S; a failed check
+    keeps it."""
+    from server.auth.context import set_current_auth
+
+    # The task holds the call's tenant and quota keys (`background.callers_keys`); the
+    # token's quota key `set_current_auth` sets does not replace the call's.
+    quota_key = quota_key_var.get()
+    set_current_auth(run.auth)
+    set_quota_key(quota_key)
+    set_query_tag(SESSION_RUN_TAG)
     try:
         from server.core.datetimes import naive_utc_now
         from server.tasks.api.models_run import RunBeginInput
@@ -399,19 +452,13 @@ async def close_session(session_id: str | None, org: str, subject: str, pinned_u
     run_id = session_run_id(org, subject, session_id, pinned_user)
     run = _RUNS.pop(run_id, None)
     begin = run.begin_task if run is not None else None
-    closing = _close(org, run_id, begin, quota_key_var.get())
-    return await detached_task(closing, name=f"mcp-run-end:{run_id}")
+    closing = _close(org, run_id, begin)
+    return await detached_task(closing, name=f"mcp-run-end:{run_id}", keep_keys=True)
 
 
-def _attribute(quota_key: str) -> None:
-    """A detached task starts with no request context: name its statements and
-    count them against the caller's quota, as the request's would be."""
-    set_query_tag("mcp.session_run")
-    set_quota_key(quota_key)
-
-
-async def _close(org: str, run_id: str, begin: asyncio.Task[None] | None, quota_key: str) -> bool:
-    _attribute(quota_key)
+async def _close(org: str, run_id: str, begin: asyncio.Task[None] | None) -> bool:
+    # The task holds the request's tenant and quota keys (`background.callers_keys`).
+    set_query_tag(SESSION_RUN_TAG)
     if begin is not None and not begin.done():
         await asyncio.gather(begin, return_exceptions=True)  # complete after begin
     try:

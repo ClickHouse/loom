@@ -330,6 +330,8 @@ def test_every_command_that_builds_an_agent_passes_the_options() -> None:
 # The functions that choose between text and JSON and never reach `cli_output.notes`,
 # each with why its output needs none.
 _NO_NOTES = {
+    "cli_catalog._pages": "reads `--json` to ask for each card's items and prints nothing",
+    "cli_catalog._printed": "prints the answers whose notes `_catalog`, its one caller, prints",
     "cli_docs.text_out": "chooses the stream of one line and prints no answer",
     "cli_docs_from_code.run_from_code": (
         "words each degraded part in a line of its own and prints the fields not applied "
@@ -339,6 +341,13 @@ _NO_NOTES = {
     "cli_holds._text_out": "chooses the stream of a person's lines and prints no answer",
     "cli_instructions._check": "compares local files and holds no answer",
     "cli_instructions._sync": "reads and writes local files and holds no answer",
+    "cli_live._confirm_refused": "prints a refusal, which has no answer",
+    "cli_live._refused": "prints a refusal, which has no answer",
+    "cli_ontology._using": "chooses the stream of a line that is not an answer",
+    "cli_lookup_batch.run": (
+        "prints paths from a file catalog, which the client refuses when its answer is "
+        "degraded, partial or names a field not applied"
+    ),
     "cli_pr_decisions._run": (
         "words each degraded part in its refusal line and prints the fields not applied "
         "with cli_output.ignored_line"
@@ -347,7 +356,9 @@ _NO_NOTES = {
     "cli_questions._show": "prints the task `TasksClient.get` returns, which holds no notes",
     "cli_review._would_send": "prints the body a review would send, before any request",
     "cli_runs_active._failed_frame": "prints a poll that failed, which has no answer",
+    "cli_source_held._refused": "prints a refusal, which has no answer",
     "cli_stewardship._usage_error": "a refusal made before any request",
+    "cli_worklist._call": "reads `--json` to skip the join-requests read and prints nothing",
 }
 
 _Function = ast.FunctionDef | ast.AsyncFunctionDef
@@ -469,9 +480,12 @@ def test_every_function_that_chooses_text_or_json_reaches_the_notes() -> None:
 # The commands with no `--json`, each with what it prints of an answer's notes.
 _NO_JSON = {
     "call": "prints the answer as JSON, then the line of ignored fields",
+    "memory get": "runs as `call memory.get`",
+    "memory set": "runs as `call memory.set`",
+    "memory search": "runs as `call memory.search`",
     "login": "signs in and prints no op's answer",
     "logout": "signs out and prints no op's answer",
-    "whoami": "prints the stored session as JSON",
+    "whoami": "prints the server's answer as JSON, with the credential and server it asked",
     "token create": "an account route, printed as JSON",
     "token list": "an account route, printed as JSON",
     "token revoke": "an account route, printed as JSON",
@@ -486,6 +500,8 @@ _NO_JSON = {
     "copy-rule schedule": "prints the notes through cli_copy_rule._show",
     "erasure speaker erase": "prints the erasure it started, then the notes of the answer",
     "erasure suppressions remove": "prints what comes back, then the notes of the answer",
+    "compliance verify": "checks a pack file offline and reads no answer",
+    "scip-upload": "prints the batch and how its apply ended",
 }
 
 
@@ -526,8 +542,13 @@ _SENTENCE = "names a command in a sentence"
 _SUBJECT = "the subject of an error line"
 _LOCAL = "runs on this machine and takes no session option"
 _NO_SESSION = {
+    "cli._call": _SUBJECT,
+    "cli_catalog._catalog": _SUBJECT,
+    "cli_catalog.add_parser": _SUBJECT,
+    "cli_default_namespace.command_name": _SUBJECT,
     "cli_docs.<module>": _SENTENCE,
     "cli_docs.need_terminal": _SUBJECT,
+    "cli_docs.resolve_document": _SUBJECT,
     "cli_git_hook.<module>": _LOCAL,
     "cli_guardrails._name": _SUBJECT,
     "cli_guardrails._rules_text": _SENTENCE,
@@ -538,10 +559,24 @@ _NO_SESSION = {
     "cli_history.run_search": _SENTENCE,
     "cli_history_served._compare_body": _SENTENCE,
     "cli_instructions._check": _LOCAL,
+    "cli_live._add_catalogue": _SUBJECT,
+    "cli_live._add_query": _SUBJECT,
+    "cli_live._confirm_refused": _SUBJECT,
+    "cli_live._refused": _SUBJECT,
+    "cli_live._run_query": _SUBJECT,
+    "cli_live._verb": _SUBJECT,
+    "cli_live.run": _SUBJECT,
+    "cli_memory_prune.<module>": _SUBJECT,
     "cli_namespace.<module>": _SENTENCE,
     "cli_namespace._set": _SUBJECT,
+    "cli_namespace._set_previewed": _SUBJECT,
+    "cli_pr_decisions.<module>": _SENTENCE,
     "cli_proposals._named": _SENTENCE,
+    "cli_review.<module>": _SENTENCE,
     "cli_review._review": _SENTENCE,
+    "cli_skill._preview": _SENTENCE,
+    "cli_skill._session": _SUBJECT,
+    "cli_worklist.<module>": _SENTENCE,
 }
 
 _PRINTERS = {
@@ -557,7 +592,8 @@ _PRINTERS = {
 # `loom <command>` where a line starts to name a command, and the subject of an error
 # line (`loom skill delete: `), which names the command that failed. A formatted value
 # of an f-string stands as `\0`.
-_NAMED_COMMAND = re.compile(r"(?<![\w./\0-])loom ([a-z][a-z-]*)")
+# `from loom import X` is Python, not the `loom import` command.
+_NAMED_COMMAND = re.compile(r"(?<![\w./\0-])(?<!from )loom ([a-z][a-z-]*)")
 _ERROR_SUBJECT = re.compile(r"loom(?: [\w\0.|-]+)+: ")
 _HELP_KEYWORDS = ("help", "description", "epilog", "usage")
 
@@ -569,6 +605,11 @@ def _names_command(text: str, commands: Collection[str] = cli.COMMANDS) -> bool:
         found.group(1) in commands and not _ERROR_SUBJECT.match(text, found.start())
         for found in _NAMED_COMMAND.finditer(text)
     )
+
+
+def test_a_python_import_of_the_sdk_names_no_command() -> None:
+    assert not _names_command("    from loom import Agent", {"import"})
+    assert _names_command("run loom import ./knowledge", {"import"})
 
 
 def _joins_with_a_space(node: ast.AST) -> bool:
@@ -858,7 +899,7 @@ def test_op_help_a_capsule_withholds_gives_the_installed_table(
     printed = _printed()
     assert printed.splitlines()[:2] == [
         "memory.set",
-        "POST /v1/memory.set (role writer, idempotent)",
+        "POST /v1/memory.set (role writer, idempotent, contract 2 (stable))",
     ]
     assert "WITHHELD" not in printed + stderr.getvalue()
     assert stderr.getvalue() == (

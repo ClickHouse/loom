@@ -22,10 +22,11 @@ from clickhouse_connect.driver.exceptions import DatabaseError, ProgrammingError
 from clickhouse_connect.driver.external import ExternalData
 from pydantic import ValidationError
 
-from server.core import ch, chdb
+from server.core import bm25, ch, chdb
 from server.core.ch_errors import is_throw_if_refusal
 from server.observability.problems import COMPILER_TIER_SWITCHES
 from server.settings import Settings
+from tests.unit.test_word_split import TEXTS
 
 
 @pytest.mark.parametrize(
@@ -37,6 +38,8 @@ from server.settings import Settings
         ),
         ({"cell": "c1"}, "LOOM_CELL"),
         ({"replica_count": 2}, "LOOM_REPLICA_COUNT"),
+        # chDB has no second compute for insights.query.
+        ({"ch_analyst_host": "analyst.example.com"}, "LOOM_CH_ANALYST_HOST"),
         ({"web_workers": 2}, "set LOOM_WEB_WORKERS=1"),
         # auto workers in the deployment run in a child process by default (Lite's
         # default, on, runs them in the server's)
@@ -148,28 +151,73 @@ class _Refusing:
         raise RuntimeError("Code: 46. Unknown function stem: SELECT secret FROM other.rows")
 
 
+def _installed(monkeypatch: pytest.MonkeyPatch, release: str | None) -> None:
+    """chdb-core `release` installed, or (None) no chdb-core distribution at all."""
+    import importlib.metadata
+
+    def version(name: str) -> str:
+        assert name == "chdb-core"
+        if release is None:
+            raise importlib.metadata.PackageNotFoundError(name)
+        return release
+
+    monkeypatch.setattr(importlib.metadata, "version", version)
+
+
 def test_a_refused_capability_probe_names_the_fix_and_keeps_no_engine_text(
-    caplog: pytest.LogCaptureFixture,
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    _installed(monkeypatch, "26.13.0")
     with caplog.at_level("ERROR"), pytest.raises(chdb.ChdbUnavailable) as refused:
         chdb.require_capabilities(_Refusing())
     assert "lacks stem() or lowerUTF8() (RuntimeError;" in refused.value.reason
-    assert f"pip install 'chdb-core>={chdb.MIN_CHDB_CORE}'" in refused.value.reason
+    # A release above the floor can lack it too: the refusal names the one installed.
+    assert "chdb-core 26.13.0 is installed, and that release breaks Loom" in refused.value.reason
+    assert "'chdb-core==<release>'" in refused.value.reason
     assert "secret" not in refused.value.reason and str(refused.value) == refused.value.reason
     assert "SELECT secret FROM other.rows" in caplog.text
 
 
 @pytest.mark.parametrize(
+    ("release", "fix"),
+    [
+        ("26.11.2", "chdb-core 26.11.2 is installed: pip install 'chdb-core>={floor}'"),
+        ("{floor}rc1", "chdb-core {floor}rc1 is installed: pip install 'chdb-core>={floor}'"),
+        ("{floor}.dev0", "chdb-core {floor}.dev0 is installed: pip install 'chdb-core>={floor}'"),
+        (None, "the chdb module here is not chdb-core's: pip install 'chdb-core>={floor}'"),
+        ("{floor}", "chdb-core {floor} is installed, and that release breaks Loom: install"),
+        ("{floor}.post1", "chdb-core {floor}.post1 is installed, and that release breaks Loom"),
+        # A pre-release of a release above the floor is above it.
+        ("{next}rc1", "chdb-core {next}rc1 is installed, and that release breaks Loom: install"),
+        ("27.1.0", "chdb-core 27.1.0 is installed, and that release breaks Loom: install"),
+    ],
+)
+def test_the_engine_fix_says_only_what_the_installed_release_needs(
+    monkeypatch: pytest.MonkeyPatch, release: str | None, fix: str
+) -> None:
+    floor = chdb.MIN_CHDB_CORE
+    *line, patch = floor.split(".")
+    names = {"floor": floor, "next": ".".join([*line, str(int(patch) + 1)])}
+    _installed(monkeypatch, release and release.format(**names))
+    said = chdb._engine_fix()
+    assert said.startswith(fix.format(**names))
+    # Each case says its own fix alone.
+    assert ("chdb-core==<release>" in said) == ("breaks Loom" in fix)
+    assert ("pip install" in said) != ("breaks Loom" in fix)
+
+
+@pytest.mark.parametrize(
     ("text", "said"),
     [
-        ("Code: 76. DB::Exception: Cannot lock file /x/status", "is already running there"),
+        ("Code: 76. DB::Exception: Cannot lock file /x/status", "(such as Loom Lite) has"),
         ("Unknown option 'embedded_keeper'", "has no embedded Keeper"),
         ("Bad option: Unknown option", "has no embedded Keeper"),
     ],
 )
 def test_a_failed_start_the_engine_explains_is_refused_in_looms_words(
-    tmp_path: Path, text: str, said: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, text: str, said: str
 ) -> None:
+    _installed(monkeypatch, "26.11.2")
     refusal = chdb._start_refusal(RuntimeError(text), tmp_path)
     assert refusal is not None and said in refusal.reason
     assert text not in refusal.reason
@@ -202,7 +250,7 @@ def test_a_failed_start_keeps_its_own_error_unless_the_engine_names_a_known_caus
         chdb.sync_client()
     assert other.traceback[-1].name == "refuse"
     said = "Code: 76. DB::Exception: Cannot lock file"
-    with pytest.raises(chdb.ChdbUnavailable, match="is already running there") as locked:
+    with pytest.raises(chdb.ChdbUnavailable, match=r"\(such as Loom Lite\) has") as locked:
         chdb.sync_client()
     assert locked.value.__suppress_context__
 
@@ -211,6 +259,7 @@ def test_a_failed_start_keeps_its_own_error_unless_the_engine_names_a_known_caus
     ("method", "kwargs"),
     [
         ("query", {}),
+        ("query", {"external_data": ExternalData(data=b"1", file_name="x", structure="k UInt8")}),
         ("raw_query", {}),
         ("command", {}),
         ("command", {"external_data": ExternalData(data=b"1", file_name="x", structure="k UInt8")}),
@@ -249,6 +298,42 @@ async def test_a_guarded_insert_carries_its_callers_query_id(
     )
     assert seen["statement"].query_id == "loom-carry/p1/q1"
     assert seen["settings"][chdb.QUERY_ID] == "loom-carry/p1/q1"
+
+
+async def test_a_query_reads_its_external_data_as_temporary_tables() -> None:
+    # chDB takes no external data: each file is a temporary table of the connection while
+    # the statement runs, dropped after it, and the connection goes back to the pool.
+    class Conn:
+        def __init__(self) -> None:
+            self.sent: list[tuple[str, bytes | None]] = []
+
+        def command(self, sql: str, data: bytes | None = None, **_: Any) -> str:
+            self.sent.append((sql, data))
+            return ""
+
+        def query(self, sql: str, **_: Any) -> str:
+            self.sent.append((sql, None))
+            return "rows"
+
+    client = chdb.AsyncChdbClient(size=1)
+    conn = Conn()
+    client._client = lambda: conn  # type: ignore[method-assign]
+    tables = ExternalData(
+        file_name="listed", data=b'{"u": "a"}', fmt="JSONEachRow", structure=["u String"]
+    )
+    tables.add_file(file_name="wanted", data=b'{"s": "b"}', fmt="JSONEachRow", structure="s String")
+    got = await client.query("SELECT 1 FROM listed, wanted", external_data=tables)
+    assert got == "rows"
+    assert conn.sent == [
+        ("CREATE TEMPORARY TABLE `listed` (u String)", None),
+        ("INSERT INTO `listed` FORMAT JSONEachRow", b'{"u": "a"}'),
+        ("CREATE TEMPORARY TABLE `wanted` (s String)", None),
+        ("INSERT INTO `wanted` FORMAT JSONEachRow", b'{"s": "b"}'),
+        ("SELECT 1 FROM listed, wanted", None),
+        ("DROP TEMPORARY TABLE IF EXISTS `listed`", None),
+        ("DROP TEMPORARY TABLE IF EXISTS `wanted`", None),
+    ]
+    assert list(client._idle) == [conn]
 
 
 class _Recording:
@@ -526,13 +611,14 @@ def test_lite_runs_no_sql_access_and_hands_ask_ai_no_sql_tool(
 ) -> None:
     import asyncio
 
-    from server.assistant.app.service import current_definition
+    from server.assistant.app.agent import _named
     from server.assistant.app.tools import Tools
-    from server.assistant.domain.instructions import INSTRUCTIONS
+    from server.assistant.domain import context, instructions
     from server.core.errors import AnalysisUnavailableError
     from server.insights.api.models_analysis import InsightsQueryInput
     from server.insights.app import analysis
 
+    monkeypatch.setattr(analysis.settings, "ch_analysis_enabled", True)
     monkeypatch.setattr(analysis.settings, "storage", "chdb")
     with pytest.raises(AnalysisUnavailableError, match="full server"):
         asyncio.run(
@@ -540,12 +626,14 @@ def test_lite_runs_no_sql_access_and_hands_ask_ai_no_sql_tool(
                 InsightsQueryInput(org="o", namespace="n", sql="SELECT 1")
             )
         )
-    assert "insights.query" not in {op.name for op in Tools("o", "n", "t", "r").operations.values()}
+    tools = Tools("o", "n", "t", "r")
+    assert "insights.query" not in {op.name for op in tools.operations.values()}
     # Nor told to call it: a model that did would fail the whole answer.
-    assert "loom_insights_query" not in current_definition().instructions
+    assert "loom_insights_query" not in instructions.for_tools(_named(tools, context.ROSTER))
     monkeypatch.setattr(analysis.settings, "storage", "clickhouse")
-    assert "insights.query" in {op.name for op in Tools("o", "n", "t", "r").operations.values()}
-    assert current_definition().instructions == INSTRUCTIONS
+    tools = Tools("o", "n", "t", "r")
+    assert "insights.query" in {op.name for op in tools.operations.values()}
+    assert "loom_insights_query" in instructions.for_tools(_named(tools, context.ROSTER))
 
 
 _REAL_ENGINE = pytest.mark.skipif(
@@ -594,6 +682,25 @@ def test_the_engine_runs_the_pools_its_config_sets(engine: Path) -> None:
 
 
 @_REAL_ENGINE
+def test_the_engine_splits_unspaced_text_as_the_query_side_does(engine: Path) -> None:
+    """Fails when the engine's `icu` tokenizer, which the term views and
+    `chunks.unspaced_words` run on Lite, finds other words in a text of Chinese, Japanese,
+    Thai, Lao, Khmer or Myanmar than icu4py finds on the query side, or is missing: a query
+    word would be no term Lite's views counted, or an insert of such text would fail."""
+    client = chdb.sync_client()
+    try:
+        rows = client.query(
+            f"SELECT x, {bm25.words_sql('x')} FROM (SELECT arrayJoin({{t:Array(String)}}) AS x)",
+            parameters={"t": TEXTS},
+        ).result_rows
+    finally:
+        client.close()
+    assert {text: list(words) for text, words in rows} == {
+        text: [text[start:end] for start, end in bm25.word_spans(text)] for text in TEXTS
+    }
+
+
+@_REAL_ENGINE
 async def test_async_client_round_trips_through_the_engine(engine: Path) -> None:
     client = chdb.AsyncChdbClient(size=2, client_settings={"session_timezone": "UTC"})
     try:
@@ -623,6 +730,22 @@ async def test_async_client_round_trips_through_the_engine(engine: Path) -> None
             )
         result = await client.query("SELECT k, s FROM u ORDER BY s")
         assert result.result_rows == [(2, "x"), (2, "y")]
+        # A read of external data, as a source's keyed copy read sends it, read-only as a
+        # read cut by its caller is sent: the connection's next write is not refused.
+        for text in ("y", "z"):
+            listed = ExternalData(
+                file_name="listed",
+                data=f'{{"s": "{text}"}}'.encode(),
+                fmt="JSONEachRow",
+                structure=["s String"],
+            )
+            result = await client.query(
+                "SELECT k FROM u WHERE s IN (SELECT s FROM listed)",
+                settings={"readonly": 2},
+                external_data=listed,
+            )
+            assert result.result_rows == ([(2,)] if text == "y" else [])
+            await client.command("INSERT INTO u VALUES (3, 'w')")
         # A guarded batch lands only while its guard holds, judged as its statement
         # starts; twice each, so the staged rows never outlive their statement.
         for k in (10, 11):
@@ -670,12 +793,171 @@ async def test_async_client_round_trips_through_the_engine(engine: Path) -> None
         await client.close()
 
 
-def test_a_late_send_is_a_backend_unavailable_error_of_its_own_type() -> None:
-    """Its type tells it apart in a log line; its code, status and detail are unchanged."""
-    from server.core.errors import BackendUnavailableError
-    from tests.unit.ch_fake import server_error
+def test_every_client_counts_what_it_wrote_and_one_whose_driver_cannot_is_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without chDB: `sync_client` replaces each client's query and insert summaries, and
+    closes a client whose driver lacks one before refusing it. Fails when `sync_client`
+    stops replacing them, which brings back 0 written rows on Lite, or leaves the refused
+    client holding the engine open."""
 
-    late = ch.late_send(server_error(f"{ch.DEADLINE_MESSAGE}: while executing throwIf"), "w")
+    class _Result:
+        def rows_written(self) -> int:
+            return 7
+
+        def bytes_written(self) -> int:
+            return 56
+
+    class _Client:
+        def __init__(self, backend: Any) -> None:
+            self._backend = backend
+            self.closed = False
+
+        def close(self) -> None:
+            self.closed = True
+
+    def driver_summary(result: Any) -> dict[str, str]:
+        return {"read_rows": "0"}
+
+    with_summaries = types.SimpleNamespace(_summary=driver_summary, _insert_summary=driver_summary)
+    backends = iter([with_summaries, types.SimpleNamespace()])
+    made: list[_Client] = []
+
+    def connect(**_: Any) -> _Client:
+        made.append(_Client(next(backends)))
+        return made[-1]
+
+    monkeypatch.setitem(sys.modules, "chdb", types.ModuleType("chdb"))
+    monkeypatch.setattr(chdb.settings, "chdb_path", str(tmp_path))
+    monkeypatch.setattr(clickhouse_connect, "get_client", connect)
+    monkeypatch.setattr(chdb, "_keep_temporary_files_in", lambda path: None)
+    client = chdb.sync_client()
+    assert client._backend._summary(_Result())["written_rows"] == "7"
+    assert client._backend._insert_summary(_Result())["written_rows"] == "7"
+    assert not made[-1].closed
+    with pytest.raises(chdb.ChdbUnavailable, match="clickhouse-connect=="):
+        chdb.sync_client()
+    assert made[-1].closed
+
+
+def _summarize(result: Any) -> dict[str, Any]:
+    return {"read_rows": "0"}
+
+
+@pytest.mark.parametrize(
+    ("client", "lacks"),
+    [
+        (
+            types.SimpleNamespace(_backend=types.SimpleNamespace(_summary=_summarize)),
+            "ChdbBackend._insert_summary",
+        ),
+        (
+            types.SimpleNamespace(_backend=types.SimpleNamespace(_insert_summary=_summarize)),
+            "ChdbBackend._summary",
+        ),
+        (
+            types.SimpleNamespace(_backend=types.SimpleNamespace()),
+            "ChdbBackend._summary and ChdbBackend._insert_summary",
+        ),
+        (types.SimpleNamespace(), "ChdbClient._backend"),
+    ],
+    ids=["no insert summary", "no summary", "neither summary", "no backend"],
+)
+def test_a_driver_without_the_summaries_lite_replaces_is_refused_naming_the_release(
+    client: Any, lacks: str
+) -> None:
+    """Fails when a clickhouse-connect release whose chDB client lacks a summary Loom
+    replaces, or the `_backend` it reaches them through, stops Lite with a bare
+    AttributeError, which the preflight does not catch, starts it with one of the driver's
+    counts left in place, or is refused without naming what it lacks or the release to
+    install."""
+    with pytest.raises(chdb.ChdbUnavailable) as refused:
+        chdb._count_rows_written(client)
+    assert str(refused.value) == (
+        f"this clickhouse-connect's chDB client lacks {lacks}, which Loom uses to count the "
+        "rows a statement wrote: "
+        f"pip install 'clickhouse-connect=={chdb.LOCKED_CLICKHOUSE_CONNECT}'"
+    )
+
+
+def test_the_replaced_summaries_keep_the_drivers_read_keys_and_add_what_was_written() -> None:
+    """Without chDB: a query's and an insert's summary keep what the driver's query summary
+    maps and add the result's `rows_written()` and `bytes_written()` as a server's summary
+    carries them, strings. Fails when the wrap drops the read counts, reads the written
+    counts from anything but the result, or leaves an insert's summary to the driver,
+    which counts the rows it read."""
+
+    class _Backend:
+        @staticmethod
+        def _summary(result: Any) -> dict[str, Any]:
+            return {"read_rows": str(result.read), "elapsed_ns": "5"}
+
+        @staticmethod
+        def _insert_summary(result: Any) -> dict[str, Any]:
+            return {"written_rows": str(result.read)}
+
+    class _Result:
+        read = 3
+
+        def rows_written(self) -> int:
+            return 7
+
+        def bytes_written(self) -> int:
+            return 56
+
+    client = types.SimpleNamespace(_backend=_Backend())
+    chdb._count_rows_written(client)
+    expected = {"read_rows": "3", "elapsed_ns": "5", "written_rows": "7", "written_bytes": "56"}
+    assert client._backend._summary(_Result()) == expected
+    assert client._backend._insert_summary(_Result()) == expected
+
+
+@_REAL_ENGINE
+async def test_execute_returns_the_rows_a_statement_wrote_on_the_engine(engine: Path) -> None:
+    """`CHClient.execute` on Lite returns the rows a statement wrote, its materialized
+    views' rows included, as a server's summary counts them: a retraction sizes its next
+    page from that count (`item_links.next_page`). An insert sent as data reports the rows
+    it wrote too."""
+    sync = chdb.sync_client()
+    sync.command("CREATE DATABASE IF NOT EXISTS loom")
+    client = ch.CHClient()
+    await client.connect()
+    tables = ["loom.written_mv", "loom.written", "loom.written_copy"]
+    try:
+        for table in ("loom.written", "loom.written_copy"):
+            await client.execute(f"CREATE TABLE {table} (k UInt64) ENGINE = MergeTree ORDER BY k")
+        insert = "INSERT INTO loom.written SELECT number FROM numbers({n:UInt64})"
+        assert await client.execute(insert, {"n": 7}, dedup=False) == 7
+        assert await client.execute(insert, {"n": 0}, dedup=False) == 0
+        sent = sync.insert("loom.written", [[1], [2]], column_names=["k"])
+        assert (sent.written_rows, sent.written_bytes()) == (2, 16)
+        await client.execute(
+            "CREATE MATERIALIZED VIEW loom.written_mv TO loom.written_copy "
+            "AS SELECT k FROM loom.written"
+        )
+        assert await client.execute(insert, {"n": 5}, dedup=False) == 10
+        assert await client.execute("INSERT INTO loom.written VALUES (1), (2)") == 4
+        assert await client.execute("ALTER TABLE loom.written DELETE WHERE k = 1") == 0
+    finally:
+        for table in tables:
+            await client.execute(f"DROP TABLE IF EXISTS {table} SYNC")
+        await client.disconnect()
+        sync.close()
+
+
+@pytest.mark.parametrize("storage", ["clickhouse", "chdb"])
+def test_a_late_send_is_a_backend_unavailable_error_of_its_own_type(
+    storage: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its type tells it apart in a log line; its code, status and detail are unchanged.
+    The refusal reads as the store raises it: the server's through the HTTP driver, the
+    engine's on chDB (the `engine` fixture sets the storage for the module's later tests)."""
+    from server.core.errors import BackendUnavailableError
+    from tests.unit.ch_fake import chdb_error, server_error
+
+    monkeypatch.setattr(chdb.settings, "storage", storage)
+    refusal = server_error if storage == "clickhouse" else chdb_error
+    late = ch.late_send(refusal(f"{ch.DEADLINE_MESSAGE}: while executing throwIf"), "w")
     assert isinstance(late, ch.LateSendError) and isinstance(late, BackendUnavailableError)
     assert late.status_code == 503
     assert late.to_detail() == {
@@ -685,7 +967,7 @@ def test_a_late_send_is_a_backend_unavailable_error_of_its_own_type() -> None:
         "outcome_unknown": False,
         "retry_after_s": 1,
     }
-    assert ch.late_send(server_error("another refusal: while executing throwIf"), "w") is None
+    assert ch.late_send(refusal("another refusal: while executing throwIf"), "w") is None
 
 
 async def _until_none_running(client: chdb.AsyncChdbClient, marker: str) -> list[Any]:
@@ -919,7 +1201,7 @@ def test_a_boot_copies_rows_a_rebuild_finds_in_the_old_layout(engine: Path, tmp_
 @_REAL_ENGINE
 def test_the_embedding_dim_index_is_built_for_the_parts_lite_already_has(engine: Path) -> None:
     """The migration's MATERIALIZE runs on the engine as the boot runs it, waited on in
-    system.mutations, and the stub read then skips the granules without a stub."""
+    system.mutations, and the scan for stubs then skips the granules without a stub."""
     from server.core.paths import MIGRATIONS_DIR
     from server.core.schema import migrate
 
@@ -988,10 +1270,11 @@ async def test_the_repair_walk_reaches_every_old_key_on_the_engine(
     engine: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Loom Lite runs the walk of the entity extractor over loom.memory with the engine's
-    client: every unentitied key of three orgs is queued once, a slice at a time; a walk
-    resumed from a stored count finds its key again; and the slice range prunes the
-    primary index there too, on loom.memory_embeddings as well, whose sort key puts scope
-    and model before the memory key."""
+    client: every unentitied key of three orgs that still holds its value is queued once,
+    a slice at a time, and a superseded one never; a walk resumed from a stored count finds
+    its key again; and the slice range prunes the primary index there too, on
+    loom.memory_embeddings as well, whose sort key puts scope and model before the memory
+    key."""
     from server.memory import store as memory_repo
     from server.memory.domain.repair_walk import KeySlice
     from server.memory.store import entities, key_slices
@@ -1003,8 +1286,10 @@ async def test_the_repair_walk_reaches_every_old_key_on_the_engine(
     await client.execute(
         "CREATE TABLE loom.memory (org String, namespace String, agent String, "
         "user_id String, session_id String, memory_key String, memory_type String, "
-        "entities Array(String), sensitivity String, version UInt64, created_at DateTime, "
-        "tombstoned_at Nullable(DateTime64(3)), redacted_at Nullable(DateTime64(3))) "
+        "entities Array(String), sensitivity String, status String DEFAULT 'active', "
+        "version UInt64, created_at DateTime, "
+        "tombstoned_at Nullable(DateTime64(3)), redacted_at Nullable(DateTime64(3)), "
+        "reach_removed Array(String)) "
         "ENGINE = ReplacingMergeTree(version) "
         "ORDER BY (org, namespace, agent, user_id, session_id, memory_key) "
         "SETTINGS index_granularity = 16"
@@ -1016,6 +1301,13 @@ async def test_the_repair_walk_reaches_every_old_key_on_the_engine(
             "'n', 'a', '-', '-', leftPad(toString(number), 4, '0'), "
             "if(number % 10 = 0, 'semantic', 'episodic'), [], 1, now() - INTERVAL 1 DAY "
             "FROM numbers(600)"
+        )
+        # Unentitied but retired: the walk passes it and queues nothing for it.
+        await client.execute(
+            "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+            "memory_type, entities, status, version, created_at) VALUES "
+            "('o0', 'n', 'a', '-', '-', '0600', 'semantic', [], 'superseded', 1, "
+            "now() - INTERVAL 1 DAY)"
         )
 
         async def next_org(after: str, **kw: Any) -> str | None:
@@ -1052,7 +1344,8 @@ async def test_the_repair_walk_reaches_every_old_key_on_the_engine(
             assert steps < 50
         expected = [(f"o{n % 3}", f"{n:04}") for n in range(0, 600, 10)]
         assert sorted(queued) == sorted(expected)
-        assert steps == 3 * 3 + 1  # 200 rows an org: slices of 70, 70 and 60; then the end
+        # 200 rows an org, 201 in o0: slices of 70, 70 and the rest; then the end
+        assert steps == 3 * 3 + 1
         # o1 holds the keys of n % 3 == 1: its 70th is 1 + 3 * 69
         assert await key_slices.agent_key_at("o1", "n", "a", 70, ch=client) == (
             "n",
@@ -1240,3 +1533,102 @@ def test_the_integrity_census_walks_every_org_on_the_engine(
         for table in _CENSUS_TABLES:
             client.command(f"DROP TABLE IF EXISTS loom.{table} SYNC")
         client.close()
+
+
+class _LiteWrites(_LiteReads):
+    """`_LiteReads` whose `execute` answers the rows written as the serving client's does
+    (`ch._written_rows` of the statement's summary)."""
+
+    async def execute(self, sql: str, params: dict[str, Any] | None = None, **_: Any) -> int:
+        return ch._written_rows(self.client.command(sql, parameters=params or {}))
+
+
+@_REAL_ENGINE
+async def test_a_registry_field_change_on_the_engine_answers_whether_it_landed(
+    engine: Path,
+) -> None:
+    """The reviewer's repro: a registry row at version 11 changed through the engine.
+    chDB's driver reports no written rows, so a change that landed was answered as a
+    conflict. A change over the row as read lands and answers True, and one over the
+    version it replaced writes nothing and answers False."""
+    from server.code.store.index import CodeRepo
+
+    schema = (Path(__file__).parents[2] / "schemas" / "schema.sql").read_text()
+    start = schema.index("CREATE TABLE IF NOT EXISTS loom.code_repos\n")
+    client = _LiteWrites(chdb.sync_client())
+    client.client.command("CREATE DATABASE IF NOT EXISTS loom")
+    await client.execute(schema[start : schema.index(";", start)])
+    try:
+        await client.execute(
+            "INSERT INTO loom.code_repos (org, namespace, repo, git_remote, git_branch, version) "
+            "VALUES ('o', 'code-api', 'acme/api', 'https://git.example/acme/api.git', 'main', 11)"
+        )
+        store = CodeRepo(ch=client)  # type: ignore[arg-type]
+        read = {"org": "o", "namespace": "code-api", "version": 11}
+        assert await store._change_fields(read, {"forge": "git"})
+        assert not await store._change_fields(read, {"forge": "gitlab"})
+        row = await client.query_one(
+            "SELECT forge, version FROM loom.code_repos FINAL WHERE namespace = 'code-api'"
+        )
+        assert row["forge"] == "git" and int(row["version"]) > 11
+    finally:
+        client.client.command("DROP TABLE IF EXISTS loom.code_repos SYNC")
+        client.client.close()
+
+
+@_REAL_ENGINE
+async def test_a_receipt_step_marks_what_it_deletes_through_the_servers_client(
+    engine: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Loom Lite runs an erasure's receipt step through `CHClient` on the engine: a read
+    of the markers finds the receipt that inserts never mark and stops the step before
+    its delete, and the step run again marks every receipt it deletes and deletes them."""
+    from server.erasure.store import removal_markers, steps_ledgers
+    from server.insights.domain.audit_chain import AUDIT_CHAIN_MIGRATION, MARKERS, RECEIPT_TABLES
+    from tests.unit.clickhouse_local import ddl, migration
+
+    monkeypatch.setattr(removal_markers, "MARK_RETRY_S", 0.0)
+    chdb.sync_client().command("CREATE DATABASE IF NOT EXISTS loom")
+    client = ch.CHClient()
+    await client.connect()
+    tables = [*RECEIPT_TABLES, MARKERS, "loom._migrations", "loom._migration_lease"]
+    try:
+        for table in (*RECEIPT_TABLES, MARKERS):
+            await client.execute(ddl(table.removeprefix("loom.")))
+        for statement in migration("000_migrations.sql"):
+            await client.execute(statement)
+        await client.execute(
+            "INSERT INTO loom._migrations (filename, checksum, applied_at) "
+            "VALUES ({f:String}, {c:String}, now() - 60)",
+            {"f": f"{AUDIT_CHAIN_MIGRATION}_audit_chain_receipts.sql", "c": "0" * 64},
+        )
+        for table in RECEIPT_TABLES:
+            # stamped before the step starts, so its check reads every one of them
+            await client.execute(
+                f"INSERT INTO {table} (ts, org, namespace, kind, item_key, operation) "
+                "SELECT now() - 30 + number, 'acme', 'team', 'memory', concat({t:String}, "
+                "toString(number)), 'memory.get' FROM numbers(3)",
+                {"t": table},
+            )
+        execute = client.execute
+
+        async def _all_but_one(sql: str, params: Any = None, **kw: Any) -> Any:
+            if sql.startswith(f"INSERT INTO {MARKERS}"):
+                sql += " AND item_key NOT LIKE '%0'"
+            return await execute(sql, params, **kw)
+
+        monkeypatch.setattr(client, "execute", _all_but_one)
+        with pytest.raises(removal_markers.MarkersShort, match=": 1$"):
+            await steps_ledgers.delete_read_receipts_by_namespace("acme", "team", ch=client)
+        monkeypatch.setattr(client, "execute", execute)
+        assert await steps_ledgers.delete_read_receipts_by_namespace("acme", "team", ch=client) == 6
+        marks = await client.query_one(
+            f"SELECT uniqExact(record_hash) AS n, count() AS rows FROM {MARKERS}"
+        )
+        assert marks == {"n": 6, "rows": 8}  # the first run's two, then all six
+        for table in RECEIPT_TABLES:
+            assert await client.query_one(f"SELECT count() AS n FROM {table}") == {"n": 0}
+    finally:
+        for table in tables:
+            await client.execute(f"DROP TABLE IF EXISTS {table} SYNC")
+        await client.disconnect()

@@ -1,7 +1,8 @@
 """Knowledge ingestion jobs under the Postgres authority (`loom.knowledge_jobs`), on
 the stores a server run with LOOM_STORAGE_AUTHORITY=postgres uses: each save fenced by
 its run's token and projected into ClickHouse's loom.knowledge_ingestions, a cancel, the
-erasure step and the expiry. Skipped against a server of the ClickHouse authority. The
+erasure step, the count of open transcriptions a namespace erasure's receipt holds, and
+the expiry. Skipped against a server of the ClickHouse authority. The
 job leases and the queue are checked on a database of their own
 (`test_knowledge_job_leases_pg.py`).
 
@@ -232,24 +233,90 @@ async def test_postgres_tells_an_earlier_open_job_of_the_source(stores: None) ->
 async def test_a_user_erasure_keeps_an_original_another_writer_s_open_job_reads(
     stores: None,
 ) -> None:
-    """`_others_owed_originals` on real rows: another writer's open job names its
-    original; the erased user's own job and an ended one do not."""
+    """`_others_owed_originals` on real rows: another writer's open job names the file it
+    was uploaded with, the transcript it reads and the artifact it stored, an absent one
+    left out; the erased user's own job, another writer's job in another namespace and an
+    ended one name none."""
+    from server.core import pg
     from server.erasure.store import steps_memory
     from server.knowledge.store import ingestions, pg_jobs
 
     org = unique_org("pgjobs-others")
-    theirs = _job(org, sha256="c" * 64, user_id="bob")
-    mine = _job(org, sha256="d" * 64, user_id="alice")
-    for row in (theirs, mine):
+    media = _job(org, sha256="1" * 64, user_id="bob", transcript_sha256="2" * 64)
+    parsed = _job(org, sha256="3" * 64, user_id="bob", artifact_sha256="4" * 64)
+    bare = _job(org, sha256="c" * 64, user_id="bob")
+    mine = _job(org, sha256="d" * 64, user_id="alice", transcript_sha256="5" * 64)
+    elsewhere = _job(
+        org, sha256="e" * 64, user_id="bob", transcript_sha256="f" * 64, namespace="other"
+    )
+    for row in (media, parsed, bare, mine, elsewhere):
         await pg_jobs.insert(row)
-    pairs = [("docs", "c" * 64), ("docs", "d" * 64)]
-    assert await steps_memory._others_owed_originals(org, "alice", pairs) == {("docs", "c" * 64)}
-    taken = await pg_jobs.take(*_key(theirs), ttl_s=60)
-    assert taken is not None
-    await pg_jobs.save(ingestions.ingestion_row(theirs, state="ready"), taken.token)
-    await taken.release()
-    assert await steps_memory._others_owed_originals(org, "alice", pairs) == set()
-    await _end(mine)
+    # A job's row may hold no transcript or artifact key: it names its file alone.
+    await pg.execute(
+        "UPDATE loom.knowledge_jobs SET row = row - 'transcript_sha256' - 'artifact_sha256' "
+        "WHERE org = $1 AND namespace = $2 AND ingestion_id = $3",
+        *_key(bare),
+    )
+    # The pairs name the other namespace's job's hashes under this namespace.
+    pairs = [("docs", digit * 64) for digit in "1234cd5ef"]
+
+    async def named() -> str:
+        owed = await steps_memory._others_owed_originals(org, "alice", pairs)
+        assert all(namespace == "docs" for namespace, _ in owed)
+        return "".join(sorted(sha[0] for _, sha in owed))
+
+    assert await named() == "1234c"
+    for row, left in ((media, "34c"), (parsed, "c"), (bare, "")):
+        taken = await pg_jobs.take(*_key(row), ttl_s=60)
+        assert taken is not None
+        await pg_jobs.save(ingestions.ingestion_row(row, state="ready"), taken.token)
+        await taken.release()
+        assert await named() == left
+    await _end(mine, elsewhere)
+
+
+async def test_a_user_s_release_reads_the_original_the_user_s_open_job_reads(
+    stores: None,
+) -> None:
+    """`steps_pg.users_unstored_originals` on real rows: a user's open job names, for
+    that user and namespace, the file it was uploaded with, the transcript it reads and
+    the artifact it stored, an empty or an absent one left out; another writer's job,
+    the user's job in another namespace or in another org and a job once it ended name
+    none."""
+    from server.core import pg
+    from server.erasure.store import steps_pg
+    from server.knowledge.store import ingestions, pg_jobs
+
+    org = unique_org("pgjobs-unstored")
+
+    async def named() -> set[tuple[str, str]]:
+        rows = await steps_pg.users_unstored_originals(org, "alice", "docs")
+        assert len(rows) == len({(r["namespace"], r["sha"]) for r in rows})  # each once
+        return {(r["namespace"], r["sha"]) for r in rows}
+
+    mine = _job(org, sha256="c" * 64, user_id="alice")
+    media = _job(org, sha256="1" * 64, user_id="alice", transcript_sha256="2" * 64)
+    parsed = _job(org, sha256="3" * 64, user_id="alice", artifact_sha256="4" * 64)
+    theirs = _job(org, sha256="d" * 64, user_id="bob", transcript_sha256="5" * 64)
+    elsewhere = _job(org, sha256="e" * 64, user_id="alice", namespace="other")
+    other_org = _job(unique_org("pgjobs-unstored-b"), sha256="f" * 64, user_id="alice")
+    for row in (mine, media, parsed, theirs, elsewhere, other_org):
+        await pg_jobs.insert(row)
+    # A job's row may hold no transcript or artifact key: the read leaves out an absent one.
+    await pg.execute(
+        "UPDATE loom.knowledge_jobs SET row = row - 'transcript_sha256' - 'artifact_sha256' "
+        "WHERE org = $1 AND namespace = $2 AND ingestion_id = $3",
+        *_key(mine),
+    )
+    assert await named() == {("docs", digit * 64) for digit in "c1234"}
+    for row in (mine, media, parsed):
+        taken = await pg_jobs.take(*_key(row), ttl_s=60)
+        assert taken is not None
+        await pg_jobs.save(ingestions.ingestion_row(row, state="ready"), taken.token)
+        await taken.release()
+        assert ("docs", str(row["sha256"])) not in await named()
+    assert await named() == set()
+    await _end(theirs, elsewhere, other_org)
 
 
 async def test_a_user_erasure_deletes_the_user_s_jobs_alone(stores: None) -> None:
@@ -267,6 +334,50 @@ async def test_a_user_erasure_deletes_the_user_s_jobs_alone(stores: None) -> Non
     residue = await steps_pg.pg_residue(org, "user", "alice")
     assert residue["pg:loom.knowledge_jobs"] == 0
     await _end(mine, theirs)
+
+
+async def test_the_open_jobs_of_several_addresses_are_read_at_once(stores: None) -> None:
+    """Fails when the open jobs of a commit's retired addresses miss one, answer an ended
+    job or another address's, or leave out the bytes a job transcribes; an address
+    Postgres cannot store holds none."""
+    from server.knowledge.app import ingest_jobs
+    from server.knowledge.store import pg_jobs
+
+    org = unique_org("pgjobs-open")
+    a = _job(org, source_uri="media:a", sha256="a" * 64)
+    b = _job(org, source_uri="media:b", sha256="b" * 64)
+    ended = _job(org, source_uri="media:a", sha256="c" * 64, state="cancelled")
+    elsewhere = _job(org, source_uri="media:c", sha256="d" * 64)
+    for row in (a, b, ended, elsewhere):
+        await pg_jobs.insert(row)
+    try:
+        found = await ingest_jobs.open_at(org, "docs", ["media:a", "media:b", "media:\x00"])
+        assert sorted((j["ingestion_id"], j["sha256"]) for j in found) == sorted(
+            [(a["ingestion_id"], "a" * 64), (b["ingestion_id"], "b" * 64)]
+        )
+        assert await pg_jobs.open_at(org, "docs", ["media:\x00"], limit=4) == []
+    finally:
+        await _end(a, b, elsewhere)
+
+
+async def test_a_count_of_open_media_items_leaves_out_one_address(stores: None) -> None:
+    """Fails when the count of a source's open media items counts an ended job or the
+    address a put replaces; a `besides` Postgres cannot store leaves out none."""
+    from server.knowledge.store import pg_jobs
+
+    org = unique_org("pgjobs-media-items")
+    a, b = _job(org, source_uri="media:a"), _job(org, source_uri="media:b")
+    ended = _job(org, source_uri="media:c", state="cancelled")
+    for row in (a, b, ended):
+        await pg_jobs.insert(row)
+    try:
+        counts = [
+            await pg_jobs.open_media_items(org, "docs", "media:", besides=uri)
+            for uri in ("", "media:a", "media:\x00")
+        ]
+        assert counts == [2, 1, 2]
+    finally:
+        await _end(a, b)
 
 
 async def test_a_take_skips_a_job_another_transaction_holds(stores: None) -> None:
@@ -299,3 +410,75 @@ async def test_a_take_skips_a_job_another_transaction_holds(stores: None) -> Non
     assert taken is not None  # free again
     await taken.release()
     await _end(row)
+
+
+async def _erase(base_url: str, token: str, org: str, namespace: str) -> dict[str, Any]:
+    async with httpx.AsyncClient(base_url=base_url, timeout=300) as c:
+        r = await c.post(
+            "/v1/erasure.request",
+            json={
+                "org": org,
+                "scope_type": "namespace",
+                "scope_value": namespace,
+                "requester": "ops@example.com",
+            },
+            headers={"Authorization": f"Bearer {token}"},
+        )
+    assert r.status_code == 200, r.text
+    return dict(r.json())
+
+
+async def test_a_namespace_erasure_counts_its_open_transcriptions_before_their_delete(
+    stores: None, control_plane_url: str, mint_test_token: Any
+) -> None:
+    """`media_jobs.cut` reads the jobs in Postgres before `pg_knowledge.delete` deletes
+    them: an audio job waiting for its transcription counts, one whose transcript is
+    stored holds no call and does not, and no job row is left."""
+    from server.knowledge.store import pg_jobs
+
+    org = unique_org("pgjobs-media-erase")
+    call = _job(org, source_uri="up://call", format="audio")
+    read = _job(org, source_uri="up://read", format="audio", transcript_sha256="b" * 64)
+    for row in (call, read):
+        await pg_jobs.insert(row)
+    token = mint_test_token(org=org, namespaces=["*"], roles=["org_admin", "admin", "writer"])
+    out = await _erase(control_plane_url, token, org, "docs")
+    assert out["status"] == "completed", out
+    names = [s["step"] for s in out["steps"]]
+    cut = out["steps"][names.index("media_jobs.cut")]
+    assert cut["rows_affected"] == 1
+    assert names.index("media_jobs.cut") < names.index("pg_knowledge.delete")
+    assert out["census"]["pg:loom.knowledge_jobs"] == 0
+    for row in (call, read):
+        assert await pg_jobs.get(*_key(row)) is None
+
+
+async def test_a_mirrors_open_transcription_is_counted_and_erased(
+    stores: None, control_plane_url: str, mint_test_token: Any
+) -> None:
+    """A job in the namespace's mirror is in the saga's scope: the step counts it and the
+    erasure deletes it; its receipt tells no one the census, which would count the
+    mirror."""
+    from server.core.naming import new_mirror_name
+    from server.erasure.app import saga_steps
+    from server.knowledge.store import mirrors, pg_jobs
+
+    org, mirror = unique_org("pgjobs-media-mirror"), new_mirror_name()
+    await mirrors.add_mirror(org, "docs", mirror)
+    clip = _job(org, namespace=mirror, source_uri="up://clip", format="video")
+    await pg_jobs.insert(clip)
+    async with saga_steps.erased_scope(org, "namespace", "docs") as scope:
+        assert await saga_steps._step_count_media_jobs_by_ns(org, scope) == 1
+
+    admin = mint_test_token(org=org, namespaces=["*"], roles=["org_admin", "admin", "writer"])
+    out = await _erase(control_plane_url, admin, org, "docs")
+    assert out["status"] == "completed", out
+    assert await pg_jobs.get(*_key(clip)) is None
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=60) as c:
+        r = await c.post(
+            "/v1/erasure.status",
+            json={"org": org, "erasure_id": out["erasure_id"]},
+            headers={"Authorization": f"Bearer {admin}"},
+        )
+    assert r.status_code == 200, r.text
+    assert (r.json()["status"], r.json()["census"]) == ("completed", None)

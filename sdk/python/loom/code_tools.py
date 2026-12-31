@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-import copy
 import json
 import re
 from typing import Any
 
 from loom.errors import LoomError
+from loom.file_selection import preview_request, tool_files
 
 CODE_TOOL_SPEC: dict[str, Any] = {
     "name": "loom_code_lookup",
@@ -60,7 +60,25 @@ CODE_TOOL_SPEC: dict[str, Any] = {
 _REFERENCE = re.compile(r"[\w$~][\w$~.:/<>,()\[\]*&+=!%|^-]*\Z", re.ASCII)
 
 
-def code_request(args: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+# A longer subject can include a second request that needs full bodies.
+_FILE_QUESTION = re.compile(
+    r"(?:which|what) (?:source )?files? (?:define|implement)s? "
+    r"(?P<quote>`?)(?P<topic>\w+(?:(?:[.-]|::)\w+)*|\w+ \w+)(?P=quote)\??",
+    re.IGNORECASE,
+)
+_OTHER_INTENT = re.compile(r"\b(and|or|why|how|in|with|tests?|docs?|examples?)\b", re.IGNORECASE)
+
+
+def _file_topic(target: str) -> str:
+    if len(target) > 256:
+        return ""
+    match = _FILE_QUESTION.fullmatch(target)
+    if not match or _OTHER_INTENT.search(match["topic"]):
+        return ""
+    return match["topic"]
+
+
+def code_request(args: dict[str, Any], *, namespace: str | None) -> tuple[str, dict[str, Any]]:
     unexpected = args.keys() - {"kind", "target", "depth"}
     if unexpected:
         raise LoomError(f"unexpected code tool arguments: {', '.join(sorted(unexpected))}")
@@ -81,6 +99,9 @@ def code_request(args: dict[str, Any]) -> tuple[str, dict[str, Any]]:
         raise LoomError("target must be a symbol reference or path:line; use search for prose")
     body: dict[str, Any] = {"include_lessons": False}
     if kind == "search":
+        if namespace and namespace != "-" and (topic := _file_topic(target)):
+            # A phrase needs the implementation intent. A bare name can use exact lookup.
+            return "code.search", preview_request(target if " " in topic else topic)
         body.update(query=target, top_k=3)
     else:
         body["name"] = target
@@ -114,19 +135,79 @@ _ROW_KEYS = (
 )
 
 
-def fit_code_result(result: dict[str, Any], limit: int) -> str:
+def _file_display(query: str, result: dict[str, Any]) -> tuple[dict[str, Any], list[int]]:
+    data = result["data"]
+    first, paths = tool_files(_file_topic(query) or query, result["scope"]["namespace"], data)
+    if first:
+        rows = sorted(data["results"], key=lambda row: row["path"] != first)
+        data = {**data, "results": rows}
+        result = {**result, "data": data}
+    if not paths:
+        return result, []
+    return result, [i for i, row in enumerate(data["results"]) if row["path"] in paths]
+
+
+def _dump(value: dict[str, Any]) -> str:
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+
+
+def _fits(text: str, limit: int) -> bool:
+    # Match the TypeScript cap without escaping non-ASCII source into extra tokens.
+    return len(text.encode("utf-16-le", errors="surrogatepass")) <= limit * 2
+
+
+def _restore_matches(
+    result: dict[str, Any], out: dict[str, Any], text: str, limit: int, start: int
+) -> str:
+    """Try later search leaders without displacing any source already in the reply."""
+    rows = out["data"]["results"]
+    cut = out["client_truncation"]
+    for i in range(start, len(rows)):
+        row = result["data"]["results"][i]
+        if not row.get("body") or row.get("elided"):
+            continue
+        if not (
+            row.get("via") in ("symbol", "definition")
+            or row.get("lexical_rank") == 1
+            or row.get("vector_rank") == 1
+        ):
+            continue
+        # A wrapper alone can suggest a behavior its missing implementation rejects.
+        hidden = {
+            r["symbol"]
+            for index, r in enumerate(rows)
+            if index != i and r.get("elided") and r.get("symbol")
+        }
+        if any(call.get("name") in hidden for call in row.get("callees", [])):
+            continue
+        pointer = rows[i]
+        rows[i] = row
+        cut["omitted_bodies"] -= 1
+        trial = _dump(out)
+        if _fits(trial, limit):
+            text = trial
+        else:
+            rows[i] = pointer
+            cut["omitted_bodies"] += 1
+    return text
+
+
+def fit_code_result(result: dict[str, Any], limit: int, *, preview_query: str = "") -> str:
     """Keep metadata and whole evidence; disclose every client omission separately."""
-    out = copy.deepcopy(result)
-
-    def dump() -> str:
-        return json.dumps(out, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
-
-    def fits(text: str) -> bool:
-        # Match the TypeScript cap without escaping non-ASCII source into extra tokens.
-        return len(text.encode("utf-16-le", errors="surrogatepass")) <= limit * 2
-
-    text = dump()
-    if fits(text):
+    out = result
+    text = _dump(out)
+    if _fits(text, limit):
+        # A hint must never displace a row or point into a truncated reply.
+        if not preview_query:
+            return text
+        out, indexes = _file_display(preview_query, result)
+        if out is not result:
+            text = _dump(out)
+        if indexes:
+            out = {**out, "candidate_result_indexes": indexes}
+            suggested = _dump(out)
+            if _fits(suggested, limit):
+                return suggested
         return text
     cut: dict[str, Any] = {
         "reason": "max_result_chars",
@@ -134,15 +215,24 @@ def fit_code_result(result: dict[str, Any], limit: int) -> str:
         "omitted_bodies": 0,
         "omitted_rows": {},
     }
-    out["client_truncation"] = cut
-    data = out["data"]
+    # Only the evidence lists and individual elided rows change. All nested
+    # diagnostics and complete bodies can stay shared with the transport.
+    data = dict(result["data"])
+    out = {**result, "client_truncation": cut, "data": data}
+    for key in _ROW_KEYS:
+        if isinstance(data.get(key), list):
+            data[key] = data[key].copy()
     for key in ("results", "definitions"):
-        for row in reversed(data.get(key, [])):
+        rows = data.get(key, [])
+        for i in reversed(range(len(rows))):
+            row = rows[i]
             if row.get("body"):
-                row.update(body="", elided=True)
+                rows[i] = {**row, "body": "", "elided": True}
                 cut["omitted_bodies"] += 1
-                text = dump()
-                if fits(text):
+                text = _dump(out)
+                if _fits(text, limit):
+                    if key == "results" and i + 1 < len(rows):
+                        return _restore_matches(result, out, text, limit, i + 1)
                     return text
     for key in _ROW_KEYS:
         rows = data.get(key)
@@ -151,8 +241,8 @@ def fit_code_result(result: dict[str, Any], limit: int) -> str:
         while rows:
             rows.pop()
             cut["omitted_rows"][key] = cut["omitted_rows"].get(key, 0) + 1
-            text = dump()
-            if fits(text):
+            text = _dump(out)
+            if _fits(text, limit):
                 return text
     # If uncertainty metadata itself does not fit, no partial evidence can stand in for it.
     out = {k: v for k, v in result.items() if k != "data"}
@@ -161,8 +251,8 @@ def fit_code_result(result: dict[str, Any], limit: int) -> str:
         "insufficient": True,
         "metadata_omitted": True,
     }
-    text = dump()
-    if fits(text):
+    text = _dump(out)
+    if _fits(text, limit):
         return text
     out = {"client_truncation": out["client_truncation"]}
-    return dump()
+    return _dump(out)

@@ -1,20 +1,42 @@
-"""An embedder that remembers each text's vector, for a write that starts over under
-the Postgres authority (`memory.set`, `memory.bulk_set`): no text is embedded twice."""
+"""An embedder that remembers each text's vector, for a write that starts over
+(`memory.set`, `memory.bulk_set`): no text is embedded twice."""
 
 from __future__ import annotations
 
-from typing import Any
+from collections.abc import Callable
+from functools import cached_property
 
-from server.embedding.documents import document_vectors
+from server.embedding.documents import checked_vectors, fit_inputs
+from server.embedding.embedder import Embedder
 
 
 class ReusedVectors:
-    def __init__(self, embedder: Any) -> None:
-        self._embedder = embedder
+    """`build` runs at the first use: a write that embeds nothing needs no embedder, and one
+    that cannot be built must not answer before the write's own refusals."""
+
+    def __init__(self, build: Callable[[], Embedder]) -> None:
+        self._build = build
         self._queries: dict[str, list[float]] = {}
         self._documents: dict[str, list[float]] = {}
-        self.model_name = embedder.model_name
-        self.dim = embedder.dim
+
+    @cached_property
+    def _embedder(self) -> Embedder:
+        return self._build()
+
+    @property
+    def model_name(self) -> str:
+        return self._embedder.model_name
+
+    @property
+    def dim(self) -> int:
+        return self._embedder.dim
+
+    @property
+    def max_input_tokens(self) -> int | None:
+        return self._embedder.max_input_tokens
+
+    def count_tokens(self, text: str) -> int:
+        return self._embedder.count_tokens(text)
 
     async def embed(self, text: str) -> list[float]:
         if text not in self._queries:
@@ -22,8 +44,11 @@ class ReusedVectors:
         return self._queries[text]
 
     async def embed_many(self, texts: list[str]) -> list[list[float]]:
+        # Called where its caller declares the texts' store (`embedding_route.storing`).
         missing = list(dict.fromkeys(t for t in texts if t not in self._documents))
         if missing:
-            vectors = await document_vectors(self._embedder, missing)
+            embedder = self._embedder
+            values = await embedder.embed_many(await fit_inputs(embedder, missing, path="memory"))
+            vectors = checked_vectors(values, len(missing), embedder.dim)
             self._documents.update(zip(missing, vectors, strict=True))
         return [self._documents[t] for t in texts]

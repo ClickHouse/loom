@@ -10,12 +10,17 @@ values — so an operator (or an agent) can see what a rule would do before
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field
 
+from server.core.content_tag import CONTENT
+from server.core.read_envelope import AudienceEcho, AudienceInput
+from server.operations.arguments import PerItemInput
+from server.operations.reply_shape import ReplyResume
 
-class PolicySetInput(BaseModel):
+
+class PolicySetInput(PerItemInput, AudienceInput):
     org: str
     namespace: str
     # The rule's id in the namespace (letters, digits, `_.:-`); an existing id is
@@ -53,8 +58,11 @@ class PolicyRuleOut(BaseModel):
     policy_id: str
     effect: str
     actions: list[str]
+    # The entries of `actions` that match no operation a call of which a namespace's rules
+    # judge. The rule is stored and enforced with them; they judge no call.
+    unjudged_actions: list[str] = []
     condition: dict[str, Any]
-    description: str
+    description: Annotated[str, CONTENT]
     enabled: bool
     mode: str = "inherit"
     created_by: str
@@ -62,8 +70,9 @@ class PolicyRuleOut(BaseModel):
     updated_at: datetime | None = None
 
 
-class PolicySetOutput(BaseModel):
-    # The rule as stored.
+class PolicySetOutput(AudienceEcho):
+    # The rule as stored, with the entries of its `actions` that judge no call noted in
+    # `unjudged_actions`.
     rule: PolicyRuleOut
     # How many history leaves the condition has; each is one query per evaluation, and a
     # breadth fraction also reads the namespace's cached row count.
@@ -77,14 +86,14 @@ class PolicySetOutput(BaseModel):
     change: list[str] = []
 
 
-class PolicyListInput(BaseModel):
+class PolicyListInput(ReplyResume, PerItemInput, AudienceInput):
     org: str
     namespace: str
     # False leaves out rules with `enabled` false; deleted rules never appear.
     include_disabled: bool = True
 
 
-class PolicyListOutput(BaseModel):
+class PolicyListOutput(AudienceEcho):
     # The namespace's live rules, ordered by `policy_id`.
     rules: list[PolicyRuleOut]
     # The deployment's `LOOM_POLICY_MODE`: `off`, `shadow` or `enforce`.
@@ -109,7 +118,7 @@ class PolicyDeleteOutput(BaseModel):
     widening: bool = False
 
 
-class PolicyCheckInput(BaseModel):
+class PolicyCheckInput(ReplyResume):
     """A hypothetical call: what would the rules decide right now?"""
 
     org: str
@@ -131,6 +140,11 @@ class PolicyCheckInput(BaseModel):
 
 
 class PolicyCheckOutput(BaseModel):
+    # False when no call to the operation is judged by a namespace's rules: `policy.*` and
+    # `ops.*`, an op whose namespace the role gate does not check and whose handler asks
+    # no rule, an op that takes no namespace, a name no op has. The answer is then `allow`
+    # with no rule read.
+    judged: bool = True
     # Rule denials, ordinary write errors or enforcing protected UNKNOWN deny; otherwise allow.
     decision: Literal["allow", "deny"]
     # The same verdict as a boolean: true when an enforcing gate would block the call.
@@ -151,7 +165,7 @@ class PolicyCheckOutput(BaseModel):
     latency_ms: int
 
 
-class PolicyDecisionsInput(BaseModel):
+class PolicyDecisionsInput(ReplyResume):
     org: str
     namespace: str
     # Only decisions with this verdict; None returns both.

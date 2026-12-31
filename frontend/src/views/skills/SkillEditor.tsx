@@ -1,7 +1,6 @@
 // The editor of a skill's SKILL.md. It works like an agent's save: it names the revision it
 // opened, and when someone saved in between, their text is shown beside the person's to
-// merge before saving again on top of it. A save stores a draft that waits for review:
-// nothing is published. A revision that names what it was built from shows those entries:
+// merge before saving again on top of it. A revision that names what it was built from shows those entries:
 // a save keeps the ones left checked, and the dialog says which ones it cannot carry. A run
 // or a memory of the skill's namespace is cited by its id, and a save names it after the
 // entries kept. A save carries the note typed under them. A new skill started from memories
@@ -28,8 +27,8 @@ import {
 } from "../../api";
 import { confirmAction } from "../../components/ConfirmDialog";
 import { errorToastMs, toast } from "../../components/Toast";
-import { Alert, Loading, Unavailable } from "../../components/ui";
-import { BusyButton } from "../../components/ui/BusyButton";
+import { Alert, Loading } from "../../components/ui";
+import { finishSave, SkillSaveButtons, useSkillSave } from "./publish";
 import { Modal, ModalFooter } from "../../components/ui/Modal";
 import { humanizeError } from "../../lib/errorWords";
 import { useAbortableEffect, useMounted } from "../../lib/hooks";
@@ -40,7 +39,7 @@ import { CiteEvidence } from "./CiteEvidence";
 import { entriesCount, isAvailable, kindLabel, withheldCount } from "./EvidencePanel";
 import type { SkillSeed } from "./fromMemories";
 import { checkNote, NoteField } from "./NoteField";
-import { lowerFirst, reviewLine, revisionLine } from "./revision";
+import { lowerFirst, revisionLine } from "./revision";
 import { CheckedListing } from "./SessionListing";
 
 /** How long after the last keystroke the text is checked. */
@@ -55,6 +54,8 @@ description:
 ---
 
 `;
+/** What the untouched starter says in place of a check: its empty fields are no mistake yet. */
+const FILL_IN = "Fill in name and description. The text is checked as you type.";
 
 /** What a revision names as what it was built from, as its read answered it: the
  *  revision, the entries in namespaces the reader may read, how many entries the revision
@@ -178,7 +179,8 @@ export function SkillEditor({
   onClose: (saved: boolean) => void;
 }) {
   const { org } = useIdentity();
-  const whoami = useStore((s) => s.whoami);
+  const choice = useSkillSave(namespace);
+  const navigate = useStore((s) => s.navigate);
   // A seed starts a new skill only: an existing one opens on its latest revision.
   const from = name === null ? seed : undefined;
   const [start] = useState<Base | null>(() => (name !== null ? null : from ? seeded(from) : NEW));
@@ -237,8 +239,10 @@ export function SkillEditor({
   // answer is kept with the text and the revision it was asked for: a save reads it only
   // while both are still the editor's.
   const typed = useRef(false);
+  // The starter as it opened: nothing to check until the person writes in it.
+  const blank = text === STARTER;
   useEffect(() => {
-    if (base === null) return;
+    if (base === null || blank) return;
     const run = new AbortController();
     const files = filesOf(base, text);
     const timer = window.setTimeout(
@@ -254,7 +258,7 @@ export function SkillEditor({
       window.clearTimeout(timer);
       run.abort();
     };
-  }, [org, namespace, base, text]);
+  }, [org, namespace, base, text, blank]);
 
   const noted = checkNote(note);
   // An entry taken out, an entry added and a note are unsent work, as typed text is.
@@ -290,12 +294,12 @@ export function SkillEditor({
   // How many entries the next save names: the server takes no more than its bound.
   const cites = (kept?.length ?? 0) + added.length;
   const saveReason =
-    whyNot(report, checkError, base?.name ?? null) ??
+    (blank ? FILL_IN : whyNot(report, checkError, base?.name ?? null)) ??
     noted.reason ??
     (citeId.trim() ? CITE_UNADDED : null) ??
     (cites > SKILL_EVIDENCE_MAX ? CITE_FULL : null);
 
-  const save = async () => {
+  const save = async (publish = false) => {
     if (base === null || saveReason || busy) return;
     setBusy(true);
     setRefusals([]);
@@ -368,16 +372,18 @@ export function SkillEditor({
         return setRefusals(answer.refusals.filter((r) => placed(r) < 0));
       }
       // A server one release behind stores the revision and none of its evidence.
-      const unrecorded = answer.written && evidence !== null && (answer.ignored_args ?? []).includes("evidence");
-      const saved = `Saved revision ${answer.revision} of ${answer.name} as a draft`;
+      const unrecorded =
+        (answer.written || publish) && evidence !== null && (answer.ignored_args ?? []).includes("evidence");
       if (unrecorded) {
         // Two sentences to read: the toast stays as long as a failure's line of that length.
-        const line = `${saved}. This server did not record its evidence: it is one release behind.`;
+        const line = `Saved revision ${answer.revision} of ${answer.name} as a draft. This server did not record its evidence: it is one release behind.`;
         toast(line, "info", { durationMs: errorToastMs(line) });
-      } else toast(answer.written ? saved : "No change to save", "ok");
+      } else if (answer.written || publish)
+        await finishSave(org, namespace, answer, base.revision, report, publish, navigate);
+      else toast("No change to save", "ok");
       // A conflict, or an answer at a revision the editor did not open, is a skill the page
       // has not read.
-      onClose(answer.written || stale.current || answer.revision !== base.revision);
+      if (mounted.current) onClose(publish || answer.written || stale.current || answer.revision !== base.revision);
     } catch (e) {
       if (mounted.current) setSaveError(humanizeError(e));
     } finally {
@@ -460,20 +466,26 @@ export function SkillEditor({
               maxLength={MAX_FILE_CHARS}
               className="font-mono"
             />
-            {checkError !== null && (
-              <Alert
-                role="alert"
-                state="danger"
-                text={
-                  <>
-                    <strong>The text was not checked.</strong> {humanizeError(checkError, { read: true })}
-                  </>
-                }
-              />
+            {blank ? (
+              <p className="m-0 text-sm text-text-muted">{FILL_IN}</p>
+            ) : (
+              <>
+                {checkError !== null && (
+                  <Alert
+                    role="alert"
+                    state="danger"
+                    text={
+                      <>
+                        <strong>The text was not checked.</strong> {humanizeError(checkError, { read: true })}
+                      </>
+                    }
+                  />
+                )}
+                {report !== null && <CheckedListing report={report} />}
+                {report !== null && <CheckLists report={report} refused="Blocks saving" />}
+                {current === null && <Loading label="Checking the text" layout="inline" />}
+              </>
             )}
-            {report !== null && <CheckedListing report={report} />}
-            {report !== null && <CheckLists report={report} refused="Blocks saving" />}
-            {current === null && <Loading label="Checking the text" layout="inline" />}
             <div className="space-y-2">
               <CitedEvidence
                 cited={base.cited}
@@ -517,17 +529,20 @@ export function SkillEditor({
                 }
               />
             )}
-            <p className="m-0 text-xs text-text-muted wrap-anywhere">{reviewLine(whoami, namespace)}</p>
+            <p className="m-0 text-xs text-text-muted wrap-anywhere">{choice.line}</p>
           </div>
           <ModalFooter>
             <Button type="secondary" htmlType="button" disabled={busy} onClick={() => void close()}>
               Cancel
             </Button>
-            <Unavailable reason={saveReason}>
-              <BusyButton type="primary" htmlType="submit" busy={busy}>
-                Send for review
-              </BusyButton>
-            </Unavailable>
+            <SkillSaveButtons
+              choice={choice}
+              namespace={namespace}
+              report={report}
+              busy={busy}
+              reason={saveReason}
+              save={save}
+            />
           </ModalFooter>
         </form>
       )}

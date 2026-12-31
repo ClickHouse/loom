@@ -11,11 +11,17 @@ import logging
 from datetime import datetime
 from typing import Any
 
-from server.core import tenant_slots
+from server.core import label_scope, tenant_slots
+from server.core.tag_sql import TagFilter, tag_where
 from server.core.vectors.search_settings import vector_search_settings
+from server.memory.domain import provenance
+from server.memory.domain.pack_rule import PackRule
+from server.memory.domain.probation import read_row_is_probationary
 from server.memory.domain.search_parsing import _iso_date, expand_predicate_class
-from server.memory.domain.search_types import SearchHit
+from server.memory.domain.search_sql import user_session_bounds
+from server.memory.domain.search_types import SearchHit, row_identity, row_label, row_namespace
 from server.memory.domain.temporal_sql import GRAPH_HOLDER_SQL
+from server.memory.store.sql import probationary_sql
 from server.observability import degradations
 
 log = logging.getLogger("server.memory.app.retrieval")
@@ -90,8 +96,10 @@ async def fetch_derived_aggregate(
     max_items: int = 200,
     agent: str = "*",
     user_id: str | None = None,
-    session_id: str | None = None,
-    session_ids: list[str] | None = None,
+    session_id: str | None,
+    session_ids: list[str],
+    rule: PackRule | None = None,
+    probation: bool = False,
 ) -> dict[str, Any] | None:
     """Compute cross-session numeric/temporal aggregates over loom.derived_facts.
 
@@ -99,8 +107,16 @@ async def fetch_derived_aggregate(
     rows, so the answer is an exact scalar rather than something the reader
     guesses from a recalled passage. Returns::
 
-        {count, sum, avg, first_at, last_at, span_days,
-         items: [{object, numeric_value, unit, occurred_at}, ...]}
+        {source_class, count, sum, avg, first_at, last_at, span_days,
+         items: [{object, numeric_value, unit, occurred_at, memory_key}, ...]}
+
+    `source_class` is the copied class of the counted operands' memories
+    (`provenance.copied_of`), which the items' objects and units are served under.
+    An item names the memory its operand was read from (`memory_key`): the hit the search
+    makes of the aggregate quotes the items it prints under those keys
+    (`search.evidence._derived_evidence_hit`).
+    With `probation` (a read for memory.ask, which holds an external row nobody attested
+    out of its pool) the operands of such a memory are not counted.
 
     `predicate` matches `verbs` (the caller's synonym set, which includes the
     canonical verb), else its canonical verb alone; the canonical verb's
@@ -117,15 +133,17 @@ async def fetch_derived_aggregate(
     multi-token objects, so the term's own spellings join the substring match.
 
     `agent` / `user_id` / `session_id` / `session_ids` bound the rows the way
-    the fact leg's `_build_where` bounds its own: `*` / `-` read across
-    agents, None reads across users / sessions. A read-scoped caller must pass
-    them, or the scalar counts and the items it returns span every user of
-    the namespace.
+    the fact leg's `_build_where` bounds its own (`user_session_bounds`): `*` / `-`
+    read across agents, None reads across users / sessions and an empty set across
+    sessions. The session and the session set are required, so no caller reads
+    every session by leaving them out; a read-scoped caller passes the user too, or
+    the scalar counts and the items it returns span every user of the namespace.
 
     An operand counts only while the memory at its key may hold facts
     (`GRAPH_HOLDER_SQL`): a deleted, retired, expired, ended or `high` memory's
     operands leave the scalars and the items, and a restored memory's return.
-    Nothing is written to loom.derived_facts for either.
+    Nothing is written to loom.derived_facts for either. With a pack's `rule` that memory
+    must also be one the pack would serve.
 
     Returns None on empty match (reader falls back to the vector path); fail-
     open on any error, the liveness test's included: a count that may include
@@ -139,15 +157,7 @@ async def fetch_derived_aggregate(
     if agent not in ("*", "-"):
         where.append("agent = {agent:String}")
         params["agent"] = agent
-    if user_id is not None:
-        where.append("user_id = {user_id:String}")
-        params["user_id"] = user_id
-    if session_id is not None:
-        where.append("session_id = {session_id:String}")
-        params["session_id"] = session_id
-    if session_ids:
-        where.append("session_id IN {session_ids:Array(String)}")
-        params["session_ids"] = [str(x) for x in session_ids]
+    where.extend(user_session_bounds(user_id, session_id, session_ids, params, alias=""))
     # Prefer the canonical IN-list; the scalar fallback is also canonicalized
     # so a direct caller passing only the raw mention still lands on rows.
     if subject_canonical_expanded:
@@ -192,18 +202,10 @@ async def fetch_derived_aggregate(
         where.append("occurred_at IS NOT NULL AND occurred_at <= {until:DateTime}")
         params["until"] = until
     matched_sql = " AND ".join(where)
-    # The liveness test: the memory at the operand's key, judged at its newest
-    # version (FINAL). It reads loom.memory at the matched operands' keys alone,
-    # which is a range of its sort key, never the namespace.
-    where_sql = (
-        matched_sql + " AND (agent, user_id, session_id, memory_key) IN ("
-        "SELECT agent, user_id, session_id, memory_key FROM loom.memory FINAL "
-        "WHERE org = {org:String} AND namespace = {ns:String} "
-        "AND (agent, user_id, session_id, memory_key) IN ("
-        "SELECT agent, user_id, session_id, memory_key "
-        "FROM loom.derived_facts WHERE " + matched_sql + ") "
-        "AND " + GRAPH_HOLDER_SQL + ")"
+    live_sql, classes_sql = await _live_operands(
+        org, namespace, params, matched_sql, rule, probation=probation
     )
+    where_sql = f"{matched_sql} AND {live_sql}"
     # Skip indexes off: this is a primary-key read, and the n-gram index on
     # loom.memory's `memory_key` would test every matched key against each of its
     # granules.
@@ -214,11 +216,12 @@ async def fetch_derived_aggregate(
         "sum(numeric_value) AS s, "
         "avg(numeric_value) AS a, "
         "min(occurred_at) AS first_at, "
-        "max(occurred_at) AS last_at "
+        "max(occurred_at) AS last_at, "
+        f"{classes_sql} AS source_classes "
         "FROM loom.derived_facts WHERE " + where_sql + settings_sql
     )
     items_sql = (
-        "SELECT object, numeric_value, unit, occurred_at "
+        "SELECT object, numeric_value, unit, occurred_at, memory_key "
         "FROM loom.derived_facts WHERE " + where_sql + " "
         "ORDER BY occurred_at ASC, object "
         f"LIMIT {int(max_items)}" + settings_sql
@@ -243,6 +246,7 @@ async def fetch_derived_aggregate(
         except (TypeError, AttributeError):
             span_days = None
     return {
+        "source_class": provenance.copied_of(*(agg.get("source_classes") or ())),
         "count": int(agg.get("cnt") or 0),
         "sum": (None if agg.get("s") is None else float(agg["s"])),
         "avg": (None if agg.get("a") is None else float(agg["a"])),
@@ -255,6 +259,7 @@ async def fetch_derived_aggregate(
                 "numeric_value": r.get("numeric_value"),
                 "unit": str(r.get("unit") or ""),
                 "occurred_at": r.get("occurred_at"),
+                "memory_key": str(r.get("memory_key") or ""),
             }
             for r in item_rows
         ],
@@ -270,6 +275,51 @@ _TEMPORAL_DIFF_MIN_SIMILARITY = 0.35
 _TEMPORAL_DIFF_ANCHOR_MARGIN = 0.05
 
 
+async def _live_operands(
+    org: str,
+    namespace: str,
+    params: dict[str, Any],
+    matched: str,
+    rule: PackRule | None,
+    *,
+    probation: bool = False,
+) -> tuple[str, str]:
+    """The liveness test of the operands `matched` selects: the memory at the operand's
+    key, judged at its newest version (FINAL) under the namespace condition the request
+    reads (`label_scope.where`), with a pack's `rule` one the pack would serve, and with
+    `probation` not one that is `external` and unattested; and the classes of those
+    memories, a scalar the aggregate selects, which its items' text is served under. Each
+    reads loom.memory at the matched operands' keys alone, which is a range of its sort
+    key, never the namespace."""
+    names = await label_scope.where(
+        params, org=org, targets=[namespace], table="loom.memory", requested=False
+    )
+    served = f" AND {rule.sql(params)}" if rule is not None else ""
+    held = f" AND NOT {probationary_sql()}" if probation else ""
+    live = (
+        f"FROM loom.memory FINAL WHERE org = {{org:String}} AND {names} "
+        "AND (agent, user_id, session_id, memory_key) IN ("
+        f"SELECT agent, user_id, session_id, memory_key FROM loom.derived_facts WHERE {matched}) "
+        f"AND {GRAPH_HOLDER_SQL}{served}{held}"
+    )
+    return (
+        "(agent, user_id, session_id, memory_key) IN ("
+        f"SELECT agent, user_id, session_id, memory_key {live})",
+        f"(SELECT groupUniqArray(source_class) {live})",
+    )
+
+
+def _row_bounds(
+    user_id: str | None,
+    session_id: str | None,
+    session_ids: list[str],
+    params: dict[str, Any],
+) -> list[str]:
+    """`user_session_bounds` over `loom.memory_embeddings` read by no alias, for a leg
+    that reads the rows written for no user when the read names none."""
+    return user_session_bounds(user_id or "-", session_id, session_ids, params, alias="")
+
+
 async def _resolve_operand_event_date(
     ch: Any,
     *,
@@ -277,10 +327,13 @@ async def _resolve_operand_event_date(
     namespace: str,
     agent: str,
     user_id: str | None,
+    session_id: str | None,
+    session_ids: list[str],
     operand_vec: list[float],
     embedding_model: str,
     min_similarity: float = _TEMPORAL_DIFF_MIN_SIMILARITY,
     run_id: str = "",
+    tag_filter: TagFilter | None = None,
 ) -> dict[str, Any] | None:
     """Best dated fact for one operand probe, with its resolved EVENT date.
 
@@ -288,22 +341,36 @@ async def _resolve_operand_event_date(
     ranked by cosine similarity. The event date is ``coalesce(temporal_anchor,
     valid_at)`` — the resolved in-text event date (temporal_anchor) preferred
     over the session/observation date (valid_at), matching the read-path's
-    date precedence. Returns ``{event_date (date), similarity, excerpt}`` or
+    date precedence. The row is one of the read's user, session and session set
+    (`_row_bounds`). Returns ``{event_date (date), similarity, excerpt}`` or
     ``None`` when nothing dated clears the similarity floor (fail-open).
     """
-    # Under a run, the date seed comes from the run's own facts.
+    params: dict[str, Any] = {
+        "q": operand_vec,
+        "org": org,
+        "agent": agent,
+        **({"run_id": run_id} if run_id else {}),
+        "model": embedding_model,
+    }
+    names = await label_scope.where(
+        params, org=org, targets=[namespace], table="loom.memory_embeddings"
+    )
+    bounds_sql = " AND ".join(_row_bounds(user_id, session_id, session_ids, params))
+    # Under a run, the date seed comes from the run's own facts; under the search's hard
+    # tag filter, from the rows it keeps.
     run_sql = "AND run_id = {run_id:String}" if run_id else ""
+    tag_sql = f"AND {tag_where(tag_filter, params)}" if tag_filter is not None else ""
     sql = f"""
         SELECT toDate(coalesce(temporal_anchor, valid_at)) AS event_date,
                cosineDistance(embedding, {{q:Array(Float32)}}) AS distance,
                substring(content_excerpt, 1, 200) AS excerpt,
-               memory_key,
+               namespace, memory_key, version, label_set_id, reach_removed,
                temporal_anchor IS NOT NULL AS anchored
         FROM loom.memory_embeddings FINAL
         WHERE org = {{org:String}}
-          AND namespace = {{ns:String}}
+          AND {names}
           AND agent = {{agent:String}}
-          AND user_id = {{uid:String}}
+          AND {bounds_sql}
           AND embedding_model = {{model:String}}
           AND embedding_dim > 0
           AND tombstoned_at IS NULL
@@ -315,19 +382,11 @@ async def _resolve_operand_event_date(
           AND (valid_to IS NULL OR valid_to > now())
           AND coalesce(temporal_anchor, valid_at) IS NOT NULL
           {run_sql}
+          {tag_sql}
         ORDER BY distance ASC
         LIMIT 3
         {vector_search_settings(limit=3, table="loom.memory_embeddings")}
     """
-    params = {
-        "q": operand_vec,
-        "org": org,
-        "ns": namespace,
-        "agent": agent,
-        **({"run_id": run_id} if run_id else {}),
-        "uid": user_id or "-",
-        "model": embedding_model,
-    }
     try:
         # On the request's vector-scan slot; a refusal means no date answer, as any error.
         with tenant_slots.vector_scan(org):
@@ -357,6 +416,10 @@ async def _resolve_operand_event_date(
     event_date = row.get("event_date")
     if event_date is None or sim < min_similarity:
         return None
+    from server.memory.app.read_receipts import note_selected
+
+    # The interval quotes this row: its namespace and label go to the run's record.
+    note_selected(namespace, [row])
     return {
         "event_date": event_date,
         "similarity": sim,
@@ -373,9 +436,12 @@ async def fetch_current_state_observation(
     namespace: str,
     agent: str,
     user_id: str | None,
+    session_id: str | None,
+    session_ids: list[str],
     query_vec: list[float],
     embedding_model: str,
     entity_filter: list[str],
+    tag_filter: TagFilter | None = None,
 ) -> list[SearchHit]:
     """The LATEST-dated value of one single-valued attribute.
 
@@ -384,19 +450,33 @@ async def fetch_current_state_observation(
     latest-dated row per ``memory_key`` via a window function — read-time and
     non-mutating, so it can't over-delete. Returns at most one
     ``source="observation"`` hit rendered ``current {attr} = {value} (as of
-    {date})``.
+    {date})``, which repeats the row's text and so names the copied class of the row's
+    (`provenance.copied_of`) and whether the row is `external` with no attestation live
+    (`verified`), which probation reads.
 
     Fail-open ``[]`` on any error or when no dated, entity-matching row exists.
     The caller gates this on ``parsed_intent.stated_value_update``; an empty
     ``entity_filter`` also yields ``[]`` (no entity to scope the attribute).
+    ``tag_filter`` is the search's hard tag filter: the value comes from a row it keeps.
+    ``user_id``, ``session_id`` and ``session_ids`` are the read's bounds, which the
+    statement takes as the fact leg takes its own (`_row_bounds`): the value comes from
+    a row inside them.
     """
     ents = [e for e in (entity_filter or []) if e]
     if not ents:
         return []
+    params: dict[str, Any] = {
+        "q": query_vec,
+        "org": org,
+        "model": embedding_model,
+        "ents": ents,
+    }
     where = [
         "org = {org:String}",
-        "namespace = {ns:String}",
-        "user_id = {uid:String}",
+        await label_scope.where(
+            params, org=org, targets=[namespace], table="loom.memory_embeddings"
+        ),
+        *_row_bounds(user_id, session_id, session_ids, params),
         "embedding_model = {model:String}",
         "embedding_dim > 0",
         "tombstoned_at IS NULL",
@@ -409,22 +489,18 @@ async def fetch_current_state_observation(
         "coalesce(temporal_anchor, valid_at) IS NOT NULL",
         "hasAny(entities, {ents:Array(String)})",
     ]
-    params: dict[str, Any] = {
-        "q": query_vec,
-        "org": org,
-        "ns": namespace,
-        "uid": user_id or "-",
-        "model": embedding_model,
-        "ents": ents,
-    }
     if agent and agent not in ("*", "-"):
         where.append("agent = {agent:String}")
         params["agent"] = agent
+    if tag_filter is not None:
+        where.append(tag_where(tag_filter, params))
     where_sql = " AND ".join(where)
     sql = f"""
-        SELECT memory_key, content_excerpt, event_date, distance FROM (
-          SELECT memory_key,
-                 content_excerpt,
+        SELECT namespace, agent, user_id, session_id, memory_key, version, label_set_id,
+               reach_removed, content_excerpt, source_class, verified, event_date,
+               distance FROM (
+          SELECT namespace, agent, user_id, session_id, memory_key, version, label_set_id,
+                 reach_removed, content_excerpt, source_class, verified,
                  toDate(coalesce(temporal_anchor, valid_at)) AS event_date,
                  cosineDistance(embedding, {{q:Array(Float32)}}) AS distance,
                  row_number() OVER (
@@ -457,10 +533,20 @@ async def fetch_current_state_observation(
     value = str(row.get("content_excerpt") or "").strip()
     if not value:
         return []
-    attr = str(row.get("memory_key") or "").strip() or "value"
+    from server.memory.app.read_receipts import note_selected
+
+    # The hit quotes this row under no key of its own: the row's namespace and label go to
+    # the run's record here, a derived shadow's included, and the hit keeps the row's
+    # identity, namespace and label columns, which a parked page tests its reader against,
+    # and the row's key as stored (`derived_from`): the search serves it, and a cached model
+    # response of memory.ask lists the hit under that key beside its own.
+    note_selected(namespace, [row])
+    repeated = str(row.get("memory_key") or "")
+    attr = repeated.strip() or "value"
     sim = 1.0 - float(row.get("distance") or 1.0)
     as_of = f" (as of {event_date})" if event_date else ""
     excerpt = f"current {attr} = {value}{as_of}"
+    stored = str(row.get("source_class") or "")
     return [
         SearchHit(
             memory_key=f"observation:{attr}",
@@ -471,7 +557,13 @@ async def fetch_current_state_observation(
             temporal_anchor="",
             valid_at=event_date,
             source="observation",
+            source_class=provenance.copied_of(stored),
+            repeats_unattested_external=read_row_is_probationary(row),
+            derived_from=[repeated] if repeated else [],
             score_components={"observation_cosine": sim, "rank_score": sim},
+            identity=row_identity(row),
+            row_namespace=row_namespace(row),
+            label=row_label(row),
         )
     ]
 
@@ -483,11 +575,14 @@ async def fetch_temporal_diff(
     namespace: str,
     agent: str,
     user_id: str | None,
+    session_id: str | None,
+    session_ids: list[str],
     operand_vecs: list[list[float]],
     embedding_model: str,
     observation_date: str | None = None,
     to_observation: bool = False,
     run_id: str = "",
+    tag_filter: TagFilter | None = None,
 ) -> dict[str, Any] | None:
     """Deterministic interval between two event dates, computed server-side.
 
@@ -508,6 +603,9 @@ async def fetch_temporal_diff(
     Fail-open to ``None`` whenever an operand can't be resolved to a real
     event date — a missing operand must fall back to the normal recall path,
     never inject a guessed interval. LLM-free throughout.
+
+    ``user_id``, ``session_id`` and ``session_ids`` are the read's bounds: each operand
+    binds to a row inside them (`_row_bounds`).
     """
     from datetime import date as _date
 
@@ -529,9 +627,12 @@ async def fetch_temporal_diff(
                 namespace=namespace,
                 agent=agent,
                 user_id=user_id,
+                session_id=session_id,
+                session_ids=session_ids,
                 operand_vec=v,
                 embedding_model=embedding_model,
                 run_id=run_id,
+                tag_filter=tag_filter,
             )
             for v in operand_vecs
         ]

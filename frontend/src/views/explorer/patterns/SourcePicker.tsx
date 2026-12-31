@@ -4,7 +4,7 @@ import { listTrackerSources, setSavedNamespace } from "../../../api";
 import { useAbortableEffect } from "../../../lib/hooks";
 import { humanizeError } from "../../../lib/errorWords";
 import { useStore } from "../../../lib/state";
-import { resetNamespaceRoleCache } from "../../../lib/namespaceRole";
+import { forgetShared } from "../../../lib/sharedReads";
 import { isOpAbsent } from "../../../lib/opAbsent";
 import {
   namespaceLabel,
@@ -75,7 +75,7 @@ export function SourcePicker({
     if (!identity) return;
     setIdentity({ ...identity, namespace: ns.namespace });
     setSavedNamespace(ns.namespace);
-    resetNamespaceRoleCache();
+    forgetShared(`mine:${identity.org}`);
     onOpened?.(ns.namespace);
   };
 

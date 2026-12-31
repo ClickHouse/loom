@@ -65,7 +65,7 @@ def _fake_completion(
             raise pg.PostgresUnavailableError("the commit failed")
 
     monkeypatch.setattr(pg, "transaction", transaction)
-    locked = [{"org": "o", "namespace": "n", **r} for r in locked]
+    locked = [{"org": "o", "namespace": "n", "vectors_follow": False, **r} for r in locked]
     try:
         asyncio.run(pg_memory.complete([("o", "n", 1)], pg_memory.SEARCH_DOC, tokens=[2]))
     except pg.PostgresUnavailableError:
@@ -93,6 +93,13 @@ def test_projection_lag_is_recorded_when_the_last_search_target_lands(
             {"targets": pg_memory.AUDIT_ROW, "lease_token": 1, "lag_ms": 60.0},
             # Its document lands through a redelivery.
             {"targets": pg_memory.SEARCH_DOC, "lease_token": 7, "lag_ms": 900.0},
+            # Its document follows its answer: timed when its memory row cleared, not here.
+            {
+                "targets": pg_memory.SEARCH_DOC,
+                "vectors_follow": True,
+                "lease_token": 1,
+                "lag_ms": 70.0,
+            },
         ],
     )
     assert points == [(40.0, {"path": "flush"}), (900.0, {"path": "redelivered"})]
@@ -320,7 +327,7 @@ def test_the_publication_alert_gauges_export_fresh_readings_only(
     clock = ManualClock(t=1000.0)
     monkeypatch.setattr(pg_pipeline, "time", clock)
     monkeypatch.setattr(settings, "otel_metrics_export_interval_s", 60)
-    for store in ("_readings", "_lane_checks", "_journal"):
+    for store in ("_readings", "_lane_checks", "_journal", "_published"):
         monkeypatch.setattr(pg_pipeline, store, {})
     pg_pipeline.register(_Meter())
     names = (
@@ -329,19 +336,21 @@ def test_the_publication_alert_gauges_export_fresh_readings_only(
         "loom.pg.sync_standbys_dropped",
         "loom.pg.journal_ahead_s",
         "loom.pg.journal_past_horizon_s",
+        "loom.pg.published_ahead_s",
     )
 
     def values() -> list[list[float]]:
         return [[o.value for o in gauges[n](None)] for n in names]
 
-    assert values() == [[]] * 5
+    assert values() == [[]] * 6
     pg_pipeline.set_backlog("audit_outbox", pg_pipeline.Backlog(1, 0, 2.0))
     pg_pipeline.set_backlog("memory", pg_pipeline.Backlog(9, 0, 1.0, isolated=4))
     pg_pipeline.set_lane_check(pg_pipeline.LaneCheck(21.0, True))
     pg_pipeline.set_journal(pg_pipeline.Journal(90_000.0, None))
-    assert values() == [[4], [21.0], [1.0], [90_000.0], []]
+    pg_pipeline.set_published_ahead(80_000.0)
+    assert values() == [[4], [21.0], [1.0], [90_000.0], [], [80_000.0]]
     clock.advance(121)
-    assert values() == [[]] * 5
+    assert values() == [[]] * 6
 
 
 def test_a_backlog_read_that_fails_is_logged_and_not_raised(

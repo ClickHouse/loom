@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import (
     BaseModel,
@@ -16,13 +16,17 @@ from pydantic import (
     model_serializer,
 )
 
-from server.core.past_time import Coverage
+from server.core.content_tag import CONTENT
+from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage
 from server.memory.api.models_common import IdentityName, _Identity
 from server.memory.api.models_kinds import KindStateOptional
 from server.memory.api.models_trust import DecisionTrustOptional, without_unset_trust
 from server.memory.domain.definition_check import LapseReason
 from server.memory.domain.event_refs import EventFlag
 from server.memory.domain.use_guidance import UseGuidance
+from server.operations.arguments import PerItemInput
+from server.operations.base import LEDGER_WITHHELD
+from server.operations.reply_shape import ReplyChars, ReplyResume
 
 # ============================================================
 # memory.promote / memory.demote — shared memory plane
@@ -43,7 +47,7 @@ class MemoryPromoteInput(BaseModel):
     memory_key: str  # source key in loom.memory
     target_key: str | None = None  # default = memory_key
     # Why it was promoted; stored on the shared row and returned by memory.lineage.
-    rationale: str = ""
+    rationale: Annotated[str, LEDGER_WITHHELD] = ""
     # Stored as the shared row's `promoted_by` (None records `explicit`); ignored for a
     # definition, whose promoter is the token's actor, and named in `ignored_args`.
     approver: str | None = None
@@ -76,7 +80,7 @@ class MemoryDemoteInput(BaseModel):
     # The shared memory to tombstone.
     memory_key: str
     # Why it was demoted; stored on the tombstone row (empty keeps the promotion's rationale).
-    rationale: str = ""
+    rationale: Annotated[str, LEDGER_WITHHELD] = ""
 
 
 class MemoryDemoteOutput(BaseModel):
@@ -92,7 +96,7 @@ class MemoryDemoteOutput(BaseModel):
 # ============================================================
 
 
-class MemoryDefinitionsListInput(BaseModel):
+class MemoryDefinitionsListInput(PerItemInput, AudienceInput):
     """The namespace's shared definitions and whether each is governed.
 
     The most recently promoted come first, with why a lapsed one lapsed and the names a
@@ -106,7 +110,7 @@ class MemoryDefinitionsListInput(BaseModel):
 
 
 class LostName(BaseModel):
-    name: str  # as the definition writes it
+    name: Annotated[str, CONTENT]  # as the definition writes it
     winner: str  # the key of the definition that holds it
 
 
@@ -116,17 +120,24 @@ class DefinitionEntry(BaseModel):
     # Beyond the ceiling's most recently promoted: its source is not read and the fields
     # below stay empty.
     capped: bool = False
-    term: str | None = None
-    aliases: list[str] = Field(default_factory=list)
+    term: Annotated[str | None, CONTENT] = None
+    aliases: Annotated[list[str], CONTENT] = Field(default_factory=list)
     # None for a capped entry.
     verdict: Literal["governed", "lapsed"] | None = None
     # Why a lapsed definition lapsed (docs/concepts/identities-and-namespaces.md).
     lapse_reason: LapseReason | None = None
     # The names a governed definition loses to another that holds them.
     lost: list[LostName] = Field(default_factory=list)
+    # The class the fence reads the definition's names by, not stored provenance:
+    # `imported` or `external` when the namespace-wide memory it was promoted from was
+    # copied from outside Loom and holds its text, "" when that memory was written in Loom
+    # and holds its text, and `imported` when it changed, is gone or names no class, or the
+    # copy lapsed before its source was read. "" also for a capped entry and one the
+    # refusal check withholds, listed by its key alone: neither serves names.
+    source_class: str = ""
 
 
-class MemoryDefinitionsListOutput(BaseModel):
+class MemoryDefinitionsListOutput(AudienceEcho):
     # How many live shared definitions the namespace holds, capped ones included.
     count: int
     # `memory_shared_definitions_max`.
@@ -142,7 +153,7 @@ class MemoryDefinitionsListOutput(BaseModel):
 # ============================================================
 
 
-class MemoryDefinitionsDisputesInput(BaseModel):
+class MemoryDefinitionsDisputesInput(ReplyResume, PerItemInput, AudienceInput):
     """Names whose current definitions differ; none is preferred, so show both or ask which applies.
 
     Each name comes with the definitions that disagree. Only live definitions saved for
@@ -180,8 +191,9 @@ class DefinitionClaim(BaseModel):
     version: int
     # The hash memory.promote takes as `approved_sha256`.
     content_sha256: str
-    term: str  # as the definition writes it
-    aliases: list[str] = Field(default_factory=list)  # as the definition writes them
+    term: Annotated[str, CONTENT]  # as the definition writes it
+    # as the definition writes them
+    aliases: Annotated[list[str], CONTENT] = Field(default_factory=list)
     # The definition's `body`; None when it is not a string, and the definition is then
     # compared by its whole value.
     body: str | None = None
@@ -191,13 +203,15 @@ class DefinitionClaim(BaseModel):
     # as written, trimmed; a blank one is left out. Two definitions are told apart by
     # teams, products or periods that do not overlap, never by the note. Empty when it
     # declares none, and when `applies_to_invalid` is true.
-    applies_to: dict[str, str] = Field(default_factory=dict)
+    applies_to: Annotated[dict[str, str], CONTENT] = Field(default_factory=dict)
     # True when the definition's `applies_to` is not one the read accepts: it then
     # declares nothing and separates the definition from no other.
     applies_to_invalid: bool = False
     # Who wrote the current version: `human:<subject>` or `process:<subject>`.
     actor: str = ""
-    # How the current version's content entered memory, as the row stores it.
+    # How the current version's content entered memory: the row's class, or `imported`
+    # for a row that stores none or one Loom does not know, so that a reader fences
+    # its text as copied (`provenance.fenced_class`).
     source_class: str = ""
     # The resource the current version was lifted from; '' when none.
     source_resource_id: str = ""
@@ -219,7 +233,7 @@ class DefinitionException(BaseModel):
     allowed_at: datetime
     # The actor of the token that recorded it.
     allowed_by: str
-    reason: str
+    reason: Annotated[str, CONTENT]
     # True while both definitions read as they did when the decision was recorded. False
     # once either was edited: the decision then allows nothing, and the pair is decided
     # again.
@@ -236,7 +250,7 @@ class DefinitionConfirmation(BaseModel):
     confirmed_at: datetime
     # The actor of the token that recorded it.
     confirmed_by: str
-    reason: str
+    reason: Annotated[str, CONTENT]
     # True while both definitions read as they did when the disagreement was confirmed.
     # False once either was edited: the confirmation then counts for nothing, and the
     # pair is looked at again.
@@ -246,7 +260,7 @@ class DefinitionConfirmation(BaseModel):
 class DefinitionDispute(BaseModel):
     # Every name (folded, sorted) exactly these definitions hold. A name is in at most one
     # dispute, so any of them is what `term` takes.
-    names: list[str]
+    names: Annotated[list[str], CONTENT]
     # Two or more, by key; the order prefers none.
     claims: list[DefinitionClaim]
     # `alternatives` when every two claims whose texts differ both declare a `team` or a
@@ -270,7 +284,7 @@ class DefinitionDispute(BaseModel):
     confirmations: list[DefinitionConfirmation] = Field(default_factory=list)
 
 
-class MemoryDefinitionsDisputesOutput(BaseModel):
+class MemoryDefinitionsDisputesOutput(AudienceEcho):
     # By each dispute's first name.
     disputes: list[DefinitionDispute]
     # Live namespace-wide definitions whose names were compared.
@@ -285,7 +299,7 @@ class MemoryDefinitionsDisputesOutput(BaseModel):
     # Folded names two or more compared definitions hold whose text was not read (the
     # request's text bound); a call with `term` set to one reads it when its definitions
     # fit the bound.
-    unread_names: list[str] = Field(default_factory=list)
+    unread_names: Annotated[list[str], CONTENT] = Field(default_factory=list)
     # True when the correction requests could not be read: every claim's `reports` is
     # then empty whatever is filed, and the disputes are served as they are.
     reports_unread: bool = False
@@ -304,8 +318,8 @@ class MemoryRejectInput(_Identity):
 
     # The memory to mark `rejected`, matched on org, namespace, agent, user and key.
     memory_key: str
-    # Stored as the row's `rejection_reason`; empty stores none.
-    rejection_reason: str = ""
+    # Stored as the row's `rejection_reason`, at most 512 characters; empty stores none.
+    rejection_reason: Annotated[str, LEDGER_WITHHELD] = Field(default="", max_length=512)
 
 
 class MemoryRejectOutput(BaseModel):
@@ -324,11 +338,15 @@ class MemoryRejectOutput(BaseModel):
 class MemoryCrossPromoteInput(BaseModel):
     """Cross-namespace promotion with provenance.
 
-    Crosses the namespace boundary entirely, unlike memory.promote (private →
-    shared within one namespace). Caller must hold ADMIN on both source and
+    Crosses the namespace boundary entirely, unlike memory.promote (one of the
+    namespace's own rows → its shared layer). Caller must hold ADMIN on both source and
     target. The target row stores cross_promoted_from_memory_id +
-    cross_promoted_from_namespace for lineage. Embeddings aren't copied — the
-    target's embedding_worker regenerates them under the target's embedder.
+    cross_promoted_from_namespace for lineage. The source's vector is not copied: the
+    copy is embedded in the call under the deployment's embedder, so a search finds it
+    once the call answers. A 'high' or episodic copy gets no search document, as from
+    memory.set, and no search returns it. A profile copy gets none either, and
+    loom_search's profile leg finds it as it finds any profile section. The copy is
+    labelled as memory.copy_to labels it.
     """
 
     from_org: str = Field(..., description="Source namespace's org.")
@@ -347,14 +365,14 @@ class MemoryCrossPromoteInput(BaseModel):
         "to '-' so the row reads as namespace-owned, not bound to "
         "any single agent in the target.",
     )
-    rationale: str = Field(
+    rationale: Annotated[str, LEDGER_WITHHELD] = Field(
         default="",
-        description="Human-readable reason; the audit row keeps only its SHA-256 and length.",
+        description="Human-readable reason; the audit and ledger rows keep only its length.",
     )
 
 
 class MemoryCrossPromoteOutput(BaseModel):
-    promoted: bool  # False = source row not found / tombstoned
+    promoted: bool  # always true: a source not found or deleted is refused with 404
     target_memory_id: str = ""  # new UUID in the target namespace
     # The namespace the copy was written into, echoed.
     target_namespace: str
@@ -370,14 +388,20 @@ class MemoryCrossPromoteOutput(BaseModel):
 
 
 class MemoryCopyToInput(BaseModel):
-    """Self-service copy of a memory into another namespace.
+    """Write a live copy of a memory into another namespace now, with no review.
 
     The user-facing counterpart to memory.cross_promote (which is operator-only:
     ADMIN on both ends, addressed by UUID). Here ANY user may copy a memory they
     can READ into any namespace they can WRITE — no ADMIN — and it is addressed
-    by (namespace, memory_key), the way the dashboard holds a memory. Non-destructive:
-    the source stays; the target records cross_promoted_from_* lineage and is
-    re-embedded by the target namespace's own embedding_worker.
+    by (namespace, memory_key), the way the dashboard holds a memory. The copy is labelled
+    as the caller's write into the target that read the memory: it carries the source
+    namespace's default label and every label and removal the memory carries, and a copy
+    whose label names a namespace is stored in the target's derived shadow.
+    Non-destructive: the source stays; the target records cross_promoted_from_* lineage
+    and is embedded in the call under the deployment's embedder, so a search finds it
+    once the call answers. A 'high' or episodic copy gets no search document, as from memory.set,
+    and no search returns it. A profile copy gets none either, and loom_search's profile
+    leg finds it as it finds any profile section.
     """
 
     from_org: str = Field(..., description="Org (source and target share it).")
@@ -385,8 +409,8 @@ class MemoryCopyToInput(BaseModel):
     memory_key: str = Field(..., description="Source memory_key to copy.")
     from_agent: str = Field(
         default="*",
-        description="Which agent's row to copy; '*' resolves to the "
-        "most-recently-written row for the key (namespace-wide).",
+        description="Which agent's row to copy; '*' takes the row a read of the key under any "
+        "agent serves, of from_user_id and from_session_id when named.",
     )
     # The source row's user id, part of the identity the key is looked up under.
     from_user_id: IdentityName = Field(default="-")
@@ -401,14 +425,14 @@ class MemoryCopyToInput(BaseModel):
         default="-",
         description="Attribution in the target; '-' reads as namespace-owned.",
     )
-    rationale: str = Field(
+    rationale: Annotated[str, LEDGER_WITHHELD] = Field(
         default="",
-        description="Human-readable reason; the audit row keeps only its SHA-256 and length.",
+        description="Human-readable reason; the audit and ledger rows keep only its length.",
     )
 
 
 class MemoryCopyToOutput(BaseModel):
-    copied: bool  # False = source row not found / tombstoned
+    copied: bool  # always true: a source not found or deleted is refused with 404
     target_memory_id: str = ""  # new UUID in the target namespace
     # The namespace the copy was written into, echoed.
     target_namespace: str
@@ -421,7 +445,7 @@ class MemoryCopyToOutput(BaseModel):
 # ============================================================
 
 
-class MemoryEvidenceInput(_Identity):
+class MemoryEvidenceInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
     """List the source turns a memory was extracted from, with the supporting
     span and whether each link was cited by the extractor, matched lexically,
     or fell back to the whole window."""
@@ -451,7 +475,7 @@ class MemoryEvidenceItem(BaseModel):
     char_start: int = 0
     char_end: int = 0
     # The supporting substring when the link carries a span.
-    span: str = ""
+    span: Annotated[str, CONTENT] = ""
     # The recorded conversation the turn is in, when the caller can open it; "" otherwise.
     thread_id: str = ""
     # The turn's message id in that conversation while the message is live; "" otherwise.
@@ -459,9 +483,14 @@ class MemoryEvidenceItem(BaseModel):
     # True when `thread_id` names a conversation the caller can open; null when the turn's
     # capture named no session, the item is a memory, or its evidence row is not readable.
     recorded: bool | None = None
+    # The class the fence reads a `derived` item by: `imported` or `external` when its
+    # source memory was copied from outside Loom, `imported` for a row that names no class
+    # (`provenance.fenced_class`). "" for a source memory written in Loom and for a turn;
+    # an item that names none is read as the memory is.
+    source_class: str = ""
 
 
-class MemoryEvidenceOutput(DecisionTrustOptional):
+class MemoryEvidenceOutput(DecisionTrustOptional, AudienceEcho):
     # False when no live row has the key under the caller's identity (or a wildcard lookup).
     found: bool
     # The requested key, echoed; empty when not found.
@@ -470,6 +499,10 @@ class MemoryEvidenceOutput(DecisionTrustOptional):
     memory_id: str = ""
     # The memory's value as text, clipped to 2000 characters.
     value: str = ""
+    # `imported` or `external` when the memory's content was copied from outside Loom,
+    # `imported` for a row that names no class (`provenance.fenced_class`); "" for Loom's
+    # own text and when not found.
+    source_class: str = ""
     # One item per live evidence link on this page, ordered by `observed_at`.
     items: list[MemoryEvidenceItem] = Field(default_factory=list)
     # True when the memory has more live links than `limit`.
@@ -484,7 +517,7 @@ class MemoryEvidenceOutput(DecisionTrustOptional):
     derived: int = 0
 
 
-class MemoryProvenanceInput(_Identity):
+class MemoryProvenanceInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
     """Resolve a memory's origin for user-facing provenance."""
 
     memory_key: str = Field(..., description="The memory to trace.")
@@ -496,31 +529,35 @@ class MemoryProvenanceLink(BaseModel):
     direction: str  # "out" = this → other; "in" = other → this
     memory_key: str  # the other endpoint
     relation: str = ""
-    label: str = ""
+    label: Annotated[str, CONTENT] = ""
     # The edge's justification as written; '' / [] / 1.0 when the author gave
     # none.
-    explanation: str = ""
-    evidence: list[str] = Field(default_factory=list)
+    explanation: Annotated[str, CONTENT] = ""
+    evidence: Annotated[list[str], CONTENT] = Field(default_factory=list)
     confidence: float = 1.0
     author: str = ""
     run_id: str = ""
 
 
-class MemoryProvenanceOutput(BaseModel):
+class MemoryProvenanceOutput(AudienceEcho):
     # False when no live row has the key under the caller's identity; the rest is then empty.
     found: bool
     # The row's raw `source_trace` as written; empty for a memory added manually.
-    source_trace: str = ""
-    # conversation | learning | run | contrast | document | extracted | observed |
+    source_trace: Annotated[str, CONTENT] = ""
+    # conversation | learning | run | contrast | document | memory | extracted | observed |
     # consolidated | app | manual | other (derived at read time from the source_trace
     # convention, as the `source.kind` of `memory.proposals`)
     source_kind: str = ""
     # Stored at write time: who wrote the live version and
     # asserted | extracted | observed | derived | imported | external.
     actor: str = ""
-    # The row's stamped provenance class (`asserted`, `extracted`, …); see `actor` above.
+    # The row's stamped provenance class (`asserted`, `extracted`, …), and `imported` for a
+    # row that stores none or one this build does not know (`provenance.fenced_class`), so
+    # over MCP its trace and the words for it are fenced as copied; see `actor` above.
     source_class: str = ""
-    source_label: str = ""  # human-readable origin
+    # The origin in words: Loom's for a trace convention it knows, else the trace as
+    # its writer wrote it (`_source_label`).
+    source_label: Annotated[str, CONTENT] = ""
     # The conversation thread id, set only when `source_trace` is `conversation:<id>`.
     thread_id: str = ""
     # Whether the source conversation is live for the caller: one of its turns is still
@@ -529,7 +566,7 @@ class MemoryProvenanceOutput(BaseModel):
     thread_exists: bool = False
     # The live thread's title; empty when the thread is not live for the caller or is
     # untitled.
-    thread_title: str = ""
+    thread_title: Annotated[str, CONTENT] = ""
     agent: str = ""
     session_id: str = ""
     run_id: str = ""
@@ -537,8 +574,21 @@ class MemoryProvenanceOutput(BaseModel):
     written_at: str = ""
     # Caller-supplied pointer to the primary cited source (file/doc/URL).
     source_resource_id: str = ""
-    # Authored "derived_from"/etc. edges (memory.link) touching this memory.
+    # The newest 50 authored links (memory.link) into or out of this key that the caller is
+    # served. None goes to a key whose rows its label scope hides; a token bound below the
+    # namespace is listed only those whose other end a live row inside its read scope
+    # holds, whatever its status, or that name a session digest it is served. Empty, with
+    # `degraded` naming `links_unread`, when the links could not all be judged.
     links: list[MemoryProvenanceLink] = Field(default_factory=list)
+    # The namespace a copy wrote this key from (`memory.copy_to`, `memory.cross_promote`,
+    # a copy rule's run). Later writes to the key keep it, so it is the key's history,
+    # not the live version's source. "" for a key no copy wrote, and for a namespace the
+    # caller does not read: a restricted one is answered as a name that does not exist.
+    copied_from_namespace: str = ""
+    # The id of the memory the copy was made from; "" whenever `copied_from_namespace` is.
+    copied_from_memory_id: str = ""
+    # That memory's key while it is live there; "" otherwise.
+    copied_from_key: str = ""
 
 
 # ============================================================
@@ -546,11 +596,11 @@ class MemoryProvenanceOutput(BaseModel):
 # ============================================================
 
 
-class MemoryStackInput(_Identity):
+class MemoryStackInput(_Identity, ReplyChars, PerItemInput, AudienceInput):
     """Compose a token-budgeted recall bundle for agent wake-up.
 
-    Returns profile (profile.render), top pinned memories, recent-recall
-    memories, optional matched procedures (procedure.match when seed_query is
+    Returns profile (profile.render), top pinned memories, the most used and
+    newest memories, optional matched procedures (procedure.match when seed_query is
     set), and optional knowledge top-K, all trimmed to `token_budget`. Pure
     composition over existing planes — no LLM, no new SQL — so a caller building
     a system prompt makes one call instead of 4-5 plus budget arithmetic.
@@ -561,14 +611,14 @@ class MemoryStackInput(_Identity):
     token_budget: int = Field(default=4000, ge=200, le=32000)
     # At most this many pinned memories, newest version first (0 skips the section).
     pinned_limit: int = Field(default=10, ge=0, le=100)
-    # At most this many recalled, unpinned memories, most recalled first (0 skips the section).
+    # At most this many unpinned memories, most used, then newest (0 skips the section).
     recent_limit: int = Field(default=20, ge=0, le=200)
-    # True adds a knowledge section searched on `seed_query` (or the recent-recall excerpt).
+    # True adds a knowledge section searched on `seed_query` (or the first of those memories).
     include_knowledge: bool = False
     # Knowledge hits to request when `include_knowledge` is set; 0 skips the section.
     knowledge_top_k: int = Field(default=3, ge=0, le=20)
     # Drives the procedure.match query and the knowledge-search query. Without it
-    # the procedure section is skipped and knowledge falls back to the recent-recall excerpt.
+    # the procedure section is skipped and knowledge falls back to the most used memory's text.
     seed_query: str = ""
     # Procedures to match on `seed_query`; 0, or no `seed_query`, skips the section.
     procedure_limit: int = Field(default=3, ge=0, le=20)
@@ -607,6 +657,12 @@ class _StackEntry(DecisionTrustOptional, KindStateOptional):
     # The PR or issue whose merge or close makes a pinned or recent entry out of date; off
     # the wire when none does.
     event: EventFlag | None = None
+    # `imported` or `external` when the entry's text was copied from outside Loom: the
+    # memory's for a pinned, recent or procedure entry, the document's for a knowledge one,
+    # `imported` for a row that names no class (`provenance.fenced_class`), whose
+    # `use_guidance.source_class` names `unknown` and is read by this class. "" for Loom's
+    # own text and for the profile, which is rendered from many memories.
+    source_class: str = ""
 
     @model_serializer(mode="wrap")
     def _omit_no_event(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
@@ -616,8 +672,9 @@ class _StackEntry(DecisionTrustOptional, KindStateOptional):
         return without_unset_trust(data, self)
 
 
-class MemoryStackOutput(BaseModel):
-    # Profile, pinned, recent_recall, procedure, knowledge entries, in that section order.
+class MemoryStackOutput(AudienceEcho):
+    # Profile, pinned, recent_recall (the most used, then the newest), procedure and
+    # knowledge entries, in that section order.
     entries: list[_StackEntry]
     # Estimated tokens the returned entries use (chars / 4 each).
     tokens_used: int

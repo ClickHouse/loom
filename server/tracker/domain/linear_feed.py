@@ -22,6 +22,7 @@ from server.tracker.domain.github_feed import (
     positive_id,
     timestamp,
 )
+from server.tracker.domain.item_ids import item_id
 
 SECRET_PURPOSE = "tracker-linear-feed"
 SEVERITY = {1: "critical", 2: "major", 3: "medium", 4: "low"}
@@ -129,11 +130,14 @@ def item_row(repo: str, data: dict[str, Any], team_id: str) -> dict[str, Any]:
     number = _number(data.get("number"))
     row = {name: column_default(family) for name, family in COLUMNS_READ["github_issues"].items()}
     source_id = f"{repo}#{number}"
+    # the issue's own id, which a move to another team keeps while its identifier changes
+    upstream_id = str(data.get("id") or "")[:128]
     assignee = _display(data.get("assignee"))
     # A trashed issue keeps its number and state, nothing it said: its copy follows the trash.
     said = not data.get("trashed")
     row.update(
-        id=uuid.uuid5(uuid.NAMESPACE_DNS, f"github_issue:{source_id}"),
+        id=item_id("issue", upstream_id or source_id),
+        upstream_id=upstream_id,
         source_id=source_id,
         number=number,
         # Built from the configured names; a response URL is never followed or stored.
@@ -181,6 +185,11 @@ def _checked(state: Any) -> dict[str, str]:
     return state
 
 
+def start_at(at: datetime) -> dict[str, str]:
+    """The state of a Linear stream that scans from `at`."""
+    return {"since": at.isoformat()}
+
+
 def window(state: Any) -> tuple[datetime, datetime]:
     """The inclusive `updatedAt` bounds of the next scan."""
     if state is None:
@@ -188,6 +197,13 @@ def window(state: Any) -> tuple[datetime, datetime]:
     state = _checked(state)
     until = timestamp(state["until"]) if "until" in state else FAR_FUTURE
     return timestamp(state["since"]), until
+
+
+def caught_up(state: Any, *, complete: bool) -> bool:
+    """Whether a scan of `window(state)` read every update up to now: a complete scan of
+    a window with no `until`. A backfill stops at its `until`, so even a complete one
+    leaves unread what changed after the turn that started it."""
+    return complete and window(state)[1] == FAR_FUTURE
 
 
 def next_window(

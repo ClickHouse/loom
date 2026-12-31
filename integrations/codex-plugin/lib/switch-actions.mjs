@@ -44,7 +44,16 @@ import {
 import { recalledDataBlock } from "./prompt-recall.mjs";
 import { sessionRunId } from "./run-hook.mjs";
 import { msOf, plain } from "./run-intent.mjs";
-import { NOTICE_LINE_MAX, appendNotice, failedLine, forgetBriefs, noticeBytes, noticesPath } from "./save-report.mjs";
+import {
+  NOTICE_LINE_MAX,
+  appendNotice,
+  asideKeys,
+  asideOfKept,
+  failedLine,
+  forgetBriefs,
+  noticeBytes,
+  noticesPath,
+} from "./save-report.mjs";
 import { briefBody, briefBranch, briefEnabled, resolveBriefKey, spokenAge } from "./session-brief.mjs";
 import { briefHandOff, memoryHandOff, newWindowId, workTags } from "./session-handoff.mjs";
 import { boundWorkName, setSessionWork } from "./session-lineage.mjs";
@@ -60,8 +69,6 @@ import {
 
 /** The most a switch's action takes before the hook answers. */
 export const SWITCH_ACTION_MS = 12_000;
-/** The bound of a save's post: an inline extraction, under the proxy's and the model's timeouts. */
-export const SAVE_TIMEOUT_MS = 120_000;
 /** How long a save waits for another hand-off's memory lease. */
 export const SAVE_LEASE_WAIT_MS = 2_000;
 /** A save's requests name it, so its cost and use can be counted. */
@@ -139,13 +146,13 @@ export async function saveWindow(payload, { view, env, now, deadline, deps }) {
       id,
       extraTags: [`save:${id}`],
       defer: false,
-      timeoutMs: SAVE_TIMEOUT_MS,
       headers: SAVE_HEADERS,
       leaseWaitMs: SAVE_LEASE_WAIT_MS,
     }),
     deadline,
   );
-  if (briefEnabled(env) && Date.now() < deadline) {
+  // The timer can fire while the wall clock still shows a millisecond left.
+  if (r !== undefined && briefEnabled(env) && Date.now() < deadline) {
     await within(deps.briefHandOff("save", payload, { view, headers: SAVE_HEADERS }), deadline);
   }
   if (r?.status === "sent") return answer(startedLine(r), r.id);
@@ -174,7 +181,8 @@ function headOf(text) {
   return chars.length > HEAD_CHARS ? `${chars.slice(0, HEAD_CHARS).join("")}…` : text;
 }
 
-/** The person's line for a verbatim save's memory.set answer `res`. */
+/** The person's line for a verbatim save's memory.set answer `res`; one the
+ *  server kept in the person's own memories alone (`withheld.kept_in`) says so. */
 function verbatimLine(res, text, key) {
   const outcome = outcomeOf(res);
   if (outcome === "refused") return `Loom: not kept: ${reasonOf(res)}.`;
@@ -185,7 +193,8 @@ function verbatimLine(res, text, key) {
   if (res.body.noop) return `Loom already holds this as ${res.body.merged_into_key || kept}; nothing new was kept.`;
   const review =
     res.body.status === "proposed" || (res.body.advisories ?? []).some((a) => String(a).startsWith("review_required:"));
-  return `Loom kept: "${headOf(text)}" (${kept})${review ? "; it waits for review" : ""}. Not meant? Ask the agent to delete ${kept}.`;
+  const aside = asideKeys(res.body).length ? ` ${asideOfKept(1, 1)}` : "";
+  return `Loom kept: "${headOf(text)}" (${kept})${review ? "; it waits for review" : ""}.${aside} Not meant? Ask the agent to delete ${kept}.`;
 }
 
 /**
@@ -217,6 +226,7 @@ export async function saveVerbatim(payload, sw, { view, env, deadline, deps }) {
       "source_role:user",
       `save:${newWindowId()}`,
     ],
+    wait_for_verdict: true, // the person's line says whether Loom kept the text
   };
   const res = await deps.post("memory.set", body, {
     token,
@@ -313,9 +323,14 @@ function branchList(g) {
   return all.length > BRANCHES_SHOWN ? `${all.slice(0, BRANCHES_SHOWN).join(", ")}, …` : all.join(", ");
 }
 
-/** The repository a brief was saved from, else its project (the checkout
- *  directory's name) when it stores none. */
-const briefRepo = (g) => repoName((g.repos ?? []).at(-1) ?? "") || plain(g.project, FIELD_MAX);
+/** The one repository a brief_get answer's revisions were saved from, or "".
+ *  `repos` lists them first reached first and no field names the head's, so a
+ *  brief saved from more than one names none. */
+const soleRepo = (g) => (g.repos?.length === 1 ? g.repos[0] : "");
+
+/** The repository's name per soleRepo, else the project (the checkout
+ *  directory's name) of a brief that stores no repository. */
+const briefRepo = (g) => (g.repos?.length ? repoName(soleRepo(g)) : plain(g.project, FIELD_MAX));
 
 /** How long ago the server time `at` is, in spokenAge's words. */
 const ageOf = (at, now) => spokenAge(now - msOf(at));
@@ -359,12 +374,10 @@ function listLine(i, { old, slug, now }) {
 }
 
 /** A brief_get answer (with sections) as a brief_list item: its branch
- *  count, goal and repository. It says nothing of who the caller is or which
- *  repository the head was saved from (`repos` lists them first saved
- *  first), so the repository is named only for a brief saved from one. */
+ *  count, goal and repository (soleRepo). It says nothing of who the caller is. */
 const listItem = (g) => ({
   ...g,
-  repo: g.repos?.length === 1 ? g.repos[0] : "",
+  repo: soleRepo(g),
   branches_count: g.branches?.length ?? 0,
   goal: g.sections?.goal ?? "",
 });

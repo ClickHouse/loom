@@ -27,14 +27,14 @@ import {
   DECLINE,
   DECLINE_HINT,
   DECLINE_REASON,
-  DONE_BY_ERASURE,
+  doneByErasure,
   NO_SPEAKER_ERASURE,
   NO_VERIFIED_EMAIL,
   olderErasuresUnread,
   PICK_ERASURE,
   removalNoun,
   SEND_DECLINE,
-  START_SPEAKER_PREVIEW,
+  startPersonPreview,
   TAKEN_BY_ERASURE,
   takenUntilRemoved,
   WRITING,
@@ -45,7 +45,7 @@ import { useOpReason } from "../../lib/useOpReason";
 // The exclusion dialog, with its rules client, loads when an admin presses its action.
 const ExcludeDialog = lazy(() => import("../../flows/ExcludeDialog").then((m) => ({ default: m.ExcludeDialog })));
 
-/** The newest speaker erasures Done by a speaker erasure… offers. */
+/** The newest speaker erasures Done by an erasure of their words and items… offers. */
 const ERASURES_OFFERED = 10;
 /** Erasures read per page while looking for them, and the pages one search reads at most. */
 const ERASURE_PAGE = 100;
@@ -102,9 +102,9 @@ function actionOf(outcome: ExcludeOutcome): ResolutionAction {
  * What an admin does about a removal request while it waits: start a speaker preview of
  * the requester's words, exclude the meeting or thread from its source (or delete it for
  * good, or never read its series), decline it with a reason the requester reads, or record
- * a speaker erasure started from the Erasures page. Each records what was done as the
- * request's `resolution_action`; the server answers `taken` until Loom has removed the item
- * or the erasure finished, and resolves the request then.
+ * a speaker erasure started from the Erasures tab of Holds and erasures. Each records what
+ * was done as the request's `resolution_action`; the server answers `taken` until Loom has
+ * removed the item or the erasure finished, and resolves the request then.
  */
 export function RemovalActions({
   org,
@@ -186,7 +186,7 @@ export function RemovalActions({
       requester: email,
       reportId: report.report_id,
     });
-    useStore.getState().navigate("admin:activity", { query: { tab: "erasures" }, namespace });
+    useStore.getState().navigate("admin:legal_holds", { query: { tab: "erasures" }, namespace });
   };
 
   // The Library's Exclude from its source…: the document rule's dry run, then the dialog with
@@ -226,7 +226,7 @@ export function RemovalActions({
       <div className="flex flex-wrap gap-2">
         <Unavailable reason={previewReason ?? updateReason ?? lockedReason}>
           <Button type="secondary" htmlType="button" onClick={startPreview}>
-            {START_SPEAKER_PREVIEW}
+            {startPersonPreview(namespace)}
           </Button>
         </Unavailable>
         {doc?.source && (
@@ -257,7 +257,7 @@ export function RemovalActions({
             aria-expanded={form === "erasure"}
             onClick={() => void openErasures()}
           >
-            {DONE_BY_ERASURE}
+            {doneByErasure(namespace)}
           </Button>
         </Unavailable>
       </div>

@@ -1,7 +1,7 @@
 """`namespace.register` keeps every setting a re-register omits: the stored value carries
-forward, a fresh row takes the defaults, and an explicit value always wins. `tags` are the
-one field replaced whole; `conflict_threshold` tells an omitted value (keep) from an
-explicit null (inherit the server's threshold)."""
+forward, a fresh row takes the defaults, and an explicit value always wins. A `tags` list
+sent replaces the stored one whole; `conflict_threshold` tells an omitted value (keep) from
+an explicit null (inherit the server's threshold)."""
 
 from __future__ import annotations
 
@@ -39,6 +39,9 @@ STORED: dict[str, Any] = {
     "captured_conflict_policy": "resolver_update",
     "captured_conflict_confidence": 0.99,
     "user_corrections": False,
+    "facet_person_grouping": "deny",
+    "decision_categories": ["billing", "data platform"],
+    "mine_uploads": True,
 }
 FRESH: dict[str, Any] = {
     "description": "",
@@ -60,6 +63,9 @@ FRESH: dict[str, Any] = {
     "default_conflict_policy": "auto_reinforce",
     "captured_conflict_policy": "manual_review",
     "captured_conflict_confidence": 0.98,
+    "facet_person_grouping": "allow",
+    "decision_categories": [],
+    "mine_uploads": False,
 }
 NOW = datetime(2026, 9, 28, 12, 0, 0)
 
@@ -104,9 +110,35 @@ def test_an_explicit_null_inherits_and_an_omitted_one_keeps(field: str, stored: 
     assert _row(None)[field] is None
 
 
-def test_tags_are_replaced_whole() -> None:
-    assert _row(_existing())["tags"] == []
+def test_omitted_tags_keep_the_stored_ones_and_a_list_sent_replaces_them_whole() -> None:
+    assert _row(_existing())["tags"] == ["qa"]
     assert _row(_existing(), tags=["x"])["tags"] == ["x"]
+    assert _row(_existing(), tags=[])["tags"] == []
+    assert _row(None)["tags"] == []
+
+
+def test_a_completion_that_omits_tags_keeps_the_auto_registered_marker() -> None:
+    """The owner a first write named edits the row while its marker stands
+    (`namespace._is_auto_registered_owner`): a call without tags must not drop it."""
+    row = _row(_existing(owner_email="o@x", tags=[AUTO_REGISTER_TAG]), join_policy="approval")
+    assert row["tags"] == [AUTO_REGISTER_TAG] and row["join_policy"] == "approval"
+
+
+def test_a_tag_list_the_owner_sends_keeps_the_auto_registered_marker() -> None:
+    """The marker is the row's, as a machine mark is: a form, the CLI or an older SDK that
+    sends its own list (the dashboard's, `tags=team`, `[]`) does not drop it, and a list
+    that names it does not add it to a row without it."""
+    marked = _existing(owner_email="o@x", tags=["qa", AUTO_REGISTER_TAG])
+    assert _row(marked, tags=["team"])["tags"] == ["team", AUTO_REGISTER_TAG]
+    assert _row(marked, tags=[])["tags"] == [AUTO_REGISTER_TAG]
+    assert _row(_existing(owner_email="o@x"), tags=[AUTO_REGISTER_TAG])["tags"] == []
+
+
+def test_a_changed_owner_drops_the_auto_registered_marker() -> None:
+    """A corrected owner does not inherit the edit right of the owner a first write named."""
+    marked = _existing(owner_email="first@x", tags=["qa", AUTO_REGISTER_TAG])
+    assert _row(marked)["tags"] == ["qa"]
+    assert _row(marked, tags=["team", AUTO_REGISTER_TAG])["tags"] == ["team"]
 
 
 def test_description_save_keeps_a_policy_changed_by_another_admin() -> None:
@@ -270,7 +302,7 @@ async def test_a_new_namespace_may_not_take_an_sso_account_name(monkeypatch) -> 
 
     monkeypatch.setattr(settings, "oidc_jit_provision", True)
     monkeypatch.setattr(h, "get_client", lambda: object())
-    monkeypatch.setattr(h, "resolve_subject", lambda: "mallory")
+    monkeypatch.setattr(h, "resolve_subject", lambda _org: "mallory")
     monkeypatch.setattr(h.namespaces_repo, "fetch_row", no_row)
     with pytest.raises(ValidationError, match="reserved"):
         await h.handle_namespace_register(
@@ -317,7 +349,7 @@ def test_an_account_with_a_login_does_not_change_owner(
     monkeypatch.setattr(h.namespaces_repo, "fetch_row", _fetch)
     monkeypatch.setattr(h, "require_admin_of_existing", _admin)
     monkeypatch.setattr(h, "get_client", lambda: _CH())
-    monkeypatch.setattr(h, "resolve_subject", lambda: "bob")
+    monkeypatch.setattr(h, "resolve_subject", lambda _org: "bob")
     inp = NamespaceRegisterInput(org="o", namespace="n", owner_email=owner)
     with pytest.raises(PreconditionFailedError, match="owned by 'bob': send that owner_email"):
         asyncio.run(h.handle_namespace_register(inp))
@@ -340,3 +372,14 @@ def test_registration_cannot_turn_typed_contact_into_verified_email() -> None:
     carried = h.registry_row(inp, stored, NOW)
     assert carried["contact_email"] == stored["contact_email"]
     assert carried["password_hash"] == "hash"
+
+
+def test_a_register_that_sends_no_opt_out_change_carries_the_stored_list() -> None:
+    """Only a confirmed opt-out change writes the list: every other register, the
+    dashboard's settings form and `loom namespace set` among them, carries it whole."""
+    stored = (
+        '[{"added_at":"2026-11-03T14:00:00.000+00:00","added_by":"","hint":"a•••@example.com"}]'
+    )
+    assert _row(_existing(attribution_opt_out=stored))["attribution_opt_out"] == stored
+    assert _row(_existing(attribution_opt_out=stored), tags=["x"])["attribution_opt_out"] == stored
+    assert _row(None)["attribution_opt_out"] == "[]"

@@ -21,6 +21,7 @@ vi.mock("../api/invites", async (importOriginal) => ({
     url: "",
     expires_at: null,
     emailed: false,
+    signs_up: false,
   })),
 }));
 vi.mock("../api", async (importOriginal) => {
@@ -57,7 +58,14 @@ beforeEach(() => {
   vi.mocked(api.createGrant).mockClear();
   vi.mocked(invites.invite).mockClear();
   useStore.setState({
-    whoami: { authenticated: true, subject: "alice", org: "clickhouse", roles: ["ADMIN"] },
+    whoami: {
+      authenticated: true,
+      subject: "alice",
+      org: "clickhouse",
+      roles: ["ADMIN"],
+      namespaces: ["*"],
+      reads_org: true,
+    },
   });
 });
 

@@ -45,6 +45,7 @@ from typing import Any
 from server.core.ch_names import database
 from server.core.schema.vector_codec_ddl import (
     CODEC_SETTINGS_SQL,
+    CODED_BEFORE,
     CODED_TABLES,
     CodecSettings,
     codec_width,
@@ -118,10 +119,12 @@ def _table(column: str) -> str:
 
 
 def written_by_served_model(table: str) -> bool:
-    """One of Loom's own coded tables that no label routes elsewhere: the served
-    model writes it, and a model change rebuilds it at the new width."""
+    """One of Loom's own coded tables, or one an earlier install coded
+    (`CODED_BEFORE`), that no label routes elsewhere: the served model writes it, and a
+    model change rebuilds it at the new width."""
     table = _qualify(table)
-    return table.split(".", 1)[1] in CODED_TABLES and not vector_dim_for_table(table)
+    name = table.split(".", 1)[1]
+    return (name in CODED_TABLES or name in CODED_BEFORE) and not vector_dim_for_table(table)
 
 
 def stored_width(table: str, column: str) -> int | None:
@@ -331,18 +334,13 @@ async def _has_codec(ch: Any) -> bool | None:
 
 
 async def ensure_probed(ch: Any, *, reread: bool = False) -> None:
-    """Probe what this process has not probed yet: the replica check (does
-    every replica know the setting name) and this module's two facts, those
-    again with `reread`.
+    """Probe this module's two facts if this process has not yet, again with
+    `reread`.
     `CHClient.connect()` calls it, so every process that talks to ClickHouse —
     server, workers, a CLI, a bench importing the services — builds the same
     vector reads; a process that skipped the probe would send every chunk read
     without the codes flag. Never raises."""
-    from server.core.vectors import quantized_setting
-
     try:
-        if quantized_setting.quantized_codes_state() is None:
-            await quantized_setting.probe_vector_search_settings(ch)
         if reread or _state.probed_at is None:
             await probe(ch)
     except Exception as e:  # noqa: BLE001 — a probe must never fail a connect

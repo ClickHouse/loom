@@ -11,7 +11,8 @@ from datetime import UTC, datetime
 from typing import Any
 
 from server.core.datetimes import to_naive_utc
-from server.core.llm_free import reads_llm_free
+from server.core.llm_free import no_llm_call
+from server.llm import endpoint_posture
 from server.observability import degradations
 from server.settings import settings
 from server.tracker.api.models import (
@@ -197,7 +198,7 @@ async def judge_uncertain(src: Any, input: Any, run: dict[str, Any], out: Any, f
     on a `duplicate_of` or an empty answer."""
     from server.tracker.app import dup_judge
 
-    if not bool(settings.tracker_dupcheck_judge_enabled) or reads_llm_free():
+    if not bool(settings.tracker_dupcheck_judge_enabled) or no_llm_call():
         return out
     if fit is None or not out.items or out.verdict not in ("related", "duplicate_of"):
         return out
@@ -253,7 +254,10 @@ async def judge_uncertain(src: Any, input: Any, run: dict[str, Any], out: Any, f
     from server.llm.client import get_llm_client_for_model
 
     model = str(settings.tracker_dupcheck_judge_model) or None
-    judgement = await dup_judge.judge(get_llm_client_for_model(model), title, body, cands)
+    # The candidates' text is the target tracker's, which a fan-out or a code namespace's
+    # binding makes another namespace than the request's: the call is judged by it too.
+    with endpoint_posture.carrying([(input.org, input.namespace)]):
+        judgement = await dup_judge.judge(get_llm_client_for_model(model), title, body, cands)
     return dup_judge.apply(out, judgement, unserved=unserved, top_k=int(input.top_k))
 
 
@@ -339,10 +343,11 @@ def _epistemic(fit: dict[str, Any] | None, status: dict[str, str]) -> str:
     a leg that ran — lexical, frames, mentions, vector, or the fix-in-flight
     leg the caller's `paths` asked for — stayed `tracker_unavailable` (the fit
     scores every one of them as a feature): the verdict was built from
-    fewer legs than the fit was trained on, so a `none` is not clearance and
-    a caller should retry. A vector leg that is `not_computed` (the namespace
-    has no vectors) degrades it too when the fit weighs a vector feature: every
-    candidate's vector features read 0, which can only lower its confidence."""
+    fewer legs than the fit was trained on, so a `none` is not clearance (a retry
+    helps an outage, not a leg held for its model endpoint, which is held again).
+    A vector leg that is `not_computed` (the namespace has no vectors) degrades it
+    too when the fit weighs a vector feature: every candidate's vector features
+    read 0, which can only lower its confidence."""
     if any(status.get(leg) == "tracker_unavailable" for leg in _EPISTEMIC_LEGS):
         return "degraded"
     if not fit:

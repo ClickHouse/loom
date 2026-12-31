@@ -713,7 +713,7 @@ def _summarize() -> dict[str, Any]:
             es.extend(_column_edges(rel, module_scope(rel), statements, pf, gated))
         if pf.lang in ("python", "go", "java", "ruby"):
             # The islands' table edges bind through the
-            # SQL gate, as `ingest._py_island_edges` gates them — a Go caller
+            # SQL gate, as `ingest_edges._sql_lane_edges` gates them — a Go caller
             # may reach a table, a Go call site may not
             if pf.lang == "python":
                 statements, mod = py_sql_units(pf).statements, module_scope(rel)

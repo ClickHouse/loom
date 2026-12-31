@@ -31,7 +31,7 @@ public class SessionProtectionVectorTests
 
     [Fact]
     public async Task EachVectorGivesItsOutcome() =>
-        await RunAsync(await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "session_protection_vectors.json")));
+        await RunAsync(await File.ReadAllTextAsync(Path.Join(AppContext.BaseDirectory, "session_protection_vectors.json")));
 
     [Fact]
     public async Task EachEdgeInputGivesItsOutcome() => await RunAsync(EdgeInputs);
@@ -44,6 +44,10 @@ public class SessionProtectionVectorTests
     [InlineData("""{"vectors":[{"name":"a","envelope":{},"body":["{}"],"expect":"clean"}]}""")]
     [InlineData("""{"vectors":[{"name":"a","expect":"clean"}]}""")]
     [InlineData("""{"vectors":[{"name":"a","body":["{}"],"fill":[],"expect":"clean"}]}""")]
+    // An explicit null is present and has the wrong type.
+    [InlineData("""{"vectors":[{"name":"a","body":null,"expect":"clean"}]}""")]
+    [InlineData("""{"vectors":[{"name":"a","envelope":{},"fill":null,"expect":"clean"}]}""")]
+    [InlineData("""{"vectors":[{"name":"a","envelope":{"items":[]},"fill":[{"key":"items","count":1,"value":{},"text_repeat":null}],"expect":"clean"}]}""")]
     // A part that is not a string, a byte or a repeated unit.
     [InlineData("""{"vectors":[{"name":"a","body":[true],"expect":"clean"}]}""")]
     [InlineData("""{"vectors":[{"name":"a","body":[256],"expect":"clean"}]}""")]
@@ -124,15 +128,16 @@ internal static class Vectors
             {
                 throw new FormatException($"{name}: {expect} is not an outcome");
             }
-            if (row.ContainsKey("envelope") == row.ContainsKey("body"))
+            var hasBody = row.TryGetPropertyValue("body", out var body);
+            if (row.ContainsKey("envelope") == hasBody)
             {
                 throw new FormatException($"{name}: a vector holds exactly one of envelope and body");
             }
-            if (row.ContainsKey("body") && row.ContainsKey("fill"))
+            if (hasBody && row.ContainsKey("fill"))
             {
                 throw new FormatException($"{name}: fill applies to an envelope, not to a body");
             }
-            vectors.Add(new Vector(name, expect, row.ContainsKey("body") ? Join(row["body"], name) : Envelope(row, name)));
+            vectors.Add(new Vector(name, expect, hasBody ? Join(body, name) : Envelope(row, name)));
         }
         return vectors;
     }
@@ -144,9 +149,9 @@ internal static class Vectors
         {
             throw new FormatException($"{name}: envelope is not an object");
         }
-        if (row.ContainsKey("fill"))
+        if (row.TryGetPropertyValue("fill", out var entries))
         {
-            if (row["fill"] is not JsonArray fills)
+            if (entries is not JsonArray fills)
             {
                 throw new FormatException($"{name}: fill is not a list");
             }
@@ -162,9 +167,9 @@ internal static class Vectors
                 {
                     throw new FormatException($"{name}: a fill's value is not an object");
                 }
-                if (fill.ContainsKey("text_repeat"))
+                if (fill.TryGetPropertyValue("text_repeat", out var textRepeat))
                 {
-                    var repeat = Fields(fill["text_repeat"], $"{name}: text_repeat", "unit", "count");
+                    var repeat = Fields(textRepeat, $"{name}: text_repeat", "unit", "count");
                     var unit = Text(repeat["unit"], $"{name}: text_repeat's unit");
                     var times = Count(repeat["count"], $"{name}: text_repeat's count");
                     value["text"] = new StringBuilder(unit.Length * times).Insert(0, unit, times).ToString();
@@ -249,6 +254,6 @@ internal sealed class Bytes(byte[] body, int status = 200) : HttpMessageHandler
     {
         var content = new ByteArrayContent(body);
         content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
-        return Task.FromResult(new HttpResponseMessage((HttpStatusCode)status) { Content = content });
+        return Task.FromResult(Head.Response(content, (HttpStatusCode)status));
     }
 }

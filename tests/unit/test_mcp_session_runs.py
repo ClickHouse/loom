@@ -66,6 +66,8 @@ class _Ledger:
     def __init__(self) -> None:
         self.begins: list[Any] = []
         self.completes: list[Any] = []
+        # The server's name of each close (`closed_by`), in the order of `completes`.
+        self.closed_by: list[str] = []
         self.fail_begin = False
         # run_id -> the namespace its row was begun in.
         self.active: dict[str, str] = {}
@@ -84,8 +86,9 @@ class _Ledger:
     async def fetch(self, ch: Any, org: str, ns: str, run_id: str) -> dict[str, Any] | None:
         return {"status": "active", "metadata": "{}"} if run_id in self.active else None
 
-    async def complete(self, ch: Any, inp: Any, existing: Any, **_: Any) -> None:
+    async def complete(self, ch: Any, inp: Any, existing: Any, **options: Any) -> None:
         self.completes.append(inp)
+        self.closed_by.append(options["closed_by"])
         self.active.pop(inp.run_id, None)
 
 
@@ -138,7 +141,7 @@ def test_a_brief_save_that_names_no_run_is_labelled_and_fills_none(ledger: _Ledg
     asyncio.run(_run())
 
 
-def test_writes_stamp_reads_label_ledger_and_code_never() -> None:
+def test_writes_stamp_reads_label_and_the_ledger_and_code_writes_never() -> None:
     ops = OPERATIONS_BY_NAME
     assert mcp_runs.stamps_run(ops["memory.set"])
     assert mcp_runs.stamps_run(ops["memory.update"])
@@ -147,11 +150,24 @@ def test_writes_stamp_reads_label_ledger_and_code_never() -> None:
     for name in ("memory.search", "memory.ask", "memory.get"):
         assert mcp_runs.takes_run(ops[name]), name
         assert not mcp_runs.stamps_run(ops[name]), name
-    # The ledger's own verbs and the code plane are outside the session run.
-    for name in ("run.begin", "run.complete", "run.get"):
+    # The ledger's own verbs are outside the session run, and so is the code plane but for
+    # the reads that write a read receipt, which it labels and never stamps: `run.get` is
+    # one, its `run_id` naming the run it reads.
+    for name in ("run.begin", "run.complete"):
         assert not mcp_runs.takes_run(ops[name]), name
+    assert mcp_runs.takes_run(ops["run.get"]) and not mcp_runs.stamps_run(ops["run.get"])
     code = [o for n, o in ops.items() if n.startswith("code.")]
-    assert code and not any(mcp_runs.takes_run(o) for o in code)
+    assert code and not any(mcp_runs.stamps_run(o) for o in code)
+    assert {o.name for o in code if mcp_runs.takes_run(o)} == {
+        "code.search",
+        "code.symbol",
+        "code.edit_context",
+        "code.trace",
+        "code.ask",
+        "code.why",
+        "code.catch_up",
+        "code.review_brief",
+    }
     # A question is asked on the run the call names or claims, never the session's.
     assert not mcp_runs.takes_run(ops["question.ask"])
 
@@ -287,6 +303,40 @@ def test_a_procedure_match_files_its_search_under_the_sessions_run(
     assert (exposure["run_id"], exposure["returned_keys"]) == (rid("s"), ["procedure_rollback"])
 
 
+def test_a_citation_check_files_its_credits_under_the_sessions_run(
+    ledger: _Ledger, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`knowledge.citations.check` credits each citation it finds, and a credit, like a
+    receipt, is filed under the label of its request. The check's input has no `run_id`,
+    so the session's run labels it by name and is never stamped into it: its credits name
+    the run the session's reads file their receipts under, not `req:<request id>`."""
+    from server.core import instances
+    from server.knowledge.app import citation_credits
+    from server.knowledge.domain.citation_credits import CreditItem
+    from tests.unit.principals import acting_as, principal
+
+    check = OPERATIONS_BY_NAME["knowledge.citations.check"]
+    assert "run_id" not in check.input_model.model_fields
+    assert mcp_runs.takes_run(check) and not mcp_runs.stamps_run(check)
+    queued: list[list[dict[str, Any]]] = []
+    monkeypatch.setattr(citation_credits.CREDITS, "enqueue", queued.append)
+    monkeypatch.setattr(instances, "every_live_replica_at", lambda _migration: True)
+    label = session_run_id("clickhouse", "sa:t", "s")
+    cited = CreditItem("document", "ns-a", "doc://runbooks/backup", 3)
+
+    async def _run() -> None:
+        arguments: dict[str, Any] = {"citations": []}
+        _, stamped = await _call(check, arguments)
+        assert not stamped and "run_id" not in arguments
+        assert citation_credits.record("citation_check", [cited], org="clickhouse") == 1
+
+    token = principal("viewer", org="clickhouse", namespaces=("ns-a",), subject="sa:t")
+    with acting_as(token):
+        asyncio.run(_run())
+    assert [b.run_id for b in ledger.begins] == [label]
+    assert [row["run_id"] for batch in queued for row in batch] == [label]
+
+
 def test_a_run_begin_carries_the_sessions_label_and_begins_no_run(ledger: _Ledger) -> None:
     """`run.begin` takes no session run, so its call begins none. It still carries the
     id the session's reads are labelled with, which the run it opens records: the id a
@@ -337,7 +387,7 @@ def test_a_call_with_no_session_carries_no_label(ledger: _Ledger) -> None:
 
 def test_an_assistant_call_carries_no_session_label() -> None:
     """An assistant call opens no session run: its reads are filed under its answer."""
-    from server.transport.assistant_call import set_answer_run, set_assistant_call
+    from server.observability.assistant_call import set_answer_run, set_assistant_call
 
     async def _run() -> tuple[str, str]:
         set_assistant_call(True)
@@ -470,7 +520,7 @@ def test_close_session_completes_with_outcome_none(ledger: _Ledger) -> None:
         assert (c.org, c.namespace, c.run_id) == ("clickhouse", "ns-a", rid("s"))
         assert c.status == "completed" and c.outcome == "none" and c.memories_used == []
         assert c.duration_ms == 0  # from the run's start, which every process shares
-        assert c.metadata == {"closed_by": "mcp_session_end"}  # the ledger holds the calls
+        assert ledger.closed_by == ["mcp_session_end"]  # the ledger holds the calls
         assert len(mcp_runs._RUNS) == 0
 
     asyncio.run(_run())
@@ -551,14 +601,19 @@ def test_call_tool_stamps_writes_only_and_binds_the_ledger_run() -> None:
     slot_at = call.index("_hold_tenant_slot(call, slots)")
     admitted_at = call.index("await _admission_refusal(call)")
     begin_at = call.index("input_obj = await _input_with_session_run(call, defaults, run_caller)")
-    handler_at = call.index("result = await gates.handled(op, auth, target, input_obj")
+    handler_at = call.index("await _handled_within_budget(call, name, input_obj")
+    assert "await gates.handled(op, auth, call.target, input_obj" in inspect.getsource(
+        mcp_call._handled_within_budget
+    )
     # Stamped before validation; a call whose token names no org takes its org's slot once
     # authorized and before admission; begun only once the call is admitted, and before
     # the handler.
     assert stamp_at < validate_at < authorized_at < slot_at < admitted_at < begin_at < handler_at
     src = inspect.getsource(mcp_call._stamp_session_run)
     assert src.count('arguments["run_id"] =') == 1
-    assert "set_ledger_run(session_run_id)" in inspect.getsource(mcp_call._bind_session_run)
+    # A stateless request has no session run: its ledger run is the run it declared.
+    bound = "set_ledger_run(session_run_id or _STATELESS_RUN.get())"
+    assert bound in inspect.getsource(mcp_call._bind_session_run)
     # Reads are never stamped, and a run the caller names is kept: the only assignment
     # follows both checks.
     named_at = src.index('if not run_id or named(str(arguments.get("run_id") or "")):')
@@ -808,10 +863,21 @@ def test_a_refused_call_begins_no_run(ledger: _Ledger, monkeypatch) -> None:
 def test_delete_route_is_wired() -> None:
     import inspect
 
-    import server.transport.mcp as mcp
+    from fastapi import FastAPI
+    from fastapi.routing import APIRoute
 
-    src = inspect.getsource(mcp.attach)
-    assert '@router.delete("/mcp"' in src
+    import server.transport.mcp as mcp
+    from tests.unit.served_routes import flattened
+
+    app = FastAPI()
+    mcp.attach(app)
+    wired = {
+        (route.path, frozenset(route.methods), route.endpoint)
+        for route in flattened(app.routes)
+        if isinstance(route, APIRoute)
+    }
+    assert ("/mcp", frozenset({"DELETE"}), mcp._session_end) in wired
+    src = inspect.getsource(mcp._session_end)
     assert "_mcp_runs.close_session(" in src and "_mcp_runs.subject_of(auth)" in src
     assert "pinned_user(auth)" in src
     assert src.index("set_current_auth(auth)") < src.index("_mcp_runs.close_session(")
@@ -828,10 +894,8 @@ def test_loom_search_labels_the_read_and_emits_the_run() -> None:
     # The search input itself never carries the session run (it would filter).
     from server.memory.app.loom_search import fanout
 
-    fan = inspect.getsource(fanout.search_sections)
-    mem_input = fan[fan.index("mem_input = MemorySearchInput(") : fan.index("know_input = ")]
-    assert "run_id" not in mem_input
-    assert "run_id" not in fan[: fan.index("mem_input = ")].split(")", 1)[0]
+    assert "run_id" not in inspect.getsource(fanout._memory_input)
+    assert "run_id" not in inspect.getsource(fanout.search_sections)
 
 
 def test_working_memory_is_labelled_but_never_stamped() -> None:
@@ -1186,7 +1250,8 @@ class _Session:
             @read_receipts.records_receipts()
             async def handler(input: Any, base: Any = base) -> Any:
                 read_receipts.note_document("n", "doc://a", revision=3)
-                return base.output_model.model_construct()
+                # A document answer's serializer reads `found`, which has no default.
+                return base.output_model.model_construct(found=True)
 
             op = dataclasses.replace(base, handler=handler)
             monkeypatch.setitem(mcp_call.TOOLS_BY_NAME, op.mcp_tool_name, op)
@@ -1199,7 +1264,7 @@ class _Session:
         self.receipts: list[dict[str, Any]] = []
         monkeypatch.setattr(read_receipts.RECEIPTS, "enqueue", self.receipts.extend)
         monkeypatch.setattr(settings, "read_receipts_enabled", True)
-        live = [{"schema_version": receipts_store.MIGRATION}]
+        live = [{"schema_version": receipts_store.MIGRATION_V2}]
         monkeypatch.setattr(instances, "live_rows", lambda: live)
         # The op ledger row of each call, as the transport's emitter builds it.
         self.events: list[Any] = []
@@ -1348,8 +1413,9 @@ def test_a_pinned_token_naming_another_user_has_a_caller_where_the_input_has_no_
     a user field, and the call has no caller there. Where the token's scope is not
     `own_session`, the gate serves the call on an op that takes the session's run, has
     no such field and may be called by a token narrowed below the namespace: on each of
-    these four the caller is the pin. `knowledge.search` is one: every listing that
-    carries `loom_op` calls it by name, and the assistant toolset's sessions have no run."""
+    these seven the caller is the pin. `knowledge.search` is one: every listing that
+    carries `loom_op` calls it by name, and the assistant toolset's sessions have no run.
+    `memory.suggest_change` is another: a memory outside the pin's scope reads as missing."""
     from server.identity.domain.read_scope import honours_read_scope
 
     reached = {
@@ -1359,7 +1425,15 @@ def test_a_pinned_token_naming_another_user_has_a_caller_where_the_input_has_no_
         and "user_id" not in op.input_model.model_fields
         and honours_read_scope(name)
     }
-    assert reached == {"knowledge.get", "knowledge.search", "memory.get_by_id", "search.query"}
+    assert reached == {
+        "knowledge.get",
+        "knowledge.grep",
+        "knowledge.list",
+        "knowledge.search",
+        "memory.get_by_id",
+        "memory.suggest_change",
+        "search.query",
+    }
     pinned = _token(read_scope="own_user", read_user_id="erin")
     for name in sorted(reached):
         caller = mcp_runs.Caller.of_call(pinned, OPERATIONS_BY_NAME[name], {"user_id": "dana"})
@@ -1423,47 +1497,110 @@ def test_the_run_names_the_subject_the_idle_sweep_counts(ledger: _Ledger) -> Non
     asyncio.run(_run())
 
 
-def test_the_detached_begin_counts_against_the_callers_quota(ledger: _Ledger, monkeypatch) -> None:
+def test_the_detached_begin_and_check_count_against_the_callers_keys(
+    ledger: _Ledger, monkeypatch
+) -> None:
+    """The begin and the check run in tasks with none of the call's context but its keys:
+    their statements count against the caller's quota and, in the pools' tenant reserve,
+    under the org of the call that started each. Fails when they count under `-`: the runs
+    of every org would then share the slots the tenant reserve leaves one key."""
     import server.tasks.app.run as h
+    from server.core import tenant_pool
     from server.core.ch import current_query_tag, quota_key_var, set_quota_key
 
-    seen: list[tuple[str, str]] = []
+    seen: list[tuple[str, str, str]] = []
 
     async def begin(inp: Any, *, started_at: Any) -> None:
-        seen.append((quota_key_var.get(), current_query_tag()))
+        seen.append((quota_key_var.get(), tenant_pool.current_key(), current_query_tag()))
+
+    async def active_runs(org: str, run_id: str) -> list[dict[str, Any]]:
+        seen.append((quota_key_var.get(), tenant_pool.current_key(), current_query_tag()))
+        return []
 
     monkeypatch.setattr(h, "begin_session_run", begin)
+    monkeypatch.setattr(h, "active_session_runs", active_runs)
 
     async def _run() -> None:
         set_quota_key("tenant-a")
+        tenant_pool.set_key("clickhouse")
         await mcp_runs.ensure("s", DEFAULTS, CALLER, now=0.0)
+        await mcp_runs.drain_ledger_writes()
+        # A check carries the keys of the call that starts it, not the first call's.
+        set_quota_key("tenant-b")
+        await mcp_runs.ensure("s", DEFAULTS, CALLER, now=mcp_runs.CHECK_INTERVAL_S)
         await mcp_runs.drain_ledger_writes()
 
     asyncio.run(_run())
-    assert seen == [("tenant-a", "mcp.session_run")]
+    first, check = ("tenant-a", "clickhouse"), ("tenant-b", "clickhouse")
+    tag = ("mcp.session_run",)
+    assert seen == [first + tag] * 2 + [check + tag] * 2
 
 
-def test_a_delete_closes_against_the_callers_quota(ledger: _Ledger, monkeypatch) -> None:
+def test_a_delete_closes_against_the_callers_keys(ledger: _Ledger, monkeypatch) -> None:
     import server.tasks.app.run as h
+    from server.core import tenant_pool
     from server.core.ch import quota_key_var, set_quota_key
 
-    seen: list[str] = []
+    seen: list[tuple[str, str]] = []
     complete = ledger.complete
 
-    async def counted(ch: Any, inp: Any, existing: Any, **_: Any) -> None:
-        seen.append(quota_key_var.get())
-        await complete(ch, inp, existing)
+    async def counted(ch: Any, inp: Any, existing: Any, **options: Any) -> None:
+        seen.append((quota_key_var.get(), tenant_pool.current_key()))
+        await complete(ch, inp, existing, **options)
 
     monkeypatch.setattr(h, "_complete", counted)
 
     async def _run() -> None:
         await mcp_runs.ensure("s", DEFAULTS, CALLER, now=0.0)
         await mcp_runs.drain_ledger_writes()
-        set_quota_key("tenant-a")  # as the DELETE route sets it from the token
+        # as the DELETE route sets them from the token
+        set_quota_key("tenant-a")
+        tenant_pool.set_key("clickhouse")
         assert await mcp_runs.close_session("s", "clickhouse", "-", "") is True
 
     asyncio.run(_run())
-    assert seen == ["tenant-a"]
+    assert seen == [("tenant-a", "clickhouse")]
+
+
+def test_the_delete_route_counts_under_the_tokens_org(monkeypatch) -> None:
+    """The route holds no tenant slot: it takes its token's org as its tenant key, so its
+    close counts against that org in the pools' tenant reserve. Fails when it counts under
+    `-`."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from server.auth.jwt import AuthInfo
+    from server.core import tenant_pool
+    from server.core.ch import quota_key_var
+    from server.core.ratelimit import get_limiter
+    from server.settings import settings
+    from server.transport import mcp as mcp_mod
+
+    monkeypatch.setattr(settings, "web_workers", 1)
+    monkeypatch.setattr(settings, "ratelimit_shared", "off")
+    auth = AuthInfo(subject="alice", org="acme", namespaces=(), roles=(), is_service_account=False)
+
+    async def verified(request: Any) -> AuthInfo:
+        return auth
+
+    seen: list[tuple[str, str]] = []
+
+    async def close_session(session_id: Any, org: str, subject: str, pinned_user: str) -> bool:
+        seen.append((tenant_pool.current_key(), quota_key_var.get()))
+        return True
+
+    monkeypatch.setattr(mcp_mod, "_verify_bearer", verified)
+    monkeypatch.setattr(mcp_runs, "close_session", close_session)
+    limiter = get_limiter()
+    limiter.reset_all()
+    app = FastAPI()
+    mcp_mod.attach(app)
+    try:
+        r = TestClient(app).delete("/mcp", headers={"Mcp-Session-Id": "a"})
+        assert r.status_code == 200 and r.json()["run_closed"] is True
+    finally:
+        limiter.reset_all()
+    assert seen == [("acme", "acme:alice")]
 
 
 def test_the_idle_window_is_no_shorter_than_a_processs_check() -> None:
@@ -1483,6 +1620,7 @@ def test_a_loop_of_deletes_is_rate_limited_before_it_reads_the_ledger(monkeypatc
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
+    from server.core import ratelimit
     from server.core.ratelimit import Limit, get_limiter
     from server.settings import settings
     from server.transport import mcp as mcp_mod
@@ -1491,6 +1629,8 @@ def test_a_loop_of_deletes_is_rate_limited_before_it_reads_the_ledger(monkeypatc
     monkeypatch.setattr(settings, "mcp_auth_mode", "open")
     monkeypatch.setattr(settings, "web_workers", 1)
     monkeypatch.setattr(settings, "ratelimit_shared", "off")
+    # A slot holds the namespace default of its op class: one DELETE here.
+    monkeypatch.setitem(ratelimit.DEFAULT_LIMITS, "default", Limit(capacity=1, rate=0.0))
     closes: list[str] = []
 
     async def close_session(session_id: Any, org: str, subject: str, pinned_user: str) -> bool:
@@ -1500,7 +1640,6 @@ def test_a_loop_of_deletes_is_rate_limited_before_it_reads_the_ledger(monkeypatc
     monkeypatch.setattr(mcp_runs, "close_session", close_session)
     limiter = get_limiter()
     limiter.reset_all()
-    limiter.set_namespace_limit("mcp-session-end:", "default", Limit(capacity=1, rate=0.0))
     app = FastAPI()
     mcp_mod.attach(app)
     try:
@@ -1516,12 +1655,14 @@ def test_a_loop_of_deletes_is_rate_limited_before_it_reads_the_ledger(monkeypatc
 
 def test_one_subjects_deletes_do_not_spend_anothers(monkeypatch) -> None:
     from server.auth.jwt import AuthInfo
+    from server.core import ratelimit
     from server.core.ratelimit import Limit, get_limiter
     from server.settings import settings
     from server.transport import gates
 
     monkeypatch.setattr(settings, "web_workers", 1)
     monkeypatch.setattr(settings, "ratelimit_shared", "off")
+    monkeypatch.setitem(ratelimit.DEFAULT_LIMITS, "default", Limit(capacity=1, rate=0.0))
 
     def token(subject: str) -> AuthInfo:
         return AuthInfo(
@@ -1530,10 +1671,153 @@ def test_one_subjects_deletes_do_not_spend_anothers(monkeypatch) -> None:
 
     limiter = get_limiter()
     limiter.reset_all()
-    limiter.set_namespace_limit("mcp-session-end:alice", "default", Limit(capacity=1, rate=0.0))
     try:
         assert gates.session_end_rate_limit(token("alice"), "acme").allowed
         assert not gates.session_end_rate_limit(token("alice"), "acme").allowed
         assert gates.session_end_rate_limit(token("bob"), "acme").allowed
     finally:
         limiter.reset_all()
+
+
+def test_initialize_draws_a_slot_per_subject_and_the_orgs_bucket(monkeypatch) -> None:
+    """A handshake sent with a token draws a slot of its caller's own in the `default`
+    class and the bucket of the org it is given: one subject's burst ends in a refusal
+    while another subject of the org is admitted, the org's bucket refuses a third, and a
+    subject of another org is admitted. With no token the limiter is not asked."""
+    from server.auth.jwt import AuthInfo
+    from server.core import ratelimit
+    from server.core.ratelimit import Limit, get_limiter
+    from server.settings import settings
+    from server.transport import gates
+
+    monkeypatch.setattr(settings, "web_workers", 1)
+    monkeypatch.setattr(settings, "ratelimit_shared", "off")
+
+    def token(subject: str, org: str = "acme") -> AuthInfo:
+        return AuthInfo(subject=subject, org=org, namespaces=(), roles=(), is_service_account=False)
+
+    assert ratelimit.op_class_for("context.pack") == "default"
+    limiter = get_limiter()
+    limiter.reset_all()
+    monkeypatch.setitem(ratelimit.DEFAULT_LIMITS, "default", Limit(capacity=2, rate=0.0))
+    limiter.set_org_limit("acme", "default", Limit(capacity=3, rate=0.0))
+    try:
+        burst = [gates.initialize_rate_limit(token("alice"), "acme") for _ in range(3)]
+        assert [rl.allowed for rl in burst] == [True, True, False]
+        assert burst[2].retry_after_s > 0
+        assert gates.initialize_rate_limit(token("bob"), "acme").allowed
+        assert not gates.initialize_rate_limit(token("carol"), "acme").allowed
+        assert gates.initialize_rate_limit(token("carol", "other"), "other").allowed
+        monkeypatch.setattr(ratelimit, "get_limiter", lambda: pytest.fail("the limiter was asked"))
+        assert gates.initialize_rate_limit(None, "acme") is None
+    finally:
+        limiter.reset_all()
+
+
+def test_initialize_draws_the_buckets_of_its_tokens_traffic_class(monkeypatch) -> None:
+    """A handshake draws the buckets of the traffic class its token names, as a tool call
+    does: a `bench` token's handshakes draw the caller's bench slot and leave its base
+    slot whole, which a token that names no class draws."""
+    from server.auth.jwt import AuthInfo
+    from server.core import ratelimit
+    from server.core.ratelimit import Limit, get_limiter
+    from server.settings import settings
+    from server.transport import gates
+
+    monkeypatch.setattr(settings, "web_workers", 1)
+    monkeypatch.setattr(settings, "ratelimit_shared", "off")
+
+    def admitted(traffic_class: str = "") -> bool:
+        token = AuthInfo(
+            subject="alice",
+            org="acme",
+            namespaces=(),
+            roles=(),
+            is_service_account=False,
+            traffic_class=traffic_class,
+        )
+        return gates.initialize_rate_limit(token, "acme").allowed
+
+    limiter = get_limiter()
+    limiter.reset_all()
+    monkeypatch.setitem(ratelimit.DEFAULT_LIMITS, "default", Limit(capacity=1, rate=0.0))
+    try:
+        assert [admitted("bench"), admitted("bench")] == [True, False]
+        assert [admitted(), admitted()] == [True, False]
+    finally:
+        limiter.reset_all()
+
+
+def _limiter_on_a_fixed_clock(monkeypatch) -> Any:
+    """A limiter of the process's kind in its place, on a clock that does not move: a
+    bucket a case empties stays empty."""
+    from server.core import ratelimit
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "web_workers", 1)
+    monkeypatch.setattr(settings, "ratelimit_shared", "off")
+    limiter = ratelimit.Limiter(clock=lambda: 0.0)
+    monkeypatch.setattr(ratelimit, "get_limiter", lambda: limiter)
+    return limiter
+
+
+def _spend_namespace(limiter: Any, name: str, org: str | None) -> None:
+    """Empty the `default` bucket of the namespace `name`, as fifty calls that name it
+    do. `org_tier=False`, as the transport draws a named call whose early charge took the
+    org's token: the org's bucket stays whole for the draw under test."""
+    for _ in range(50):
+        assert limiter.check(name, "agents.connected", org=org, org_tier=False).allowed
+    assert not limiter.check(name, "agents.connected", org=org, org_tier=False).allowed
+
+
+@pytest.mark.parametrize("name", ["mcp-session-end:alice", "mcp-session-end", "alice"])
+def test_calls_that_name_a_namespace_spend_no_callers_session_end_slot(
+    monkeypatch, name: str
+) -> None:
+    """A call that names a namespace draws that namespace's bucket, whatever the name,
+    and a `DELETE /mcp` draws its caller's slot: with the namespace's bucket empty the
+    caller's DELETE is admitted."""
+    from server.auth.jwt import AuthInfo
+    from server.transport import gates
+
+    limiter = _limiter_on_a_fixed_clock(monkeypatch)
+    alice = AuthInfo(subject="alice", org="acme", namespaces=(), roles=(), is_service_account=False)
+    _spend_namespace(limiter, name, "acme")
+    assert gates.session_end_rate_limit(alice, "acme").allowed
+
+
+def test_calls_that_name_a_namespace_spend_no_session_end_slot_with_no_token(monkeypatch) -> None:
+    """The callers with no token share one session end slot, and no namespace's name
+    reaches it: with that namespace's bucket empty a DELETE is answered 200."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from server.auth.context import caller_org
+    from server.settings import settings
+    from server.transport import mcp as mcp_mod
+
+    monkeypatch.setattr(settings, "auth_required", False)
+    monkeypatch.setattr(settings, "mcp_auth_mode", "open")
+
+    async def close_session(session_id: Any, org: str, subject: str, pinned_user: str) -> bool:
+        return False
+
+    monkeypatch.setattr(mcp_runs, "close_session", close_session)
+    limiter = _limiter_on_a_fixed_clock(monkeypatch)
+    # In the org a DELETE with no token is charged in.
+    _spend_namespace(limiter, "mcp-session-end:", caller_org(None))
+    app = FastAPI()
+    mcp_mod.attach(app)
+    assert TestClient(app).delete("/mcp", headers={"Mcp-Session-Id": "a"}).status_code == 200
+
+
+def test_calls_that_name_a_namespace_spend_no_callers_initialize_slot(monkeypatch) -> None:
+    """An MCP `initialize` draws its caller's slot, which no namespace's name reaches:
+    with the namespace's bucket empty the caller's handshake is admitted."""
+    from server.auth.jwt import AuthInfo
+    from server.transport import gates
+
+    limiter = _limiter_on_a_fixed_clock(monkeypatch)
+    alice = AuthInfo(subject="alice", org="acme", namespaces=(), roles=(), is_service_account=False)
+    _spend_namespace(limiter, "mcp-initialize:alice", "acme")
+    assert gates.initialize_rate_limit(alice, "acme").allowed

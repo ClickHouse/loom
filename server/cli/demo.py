@@ -9,8 +9,9 @@ and ask it a question.
   2. ask: `knowledge.synthesize` over that one document — the op that
      synthesizes over knowledge (`memory.ask` reads the memory plane; its
      `source="chunk"` hits are memory chunks, not documents). When
-     `/v1/health` says `fake_llm`, synthesis would only echo, so the demo
-     runs `knowledge.search` instead, prints the top three hits with their
+     `/v1/health` says `fake_llm`, synthesis would only echo, and when it says
+     `llm_jobs_enabled: false` (LOOM_LLM_PROVIDER=none) no model answers, so the
+     demo runs `knowledge.search` instead, prints the top three hits with their
      scores and says what a real answer needs;
   3. print the answer and the evidence rows (file#chunk, section, score,
      excerpt) as a compact table;
@@ -47,6 +48,7 @@ from server.cli._client import (
     server_shown,
 )
 from server.core.paths import REPO_ROOT
+from server.memory.domain import corpus_synthesis
 
 DEFAULT_FILE = "AGENTS.md"
 DEFAULT_QUESTION = "What is the identity tuple on every row?"
@@ -73,7 +75,20 @@ _sleep = time.sleep
 _monotonic = time.monotonic
 
 
-def _explain_http(op: str, status: int, body: dict[str, Any], base_url: str) -> str:
+def _http_summary(op: str, status: int) -> str:
+    if status == 0:
+        return f"{op}: no usable response — check --base-url and that the server is running."
+    if status == 401:
+        return (
+            f"{op}: HTTP 401 — this server wants a token. Set LOOM_API_KEY or save one to "
+            "~/.loom/token (`loom up` prints one when auth is on)."
+        )
+    if status == 403:
+        return f"{op}: HTTP 403 — the token has no writer role on this namespace."
+    return f"{op}: HTTP {status}"
+
+
+def explain_http(op: str, status: int, body: dict[str, Any], base_url: str) -> str:
     detail = body.get("detail") or body.get("error") or body.get("message") or ""
     if isinstance(detail, dict):
         detail = detail.get("message") or json.dumps(detail)
@@ -83,28 +98,42 @@ def _explain_http(op: str, status: int, body: dict[str, Any], base_url: str) -> 
         # A transport's reason is given only beside an address shown as given.
         reason = detail if shown == base_url else REASON_NOT_SHOWN
         return f"{op}: cannot reach {shown} ({reason}) — is the stack up? `loom up` boots it."
-    if status == 401:
-        return (
-            f"{op}: HTTP 401 — this server wants a token. Set LOOM_API_KEY or save one to "
-            f"~/.loom/token (`loom up` prints one when auth is on). {detail}"
-        )
-    if status == 403:
-        return f"{op}: HTTP 403 — the token has no writer role on this namespace. {detail}"
-    return f"{op}: HTTP {status} {detail}".rstrip()
+    return f"{_http_summary(op, status)} {detail}".rstrip()
 
 
 # ---- token + identity -----------------------------------------------------------
 
 
-def resolve_identity(args: argparse.Namespace, token: str) -> tuple[str, str]:
-    """org + namespace: flags, else the token's claims, else the stock
-    single-user pair `dev/local`."""
+def resolve_identity(args: argparse.Namespace, token: str, base_url: str) -> tuple[str, str, str]:
+    """org, namespace and why there is none: the flags; else with a token its org and the
+    namespace the server names as its default (`GET /v1/me/default-namespace`, never
+    `*`), a `*` or org-less token taking the org the server answers for it whatever
+    namespace the flags name; else the stock single-user pair `dev/local`. The namespace
+    is '' when the token has none, and the third value then says why."""
     claims = jwt_claims(token) if token else {}
-    org = args.org or str(claims.get("org") or "") or "dev"
-    ns_claim = claims.get("namespaces") or []
-    first_ns = str(ns_claim[0]) if isinstance(ns_claim, list) and ns_claim else ""
-    namespace = args.namespace or first_ns or "local"
-    return org, namespace
+    token_org = str(claims.get("org") or "")
+    org = args.org or token_org or "dev"
+    switches = bool(token) and not args.org and token_org in ("", "*")
+    if not token or (args.namespace and not switches):
+        return org, args.namespace or "local", ""
+    route = "GET /v1/me/default-namespace"
+    status, answer = _get_json(f"{base_url}/v1/me/default-namespace", token)
+    answered = str(answer.get("org") or "") if status == 200 else ""
+    if answered and switches:
+        org = answered
+    if status not in (200, 403, 404):
+        # The identity response or transport error can quote the authenticated request.
+        return org, "", _http_summary(route, status)
+    if args.namespace:
+        return org, args.namespace, ""
+    if status != 200:
+        # 404: a server older than the route; 403: a token it does not serve (an end user's).
+        why = "this server does not answer it" if status == 404 else "this token may not ask it"
+        return org, "", f"{route}: {why} — pass --namespace."
+    namespace = str(answer.get("namespace") or "") if answered == org else ""
+    if not namespace:
+        return org, "", "no default namespace for this organization — pass --namespace."
+    return org, namespace, ""
 
 
 # ---- 1. ingest (upload, knowledge.ingest, poll) ----------------------------------
@@ -122,7 +151,7 @@ def ingest_file(
         f"{base_url}/v1/knowledge.upload?{urlencode(params)}", path.read_bytes(), token
     )
     if status != 201:
-        return source_uri, up, _explain_http("knowledge.upload", status, up, base_url)
+        return source_uri, up, explain_http("knowledge.upload", status, up, base_url)
     body = {
         "org": org,
         "namespace": namespace,
@@ -134,7 +163,7 @@ def ingest_file(
     }
     status, job = _post_json(base_url, "knowledge.ingest", body, token)
     if status != 200:
-        return source_uri, job, _explain_http("knowledge.ingest", status, job, base_url)
+        return source_uri, job, explain_http("knowledge.ingest", status, job, base_url)
     ask = {"org": org, "namespace": namespace, "ingestion_id": job.get("ingestion_id", "")}
     deadline = _monotonic() + INGEST_WAIT_S
     while True:
@@ -143,7 +172,7 @@ def ingest_file(
             return (
                 source_uri,
                 state,
-                _explain_http("knowledge.ingest_status", status, state, base_url),
+                explain_http("knowledge.ingest_status", status, state, base_url),
             )
         done = not state.get("found") or state.get("state") in _INGEST_DONE
         if done or _monotonic() >= deadline:
@@ -188,7 +217,7 @@ def search_evidence(
     }
     status, out = _post_json(base_url, "knowledge.search", body, token)
     if status != 200:
-        return [], _explain_http("knowledge.search", status, out, base_url)
+        return [], explain_http("knowledge.search", status, out, base_url)
     results = out.get("results")
     return (results if isinstance(results, list) else []), ""
 
@@ -197,9 +226,10 @@ def synthesize(
     *, base_url: str, token: str, org: str, namespace: str, question: str, source_uri: str
 ) -> tuple[dict[str, Any], str]:
     body = {"org": org, "namespace": namespace, "source_uris": [source_uri], "task": question}
-    status, out = _post_json(base_url, "knowledge.synthesize", body, token, timeout=180.0)
+    timeout = float(corpus_synthesis.CLIENT_TIMEOUT_S)
+    status, out = _post_json(base_url, "knowledge.synthesize", body, token, timeout=timeout)
     if status != 200:
-        return {}, _explain_http("knowledge.synthesize", status, out, base_url)
+        return {}, explain_http("knowledge.synthesize", status, out, base_url)
     return out, ""
 
 
@@ -210,14 +240,15 @@ def _one_line(text: str, width: int) -> str:
 
 def format_evidence(hits: list[dict[str, Any]], cited: set[str], *, width: int = 72) -> str:
     """The evidence table: one row per hit — rank, score, file#chunk (section),
-    excerpt; a `*` marks chunks the synthesized answer cited."""
+    excerpt; a `*` marks chunks the synthesized answer cited, `cited` naming each as
+    its stored address, `#` and its index."""
     lines = [f"  {'#':>2} {'score':>6}  {'source':<28} excerpt"]
     for i, h in enumerate(hits, 1):
         uri = str(h.get("source_uri") or "")
         idx = h.get("chunk_idx", "")
         name = Path(uri.removeprefix("file://")).name or uri
         tag = f"{name}#{idx}"
-        mark = "*" if f"{uri}#{idx}" in cited or tag in cited else " "
+        mark = "*" if f"{uri}#{idx}" in cited else " "
         section = str(h.get("section") or "")
         source = _one_line(f"{tag} ({section})" if section else tag, 28)
         score = h.get("score") if h.get("score") else h.get("similarity", 0.0)
@@ -261,7 +292,9 @@ def _add_demo_flags(p: argparse.ArgumentParser) -> None:
     )
     p.add_argument("--org", default=None, help="Org (default: the token's, else dev).")
     p.add_argument(
-        "--namespace", default=None, help="Namespace (default: the token's first, else local)."
+        "--namespace",
+        default=None,
+        help="Namespace (default: the token's default namespace, else local).",
     )
     p.add_argument(
         "--root",
@@ -285,10 +318,14 @@ def _resolve_file(args: argparse.Namespace) -> Path | None:
     return None
 
 
-def _print_hits_only(hits: list[dict[str, Any]], question: str, *, fake_llm: bool) -> None:
+def _print_hits_only(
+    hits: list[dict[str, Any]], question: str, *, fake_llm: bool, no_llm: bool = False
+) -> None:
     print(f"\nTop {len(hits)} knowledge hits for {question!r}:")
     print(format_evidence(hits, set()) if hits else "  (no hits)")
-    if fake_llm:
+    if no_llm:
+        print("\n! no server-side LLM job runs (LOOM_LLM_PROVIDER=none): hits only, no answer")
+    elif fake_llm:
         print(f"\n! this stack runs the fake LLM — {REAL_LLM_HINT}")
 
 
@@ -296,14 +333,18 @@ def _cmd_demo(args: argparse.Namespace) -> int:
     token, token_from = resolve_token(args.token)
     if refused_for_agent(token_from):
         return 2
-    org, namespace = resolve_identity(args, token)
     base_url = args.base_url.rstrip("/")
 
     status, health = _get_json(f"{base_url}/v1/health", token)
     if status != 200 or not health:
-        print(f"✗ {_explain_http('GET /v1/health', status, health, base_url)}", file=sys.stderr)
+        print(f"✗ {explain_http('GET /v1/health', status, health, base_url)}", file=sys.stderr)
         return 1
+    org, namespace, why = resolve_identity(args, token, base_url)
+    if not namespace:
+        print(f"✗ {why}", file=sys.stderr)
+        return 2
     fake_llm = bool(health.get("fake_llm"))
+    no_llm = health.get("llm_jobs_enabled", True) is False
 
     path = _resolve_file(args)
     if path is None or not path.is_file():
@@ -316,9 +357,9 @@ def _cmd_demo(args: argparse.Namespace) -> int:
         return 2
     path = path.resolve()
 
+    llm_model = str(health.get("llm_model") or "real")
     print(
-        f"→ {server_shown(base_url)}  org={org} namespace={namespace} token={token_from} "
-        f"llm={'fake' if fake_llm else str(health.get('llm_model') or 'real')}"
+        f"→ {server_shown(base_url)}  llm={'fake' if fake_llm else 'none' if no_llm else llm_model}"
     )
     source_uri, out, err = ingest_file(
         base_url=base_url,
@@ -348,8 +389,8 @@ def _cmd_demo(args: argparse.Namespace) -> int:
     if err:
         print(f"✗ {err}", file=sys.stderr)
         return 1
-    if fake_llm or args.search_only:
-        _print_hits_only(hits, args.question, fake_llm=fake_llm)
+    if fake_llm or no_llm or args.search_only:
+        _print_hits_only(hits, args.question, fake_llm=fake_llm, no_llm=no_llm)
         return 0
 
     synth, err = synthesize(
@@ -374,7 +415,9 @@ def _cmd_demo(args: argparse.Namespace) -> int:
         f"   [{synth.get('chunks_read', '?')} chunks read, {synth.get('windows', '?')} window(s)"
         f"{', ' + model if model else ''}]"
     )
-    cited = {str(c) for c in (synth.get("citations") or [])}
+    # A range names several chunks in one citation, so the marks follow `cited_chunks`,
+    # which names each cited chunk by its stored address.
+    cited = {f"{c.get('source_uri')}#{c.get('chunk_idx')}" for c in synth.get("cited_chunks") or []}
     print("\nEvidence (* = cited by the answer):")
     print(format_evidence(hits, cited) if hits else "  (no hits)")
     return 0

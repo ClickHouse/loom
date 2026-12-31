@@ -1,0 +1,7 @@
+-- No statement: this file raises the build's schema version past the first build that
+-- reads the statuses `follows`, `unused`, `tombstoned_follows`, `tombstoned_unused` and
+-- `tombstoned_pending` over a seed relation's name in loom.namespace_ontology
+-- (`ONTOLOGY_LAYER_MIGRATION` in server/identity/domain/ontology_layers.py). A namespace
+-- stores them only once every live process runs this version (`machines.require_fleet`):
+-- an older build reads each as not accepted, so its links would refuse that seed relation
+-- in the namespace.

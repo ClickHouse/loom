@@ -16,6 +16,7 @@ import time
 from datetime import datetime
 from typing import Any
 
+from server.core import tenant_pool
 from server.core.background import detached_task
 from server.core.errors import caller_text
 from server.core.ttl_cache import TtlCache
@@ -140,6 +141,9 @@ async def _eval_leaf(leaf: Any, ctx: CallContext, ch: Any, out: list[LeafResult]
         n = int(row.get("n", 0) or 0)
         value = n
         holds = n > 0 if compiled.kind == "formerly" else _compare(n, leaf.cmp, leaf.value)
+    if compiled.withheld and not _settled(leaf, compiled.kind, row.get("withheld"), value):
+        out.append(LeafResult(op=leaf.op, holds=False, error=_PROTECTED_HISTORY))
+        raise _ProtectedHistory(_PROTECTED_HISTORY)
     out.append(
         LeafResult(
             op=leaf.op,
@@ -149,6 +153,28 @@ async def _eval_leaf(leaf: Any, ctx: CallContext, ch: Any, out: list[LeafResult]
         )
     )
     return holds
+
+
+def _settled(leaf: Any, kind: str, withheld: Any, n: Any) -> bool:
+    """Whether a leaf that compares arguments has the verdict its rows with arguments give
+    whatever the `withheld` rows in its window are, each a call it may ask about. A
+    `formerly` leaf that matched a row holds whatever they are. A `count_within` leaf's
+    count lies between `n` and `n + withheld`, and a comparison with its bound changes
+    only at the bound, so the two ends and the bound's neighbours between them are every
+    verdict the count could give. A `not_since` leaf is settled only with none, since a
+    withheld row may be its anchor or the event it waits for. A count that cannot be read
+    settles nothing."""
+    if isinstance(withheld, bool) or not isinstance(withheld, int) or withheld < 0:
+        return False
+    if withheld == 0:
+        return True
+    if kind == "formerly":
+        return bool(n)
+    if kind != "count_within":
+        return False
+    top = n + withheld
+    edges = {n, top} | {v for v in (leaf.value - 1, leaf.value, leaf.value + 1) if n <= v <= top}
+    return len({_compare(k, leaf.cmp, leaf.value) for k in edges}) == 1
 
 
 async def _eval_condition(cond: Any, ctx: CallContext, ch: Any, out: list[LeafResult]) -> bool:
@@ -268,7 +294,10 @@ async def _count_rows(org: str, namespace: str, ch: Any) -> int:
     from server.memory.app.query import live_row_count
 
     set_query_tag("policy.namespace_rows")
+    # The org's work, as a call's own statement is: its quota key and its key in the pools'
+    # tenant reserve.
     set_quota_key(org_quota_key(org))
+    tenant_pool.set_key(org)
     return await live_row_count(org, namespace, ch=ch)
 
 
@@ -308,6 +337,7 @@ async def rules_for(org: str, namespace: str, ch: Any | None = None) -> list[Pol
     if hit is not None:
         return hit
     started = time.monotonic()
+    generation = _cache.generation  # an `invalidate` while the read runs voids its put
     from server.core.ch import sequential_reads
 
     with sequential_reads():  # a rule another replica just stored
@@ -325,7 +355,7 @@ async def rules_for(org: str, namespace: str, ch: Any | None = None) -> list[Pol
                 str(e)[:200],
             )
             continue
-    _cache.put((org, namespace), rules, started=started)
+    _cache.put((org, namespace), rules, started=started, generation=generation)
     return rules
 
 

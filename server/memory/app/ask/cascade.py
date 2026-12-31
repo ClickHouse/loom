@@ -12,22 +12,36 @@ from typing import Any
 from server.core.background import create_deferred_task
 from server.core.diagnostics import codes_only
 from server.knowledge.app.source_corpus import LostCorpus
-from server.memory.app.ask.identifiers import _technical_identifiers
+from server.llm import endpoint_posture
 from server.memory.app.ask.pool import _AskRun
 from server.memory.app.ask.reader import _AskReader
 from server.memory.app.ask.result import _keys_cited, _keys_of
 from server.memory.app.ask.retrieval_legs import _order_window_turns
 from server.memory.app.ask.source_context import cancel_and_drain
-from server.memory.app.ask.state import _LAST_SYNTH_MODEL, _retain_task_result
-from server.memory.app.ask.synthesis import _not_recorded_second, _synthesize
+from server.memory.app.ask.state import (
+    _LAST_SYNTH_MODEL,
+    _UNKEYED_PROMPT,
+    _premise_verdict_of_last_call,
+    _retain_task_result,
+)
+from server.memory.app.ask.synthesis import (
+    _holds_unkeyed_text,
+    _listed_by_their_own_keys,
+    _not_recorded_second,
+    _synthesize,
+    _uncached_when,
+)
 from server.memory.domain.ask_definitions import evidence_rows, holds_definitions_of_one_name
+from server.memory.domain.query_planner import technical_identifiers
+from server.memory.domain.search_types import hit_row_key
 from server.observability import degradations
 
 
 @dataclass(slots=True)
 class _AskAnswer:
     """The answer as the synthesis cascade revises it: the tier and client
-    that wrote it, what it cites, and how the deep-evidence pass ran."""
+    that wrote it, what it cites, its premise verdict, and how the deep-evidence
+    pass ran."""
 
     tier: str
     reason: str
@@ -35,6 +49,7 @@ class _AskAnswer:
     escalated: bool = False
     answer: str = ""
     cited: list[str] = dc_field(default_factory=list)
+    premise_verdict: str = ""
     first_skipped: bool = False  # the deep-first order served no excerpt answer
     when_turns_used: int = 0  # the not-recorded second reading
     # The pre-started deep selection and the client it runs on.
@@ -52,6 +67,15 @@ class _AskAnswer:
     deep_selector_used: str = ""
     deep_block_served: str = ""
     deep_extra: list[Any] = dc_field(default_factory=list)
+
+    def serve(self, answer: str, cited: list[str], premise_verdict: str | None = None) -> None:
+        """Take `answer` as the one to return, with the premise verdict its own call wrote:
+        the last call's, unless given. A later call's answer may be dropped, and its verdict
+        with it."""
+        self.answer, self.cited = answer, cited
+        self.premise_verdict = (
+            _premise_verdict_of_last_call() if premise_verdict is None else premise_verdict
+        )
 
 
 def _route_tier(
@@ -92,7 +116,7 @@ def _route_tier(
                 retrieval_risk=str(getattr(run.retrieval, "retrieval_risk", "") or ""),
                 route_agreement=float(getattr(run.retrieval, "route_agreement", 0.0) or 0.0),
                 hedged=bool(hedge_ident),
-                has_identifier=bool(run.idents) or bool(_technical_identifiers(run.query_text)),
+                has_identifier=bool(run.idents) or bool(technical_identifiers(run.query_text)),
                 evidence_tokens=sum(
                     len(str(getattr(m, "content_excerpt", "") or "")) for m in run.memories
                 )
@@ -162,11 +186,7 @@ async def _prepare_synthesis(
     # first: the cascade may hand the deep pass an escalated client.
     ans.deep_task = None
     ans.deep_task_key = None
-    _deep_upfront = (
-        "requested"
-        if str(depth or "auto") == "raw"
-        else ("temporal" if str(depth or "auto") == "auto" and temporal_question else "")
-    )
+    _deep_upfront = deep_reason(depth, temporal_question)
     # The selector runs on its own tier (the cheap client when
     # the cascade has one), not on whichever client synthesizes.
     ans.select_client = _deep_select_client(ans.client, llm_cheap, _settings)
@@ -191,13 +211,14 @@ async def _prepare_synthesis(
                 trigger=ans.deep_task_key[0],
                 selector=ans.deep_task_key[1],
                 settings=_settings,
+                held_out=run.held_out,
             )
         )
         ans.deep_task.add_done_callback(_retain_task_result)
         ans.deep_first_on = True if deep_first is None else bool(deep_first)
 
     reader.order_turns_text, reader.order_turns_note = await _order_window_turns(
-        search_input, question, _settings
+        search_input, question, _settings, held_out=run.held_out
     )
 
 
@@ -226,11 +247,11 @@ async def _first_answer(run: _AskRun, reader: _AskReader, ans: _AskAnswer, *, ll
     if ans.first_skipped:
         ans.answer, ans.cited = "", []
     else:
-        ans.answer = await _synthesize(
+        first = await _synthesize(
             ans.client, question, run.memories, reader.answer_chars, **reader.first_kwargs()
         )
         # Cite what the answer USED, not everything it saw — its [key] markers.
-        ans.cited = _keys_cited(ans.answer, run.memories)
+        ans.serve(first, _keys_cited(first, run.memories))
 
     # An answer that says the memories "do not record" the
     # asked fact is asked again over the dated raw turns that carry it.
@@ -244,13 +265,11 @@ async def _first_answer(run: _AskRun, reader: _AskReader, ans: _AskAnswer, *, ll
             reader.first_kwargs(),
             search_input=search_input,
             answer=ans.answer,
+            held_out=run.held_out,
         )
         if second.strip():
-            ans.answer, ans.cited, ans.when_turns_used = (
-                second,
-                _keys_cited(second, run.memories),
-                _nr_n,
-            )
+            ans.serve(second, _keys_cited(second, run.memories))
+            ans.when_turns_used = _nr_n
 
     # Cascade verifier: a cheap (or mid) answer that is empty,
     # cites nothing, or hedges did not do the job — pay for the strong model
@@ -264,27 +283,14 @@ async def _first_answer(run: _AskRun, reader: _AskReader, ans: _AskAnswer, *, ll
     ):
         failed = _policy.cheap_answer_failed(ans.answer, ans.cited, tier=ans.tier)
         if failed:
-            ans.answer = await _synthesize(
+            strong = await _synthesize(
                 llm,
                 question,
                 run.memories,
                 reader.answer_chars,
-                hedge_ident=reader.hedge_ident,
-                stage="ask_synthesize_strong",
-                recent_block=reader.recent_block,
-                presupposition=reader.presupposition,
-                record_note=reader.record_note,
-                inference_note=reader.inference_note,
-                temporal_derive=reader.temporal_derive,
-                chain_note=reader.chain_note,
-                knowledge_block=reader.knowledge_block,
-                intent=run.intent,
-                omitted=reader.omitted,
-                timeline=reader.timeline,
-                premise_system=reader.premise_system,
-                world_knowledge=reader.world_knowledge,
+                **reader.later_kwargs(stage="ask_synthesize_strong"),
             )
-            ans.cited = _keys_cited(ans.answer, run.memories)
+            ans.serve(strong, _keys_cited(strong, run.memories))
             ans.tier, ans.reason, ans.escalated, ans.client = (
                 _policy.STRONG,
                 f"{ans.reason}:{failed}",
@@ -311,16 +317,19 @@ def _deep_trigger(ans: _AskAnswer, *, depth: str, temporal_question: bool) -> st
     ans.deep_reason = ""
     ans.deep_keys = []
     ans.deep_chars = 0
-    depth_mode = str(depth or "auto")
-    deep_trigger = ""
     ans.deep_selector_used = ""
     ans.deep_block_served = ""
     ans.deep_extra = []
+    return deep_reason(depth, temporal_question)
+
+
+def deep_reason(depth: str, temporal_question: bool) -> str:
+    """Why the deep-evidence pass runs: "requested" on the caller's depth="raw",
+    "temporal" on a temporal question under depth="auto", "" when it does not."""
+    depth_mode = str(depth or "auto")
     if depth_mode == "raw":
-        deep_trigger = "requested"
-    elif depth_mode == "auto" and temporal_question:
-        deep_trigger = "temporal"
-    return deep_trigger
+        return "requested"
+    return "temporal" if depth_mode == "auto" and temporal_question else ""
 
 
 async def _deep_answer(
@@ -355,6 +364,7 @@ async def _deep_answer(
                 trigger=deep_trigger,
                 selector=deep_selector,
                 settings=_settings,
+                held_out=run.held_out,
             )
         ans.deep_fired = True
         ans.deep_reason = deep_trigger
@@ -363,14 +373,12 @@ async def _deep_answer(
         ans.deep_chars = int(deep.chars)
         if deep.block:
             # Make sure every opened memory is also in the excerpt list so its
-            # [memory_key] marker is citable even when it ranked past the window.
-            shown_keys = {getattr(m, "memory_key", "") for m in run.memories}
-            extra = [
-                m
-                for m in run.ranked[:pool_n]
-                if getattr(m, "memory_key", "") in deep.selected_keys
-                and getattr(m, "memory_key", "") not in shown_keys
-            ]
+            # [memory_key] marker is citable even when it ranked past the window. By row:
+            # the window can hold another user's row of the same key.
+            namespace = search_input.namespace
+            shown = {hit_row_key(m, namespace) for m in run.memories}
+            added = set(deep.selected_rows) - shown
+            extra = [m for m in run.ranked[:pool_n] if hit_row_key(m, namespace) in added]
             # The reader answers the caller's QUESTION — the scaffolded text
             # with its option block — never the retrieval stem: with the stem,
             # the deep pass answers without the options, no option program can
@@ -382,21 +390,10 @@ async def _deep_answer(
                 question,
                 run.memories + extra,
                 reader.answer_chars,
-                hedge_ident=reader.hedge_ident,
-                stage="ask_synthesize_deep",
-                recent_block=reader.recent_block,
-                presupposition=reader.presupposition,
-                record_note=reader.record_note,
-                inference_note=reader.inference_note,
-                temporal_derive=reader.temporal_derive,
-                chain_note=reader.chain_note,
-                knowledge_block=reader.knowledge_block,
-                intent=run.intent,
-                omitted=reader.omitted,
-                timeline=reader.timeline,
-                raw_evidence=deep.block,
-                world_knowledge=reader.world_knowledge,
+                **reader.later_kwargs(stage="ask_synthesize_deep", raw_evidence=deep.block),
             )
+            # Read before the excerpt call below writes its own.
+            deep_verdict = _premise_verdict_of_last_call()
             deep_cited = _keys_cited(deep_answer, run.memories + extra)
             ans.deep_block_served, ans.deep_extra = deep.block, extra
             if ans.first_skipped:
@@ -408,21 +405,21 @@ async def _deep_answer(
                     ans.deep_first_state = "single"
                 else:
                     ans.deep_first_state = "deep_failed"
-                    ans.answer = await _synthesize(
+                    excerpt = await _synthesize(
                         ans.client,
                         question,
                         run.memories,
                         reader.answer_chars,
                         **reader.first_kwargs(),
                     )
-                    ans.cited = _keys_cited(ans.answer, run.memories)
+                    ans.serve(excerpt, _keys_cited(excerpt, run.memories))
             # Keep the deeper answer unless it is strictly worse: empty, or it
             # hedges where the excerpt answer did not.
             if deep_answer.strip() and not (
                 _policy.cheap_answer_failed(deep_answer, deep_cited)
                 and not _policy.cheap_answer_failed(ans.answer, ans.cited)
             ):
-                ans.answer, ans.cited = deep_answer, deep_cited
+                ans.serve(deep_answer, deep_cited, deep_verdict)
                 ans.answered_depth = "raw"
             if ans.first_skipped and not ans.when_turns_used:
                 # The deep-first order served the deep
@@ -436,18 +433,19 @@ async def _deep_answer(
                     reader.first_kwargs(),
                     search_input=search_input,
                     answer=ans.answer,
+                    held_out=run.held_out,
                 )
                 if second.strip():
-                    ans.answer, ans.cited = second, _keys_cited(second, run.memories)
+                    ans.serve(second, _keys_cited(second, run.memories))
                     ans.when_turns_used = _nr_n
         elif ans.first_skipped:
             # The selection produced nothing to open after all (a read that
             # returned no turns): the excerpt synthesis is the answer.
             ans.deep_first_state = "empty_block"
-            ans.answer = await _synthesize(
+            excerpt = await _synthesize(
                 ans.client, question, run.memories, reader.answer_chars, **reader.first_kwargs()
             )
-            ans.cited = _keys_cited(ans.answer, run.memories)
+            ans.serve(excerpt, _keys_cited(excerpt, run.memories))
 
 
 async def _answer_with_deep_pass(
@@ -506,14 +504,14 @@ async def _mid_verify(run: _AskRun, reader: _AskReader, ans: _AskAnswer, *, llm:
     if ans.tier == _policy.MID and ans.first_skipped and ans.reason != "budget_pressure":
         failed = _policy.cheap_answer_failed(ans.answer, ans.cited, tier=ans.tier)
         if failed:
-            _esc_kwargs = reader.first_kwargs()
-            _esc_kwargs["stage"] = "ask_synthesize_strong"
+            # `stage=` by keyword: the form the stage registry's test reads.
+            _esc_kwargs = dict(reader.first_kwargs(), stage="ask_synthesize_strong")
             if ans.deep_block_served:
                 _esc_kwargs["raw_evidence"] = ans.deep_block_served
-            ans.answer = await _synthesize(
+            strong = await _synthesize(
                 llm, question, run.memories + ans.deep_extra, reader.answer_chars, **_esc_kwargs
             )
-            ans.cited = _keys_cited(ans.answer, run.memories + ans.deep_extra)
+            ans.serve(strong, _keys_cited(strong, run.memories + ans.deep_extra))
             ans.tier, ans.reason, ans.escalated, ans.client = (
                 _policy.STRONG,
                 f"{ans.reason}:{failed}",
@@ -534,11 +532,20 @@ async def _audit_answer(
     premise: Any,
     precedent_key: str,
     precedent_shape: str,
+    read_turns: bool,
+    carried: set[str | tuple[str, str]],
 ) -> tuple[Any, str, str, Any]:
     """After the answer is final: the answer-vs-citation judge (inline or
     deferred), the citation fallback, the premise and contradiction notes,
-    and the precedent store. Returns (verdict,
-    consistency note, premise note, the deferred judge run or None)."""
+    and the precedent store, which keeps no answer of an ask that read a raw
+    session turn (`read_turns`). Returns (verdict, consistency note, premise
+    note, the deferred judge run or None). The deferred judge runs after the
+    response, so it carries the answer's namespaces, `carried`, itself
+    (`endpoint_posture.carrying`). The judge's prompt holds the answer and the
+    rows it cites, so after a synthesis of the ask sent a prompt that held text
+    no memory key names (`state._UNKEYED_PROMPT`; `synthesis._holds_unkeyed_text`
+    lists the kinds) its call skips the response cache as that synthesis did
+    (`synthesis._uncached_when`)."""
     from server.core import request_work as _rw
     from server.memory.domain import synth_policy as _policy
 
@@ -551,6 +558,7 @@ async def _audit_answer(
 
     _rw.mark_stage("synthesis")
     verdict = _ac.Verdict()
+    unkeyed = _UNKEYED_PROMPT.get()  # read here: the deferred judge runs later
     _deferred_judge: Any = None
     _cons_mode = str(consistency_mode or _settings.memory_ask_consistency_mode)
     if (
@@ -571,13 +579,15 @@ async def _audit_answer(
         )
 
         async def _deferred_judge() -> Any:
-            return await _ac.check(_judge, _q, _a, _rows)
+            with endpoint_posture.carrying(carried), _uncached_when(unkeyed):
+                return await _ac.check(_judge, _q, _a, _rows)
 
     elif bool(_settings.memory_ask_consistency_check) and _cons_mode != "deferred":
         judge = llm_cheap if llm_cheap is not None else llm
-        verdict = await _ac.check(
-            judge, question, ans.answer, evidence_rows(run.memories, ans.cited)
-        )
+        with _uncached_when(unkeyed):
+            verdict = await _ac.check(
+                judge, question, ans.answer, evidence_rows(run.memories, ans.cited)
+            )
 
     # Fall back to citing all grounding memories when the model emitted no
     # parseable markers.
@@ -603,22 +613,28 @@ async def _audit_answer(
         if verdict.span:
             note = f"{note}: {verdict.span}"
     # A fresh answer becomes the precedent for its question+shape when it
-    # passed the citation contract on the excerpt window: cited, not hedged,
-    # not contradicted by its own evidence, no raw-turn evidence outside the
-    # window. The write hashes the window off the request path.
+    # passed the citation contract on the excerpt window (cited, not hedged,
+    # not contradicted by its own evidence) and the ask read no raw session
+    # turn: which turns an ask reads depends on its caller, and a stored
+    # answer is served to every caller whose window matches. The write
+    # hashes the window off the request path.
     if codes_only():
         return verdict, note, premise_text, None
     # An answer a fallback served is no precedent: its reuse would drop the `degraded`.
     # Nor is one a cut read built (a code grounding search's literal read), nor one over
     # definitions of one name: a second claim written, or an exception recorded or
     # removed, changes the right answer and no row of the window. Nor one over a row a
-    # memory it rests on changed under: settling that note changes no row either.
+    # memory it rests on changed under: settling that note changes no row either. Nor one
+    # over a hit that prints text no memory key names, or that quotes a memory whose key
+    # no hit of the window has: a precedent lists each hit under its own key alone, and a
+    # delete by the key of a memory the hit quotes or restates would not find the row.
     _precedent_eligible = bool(
         precedent_key
         and marked_cited
         and not holds_definitions_of_one_name(run.memories)
         and not any(getattr(m, "upstream_changed", None) for m in run.memories)
-        and not ans.deep_fired
+        and _listed_by_their_own_keys(run.memories)
+        and not read_turns
         and not _policy.cheap_answer_failed(ans.answer, ans.cited)
         and degradations.keepable()
     )
@@ -639,6 +655,7 @@ async def _audit_answer(
             window=list(run.memories),
             synth_model=_prec_synth_model,
             retrieved_at=run.retrieved_at,
+            scopes=run.precedent_scopes,
         )
 
     _deferred_run: Any = None
@@ -690,20 +707,29 @@ async def _run_deep_pass(
     trigger: str,
     selector: str,
     settings: Any,
+    held_out: bool,
 ) -> Any:
     """The deep-evidence selection over the ranked pool —
-    shared by the serial call and the pre-started task."""
+    shared by the serial call and the pre-started task. When `held_out` (the ask's pool
+    holds probationary rows out), the turns it opens leave out what probation holds.
+    The selector's prompt lists each candidate's excerpt, the ranked rows past the window
+    too: its cache row lists them by the keys the ask published for its pool and its
+    ranked rows (`synthesis._publish_window_keys`), and when its prompt holds text no
+    memory key names (`synthesis._holds_unkeyed_text` lists the kinds) its call skips the
+    response cache (`synthesis._uncached_when`)."""
     from server.memory.app.deep_evidence import deep_evidence_pass
 
     pool_n = int(settings.memory_ask_deep_evidence_pool)
-    return await deep_evidence_pass(
-        llm=client if selector == "llm" else None,
-        question=search_input.query,
-        candidates=ranked[:pool_n] or memories,
-        org=str(getattr(search_input, "org", "") or ""),
-        namespace=str(getattr(search_input, "namespace", "") or ""),
-        reason=trigger,
-        max_memories=int(settings.memory_ask_deep_evidence_max_memories),
-        max_chars_per_memory=int(settings.memory_ask_deep_evidence_max_chars_per_memory),
-        max_chars_total=int(settings.memory_ask_deep_evidence_max_chars),
-    )
+    candidates = ranked[:pool_n] or memories
+    with _uncached_when(_holds_unkeyed_text(candidates)):
+        return await deep_evidence_pass(
+            llm=client if selector == "llm" else None,
+            question=search_input.query,
+            candidates=candidates,
+            search_input=search_input,
+            reason=trigger,
+            max_memories=int(settings.memory_ask_deep_evidence_max_memories),
+            max_chars_per_memory=int(settings.memory_ask_deep_evidence_max_chars_per_memory),
+            max_chars_total=int(settings.memory_ask_deep_evidence_max_chars),
+            held_out=held_out,
+        )

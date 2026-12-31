@@ -5,49 +5,81 @@ path) and filters search. A row stored before the pattern existed stays in the t
 and readers that do not go through search still see it. The sweep finds the live rows a
 pattern matches — inside the caller's org, and inside the namespace for a
 namespace-scoped pattern — and tombstones them through the one by-id funnel that also
-mirrors the tombstone onto the embeddings table, leaving a `memory_drops` row per
-pattern so the ledger says what a Refuse removed, and a `memory.tombstoned` event per
-row for the namespace's webhooks. A token narrowed to one user never
+mirrors the tombstone onto the embeddings table. `memory_drops` records the rows removed
+by namespace, so the ledger says what a Refuse removed, and the namespace's webhooks get
+a `memory.tombstoned` event per row. It matches every row of the pattern's scope, the
+namespace's derived shadow and, for an org pattern, every namespace of the org included,
+and answers, announces and records only those the caller's label scope admits: a match
+the caller cannot read is tombstoned unannounced and uncounted, as memory.delete removes
+a version it does not serve, its statements as private work that notes no label for the
+request's audit rows. Neither the answer, the request's figures, its ledger row's
+arguments nor its governance record say whether there were such matches: the sweep holds
+its request's store figures back (the match query reads their bytes), and writes its
+record whatever it matched. Two channels still can. The response time, with the ledger
+row's timings, grows with their tombstones: up to `limit` of them and, under Postgres,
+every such parked head, each part of them a protection read, a head read and an insert.
+The CPU of the match query, which sorts and returns them, is the request's, and
+`cost.summary` joins it to the request by its id. A token narrowed to one user never
 reaches a sweep (no blacklist op is in NARROW_SAFE_OPS).
 
-Matching is the SQL twin of `server.memory.app.blacklist_guard.find_match`: `position(value,
-pattern) > 0` for a substring pattern (case-sensitive, like the in-process
-check) and `match(value, pattern)` for a regex. Both run RE2, and the write path
-compiles with `.` matching a newline as ClickHouse does, so a sweep tombstones the
-rows a write of the same value would be refused for.
+Matching is the SQL twin of `server.memory.app.blacklist_guard.find_match`:
+`positionCaseInsensitiveUTF8(value, pattern) > 0` for a substring pattern (in any case, like
+the in-process check) and `match(value, pattern)` for a regex, as written. Both regex
+matchers run RE2, and the write path compiles with `.` matching a newline as ClickHouse
+does, so a sweep tombstones the rows a write of the same value would be refused for. The
+match reads with sequential consistency, and each head read for its tombstone is judged
+again in process: one whose text a writer has changed since stays when the pattern no
+longer matches it. The tombstone lands only over the head judged: a write, a copy or a
+delete that lands first refuses it, and the sweep reads and judges the row again. A write
+that read its key before the tombstone and lands after it starts over
+(`store.write_fence.checked_write`), so it is checked against the pattern too.
 
 Under the Postgres authority ClickHouse may trail it. The sweep first waits until
 ClickHouse holds the memory rows committed in the pattern's scope (503
-PROJECTION_BEHIND past the bound), matches with a sequential read, then reaches the live
-heads ClickHouse keeps refusing (a parked delivery) a page at a time, and judges every
-head the authority holds with the same match, so it tombstones only what the authority
-still serves matching.
+PROJECTION_BEHIND past the bound), then reaches the live heads ClickHouse keeps refusing
+(a parked delivery) a page at a time, and the heads it judges are the authority's.
 """
 
 from __future__ import annotations
 
+import asyncio
+import functools
 import itertools
 import logging
 from collections.abc import Callable
-from contextlib import nullcontext
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime
 from operator import itemgetter
 from typing import Any
 
-from server.core import pg
-from server.core.caller_regex import compile_caller_regex
-from server.core.ch import sequential_reads
+from server.core import audit_label, governance_journal, label_scope, naming, pg, request_work
+from server.core.ch import sequential_reads, uncounted_in_request
 from server.core.datetimes import naive_utc_now
 from server.core.error_summary import error_summary
 from server.core.errors import LoomServerError, ValidationError, caller_text
 from server.core.logging_config import log_value
 from server.memory.app import webhooks
+from server.memory.app.provenance import writer_actor
 from server.memory.domain.expire_reasons import SWEEP_REASON_PREFIX
+from server.memory.domain.protection import protected_sql
+from server.memory.store import protection_gate
+from server.memory.store.lifecycle import CONTENDED_TRIES
+from server.memory.store.pg_memory import AdmissionContendedError
 from server.memory.store.rows import MemoryRow, stored_value_text
 from server.settings import settings
 
 log = logging.getLogger(__name__)
+
+# not a setting: the rows one insert tombstones. It holds the write fence of each of its
+# keys until it ends, and compares each head on the event loop, so a whole sweep in one
+# insert would stop the writes of its keys for as long as it runs and meet more moved heads.
+PART_ROWS = 500
+
+# A sweep judges a page of texts, which takes seconds under a costly regex: on a thread of
+# its own, one sweep at a time in a process, so it holds neither the event loop nor the
+# threads a write's check waits for (`blacklist_guard.MATCHER_THREADS`).
+_JUDGE = ThreadPoolExecutor(max_workers=1, thread_name_prefix="loom-sweep")
 
 
 @dataclass(frozen=True)
@@ -57,31 +89,35 @@ class SweepResult:
     tombstoned: int
     truncated: bool
     error: str = ""
+    protected: int = 0  # matched rows left, for only a person may delete them
 
 
 def sweep_where(pattern_type: str, scope: str, namespace: str) -> tuple[str, dict[str, Any]]:
-    """The predicate's variable part and its params (org/pattern added by caller)."""
+    """The predicate's variable part and its params (org/pattern added by caller). A
+    namespace pattern matches the namespace and its derived shadow."""
     parts = ["org = {org:String}", "tombstoned_at IS NULL", "status != 'tombstoned'"]
     params: dict[str, Any] = {}
     if scope == "namespace":
-        parts.append("namespace = {ns:String}")
-        params["ns"] = namespace
+        parts.append("namespace IN {names:Array(String)}")
+        params["names"] = naming.key_names(namespace)
     if pattern_type == "regex":
         parts.append("match(value, {pat:String})")
     else:
-        parts.append("position(value, {pat:String}) > 0")
+        parts.append("positionCaseInsensitiveUTF8(value, {pat:String}) > 0")
     return " AND ".join(parts), params
 
 
 def _matcher(pattern: str, pattern_type: str) -> Callable[[str], bool]:
-    """The sweep's ClickHouse predicate on a value's stored text: a substring, or the RE2
-    pattern the write path runs (`.` matching a newline, as ClickHouse's `match` has it)."""
+    """The sweep's ClickHouse predicate on a value's stored text: a substring in any case,
+    or the RE2 pattern the write path runs (`.` matching a newline, as ClickHouse's `match`
+    has it)."""
     if pattern_type == "regex":
         from server.memory.app.blacklist_guard import compile_regex
 
         compiled = compile_regex(pattern)
         return lambda text: compiled.search(text) is not None
-    return lambda text: pattern in text
+    folded = pattern.lower()
+    return lambda text: folded in text.lower()
 
 
 def sweep_error_text(e: Exception) -> str:
@@ -95,7 +131,12 @@ def sweep_error_text(e: Exception) -> str:
 @dataclass
 class _Tombstoner:
     """A sweep's tombstones, a namespace at a time (one restored from another's snapshot
-    keeps the memory ids), each group announced and recorded as it lands."""
+    keeps the memory ids) and `PART_ROWS` rows at a time, each part the caller may read
+    announced as it lands and the namespace's recorded in one drop row. A tombstone lands
+    only over the head it judged, so `landed` holds the rows deleted and no other. A row the
+    namespace's protection keeps from the caller stays (`protected`, of the rows the caller
+    reads). A row whose head kept moving stays too, and `refused` holds its refusal for the
+    sweep to raise once it has judged every other row."""
 
     org: str
     pattern_id: str
@@ -103,28 +144,146 @@ class _Tombstoner:
     skip: Callable[[MemoryRow], bool]
     when: datetime = field(default_factory=naive_utc_now)
     landed: list[tuple[str, str]] = field(default_factory=list)  # (namespace, memory_id)
+    protected: set[tuple[str, str]] = field(default_factory=set)
+    refused: AdmissionContendedError | None = None
 
     @property
     def reason(self) -> str:
         return f"{SWEEP_REASON_PREFIX}{self.pattern_id}"[:512]
 
-    async def tombstone(self, ids: set[tuple[str, str]]) -> None:
-        import server.memory.store as memory_repo
+    async def tombstone(self, ids: set[tuple[str, str]], *, announced: bool = True) -> None:
+        """Tombstone `ids`, (namespace, memory_id) pairs; unless `announced`, rows the
+        caller may not read: no webhook, drop row, count or failure names them, their
+        statements run uncounted in the request (`ch.uncounted_in_request`), and no audit
+        row of the request takes their labels (`audit_label.unnoted`), so the call's ledger
+        row keeps its arguments as without them. Those a failure leaves stay live for the
+        next sweep, as a delete leaves a version it does not serve."""
+        if announced:
+            await self._tombstone(ids, announced=True)
+            return
+        with uncounted_in_request(), audit_label.unnoted():
+            await self._tombstone(ids, announced=False)
+
+    async def _tombstone(self, ids: set[tuple[str, str]], *, announced: bool) -> None:
         from server.memory.app.drops import record_drop
 
         for ns, group in itertools.groupby(sorted(ids), key=itemgetter(0)):
-            done = await memory_repo.tombstone_cascade_by_ids(
-                self.org,
-                [mid for _, mid in group],
-                when=self.when,
-                update=lambda _e: {"expire_reason": self.reason},
-                ch=self.ch,
-                namespace=ns,
-                skip=self.skip,
-            )
-            await webhooks.announce([("memory.tombstoned", change) for change in done])
-            record_drop(self.org, ns, "blacklist.sweep", f"pattern:{self.pattern_id}", n=len(done))
-            self.landed.extend((ns, str(change["memory_id"])) for change in done)
+            matched = [mid for _, mid in group]
+            before = len(self.landed)
+            try:
+                for part in itertools.batched(matched, PART_ROWS):
+                    await self._tombstone_part(ns, list(part), announced=announced)
+            except Exception as e:
+                if announced:
+                    raise
+                # an error would say such matches exist
+                self._log_unread(error_summary(e))
+            finally:
+                # In a failure too: the ledger names what the parts before it removed.
+                if n := len(self.landed) - before:
+                    record_drop(self.org, ns, "blacklist.sweep", f"pattern:{self.pattern_id}", n=n)
+
+    async def _tombstone_part(self, ns: str, ids: list[str], *, announced: bool) -> None:
+        """Tombstone the rows of a part. A part with a head that moved since it was read
+        lands nothing: it is read and judged again in halves, down to the row that moved,
+        which gets `CONTENDED_TRIES` tries. A busy fence is no moved head: it ends the sweep,
+        since each try waits up to the write limit."""
+        waiting = [(ids, 1)]
+        while waiting:
+            part, tried = waiting.pop()
+            write = functools.partial(self._tombstone_in, ns, part, announced=announced)
+            try:
+                done = await protection_gate.rejudged(write)
+            except AdmissionContendedError as e:
+                if len(part) > 1:
+                    half = len(part) // 2
+                    waiting += [(part[half:], 1), (part[:half], 1)]
+                elif tried < CONTENDED_TRIES:
+                    waiting.append((part, tried + 1))
+                elif announced:
+                    self.refused = e
+                else:
+                    self._log_unread(error_summary(e))
+                continue
+            if announced:
+                # Before the events: a cancel between the two leaves no landed row unnamed.
+                self.landed.extend((ns, str(change["memory_id"])) for change in done)
+                await webhooks.announce([("memory.tombstoned", change) for change in done])
+
+    def _log_unread(self, why: str) -> None:
+        log.warning(
+            "blacklist sweep %s: matches the caller does not read stay: %s",
+            log_value(self.pattern_id),
+            why,
+        )
+
+    async def _tombstone_in(
+        self, ns: str, ids: list[str], *, announced: bool
+    ) -> list[dict[str, Any]]:
+        """One pass over the matches of a namespace: the rows it tombstoned. A protected
+        row stays, counted once the pass lands (a refused one is judged again), and
+        answered only when the caller reads it (`announced`)."""
+        import server.memory.store as memory_repo
+
+        leaves = await protection_gate.skipper(self.org, ns, "delete", counted=False, ch=self.ch)
+        kept: set[tuple[str, str]] = set()
+
+        def stays(head: MemoryRow) -> bool:
+            if self.skip(head):
+                return True
+            if left := leaves(head):
+                kept.add((ns, str(head.memory_id)))
+            return left
+
+        # `stays` judges the current text, and after a refused commit the version that
+        # commit judged.
+        done = await memory_repo.tombstone_cascade_by_ids(
+            self.org,
+            ids,
+            when=self.when,
+            update=lambda _e: {"expire_reason": self.reason},
+            ch=self.ch,
+            namespace=ns,
+            skip=stays,
+            skip_on=_JUDGE,
+        )
+        if kept:
+            protection_gate.count_skipped("delete", len(kept))
+        if announced:
+            self.protected |= kept
+        return done
+
+
+async def _tombstone_parked(
+    tombstoner: _Tombstoner,
+    matches: Callable[[str], bool],
+    *,
+    scoped: str | None,
+    reader: label_scope.LabelScope,
+    seen: set[tuple[str, str]],
+    limit: int,
+) -> None:
+    """Under Postgres: tombstone every parked head of the pattern's scope it matches (a
+    namespace pattern's namespace and its derived shadow, or every namespace of the org),
+    `limit` a page, but those ClickHouse matched (`seen`). Each is judged here, from the
+    text the page read; the cascade judges its own read. Only one the caller's scope
+    admits, by its name and label columns, is answered for."""
+    from server.memory.store import pg_memory
+
+    names = None if scoped is None else naming.key_names(scoped)
+    after: tuple[str, int] | None = None
+    while True:
+        page = await pg_memory.parked_heads(tombstoner.org, names, after=after, limit=limit)
+        unseen = [h for h in page if (h.namespace, h.memory_id) not in seen]
+        held = await asyncio.get_running_loop().run_in_executor(
+            _JUDGE, lambda rows: [h for h in rows if matches(h.value_text)], unseen
+        )
+        matched = {(h.namespace, h.memory_id): label_scope.admits(h, reader) for h in held}
+        await tombstoner.tombstone({m for m, read in matched.items() if read})
+        await tombstoner.tombstone({m for m, read in matched.items() if not read}, announced=False)
+        if len(page) < limit:
+            return
+        after = (page[-1].namespace, page[-1].seq)
 
 
 async def sweep_pattern(
@@ -138,41 +297,58 @@ async def sweep_pattern(
     limit: int | None = None,
     ch: Any = None,
 ) -> SweepResult:
-    """Tombstone the live rows the pattern matches: up to `limit` that ClickHouse matched,
-    and under Postgres every live head whose row ClickHouse keeps refusing, a page at a
+    """Tombstone the live rows the pattern matches: up to `limit` that ClickHouse matched
+    and the caller reads, `truncated` when there are more, as many it does not read, and
+    under Postgres every live head whose row ClickHouse keeps refusing, a page at a
     time (so a sweep takes longer with the parked backlog `GET /v1/health?include=postgres`
     reports). A failed match query is answered in `error`, as is a failure after a row
     may have landed, with what is known to have; one while tombstoning before that
-    raises."""
+    raises. A failure over matches the caller does not read is answered as if they had not
+    matched: they stay for the next sweep."""
     if limit is None:
         limit = settings.memory_blacklist_sweep_limit
+    # The match query reads the matches the caller cannot read too, and its bytes would
+    # say whether there are any: the request's `Server-Timing` and ledger row carry no
+    # statement figures, whatever it matched.
+    request_work.withhold_store_parts()
     from server.core.repo_base import _default_client
     from server.memory.app.search import pg_validation
     from server.memory.store import pg_memory
 
-    if pattern_type == "regex":
-        # ClickHouse's match() is RE2: a pattern RE2 refuses is the caller's to fix, and
-        # RE2's reason names only the pattern.
-        try:
-            compile_caller_regex(pattern)
-        except ValidationError as e:
-            return SweepResult(pattern_id, 0, 0, False, error=e.message[:200])
+    # A regex the write path cannot run is the caller's to fix, and the reason names only
+    # the pattern.
+    try:
+        matches = _matcher(pattern, pattern_type)
+    except ValidationError as e:
+        return SweepResult(pattern_id, 0, 0, False, error=e.message[:200])
     ch = ch or _default_client()
     authority = pg.enabled()
     where, params = sweep_where(pattern_type, scope, namespace)
     params.update({"org": org, "pat": pattern, "lim": int(limit) + 1})
     scoped = namespace if scope == "namespace" else None
-    await pg_validation.admit(org, None if scoped is None else [scoped], owed=pg_memory.MEMORY_ROW)
+    # Each match is judged by the caller's label scope: one it may not read is removed
+    # too, and never answered or announced.
+    reader = await label_scope.scope(org, None if scoped is None else [scoped])
+    served = label_scope.namespaces_sql(
+        label_scope.without_requested(reader), params, table="loom.memory"
+    )
+    # The rows the match reads: the namespace's and its derived shadow's (`sweep_where`).
+    await pg_validation.admit(
+        org, None if scoped is None else naming.key_names(scoped), owed=pg_memory.MEMORY_ROW
+    )
     try:
-        # Under Postgres every head the authority holds is judged by ClickHouse's match.
-        matches = _matcher(pattern, pattern_type) if authority else None
         # A write acts on what it reads: a row published moments ago is matched too.
-        with sequential_reads() if authority else nullcontext():
+        with sequential_reads():
+            # A page of the matches the caller reads and one of the rest, so a match it
+            # cannot read never takes a read one's place or reads as more to sweep.
             rows = await ch.query_all(
                 f"""
-                SELECT memory_id, namespace FROM loom.memory FINAL
+                SELECT memory_id, namespace, {served} AS served FROM loom.memory FINAL
                 WHERE {where}
-                LIMIT {{lim:UInt32}}
+                -- the rows a person stands behind come last: the sweep leaves them where
+                -- the rule is on
+                ORDER BY {protected_sql()}
+                LIMIT {{lim:UInt32}} BY served
                 """,
                 params=params,
             )
@@ -188,32 +364,66 @@ async def sweep_pattern(
         )
 
     def no_match(head: Any) -> bool:
-        return matches is not None and not matches(stored_value_text(head))
+        return not matches(stored_value_text(head))
 
-    truncated = len(rows) > limit
-    rows = rows[:limit]
-    found = {(str(r["namespace"]), str(r["memory_id"])) for r in rows}
+    read = [(str(r["namespace"]), str(r["memory_id"])) for r in rows if r["served"]]
+    unread = [(str(r["namespace"]), str(r["memory_id"])) for r in rows if not r["served"]]
+    truncated = len(read) > limit
+    found, hidden = set(read[:limit]), set(unread[:limit])
     tombstoner = _Tombstoner(org, pattern_id, ch, no_match)
 
     def result(error: str = "") -> SweepResult:
-        # What ClickHouse matched, and the parked heads it tombstoned.
+        # What ClickHouse matched that the caller reads, and the parked heads it tombstoned or
+        # left protected.
         landed = tombstoner.landed
         unseen = sum(row not in found for row in landed)
-        return SweepResult(pattern_id, len(rows) + unseen, len(landed), truncated, error)
+        kept = tombstoner.protected
+        unseen += len(kept - found)
+        return SweepResult(
+            pattern_id, len(found) + unseen, len(landed), truncated, error, protected=len(kept)
+        )
 
+    # The record names the pattern, which the journal seals; `loom reconcile` lists it for
+    # re-issue, or the republication carries it. A long one is named by its SHA-256; its
+    # row keeps the text. A sweep that matches nothing is recorded too: a record only when
+    # it matched would say whether it matched rows the caller cannot read, and under
+    # Postgres the parked heads are judged page by page inside it.
+    removal = governance_journal.removal(
+        "blacklist.sweep",
+        org=org,
+        namespace=namespace,
+        body={
+            "pattern_id": pattern_id,
+            **governance_journal.text_field("pattern", pattern),
+            "pattern_type": pattern_type,
+            "scope": scope,
+        },
+        actor=writer_actor(),
+        filed_on="namespace" if scope == "namespace" else "org",
+    )
     try:
-        await tombstoner.tombstone(found)
-        after: tuple[str, int] | None = None
-        while matches is not None:  # under Postgres
-            page = await pg_memory.parked_heads(org, scoped, after=after, limit=limit)
-            # Judged here, from the text the page read; the cascade judges its own read too.
-            await tombstoner.tombstone(
-                {(h.namespace, h.memory_id) for h in page if matches(h.value_text)} - found
-            )
-            if len(page) < limit:
-                break
-            after = (page[-1].namespace, page[-1].seq)
+        async with removal:
+            await tombstoner.tombstone(found)
+            await tombstoner.tombstone(hidden, announced=False)
+            if authority:
+                seen = found | hidden
+                await _tombstone_parked(
+                    tombstoner, matches, scoped=scoped, reader=reader, seen=seen, limit=limit
+                )
+            if tombstoner.refused is not None:
+                raise tombstoner.refused
     except Exception as e:  # once a row may have landed, the answer names what did
+        if not found and not authority:
+            # On ClickHouse with no match the caller reads, it answers as a sweep that
+            # matched nothing whether or not it matched others: an error would say which.
+            log.warning(
+                "blacklist sweep %s: no match the caller reads, and any other stays: %s",
+                log_value(pattern_id),
+                error_summary(e),
+            )
+            return result()
+        # By the rows the caller reads alone: which answer it gets would else say that it
+        # has matches it cannot read.
         if not tombstoner.landed and not pg.may_have_committed(e):
             raise
         # A summary only: the rows this path writes match the pattern, often a secret.

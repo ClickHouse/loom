@@ -23,6 +23,7 @@ from server.auth.jwt import new_jti
 from server.auth.oauth_store import CodeReplayed, Device, token_id
 from server.auth.org_connections import DEPLOYMENT_IDP, Via
 from server.core import pg
+from server.core.secrets_at_rest import SealingUnavailable
 from server.core.ttl_cache import TtlCache
 from server.observability import audit
 from server.settings import settings
@@ -156,7 +157,9 @@ async def device_authorization(request: Request) -> JSONResponse:
     )
 
 
-async def _code_form(user_code: str, error: str = "", status_code: int = 200) -> Response:
+async def _code_form(
+    user_code: str, error: str = "", status_code: int = 200, headers: dict[str, str] | None = None
+) -> Response:
     sign_in = (
         '<button type="submit">Continue with single sign-on</button>'
         if await oauth.sso_offered()
@@ -178,6 +181,7 @@ async def _code_form(user_code: str, error: str = "", status_code: int = 200) ->
 {sign_in}
 </form>""",
         status_code,
+        headers,
     )
 
 
@@ -226,6 +230,11 @@ async def device_sign_in(request: Request) -> Response:
         return await _code_form(typed, "Too many failed sign-ins. Try again later.", 429)
     if identity is None:
         return await _code_form(typed, "Invalid email or password.", 401)
+    try:
+        await oauth.admit_password_session(identity, address=address)
+    except oauth.OAuthError as e:  # 429 past a limit or busy, 503 the limits unread
+        said = e.description or "Sign-in is unavailable right now. Try again in a minute."
+        return await _code_form(typed, said, e.status_code, e.headers)
     return await signed_in(user_code, identity, "")
 
 
@@ -314,6 +323,11 @@ async def signed_in(
     except claims.Busy:
         await _revoke_all([(upstream_refresh, via)])
         return _busy_page()
+    except SealingUnavailable:  # the IdP's token has nowhere to be kept
+        await _revoke_all([(upstream_refresh, via)])
+        return oauth.sign_in_unavailable(
+            oauth.restart_url({"kind": "device", "user_code": user_code})
+        )
     await _revoke_all(dropped)
     if device is None:
         return _expired_page()
@@ -412,9 +426,13 @@ async def device_approve(request: Request) -> Response:
         ):
             return _expired_page()
         via = Via.from_session(device)
-        # The org connection it signed in through may have changed since: then it mints nothing.
+        # The org connection it signed in through may have changed since: then it mints
+        # nothing, and is saved denied with no token. So is a record whose IdP token does
+        # not open. A rotated root secret leaves none here: the user code that finds the
+        # record is keyed with that secret.
         if approved and (
-            await scim.refuses_subject(
+            device.get("upstream_lost")
+            or await scim.refuses_subject(
                 device["subject"],
                 org=device["org"],
                 verified_email=device.get("verified_email", ""),

@@ -9,6 +9,7 @@ import contextlib
 import hashlib
 import logging
 import math
+import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime
@@ -28,10 +29,17 @@ from server.code.app.index import erasing
 from server.code.app.index.entry_lock import entry_lease_ttl_s
 from server.code.app.spans import set_code_span_attributes
 from server.code.domain.index.blame_range import sha_text
-from server.code.store.index import CodeRepo
-from server.core import errors, leases, pg
+from server.code.store.index import CodeRepo, pg_scip_jobs, scip_objects, upload_jobs
+from server.core import errors, leases, pg, pg_lease, rmt_carry
 from server.core.background import TaskSet
-from server.core.errors import LoomServerError, NotFoundError, ValidationError, stored_caller_text
+from server.core.datetimes import to_naive_utc
+from server.core.errors import (
+    LoomServerError,
+    NotFoundError,
+    OverloadedError,
+    ValidationError,
+    stored_caller_text,
+)
 from server.core.ttl_cache import TtlCache
 from server.settings import settings
 
@@ -46,51 +54,49 @@ _REFRESH_LOCKS: TtlCache[tuple[str, str], asyncio.Lock] = TtlCache(
 _REFRESH_TASKS = TaskSet()
 
 
-# A refresh holds the namespace's lease while it runs. ClickHouse-only, CI calls that land
-# on different replicas then run one pass, not one each; in Postgres mode the ingest pass
-# holds it too, for each entry it runs, so that pass and a refresh never index one entry at
-# once. A dead holder's lease expires after the entry lock's TTL (`entry_lease_ttl_s`).
+# The writers that index an entry from git hold the entry's refresh lease while they write
+# its rows: the ingest pass for each entry it runs, a refresh, `loom code backfill` and
+# `loom code reconcile --heal`, so no two of them index one entry at once. The embed writers
+# take none. `loom code ship` holds it while it reads the entry's rows. A dead holder's
+# lease expires after the entry lock's TTL (`entry_lease_ttl_s`).
 def refresh_lease_name(org: str, ns: str) -> str:
     return f"code_refresh:{quote(org, safe='')}/{quote(ns, safe='')}"
 
 
-async def _take_lease(org: str, ns: str) -> leases.Lease | None:
-    """ClickHouse-only, the namespace's deployment-wide refresh lease, without waiting;
-    None when the store cannot be asked (the process lock alone). LeaseBusy when another
-    process holds it."""
-    name = refresh_lease_name(org, ns)
-    try:
-        lease = await leases.take(name, ttl_s=entry_lease_ttl_s())
-    except leases.LeaseUnavailable as e:
-        logger.warning("code.refresh lease %s: %s", name, e.__cause__ or e)
-        return None
-    if lease is None:
-        raise leases.LeaseBusy(name)
-    return lease
+def refresh_lease_holder(who: str) -> str:
+    """The holder string each taker of the refresh lease uses: what it is, then its
+    process, so a waiter can say what holds the lease."""
+    return f"{who} on {leases.default_holder()}"
 
 
-def _renewed(lease: leases.Lease | None) -> contextlib.AbstractAsyncContextManager[object]:
-    """`lease` renewed for the block and released after; nothing without one."""
-    return lease.renewed() if lease is not None else contextlib.nullcontext()
+def command_refresh_lease(
+    org: str, ns: str, who: str, on_wait: Callable[[str], None]
+) -> contextlib.AbstractAsyncContextManager[leases.Lease]:
+    """The refresh lease a command holds for the block while it writes or reads the entry's
+    rows (`leases.cluster_lease`). It waits as long as an ingest pass may hold the lease,
+    the `code_ingest` deadline, and tells `on_wait` each holder it waits for."""
+    from server.workers.registry import pass_deadline_seconds
 
-
-@contextlib.asynccontextmanager
-async def _held_taken(lock: asyncio.Lock, lease: leases.Lease | None) -> AsyncIterator[bool]:
-    """ClickHouse-only, the lease taken before, renewed (and released) from before the
-    lock wait, so a refresh cancelled while it waits gives it up too, then the lock."""
-    async with _renewed(lease), lock:
-        yield True
+    return leases.cluster_lease(
+        refresh_lease_name(org, ns),
+        ttl_s=entry_lease_ttl_s(),
+        wait_s=pass_deadline_seconds("code_ingest"),
+        holder=refresh_lease_holder(who),
+        on_wait=on_wait,
+    )
 
 
 @contextlib.asynccontextmanager
-async def _held_waited(org: str, ns: str, lock: asyncio.Lock, wait_s: float) -> AsyncIterator[bool]:
-    """In Postgres mode, the lock, so a trigger here meanwhile answers `already_running`,
-    then the refresh lease once its holder gives it up, within `wait_s`; False when it
-    stayed held. LeaseUnavailable when the store did not answer: the refresh runs no pass
-    then, as the ingest pass runs no entry whose lease it could not take."""
+async def _held(org: str, ns: str, lock: asyncio.Lock, wait_s: float) -> AsyncIterator[bool]:
+    """The lock, so a trigger here meanwhile answers `already_running`, then the refresh
+    lease once its holder gives it up, within `wait_s`; False when it stayed held.
+    LeaseUnavailable when the store did not answer: the refresh runs no pass then, as the
+    ingest pass runs no entry whose lease it could not take."""
     async with lock:
         name = refresh_lease_name(org, ns)
-        lease = await leases.take(name, ttl_s=entry_lease_ttl_s(), wait_s=wait_s)
+        lease = await leases.take(
+            name, ttl_s=entry_lease_ttl_s(), wait_s=wait_s, holder=refresh_lease_holder("a refresh")
+        )
         if lease is None:
             yield False
             return
@@ -99,10 +105,12 @@ async def _held_waited(org: str, ns: str, lock: asyncio.Lock, wait_s: float) -> 
 
 
 async def _settle_links(org: str, ns: str, by: float) -> None:
-    """Follow the namespace's memory links and document anchors to the head the pass
-    indexed, together, until loop time `by`, so their state is current when the refresh
-    answers, not a worker interval later. Never raises."""
-    await asyncio.gather(_settle_memory(org, ns, by), _settle_documents(org, ns, by))
+    """Follow the namespace's memory links, document anchors and vocabulary refs to the
+    head the pass indexed, together, until loop time `by`, so their state is current when
+    the refresh answers, not a worker interval later. Never raises."""
+    await asyncio.gather(
+        _settle_memory(org, ns, by), _settle_documents(org, ns, by), _settle_vocabulary(org, ns, by)
+    )
 
 
 async def _settle_memory(org: str, ns: str, by: float) -> None:
@@ -121,6 +129,16 @@ async def _settle_documents(org: str, ns: str, by: float) -> None:
     from server.knowledge.app import anchor_pass
 
     await _settled("document anchors", org, ns, by, lambda: anchor_pass.follow_repository(org, ns))
+
+
+async def _settle_vocabulary(org: str, ns: str, by: float) -> None:
+    """One slice of the vocabulary refs follow until `by`, left to its worker as the other
+    legs leave theirs."""
+    from server.identity.app import ontology_refs_pass
+
+    await _settled(
+        "vocabulary refs", org, ns, by, lambda: ontology_refs_pass.follow_repository(org, ns)
+    )
 
 
 async def _settled(
@@ -161,13 +179,11 @@ async def _refresh_pass(org: str, ns: str) -> None:
     )
 
 
-async def _one_refresh(
-    org: str, ns: str, held: contextlib.AbstractAsyncContextManager[bool]
-) -> bool:
-    """Whether a refresh's ingest pass ran to its end, under `held` (`_held_taken`,
-    `_held_waited`). An error taking `held` goes up: no pass ran."""
+async def _one_refresh(org: str, ns: str, lock: asyncio.Lock, wait_s: float) -> bool:
+    """Whether a refresh's ingest pass ran to its end, under the lock and the lease
+    (`_held`), waited for up to `wait_s`. An error taking them goes up: no pass ran."""
     try:
-        async with held as free:
+        async with _held(org, ns, lock, wait_s) as free:
             if not free:
                 logger.info("code.refresh(%s/%s): the lease stayed held; no pass ran", org, ns)
                 return False
@@ -190,9 +206,7 @@ async def handle_code_refresh(input: CodeRefreshInput) -> CodeRefreshOutput:
     agents see the new code in seconds instead of waiting out the poll
     interval. Runs the SAME ingest pass the worker runs (same watermark,
     same idempotent upserts), scoped to the addressed namespace, under the
-    namespace's lease across every replica. ClickHouse-only, concurrent triggers for
-    one namespace coalesce wherever they land, and a trigger racing the poller runs
-    beside it, harmlessly. In Postgres mode the poller's pass holds the lease of each
+    namespace's lease across every replica. The poller's pass holds the lease of each
     entry it runs, and may have fetched before the push: a trigger waits for the lease,
     whoever holds it, then runs its own pass, so only triggers on one replica coalesce;
     with `wait`, a wait the lease store cannot answer fails the call (503).
@@ -255,28 +269,16 @@ async def handle_code_refresh(input: CodeRefreshInput) -> CodeRefreshOutput:
         head_before=head_before,
     )
     # A fast answer for a pass already running or waiting here, not exclusion: two
-    # triggers can both get past it; the lease, or without one the lock, orders them.
+    # triggers can both get past it; the lease orders them.
     if lock.locked():
         return already_running
-    lease: leases.Lease | None = None
-    if not pg.enabled():
-        try:
-            lease = await _take_lease(org, ns)
-        except leases.LeaseBusy:
-            return already_running
-
-    def held(wait_s: float) -> contextlib.AbstractAsyncContextManager[bool]:
-        if pg.enabled():
-            return _held_waited(org, ns, lock, wait_s)
-        return _held_taken(lock, lease)
-
     loop = asyncio.get_running_loop()
     if input.wait:
         # the links are followed in what the pass leaves of the wait, and never fail it
         wait_ends = loop.time() + input.wait_timeout_seconds
         # the wait for a pass that holds the lease counts against the timeout too; a wait
         # the lease store does not answer fails the call (503), so CI sends it again
-        one = _one_refresh(org, ns, held(math.inf))
+        one = _one_refresh(org, ns, lock, math.inf)
         if await asyncio.wait_for(one, timeout=input.wait_timeout_seconds):
             await _settle_links(org, ns, wait_ends)
         head_after = await repo.get_state(org, ns, "git_head")
@@ -292,7 +294,7 @@ async def handle_code_refresh(input: CodeRefreshInput) -> CodeRefreshOutput:
 
         try:
             # as long as the poller's pass may hold the lease
-            ran = await _one_refresh(org, ns, held(pass_deadline_seconds("code_ingest")))
+            ran = await _one_refresh(org, ns, lock, pass_deadline_seconds("code_ingest"))
         except leases.LeaseUnavailable as e:
             logger.warning(
                 "code.refresh(%s/%s): the lease store did not answer; no pass ran: %s",
@@ -369,6 +371,8 @@ async def handle_code_scip_ingest(input: CodeScipIngestInput) -> CodeScipIngestO
 
     repo = CodeRepo()
     payload_hash = hashlib.sha256(input.payload.encode("utf-8")).hexdigest()
+    if pg.enabled():
+        return await _ingest_job(repo, org, ns, input, payload_hash, payload_bytes)
     await repo.insert_scip_part(org, ns, input.batch_id, input.seq, input.payload, payload_hash)
     # Upsert the batch bookkeeping row (idempotent re-uploads refresh it).
     existing = await repo.get_scip_batch(org, ns, input.batch_id)
@@ -393,11 +397,107 @@ async def handle_code_scip_ingest(input: CodeScipIngestInput) -> CodeScipIngestO
     )
 
 
+def _batch_of(input: CodeScipIngestInput) -> pg_scip_jobs.Batch:
+    return pg_scip_jobs.Batch(
+        batch_id=input.batch_id,
+        commit_sha=input.commit_sha,
+        base_sha=input.base_sha,
+        total_parts=input.total_parts,
+        producer=input.producer,
+    )
+
+
+def _batch_gone(batch_id: str) -> NotFoundError:
+    return NotFoundError(
+        f"scip batch {batch_id} takes no parts: an erasure has cancelled it, or a job of "
+        "another kind holds its id"
+    )
+
+
+async def _ingest_job(
+    repo: CodeRepo, org: str, ns: str, input: CodeScipIngestInput, payload_hash: str, size: int
+) -> CodeScipIngestOutput:
+    """Under the Postgres authority the batch is a `code_scip` job (`pg_scip_jobs`): the job
+    takes the part under an upload lease, the part is stored before that lease ends, and
+    the job then records it. A job created while `document_object_store` is `s3` keeps
+    its parts under a bucket prefix of its own, drawn here, and any other in ClickHouse.
+    An erasure's fence reports the lease, so it waits for a part in flight before it
+    purges; one recorded after the fence asked the ledger again under the lease, so no
+    part of a namespace being erased lands after its purge. A bucket put that lands past
+    the lease's end and the insert bound deletes its object and is refused, as ClickHouse
+    refuses a late insert. A refused upload leaves the job as it is: a concurrent upload's
+    lease is on its row. The batch's bytes are checked against the cap when the part is
+    recorded, under the row lock, where a smaller part count has dropped the parts past
+    it."""
+    batch = _batch_of(input)
+    what = "the batch's parts"
+    await erasing.refuse_erased(org, ns, what)
+    cap = settings.code_scip_max_batch_bytes
+    if size > cap:
+        raise _over_cap(cap)  # before the job exists: no batch could take this part
+    parts_at = None
+    if settings.document_object_store == "s3":  # refused here when its keys would not fit
+        parts_at = scip_objects.new_placement(org, ns, settings.code_scip_max_parts)
+    started = time.monotonic()
+    job = await pg_scip_jobs.begin_part(org, ns, batch, parts_at=parts_at)
+    if job is None:
+        raise _batch_gone(input.batch_id)
+    ends_at = pg_lease.lease_deadline(upload_jobs.UPLOAD_LEASE_S, started)
+    put_id: uuid.UUID | None = None
+    with rmt_carry.under_lease(ends_at):
+        await erasing.refuse_erased(org, ns, what)
+        if time.monotonic() >= ends_at:
+            raise lease_ended()
+        if job["parts_in"] == "bucket":
+            put_id = await scip_objects.put(
+                job["parts_at"], input.seq, input.payload, payload_hash, ends_at=ends_at
+            )
+            if put_id is None:
+                raise lease_ended()
+        else:
+            await repo.insert_scip_part(
+                org, ns, input.batch_id, input.seq, input.payload, payload_hash
+            )
+    try:
+        recorded = await pg_scip_jobs.record_part(
+            org, ns, batch, input.seq, payload_hash, size, put_id=put_id, cap=cap
+        )
+    except pg_scip_jobs.OverCap:
+        raise _over_cap(cap) from None
+    if recorded is None:
+        raise _batch_gone(input.batch_id)
+    received, total = recorded
+    return CodeScipIngestOutput(
+        batch_id=input.batch_id,
+        parts_received=received,
+        total_parts=total,
+        complete=received >= total,
+    )
+
+
+def lease_ended() -> OverloadedError:
+    """The part was not sent before its upload lease ended, or landed too late after it
+    and was deleted again."""
+    return OverloadedError(
+        "the part was not stored within its upload lease; send it again", retry_after_s=1
+    )
+
+
+def _over_cap(cap: int) -> ValidationError:
+    return ValidationError(
+        f"the batch's parts would pass {cap} bytes (code_scip_max_batch_bytes); an operator "
+        "can raise LOOM_CODE_SCIP_MAX_BATCH_BYTES, with about 20 times it in the apply "
+        "worker's memory"
+    )
+
+
 async def handle_code_scip_status(input: CodeScipStatusInput) -> CodeScipStatusOutput:
     """Report the progress of a SCIP upload batch: parts received and apply status."""
     require_code_intel()
     _require_uuid(input.batch_id)
     org, ns = resolve_code_identity(input.org, input.namespace)
+    if pg.enabled():
+        return await _status_job(org, ns, input.batch_id)
     repo = CodeRepo()
     batch = await repo.get_scip_batch(org, ns, input.batch_id)
     if batch is None:
@@ -410,15 +510,40 @@ async def handle_code_scip_status(input: CodeScipStatusInput) -> CodeScipStatusO
         parts_received=received,
         total_parts=int(batch["total_parts"]),
         # A stored error can carry the driver's text (a statement, an address): the kind.
-        error=_shown_batch_error(str(batch.get("error") or "")),
+        error=shown_batch_error(str(batch.get("error") or "")),
         commit_sha=sha_text(batch.get("commit_sha")),
         applied_at=str(batch.get("applied_at") or ""),
     )
 
 
-def _shown_batch_error(stored: str) -> str:
-    """A failed batch's `error` as `code.scip_status` returns it: `caller_text`'s shape,
-    or a fixed sentence for text in no such shape."""
+# A job's state as `code.scip_status` names a batch's.
+JOB_STATUS = {"ready": "pending", "running": "pending", "done": "applied", "failed": "failed"}
+
+
+async def _status_job(org: str, ns: str, batch_id: str) -> CodeScipStatusOutput:
+    found = await pg_scip_jobs.status(org, ns, batch_id)
+    if found is None:
+        raise NotFoundError(f"scip batch not found: {batch_id}")
+    status = JOB_STATUS[found.state]
+    received = int(found.payload["received"])
+    set_code_span_attributes(route=status, results=received)
+    applied_at = ""
+    if status == "applied" and found.finished_at is not None:
+        applied_at = str(to_naive_utc(found.finished_at).replace(microsecond=0))
+    return CodeScipStatusOutput(
+        batch_id=batch_id,
+        status=status,
+        parts_received=received,
+        total_parts=int(found.payload["total_parts"]),
+        error=shown_batch_error(found.error if status == "failed" else ""),
+        commit_sha=sha_text(found.payload.get("commit_sha")),
+        applied_at=applied_at,
+    )
+
+
+def shown_batch_error(stored: str) -> str:
+    """A failed batch's `error` as `code.scip_status` and `code.paths_status` return it:
+    `caller_text`'s shape, or a fixed sentence for text in no such shape."""
     return stored_caller_text(stored) or (
         "the apply failed; the error is in the server log" if stored else ""
     )

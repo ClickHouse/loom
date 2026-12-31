@@ -4,12 +4,16 @@ memory.delete_version stamps the version it removed on its tombstone. A write th
 version check could not see lands above such a tombstone whether it came before or after
 the delete (server/memory/app/write_fence.py), so the write fence tells this tombstone
 from a plain memory.delete's by it. Every other version drops the marker when it carries
-a row's trace forward.
+a row's trace forward. A withdrawal's tombstone (`withdraw_version`, which refuses no
+text) carries a prefix of its own over the version it removed: the write fence reads
+either one, and a removal's check tells its own choice's tombstone from the other's,
+which is another remover's to it (`handlers._after_checked`).
 
 A copy rule's run stamps the rule and the revision that proposed a copy
 (`copy_rule:<rule_id>@<revision>`). The row keeps it through every version that keeps
-the run's text and carries the row's trace, an accepted one included. A version that
-holds another text, a copy of the row in another namespace and a restored row drop it
+the run's text and carries the row's trace: an accepted one, and a memory.pin that
+restates the text and names no trace (`write._stored_source`). A version that holds
+another text, a copy of the row in another namespace and a restored row drop it
 (`copied_trace`): only a rule's own run says a rule wrote a row's text.
 
 An accepted correction plan stamps each row it publishes with the correction and the
@@ -39,29 +43,58 @@ restore and every other version drop the prefix (`carried_trace`).
 
 memory.set_aside prefixes the trace of every version it writes, a restore included, with
 `memory.set_aside:` (`set_aside_trace`). memory.move stamps it on the row it writes for a
-set-aside decision, and namespace.rollback on a decision version it reinstates whose
-set-aside state differs from its head's. So the trace tells where a decision's set-aside
-state changed, except on three writes that change it without the prefix:
-namespace.restore, which writes a snapshot's rows over heads it does not read; a move of
-a decision that is not set aside over a set-aside row its writer holds at the new key;
-and a move by a build that predates the prefix. Every reader of the whole trace, a wire
-answer and a trace filter included, reads it without the prefix (`trace_body`,
-`TRACE_BODY_SQL`), and every other version drops it (`carried_trace`).
+set-aside decision, namespace.rollback on a decision version it reinstates whose
+set-aside state differs from its head's, and namespace.restore and every copy op on each
+set-aside decision they write, since they do not read the heads they write over
+(`set_aside_marked`). So every version where a decision is set aside anew carries the
+prefix, unless a build that predates it wrote the version. Two writes end that state
+without it: a restore or a copy of a decision that is not set aside over a set-aside
+head, and a move of one over a set-aside row its writer holds at the new key. A decision
+whose read versions carry no prefix reads no state, which is what a head not set aside
+reads. Every reader of the whole trace, a wire answer and a trace filter included, reads
+it without the prefix (`trace_body`, `TRACE_BODY_SQL`), and every other version drops it
+(`carried_trace`).
 
-No caller may write any of the six prefixes, nor the move marker anywhere in a trace.
+The live plane stamps each proven-query record it keeps for a cited statement with the
+tag of the answer's run (`live.proven:<run tag>`, `proven_trace`), which a refusal's read
+of proven queries requires. A copy of the record in another namespace and a version that
+holds another text drop it (`copied_trace`): only the live plane says it kept a record.
+
+No caller may write any of the eight prefixes (`RESERVED_TRACES`), nor the move marker
+anywhere in a trace.
 """
 
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable
+
+from server.memory.domain.record_kinds import state_value
 
 DELETE_VERSION_TRACE = "memory.delete_version:"
+# Not under the delete's prefix: a build that knows only that one reads a withdrawal's
+# tombstone as a trace it does not know, another remover's, never as a delete of a
+# version it cannot parse.
+WITHDRAW_VERSION_TRACE = "memory.withdraw_version:"
 COPY_RULE_TRACE = "copy_rule:"
 CORRECTION_TRACE = "correction:"
 AMEND_TRACE = "amend:"
 CASCADE_TRACE = "decision_cascade:"
 CASCADE_PRIVACY_TRACE = "decision_cascade:privacy:"
 SET_ASIDE_TRACE = "memory.set_aside:"
+PROVEN_TRACE = "live.proven:"
+# The prefixes no caller's `source_trace` may start with (`caller_trace`); the cascade's
+# covers its privacy tombstone's.
+RESERVED_TRACES = (
+    DELETE_VERSION_TRACE,
+    WITHDRAW_VERSION_TRACE,
+    COPY_RULE_TRACE,
+    CORRECTION_TRACE,
+    AMEND_TRACE,
+    CASCADE_TRACE,
+    SET_ASIDE_TRACE,
+    PROVEN_TRACE,
+)
 MOVE_MARK = "\nmoved:"
 # A row's `source_trace` as its writer stored it, in a statement: `trace_body`.
 TRACE_BODY_SQL = (
@@ -71,9 +104,16 @@ TRACE_BODY_SQL = (
 )
 
 
-def delete_version_trace(version: int) -> str:
-    """The trace of the tombstone memory.delete_version writes over `version`."""
-    return f"{DELETE_VERSION_TRACE}{int(version)}"
+def delete_version_trace(version: int, *, withdrawn: bool = False) -> str:
+    """The trace of the tombstone memory.delete_version writes over `version`: a
+    delete's, or a withdrawal's (`withdrawn`)."""
+    return f"{WITHDRAW_VERSION_TRACE if withdrawn else DELETE_VERSION_TRACE}{int(version)}"
+
+
+def removes_a_version(trace: str | None) -> bool:
+    """Whether `trace` is that of a tombstone memory.delete_version wrote, as a delete or
+    as a withdrawal."""
+    return (trace or "").startswith((DELETE_VERSION_TRACE, WITHDRAW_VERSION_TRACE))
 
 
 def cascade_trace(cause: str) -> str:
@@ -116,6 +156,12 @@ def correction_trace(correction_id: str, item: str) -> str:
     return f"{CORRECTION_TRACE}{correction_id}:{item}"
 
 
+def proven_trace(run_tag: str) -> str:
+    """The trace of a proven-query record the live plane kept for an answer whose run's
+    tag is `run_tag`."""
+    return f"{PROVEN_TRACE}{run_tag}"
+
+
 def correction_of(trace: str | None) -> tuple[str, str] | None:
     """The `(correction_id, item)` an accepted plan stamped as `trace`; None for any
     other trace. A correction id holds no colon and an item's name holds none."""
@@ -149,6 +195,15 @@ def set_aside_trace(trace: str) -> str:
     return f"{SET_ASIDE_TRACE}{trace}"
 
 
+def set_aside_marked(trace: str, memory_type: str, tags: Iterable[str]) -> str:
+    """`trace` on a row namespace.restore or a copy op writes from another row's columns:
+    behind memory.set_aside's prefix for a set-aside decision, which the write sets aside
+    where it lands unless the head it does not read is set aside too."""
+    if memory_type == "decision" and state_value(memory_type, tags) == "set_aside":
+        return set_aside_trace(trace)
+    return trace
+
+
 def trace_body(trace: str | None) -> str:
     """`trace` without memory.set_aside's prefix and a move marker: what its writer stored
     before any set-aside or move."""
@@ -174,14 +229,7 @@ def moved_from(trace: str | None) -> tuple[str, str] | None:
 
 def caller_trace(trace: str) -> str:
     """`trace` when a caller may store it as a `source_trace`; raises otherwise."""
-    for reserved in (
-        DELETE_VERSION_TRACE,
-        COPY_RULE_TRACE,
-        CORRECTION_TRACE,
-        AMEND_TRACE,
-        CASCADE_TRACE,
-        SET_ASIDE_TRACE,
-    ):
+    for reserved in RESERVED_TRACES:
         if trace.startswith(reserved):
             raise ValueError(f"`source_trace` may not start with {reserved!r}")
     if trace.startswith(MOVE_MARK[1:]) or MOVE_MARK in trace:
@@ -191,12 +239,12 @@ def caller_trace(trace: str) -> str:
 
 def carried_trace(trace: str | None) -> str:
     """A row's `source_trace` as a new version of the row carries it: the marker stays on
-    memory.delete_version's own tombstone and the decision cascade's on its own
-    tombstone, memory.amend's prefix on its own correction,
+    memory.delete_version's own tombstone, a withdrawal's too, and the decision
+    cascade's on its own tombstone, memory.amend's prefix on its own correction,
     whose trace behind the prefix is carried, memory.move's marker on the version the
     move wrote, and memory.set_aside's prefix on the versions it wrote."""
     trace = trace or ""
-    if trace.startswith((DELETE_VERSION_TRACE, CASCADE_TRACE)):
+    if removes_a_version(trace) or trace.startswith(CASCADE_TRACE):
         return ""
     return trace_body(trace.removeprefix(AMEND_TRACE))
 
@@ -204,6 +252,7 @@ def carried_trace(trace: str | None) -> str:
 def copied_trace(trace: str | None) -> str:
     """A row's `source_trace` as a row no rule's run and no accepted plan wrote carries
     it: a copy of the row in another namespace, a revision that holds another text, a
-    restored row. None of the markers, so none of them claims the rule or the plan."""
+    restored row. None of the markers, so none of them claims the rule, the plan or the
+    live plane."""
     trace = carried_trace(trace)
-    return "" if trace.startswith((COPY_RULE_TRACE, CORRECTION_TRACE)) else trace
+    return "" if trace.startswith((COPY_RULE_TRACE, CORRECTION_TRACE, PROVEN_TRACE)) else trace

@@ -39,7 +39,7 @@ def _input(**kw: Any) -> SimpleNamespace:
         session_id=None,
         run_id=None,
         session_ids=[],
-        query="where does bernard arnault live",
+        query="where does sabine morvaux live",
     )
     base.update(kw)
     return SimpleNamespace(**base)
@@ -52,11 +52,15 @@ def ch(monkeypatch: pytest.MonkeyPatch) -> _CH:
     return fake
 
 
+def _identity(search_input: Any, alias: str = "") -> tuple[list[str], dict[str, Any]] | None:
+    return asyncio.run(memory_identity_where(search_input, alias))
+
+
 def test_identity_where_mirrors_the_search_predicates() -> None:
-    where, params = memory_identity_where(_input(session_id="s1", run_id="r1")) or ([], {})
+    where, params = _identity(_input(session_id="s1", run_id="r1")) or ([], {})
     assert where == [
         "org = {org:String}",
-        "namespace = {ns:String}",
+        "(namespace = {ls_t0:String})",
         "agent = {agent:String}",
         "user_id = {user_id:String}",
         "session_id = {session_id:String}",
@@ -64,26 +68,42 @@ def test_identity_where_mirrors_the_search_predicates() -> None:
     ]
     assert params == {
         "org": "acme",
-        "ns": "support",
+        "ls_t0": "support",
         "agent": "bot",
         "user_id": "u1",
         "session_id": "s1",
         "run_id": "r1",
     }
     # A wildcard agent and an unset user read across both, as memory.search does.
-    where, _ = memory_identity_where(_input(agent="*", user_id=None)) or ([], {})
-    assert where == ["org = {org:String}", "namespace = {ns:String}"]
-    where, _ = memory_identity_where(_input(), alias="m") or ([], {})
+    where, _ = _identity(_input(agent="*", user_id=None)) or ([], {})
+    assert where == ["org = {org:String}", "(namespace = {ls_t0:String})"]
+    where, _ = _identity(_input(), alias="m") or ([], {})
     assert "m.user_id = {user_id:String}" in where
+    assert "(m.namespace = {ls_t0:String})" in where
     # loom.memory holds private rows only: a shared ask reads nothing there.
-    assert memory_identity_where(_input(scope="shared")) is None
+    assert _identity(_input(scope="shared")) is None
+
+
+def test_identity_where_leaves_out_rows_a_lapsed_removal_hides(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.core import label_scope
+    from server.core.label_scope import LabelScope
+
+    async def _scope(org: str, targets: Any) -> LabelScope:
+        return LabelScope(targets=tuple(targets), unheld={"support": ("support#1:r",)})
+
+    monkeypatch.setattr(label_scope, "scope", _scope)
+    where, params = _identity(_input(), alias="m") or ([], {})
+    assert "NOT hasAny(m.reach_removed, {ls_u0:Array(String)})" in where[1]
+    assert params["ls_u0"] == ["support#1:r"]
 
 
 def test_bridge_read_is_bounded_to_the_callers_user(ch: _CH) -> None:
-    asyncio.run(bridge_rows_by_key(_input(), "Bernard Arnault"))
+    asyncio.run(bridge_rows_by_key(_input(), "Sabine Morvaux"))
     [(sql, params)] = ch.calls
     assert "user_id = {user_id:String}" in sql and params["user_id"] == "u1"
-    assert "agent = {agent:String}" in sql and params["pat"] == r"%bernard\_arnault%"
+    assert "agent = {agent:String}" in sql and params["pat"] == r"%sabine\_morvaux%"
 
 
 def test_mask_and_trust_reads_are_bounded_to_the_callers_user(ch: _CH) -> None:
@@ -104,7 +124,7 @@ def test_mask_and_trust_reads_are_bounded_to_the_callers_user(ch: _CH) -> None:
 def test_shared_scope_ask_issues_no_private_read(ch: _CH) -> None:
     shared = _input(scope="shared")
     hits = [SimpleNamespace(memory_key="k", source="chunk"), SimpleNamespace(memory_key="k2")]
-    assert asyncio.run(bridge_rows_by_key(shared, "Bernard Arnault")) == []
+    assert asyncio.run(bridge_rows_by_key(shared, "Sabine Morvaux")) == []
     assert asyncio.run(supersession.superseded_rows_for_pool(shared, hits)) == []
     assert asyncio.run(reader._trusted_in_pool(shared, hits)) == []
     assert ch.calls == []

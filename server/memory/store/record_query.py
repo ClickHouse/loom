@@ -1,17 +1,31 @@
 """The statements over a namespace's records: memory.record.query's field
-predicates over the typed field rows (one row per record), and the count of its
-active records."""
+predicates over the typed field rows (one row per record), the count of its
+active records, the check of the records whose writer's memory row the request
+may not read, and what a read for an audience left out of memory.record.query and
+memory.record.history (`audience_cost`, `history_audience_cost`)."""
 
 from __future__ import annotations
 
 from collections.abc import Sequence
+from contextlib import nullcontext
 from datetime import datetime
-from typing import Any
+from typing import Any, Final, NamedTuple
+from uuid import UUID
 
 from fastapi import HTTPException
 
+from server.core import label_scope, pg
+from server.core.ch import caller_shaped, decision_reads
+from server.core.listed_names import quoted_name
 from server.core.repo_base import _CHClient, _default_client
-from server.memory.domain.record_values import FIELD_RE
+from server.memory.domain import decision_schema
+from server.memory.domain.record_kinds import NON_DECISION_KINDS, ends_at_valid_to
+from server.memory.domain.record_values import FIELD_RE, TRUE_TOKENS
+from server.memory.domain.temporal_sql import record_holds_sql
+from server.memory.store import pg_records
+from server.memory.store.reads import label_heads_by_identity_keys
+from server.memory.store.rows import as_uuid, identity_key
+from server.memory.store.sql import _SEQUENTIAL
 
 
 def _live_record(alias: str = "") -> str:
@@ -19,103 +33,201 @@ def _live_record(alias: str = "") -> str:
     return f"{alias}status = 'active' AND {alias}tombstoned_at IS NULL"
 
 
+def _judged_records(alias: str = "") -> str:
+    """The terms of the records a read judges by their writer's memory row at the key
+    (`hidden_records`), over `alias` ('' or a table alias with its dot): each one active,
+    with a key, whose own row the request's label condition admits (`/*label*/`, which
+    `label_scope.fill` renders over the alias)."""
+    label = f"/*label:{alias.rstrip('.')}*/" if alias else "/*label*/"
+    return (
+        f"{alias}org = {{org:String}} AND {label} AND {alias}memory_key != '' "
+        f"AND {_live_record(alias)}"
+    )
+
+
+def _served_at(schema: str, at: str) -> str:
+    """What the query with no time field serves of a record `r` of `schema` at the time
+    `at`: its live version, while it holds then (`temporal_sql.record_holds_sql`) unless
+    the schema is a kind's (`record_kinds.ends_at_valid_to`). The end is not part of
+    `_live_record`: a record past it is still judged by its writer's memory row
+    (`hidden_records`) and counted among what the namespace holds."""
+    live = _live_record("r.")
+    return f"{live} AND {record_holds_sql(at, 'r')}" if ends_at_valid_to(schema) else live
+
+
+# The versions memory.record.history serves: the tombstoned version a decision delete
+# wrote, and no other row with tombstoned_at set.
+SERVED_VERSIONS: Final = "(status = 'tombstoned' OR tombstoned_at IS NULL)"
+
+
 _OP_SQL = {"eq": "=", "ne": "!=", "gt": ">", "gte": ">=", "lt": "<", "lte": "<="}
 
 
-def _build_record_query(input: Any) -> tuple[str, dict[str, Any]]:
-    """Build (sql, params) for memory.record.query with no time field. Pure (no I/O)
-    so the predicate logic is unit-testable. Every value is parameterized; field names
-    are validated against FIELD_RE; ops and states come from fixed allowlists,
-    so no caller input is interpolated into SQL.
+def _build_record_query(
+    input: Any, label: label_scope.LabelScope, *, shared: bool = False
+) -> tuple[str, dict[str, Any]]:
+    """Build (sql, params) for memory.record.query with no time field: each record `label`
+    (the request's label scope of the namespace) admits after FINAL while it is served now
+    (`_served_at`), newest update first; with `shared`, those written for no one user alone
+    (`user_id` '-'), what a read for an audience serves. Pure (no I/O) so the predicate
+    logic is unit-testable. Every value is parameterized; field names are validated against
+    FIELD_RE; ops and states come from fixed allowlists, so no caller input is interpolated
+    into SQL."""
+    params = _record_params(input)
+    names = label_scope.namespaces_sql(label, params, alias="r")
+    if not shared:
+        return _matching_records(input, names, params)
+    return _matching_records(input, f"{names} AND r.user_id = '-'", params, placed=True)
 
-    Predicates are AND-composed as one `sumIf(...) > 0` HAVING term each
-    (`_predicate_terms`) over a single record/fields JOIN."""
+
+def build_audience_cost(input: Any, label: label_scope.LabelScope) -> tuple[str, dict[str, Any]]:
+    """Build (sql, params) for the records a read of memory.record.query for an audience
+    left out (`_build_record_query` with `shared`), ordered and bounded as its page is: those
+    of the label sets the request's caller reads and its audience does not
+    (`label_scope.withheld_scope`), and those written for one user under the request's own
+    scope. A row's `user_id` tells them apart: one written for no one user is of a withheld
+    set. Pure, as `_build_record_query` is."""
+    params = _record_params(input)
+    served = label_scope.namespaces_sql(label, params, alias="r")
+    withheld = label_scope.withheld_scope(label)
+    held = label_scope.namespaces_sql(withheld, params, alias="r", prefix="lw")
+    names = f"({held} OR ({served} AND r.user_id != '-'))"
+    return _matching_records(input, names, params, placed=True)
+
+
+def _record_params(input: Any) -> dict[str, Any]:
+    return {"org": input.org, "schema": input.schema_name, "lim": input.limit + 1}
+
+
+def _matching_records(
+    input: Any, names: str, params: dict[str, Any], *, placed: bool = False
+) -> tuple[str, dict[str, Any]]:
+    """The id and key of each live record of `input`'s schema whose row passes `names` and
+    every filter and predicate of `input`, newest update first, `input.limit` + 1 at most;
+    with `placed`, its update time and writer's user too, which a read for an audience
+    compares with its page. Predicates are AND-composed as one `sumIf(...) > 0` HAVING
+    term each (`_predicate_terms`) over a single record/fields JOIN."""
     where = [
         "r.org = {org:String}",
-        "r.namespace = {ns:String}",
+        names,
         "r.schema_name = {schema:String}",
-        _live_record("r."),
+        _served_at(input.schema_name, "now()"),
     ]
-    params: dict[str, Any] = {
-        "org": input.org,
-        "ns": input.namespace,
-        "schema": input.schema_name,
-        "lim": input.limit + 1,
-    }
-    having = _predicate_terms(input, params)
+    columns = "toString(r.record_id) AS record_id, r.memory_key AS memory_key"
+    group = "r.record_id, r.memory_key, r.updated_at"
+    if placed:
+        columns += ", r.updated_at AS updated_at, r.user_id AS user_id"
+        group += ", r.user_id"
+    source = f"SELECT {columns} FROM loom.memory_records AS r FINAL "
+    order = "ORDER BY r.updated_at DESC, r.record_id LIMIT {lim:UInt32}"
+    having = _row_terms(_predicate_terms(input, params))
     if not having:
         # Zero predicates: plain record scan, no JOIN / GROUP BY needed.
-        sql = (
-            "SELECT toString(r.record_id) AS record_id "
-            "FROM loom.memory_records AS r FINAL "
-            f"WHERE {' AND '.join(where)} "
-            "ORDER BY r.updated_at DESC, r.record_id "
-            "LIMIT {lim:UInt32}"
-        )
-        return sql, params
-
+        return f"{source}WHERE {' AND '.join(where)} {order}", params
     sql = (
-        "SELECT toString(r.record_id) AS record_id "
-        "FROM loom.memory_records AS r FINAL "
+        f"{source}"
         "LEFT JOIN loom.memory_record_fields AS f FINAL "
         "ON r.org = f.org AND r.namespace = f.namespace "
         "AND r.schema_name = f.schema_name AND r.record_id = f.record_id "
         f"WHERE {' AND '.join(where)} "
-        "GROUP BY r.record_id, r.updated_at "
-        f"HAVING {' AND '.join(having)} "
-        "ORDER BY r.updated_at DESC, r.record_id "
-        "LIMIT {lim:UInt32}"
+        f"GROUP BY {group} "
+        f"HAVING {' AND '.join(having)} {order}"
     )
     return sql, params
 
 
-def _predicate_terms(input: Any, params: dict[str, Any]) -> list[str]:
-    """One `sumIf(...) > 0` HAVING term for each filter and predicate of `input` over
-    the field rows `f`, with their values bound into `params`. A `ne` predicate requires
-    the field to be present with a concrete value that differs from the target
-    (absent/unknown does not satisfy `ne`)."""
-    having: list[str] = []
+class _Term(NamedTuple):
+    """One filter or predicate: the parameter naming its field, and its test over the
+    field's value, written over `{state}`, `{text}`, `{number}` and `{flag}`."""
+
+    field: str
+    test: str
+
+
+# A term's value columns over the field rows `f`.
+_ROW_COLUMNS: Final = {
+    "state": "f.value_state",
+    "text": "f.value_string",
+    "number": "f.value_number",
+    "flag": "f.value_bool",
+}
+
+
+def _row_terms(terms: Sequence[_Term]) -> list[str]:
+    """One `sumIf(...) > 0` HAVING term for each term over the field rows `f`."""
+    return [
+        f"sumIf(1, f.field_name = {{{t.field}:String}} "
+        f"AND f.tombstoned_at IS NULL AND {t.test.format(**_ROW_COLUMNS)}) > 0"
+        for t in terms
+    ]
+
+
+# The write path's true tokens as a SQL tuple: each is a fixed lowercase word or digit.
+_TRUE_SQL: Final = "({})".format(", ".join(f"'{t}'" for t in sorted(TRUE_TOKENS)))
+
+
+def _json_terms(terms: Sequence[_Term], record_json: str) -> list[str]:
+    """Each term over the record JSON `record_json`, which holds a field's value as it was
+    written and not its typed row: its text is a string's value, else the JSON text of a
+    number or boolean; its number and boolean are read from that text (a boolean's tokens
+    as the write path takes them); an empty field is `absent`, since the JSON keeps no
+    `unknown` or `rejected` state."""
+    out = []
+    for t in terms:
+        key = f"{record_json}, {{{t.field}:String}}"
+        text = (
+            f"multiIf(JSONType({key}) = 'String', JSONExtractString({key}), "
+            f"JSONType({key}) = 'Null', '', JSONExtractRaw({key}))"
+        )
+        columns = {
+            "state": f"if(trimBoth({text}) = '', 'absent', 'value')",
+            "text": text,
+            "number": f"toFloat64OrZero({text})",
+            "flag": f"lower(trimBoth({text})) IN {_TRUE_SQL}",
+        }
+        out.append(f"({t.test.format(**columns)})")
+    return out
+
+
+def _predicate_terms(input: Any, params: dict[str, Any]) -> list[_Term]:
+    """One term for each filter and predicate of `input`, with their values bound into
+    `params`. A `ne` predicate requires the field to be present with a concrete value
+    that differs from the target (absent/unknown does not satisfy `ne`)."""
+    terms: list[_Term] = []
 
     def _add_positive(field_param: str, value_clause: str) -> None:
-        having.append(
-            f"sumIf(1, f.field_name = {{{field_param}:String}} "
-            f"AND f.tombstoned_at IS NULL AND {value_clause}) > 0"
-        )
+        terms.append(_Term(field_param, value_clause))
 
     def _add_negative(field_param: str, ne_clause: str) -> None:
         # `ne` only matches a field present with a concrete value that differs
         # from the target — an absent/unknown field does NOT satisfy it.
-        having.append(
-            f"sumIf(1, f.field_name = {{{field_param}:String}} "
-            f"AND f.tombstoned_at IS NULL AND f.value_state = 'value' "
-            f"AND {ne_clause}) > 0"
-        )
+        terms.append(_Term(field_param, f"{{state}} = 'value' AND {ne_clause}"))
 
     i = 0
     # Exact-string filters: field == value, value_state='value'.
     for field_name, value in input.filters.items():
-        if not FIELD_RE.match(field_name):
+        if not FIELD_RE.fullmatch(field_name):
             raise HTTPException(
                 status_code=400,
                 detail={
                     "code": "BAD_FIELD_NAME",
-                    "message": f"invalid field {field_name!r}",
+                    "message": f"invalid field {quoted_name(field_name)}",
                 },
             )
         fn, vp = f"fn{i}", f"v{i}"
         params[fn] = field_name
         params[vp] = str(value)
-        _add_positive(fn, f"f.value_state = 'value' AND f.value_string = {{{vp}:String}}")
+        _add_positive(fn, f"{{state}} = 'value' AND {{text}} = {{{{{vp}:String}}}}")
         i += 1
 
     # Typed predicates: numeric/bool/string comparisons + state/negative queries.
     for pred in input.predicates:
-        if not FIELD_RE.match(pred.field):
+        if not FIELD_RE.fullmatch(pred.field):
             raise HTTPException(
                 status_code=400,
                 detail={
                     "code": "BAD_FIELD_NAME",
-                    "message": f"invalid field {pred.field!r}",
+                    "message": f"invalid field {quoted_name(pred.field)}",
                 },
             )
         op = _OP_SQL.get(pred.op, "=")
@@ -125,32 +237,26 @@ def _predicate_terms(input: Any, params: dict[str, Any]) -> list[str]:
             vp = f"v{i}"
             params[vp] = float(pred.number)
             if pred.op == "ne":
-                _add_negative(fn, f"f.value_number != {{{vp}:Float64}}")
+                _add_negative(fn, f"{{number}} != {{{{{vp}:Float64}}}}")
             else:
-                _add_positive(
-                    fn,
-                    f"f.value_state = 'value' AND f.value_number {op} {{{vp}:Float64}}",
-                )
+                _add_positive(fn, f"{{state}} = 'value' AND {{number}} {op} {{{{{vp}:Float64}}}}")
         elif pred.boolean is not None:
             vp = f"v{i}"
             params[vp] = bool(pred.boolean)
             if pred.op == "ne":
-                _add_negative(fn, f"f.value_bool != {{{vp}:Bool}}")
+                _add_negative(fn, f"{{flag}} != {{{{{vp}:Bool}}}}")
             else:
-                _add_positive(fn, f"f.value_state = 'value' AND f.value_bool {op} {{{vp}:Bool}}")
+                _add_positive(fn, f"{{state}} = 'value' AND {{flag}} {op} {{{{{vp}:Bool}}}}")
         elif pred.string is not None:
             vp = f"v{i}"
             params[vp] = str(pred.string)
             if pred.op == "ne":
-                _add_negative(fn, f"f.value_string != {{{vp}:String}}")
+                _add_negative(fn, f"{{text}} != {{{{{vp}:String}}}}")
             else:
-                _add_positive(
-                    fn,
-                    f"f.value_state = 'value' AND f.value_string {op} {{{vp}:String}}",
-                )
+                _add_positive(fn, f"{{state}} = 'value' AND {{text}} {op} {{{{{vp}:String}}}}")
         elif pred.value_state is not None:
             # Safe to inline: value_state is constrained by the Literal type.
-            _add_positive(fn, f"f.value_state = '{pred.value_state}'")
+            _add_positive(fn, f"{{state}} = '{pred.value_state}'")
         else:
             raise HTTPException(
                 status_code=400,
@@ -160,91 +266,167 @@ def _predicate_terms(input: Any, params: dict[str, Any]) -> list[str]:
                 },
             )
         i += 1
-    return having
+    return terms
 
+
+# The namespace names alone (`/*key*/`) prune the history before a record's row at the
+# bound is chosen, and the whole label condition (`/*label*/`) applies to that row:
+# `_build_record_query_at` fills in the request's own (`label_scope.fill`).
+
+# A record's label columns at the bound, while the condition reads them
+# (`LabelScope.reads_labels`): `s` carries them behind its other columns
+# (`/*label_columns*/`, in `label_scope.DEPENDENT_COLUMNS` order), and `_ROWS_AT_K` names
+# them at `/*row_labels*/`. A scope with nothing to leave out selects none.
+_ROW_LABELS = ", s.13 AS label_set_id, s.14 AS reach_removed"
 
 # Each record of a schema as it stood at the record bound `k`: `s` is its newest row at
 # or below the bound. The columns go through a tuple because `argMax` skips a null
 # argument, which would take `valid_to` from an older row than `status`. A record
-# first written above the bound is not counted.
+# first written above the bound is not counted. Its writer is `identity_agent`, `user_id`
+# and `session_id`.
 _AS_OF_SOURCE = """
-    SELECT memory_key, record_id,
+    SELECT namespace, memory_key, record_id,
            argMaxIf(tuple(memory_id, record_json, status, valid_at, valid_to, tombstoned_at,
-                          created_at, version, user_id), version, version <= {k:UInt64}) AS s,
+                          created_at, version, user_id, source_class, identity_agent,
+                          session_id/*label_columns*/),
+                    version, version <= {k:UInt64}) AS s,
+           argMax(cityHash64(record_json), version) AS latest_hash,
            min(version) AS first_version,
            minIf(version, version > {k:UInt64}) AS next_version,
            argMax(tombstoned_at IS NOT NULL, version) AS retired_now
     FROM loom.memory_record_versions FINAL
-    WHERE org = {org:String} AND namespace = {ns:String} AND schema_name = {schema:String}
-    GROUP BY memory_key, record_id
+    WHERE org = {org:String} AND /*key*/ AND schema_name = {schema:String}
+    GROUP BY namespace, memory_key, record_id
     HAVING first_version <= {k:UInt64}"""
 
-_AT_K = f"""
-    SELECT memory_key, record_id, s.1 AS memory_id, s.2 AS record_json, s.3 AS status,
-           s.4 AS valid_at, s.5 AS valid_to, s.6 AS tombstoned_at, s.7 AS created_at,
-           s.8 AS version, s.9 AS user_id, first_version, next_version, retired_now
+# Each record's row at the bound, with its label columns while the condition reads them.
+_ROWS_AT_K = f"""
+    SELECT namespace, memory_key, record_id, s.1 AS memory_id, s.2 AS record_json,
+           s.3 AS status, s.4 AS valid_at, s.5 AS valid_to, s.6 AS tombstoned_at,
+           s.7 AS created_at, s.8 AS version, s.9 AS user_id,
+           s.10 AS source_class, s.11 AS identity_agent, s.12 AS session_id/*row_labels*/,
+           latest_hash, first_version, next_version, retired_now
     FROM ({_AS_OF_SOURCE})"""
 
-# The record that applied at the world time `as_of`, one a logical key: among the records
-# counted at the bound that had started by then, the one first written last. A record
-# with no key is its own logical key.
-_DECIDERS = f"""
-    SELECT * FROM ({_AT_K}) AS a
-    WHERE coalesce(a.valid_at, a.created_at) <= {{as_of:DateTime}}
-    ORDER BY a.first_version DESC, a.record_id DESC
-    LIMIT 1 BY a.memory_key,
-               if(a.memory_key = '', a.record_id, toUUID('00000000-0000-0000-0000-000000000000'))"""
+# The label condition applies to the row at the bound: a hidden one is absent.
+_AT_K = f"""{_ROWS_AT_K}
+    WHERE /*label*/"""
 
-# What `_live_record` serves, at the bound.
-_SERVED_AT_K = _live_record("r.")
+# The record that applied at the world time `as_of` in each line of records: among the
+# records counted at the bound that had started by then, the one first written last. A
+# line is a logical key, `/*line*/` adding any further column that splits it; a record
+# with no key is its own logical key. The label condition applies to that record, so a
+# hidden one hides its line and never gives its place to the record it superseded.
+_LATEST_IN_LINE = f"""
+    SELECT * FROM (
+        SELECT * FROM ({_ROWS_AT_K}) AS a
+        WHERE coalesce(a.valid_at, a.created_at) <= {{as_of:DateTime}}
+        ORDER BY a.first_version DESC, a.record_id DESC
+        LIMIT 1 BY a.namespace, a.memory_key,/*line*/
+                   if(a.memory_key = '', a.record_id,
+                      toUUID('00000000-0000-0000-0000-000000000000'))
+    )
+    WHERE /*label*/"""
+
+# One record a logical key.
+_DECIDERS = _LATEST_IN_LINE.replace("/*line*/", "")
+
+# A requirement, hypothesis or experiment record is its writer's own: a write supersedes
+# only its writer's records of the key (`records._own`), so each writer's records of a key
+# are a line of their own, and the query with no time field serves each line's live record
+# (`_matching_records`). So a hidden record drops its writer's line alone, and another
+# writer's record, hidden, deleted or later, never takes a line's place.
+_WRITER_DECIDERS = _LATEST_IN_LINE.replace(
+    "/*line*/", " a.identity_agent, a.user_id, a.session_id,"
+)
+
+# A decision's versions tile by said time (`decision_current`), and one said before the
+# current version is written after it: the record that applied at `as_of` is the one whose
+# interval holds it, among the key's active or superseded records at the bound, the one
+# that started latest, then first written last. A decision's key is one line whatever its
+# writer, since a decision write supersedes every writer's record of the key. A
+# requirement, hypothesis or experiment takes `_WRITER_DECIDERS`, every other schema
+# `_DECIDERS`.
+_DECIDERS_BY_INTERVAL = f"""
+    SELECT * FROM (
+        SELECT * FROM ({_ROWS_AT_K}) AS a
+        WHERE coalesce(a.valid_at, a.created_at) <= {{as_of:DateTime}}
+          AND a.status IN ('active', 'superseded') AND a.tombstoned_at IS NULL
+          AND {record_holds_sql("{as_of:DateTime}", "a")}
+        ORDER BY coalesce(a.valid_at, a.created_at) DESC, a.first_version DESC,
+                 a.record_id DESC
+        LIMIT 1 BY a.namespace, a.memory_key, if(a.memory_key = '', a.record_id,
+                                                 toUUID('00000000-0000-0000-0000-000000000000'))
+    )
+    WHERE /*label*/"""
+
+# The record time the bound `k` stands for.
+_K_TIME = "fromUnixTimestamp64Nano(toInt64({k:UInt64}))"
 # The decider is served while it holds: a `rejected` or tombstoned one serves nothing,
 # and its end is half-open.
 _SERVED_AS_OF = (
     "r.status IN ('active', 'superseded') AND r.tombstoned_at IS NULL "
-    "AND (r.valid_to IS NULL OR r.valid_to > {as_of:DateTime})"
+    f"AND {record_holds_sql('{as_of:DateTime}', 'r')}"
 )
 
-# The records whose field rows pass every term. A record's field rows are written once,
-# with it, and only an erasure removes them.
+# The records whose field rows pass every term. A record's field rows are written with it
+# and again by each rewrite in place (`records.restamp_records`), and FINAL serves the
+# latest, which hold the served row's values while its JSON is the record's latest. A
+# record whose JSON a rewrite changed after the bound is judged by the JSON it served
+# (`_json_terms`): the field rows it had then are gone.
 _FIELDS_PASS = """r.record_id IN (
         SELECT f.record_id FROM loom.memory_record_fields AS f FINAL
-        WHERE f.org = {org:String} AND f.namespace = {ns:String}
+        WHERE f.org = {org:String} AND /*key:f*/
           AND f.schema_name = {schema:String}
         GROUP BY f.record_id
         HAVING """
 
 
 def _build_record_query_at(
-    input: Any, record_ns: int, world: datetime | None
+    input: Any, record_ns: int, world: datetime | None, label: label_scope.LabelScope
 ) -> tuple[str, dict[str, Any]]:
     """(sql, params) for memory.record.query at the record bound `record_ns`, read from
     the records' version history. With no `world` a record is served when its state at
     the bound is what the query with no time field serves; with one, the record that
-    applied at that world time, one a logical key (`_DECIDERS`). Each row carries the
+    applied at that world time: a decision's one a key by its interval
+    (`_DECIDERS_BY_INTERVAL`), a requirement's, hypothesis's or experiment's one a key and
+    writer (`_WRITER_DECIDERS`), any other's one a key (`_DECIDERS`). Each row carries the
     version row chosen, whether a later version exists (`since`, `next_version`), and
     under `world` where its start came from (`valid_basis`). Pure, with every value
-    bound, as `_build_record_query` is."""
+    bound, as `_build_record_query` is. `label` is the request's label scope of the
+    namespace: a record whose row at the bound it leaves out is not served."""
     params: dict[str, Any] = {
         "org": input.org,
-        "ns": input.namespace,
         "schema": input.schema_name,
         "lim": input.limit + 1,
         "k": int(record_ns),
     }
     if world is None:
-        source, served, basis = _AT_K, _SERVED_AT_K, "CAST(NULL AS Nullable(String))"
+        source, basis = _AT_K, "CAST(NULL AS Nullable(String))"
+        served = _served_at(input.schema_name, _K_TIME)
     else:
-        source, served = _DECIDERS, _SERVED_AS_OF
+        if input.schema_name == decision_schema.SCHEMA_NAME:
+            source = _DECIDERS_BY_INTERVAL
+        elif input.schema_name in NON_DECISION_KINDS:
+            source = _WRITER_DECIDERS
+        else:
+            source = _DECIDERS
+        served = _SERVED_AS_OF
         basis = "if(r.valid_at IS NULL, 'first_write', 'stated')"
         params["as_of"] = world
-    having = _predicate_terms(input, params)
-    fields = f" AND {_FIELDS_PASS}{' AND '.join(having)})" if having else ""
+    source = source.replace("/*row_labels*/", _ROW_LABELS if label.reads_labels else "")
+    terms = _predicate_terms(input, params)
+    fields = ""
+    if terms:
+        rows = f"{_FIELDS_PASS}{' AND '.join(_row_terms(terms))})"
+        held = " AND ".join(_json_terms(terms, "r.record_json"))
+        fields = f" AND if(cityHash64(r.record_json) = r.latest_hash, {rows}, {held})"
     sql = (
         "SELECT toString(r.record_id) AS rid, r.memory_key AS memory_key, "
         "ifNull(toString(r.memory_id), '') AS mid, r.record_json AS record_json, "
         "r.status AS status, r.valid_at AS valid_at, r.valid_to AS valid_to, "
         "r.version AS version, r.next_version AS next_version, "
-        "r.retired_now AS retired_now, r.user_id AS user_id, "
+        "r.retired_now AS retired_now, r.user_id AS user_id, r.source_class AS source_class, "
         "multiIf(r.next_version = 0, 'current', r.retired_now, 'deleted', 'changed') AS since, "
         f"{basis} AS valid_basis "
         f"FROM ({source}) AS r "
@@ -252,31 +434,105 @@ def _build_record_query_at(
         "ORDER BY r.version DESC, r.record_id "
         "LIMIT {lim:UInt32}"
     )
-    return sql, params
+    return label_scope.fill(sql, label, params), params
+
+
+# The versions of the active records the read drops after it by their writer's memory row
+# at the key (`hidden_records`): a record carries the removals that row had when it was
+# written, so it lacks one the row took since, and none of its versions is served. At run
+# time the statement reads the records `hidden_records` judges (`_judged_records`) into a
+# set of their writers; reads `loom.memory` under FINAL in the namespace itself and none of
+# its shadows (`/*writers*/`), where each writer's row at the key is, keeping each row in
+# that set whose newest version, deleted or not, carries a removal the request does not
+# hold (`/*removals*/`, `label_scope.removals_and`); and reads the judged records again for
+# the ids of those the kept rows wrote. So it reads the namespace's memory rows at most,
+# and every set it builds is bound by the namespace's judged records.
+_HIDDEN_BY_WRITER = f"""
+  AND record_id NOT IN (
+    SELECT r.record_id FROM loom.memory_records AS r FINAL
+    WHERE {_judged_records("r.")}
+      AND (r.namespace, r.identity_agent, r.user_id, r.session_id, r.memory_key) IN (
+        SELECT namespace, agent, user_id, session_id, memory_key FROM loom.memory FINAL
+        WHERE org = {{org:String}} AND /*writers*/
+          AND (namespace, agent, user_id, session_id, memory_key) IN (
+            SELECT w.namespace, w.identity_agent, w.user_id, w.session_id, w.memory_key
+            FROM loom.memory_records AS w FINAL WHERE {_judged_records("w.")})
+          AND NOT (1/*removals*/)))"""
+
+
+# The most elements of a set the history start's statement hands the primary index, as
+# `sql.INDEX_SET_CAP` caps a key set, but lower. The setting caps each set of the statement
+# alike: the writer keys of the judged records, one a record (50 agents with 20 keys each
+# make 1,000), the writers' rows among them that carry a removal, and the ids of the
+# records those rows wrote. Under FINAL each writer key's rows in `loom.memory`
+# (granularity 128) are a range of their own, and over 10,000,000 rows of a namespace,
+# 1,000 keys pruned read faster than all the rows, 2,000 took more CPU and 5,000 five
+# times the CPU. A set past the cap still filters, over the rows unpruned.
+# not a setting: follows the cost of ClickHouse's ranges under FINAL, not a deployment's load
+_WRITER_INDEX_MAX_KEYS = 1_000
+# The settings of a history start that judges the writers' rows: a decision statement's
+# consistency, as `label_heads_by_identity_keys` reads those rows, and each set the
+# statement hands the primary index kept from it past `_WRITER_INDEX_MAX_KEYS`.
+_WRITER_SETTINGS = (
+    f"\n{_SEQUENTIAL}, use_index_for_in_with_subqueries_max_values = {_WRITER_INDEX_MAX_KEYS}"
+)
+
+
+def judges_writers(label: label_scope.LabelScope, namespace: str) -> bool:
+    """Whether `record_history_start` under `label` judges records by their writers' rows in
+    `loom.memory` (`_HIDDEN_BY_WRITER`): while it leaves out a removal of `namespace`'s.
+    The statement and the barrier a caller waits at before it both ask it."""
+    return bool(label_scope.removals_and(label, namespace, {}))
 
 
 async def record_history_start(
     org: str,
     namespace: str,
+    label: label_scope.LabelScope,
     fenced_users: Sequence[str] = (),
     *,
     ch: _CHClient | None = None,
 ) -> int:
-    """The oldest version stamp the namespace's record history holds; 0 when it holds
-    none. It reads the namespace's whole range of the history, so a caller reads it only
-    when its answer is needed. `fenced_users` are the users an erasure's fence holds,
-    lowercased: their records are left out, as the read drops them."""
+    """The oldest version stamp of the namespace's record history that the request may be
+    served under `label`, its label scope of the namespace; 0 when there is none. A
+    condition that reads a label column applies to each version after `FINAL`, as the
+    history reads take it; the plain filter names the namespace alone, which every copy of
+    a version shares, and merges nothing. While the scope leaves out a removal, the
+    versions of an active record whose writer's memory row carries one are left out too
+    (`_HIDDEN_BY_WRITER`), as the read drops that record: the statement then judges those
+    rows as `hidden_records` does, as a decision statement at sequential consistency, by
+    the copy of them ClickHouse holds. Under the Postgres authority that copy trails the
+    rows' commits, so a caller first waits until ClickHouse holds every memory row the
+    namespace committed (`judges_writers` says when). Then no version the request may not
+    read says where the history it is served starts. It reads the namespace's whole range
+    of the history, so a caller reads it only when its answer is needed. `fenced_users`
+    are the users an erasure's fence holds, lowercased: their records are left out, as the
+    read drops them."""
     ch = ch or _default_client()
-    params: dict[str, Any] = {"org": org, "ns": namespace}
-    fenced = ""
+    params: dict[str, Any] = {"org": org}
+    terms = ""
     if fenced_users:
-        fenced = " AND lower(user_id) NOT IN {users:Array(String)}"
+        terms = " AND lower(user_id) NOT IN {users:Array(String)}"
         params["users"] = list(fenced_users)
-    row = await ch.query_one(
-        "SELECT min(version) AS oldest FROM loom.memory_record_versions "
-        f"WHERE org = {{org:String}} AND namespace = {{ns:String}}{fenced}",
-        params,
+    judged = judges_writers(label, namespace)
+    if judged:
+        # A writer's row at a record's key is in the record's namespace, never a shadow.
+        names = label_scope.key_sql(
+            label_scope.without_shadows(label), params, prefix="hw", table="loom.memory"
+        )
+        removals = label_scope.removals_and(label, namespace, params, prefix="hw")
+        terms += _HIDDEN_BY_WRITER.replace("/*writers*/", names).replace("/*removals*/", removals)
+    final = " FINAL" if label.reads_labels else ""
+    sql = (
+        f"SELECT min(version) AS oldest FROM loom.memory_record_versions{final} "
+        f"WHERE org = {{org:String}} AND /*label*/{terms}"
     )
+    if judged:
+        sql += _WRITER_SETTINGS
+    # The places left are the record tables', which name no writer column.
+    sql = label_scope.fill(sql, label, params, table="loom.memory_record_versions")
+    with decision_reads() if judged else nullcontext():
+        row = await ch.query_one(sql, params)
     return int(row["oldest"]) if row else 0
 
 
@@ -290,32 +546,143 @@ async def record_heads(
 ) -> dict[str, bool]:
     """The current row of each of `records`, a `(memory_key, record_id)` each, by record
     id: whether it is tombstoned. A record with no current row is absent. The pairs
-    complete the table's sort key, so the read is a keyed one."""
+    complete the table's sort key, so the read is a keyed one. A current row the
+    request's label scope leaves out reads as absent."""
     ch = ch or _default_client()
+    params: dict[str, Any] = {"org": org, "schema": schema_name, "pairs": list(records)}
+    names = await label_scope.where(params, org=org, targets=[namespace])
     rows = await ch.query_all(
         "SELECT toString(record_id) AS rid, tombstoned_at IS NOT NULL AS retired "
-        "FROM loom.memory_records FINAL "
-        "WHERE org = {org:String} AND namespace = {ns:String} AND schema_name = {schema:String} "
+        f"FROM loom.memory_records FINAL WHERE org = {{org:String}} AND {names} "
+        "AND schema_name = {schema:String} "
         "AND (memory_key, record_id) IN {pairs:Array(Tuple(String, UUID))}",
-        {"org": org, "ns": namespace, "schema": schema_name, "pairs": list(records)},
+        params,
     )
     return {str(r["rid"]): bool(r["retired"]) for r in rows}
+
+
+# The writer and key of each of some records the request reads that is its key's active
+# record, which `hidden_records` judges by its writer's memory row there. `/*label*/` is
+# the request's label condition (`label_scope.fill`), taken after FINAL; `/*records*/`
+# names the records by as much of the sort key as the caller knows.
+_ACTIVE_WRITERS = f"""
+SELECT toString(record_id) AS rid, org, namespace, identity_agent AS agent, user_id,
+       session_id, memory_key
+FROM loom.memory_records FINAL
+WHERE {_judged_records()} AND /*records*/"""
+
+
+async def hidden_records(
+    org: str,
+    namespace: str,
+    record_ids: Sequence[str],
+    *,
+    schema_name: str = "",
+    memory_keys: Sequence[str] = (),
+    ch: _CHClient | None = None,
+) -> set[str]:
+    """The ids of `record_ids`, as the caller spelled them, of the records the request
+    may not read by their writer's memory row at the key, which memory.record.query and
+    memory.record.history serve no version of: a record stores the removals that row
+    carried when it was written, so it lacks one the row took since. Under Postgres, a
+    record whose head stands is judged so (`pg_records.hidden_heads`). Under ClickHouse,
+    an active record the request reads is judged (`label_scope.admits`) by that row's
+    newest version, deleted or not, which a record write reads its removals from
+    (`label_heads_by_identity_keys`); a record with no key, or whose writer has no row
+    there, by its own label alone. A caller that knows the records' schema, and their
+    keys, passes them so the read is a keyed one. Nothing is read when the scope leaves
+    out no row of the namespace."""
+    if pg.enabled():
+        return await pg_records.hidden_heads(org, namespace, record_ids)
+    if not record_ids:
+        return set()
+    label = await label_scope.scope(org, [namespace])
+    if not label.narrows:
+        return set()
+    ch = ch or _default_client()
+    params: dict[str, Any] = {"org": org, "ids": list(record_ids)}
+    records: list[str] = []
+    if schema_name:
+        params["schema"] = schema_name
+        records.append("schema_name = {schema:String}")
+    if memory_keys:
+        params["memory_keys"] = list(memory_keys)
+        records.append("memory_key IN {memory_keys:Array(String)}")
+    records.append("record_id IN {ids:Array(UUID)}")
+    sql = _ACTIVE_WRITERS.replace("/*records*/", " AND ".join(records))
+    with decision_reads():
+        rows = await ch.query_all(label_scope.fill(sql, label, params), params)
+    writers = {UUID(str(r["rid"])): identity_key(r) for r in rows}
+    heads = await label_heads_by_identity_keys(
+        sorted(set(writers.values())), include_tombstoned=True, ch=ch
+    )
+    hidden = {
+        rid
+        for rid, writer in writers.items()
+        if writer in heads and not label_scope.admits(heads[writer], label)
+    }
+    return {v for v in record_ids if as_uuid(v) in hidden}
+
+
+async def audience_cost(
+    input: Any, label: label_scope.LabelScope, *, ch: _CHClient | None = None
+) -> list[dict[str, Any]]:
+    """The records a read of memory.record.query for an audience left out
+    (`build_audience_cost`), under the request's label scope of the namespace, `label`."""
+    sql, params = build_audience_cost(input, label)
+    # the caller's filters shape the statement: the caller-shaped ceilings apply
+    with caller_shaped():
+        return await (ch or _default_client()).query_all(sql, params)
+
+
+async def history_audience_cost(
+    org: str, record_id: str, label: label_scope.LabelScope, *, ch: _CHClient | None = None
+) -> list[dict[str, Any]]:
+    """The versions of `record_id` a read of its history for an audience left out, each
+    its version and writer's user, among those memory.record.history serves
+    (`SERVED_VERSIONS`): those of the label sets the request's caller reads and its
+    audience does not (`label_scope.withheld_scope`), and those written for one user under
+    `label`, the request's label scope of the record's namespace."""
+    params: dict[str, Any] = {"org": org, "ids": [record_id]}
+    served = label_scope.namespaces_sql(label, params)
+    held = label_scope.namespaces_sql(label_scope.withheld_scope(label), params, prefix="lw")
+    return await (ch or _default_client()).query_all(
+        "SELECT toString(version) AS version, user_id "
+        "FROM loom.memory_record_versions FINAL "
+        f"WHERE org = {{org:String}} AND ({held} OR ({served} AND user_id != '-')) "
+        f"AND record_id IN {{ids:Array(UUID)}} AND {SERVED_VERSIONS}",
+        params,
+    )
 
 
 async def active_record_tally(
     org: str, namespace: str, *, ch: _CHClient | None = None
 ) -> tuple[int, datetime | None]:
-    """Active records of the namespace (a rewritten record's earlier version is a
-    `superseded` row), and the newest write among them."""
+    """Active records of the namespace under the request's label scope (a rewritten
+    record's earlier version is a `superseded` row), and the newest write among them."""
     ch = ch or _default_client()
-    params: dict[str, Any] = {"org": org, "ns": namespace}
+    params: dict[str, Any] = {"org": org}
+    names = await label_scope.where(params, org=org, targets=[namespace])
     row = await ch.query_one(
         "SELECT count() AS n, if(n = 0, NULL, max(updated_at)) AS latest "
-        "FROM loom.memory_records FINAL WHERE org = {org:String} AND namespace = {ns:String} "
+        f"FROM loom.memory_records FINAL WHERE org = {{org:String}} AND {names} "
         f"AND {_live_record()}",
         params,
     )
     return (int(row["n"]), row["latest"]) if row else (0, None)
+
+
+async def shared_record_count(org: str, namespace: str, *, ch: _CHClient | None = None) -> int:
+    """How many active records the namespace holds written for no one user (`user_id` is
+    '-')."""
+    ch = ch or _default_client()
+    row = await ch.query_one(
+        "SELECT count() AS n FROM loom.memory_records FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} "
+        f"AND {_live_record()} AND user_id = '-'",
+        {"org": org, "ns": namespace},
+    )
+    return int((row or {}).get("n") or 0)
 
 
 async def record_field_states(
@@ -327,14 +694,18 @@ async def record_field_states(
     ch: _CHClient | None = None,
 ) -> dict[str, dict[str, str]]:
     """The state of each field of each of `record_ids`, records of `schema_name`, by
-    record id then field name."""
+    record id then field name. The records were served under the request's label scope,
+    so their field rows are read by the namespace's names alone."""
     ch = ch or _default_client()
+    params: dict[str, Any] = {"org": org, "schema": schema_name, "ids": record_ids}
+    label = await label_scope.scope(org, [namespace])
     rows = await ch.query_all(
         "SELECT toString(record_id) AS rid, field_name, value_state "
         "FROM loom.memory_record_fields FINAL "
-        "WHERE org = {org:String} AND namespace = {ns:String} AND schema_name = {schema:String} "
+        f"WHERE org = {{org:String}} AND {label_scope.key_sql(label, params)} "
+        "AND schema_name = {schema:String} "
         "AND record_id IN {ids:Array(UUID)} AND tombstoned_at IS NULL",
-        {"org": org, "ns": namespace, "schema": schema_name, "ids": record_ids},
+        params,
     )
     states: dict[str, dict[str, str]] = {}
     for row in rows:

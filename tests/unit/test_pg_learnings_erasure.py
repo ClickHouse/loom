@@ -18,7 +18,7 @@ from uuid import UUID
 
 import pytest
 
-from server.core import ch_params, jobs, lease_writes, leases, pg
+from server.core import jobs, lease_writes, leases, pg
 from server.erasure.app import saga_steps
 from server.erasure.store import census, steps_pg
 from server.memory.domain.assistant_rules import SOURCE_KIND as ASSISTANT_RULE_KIND
@@ -106,7 +106,8 @@ def _run(monkeypatch: pytest.MonkeyPatch, conn: _Conn, held: set[tuple[str, str]
     async def _dedicated(**_: Any) -> AsyncIterator[_Conn]:
         yield conn
 
-    async def _held(org: str, pairs: list[tuple[str, str]]) -> set[tuple[str, str]]:
+    async def _held(on: Any, org: str, pairs: list[tuple[str, str]]) -> set[tuple[str, str]]:
+        assert on is conn
         reads.append((pairs, conn.in_tx))
         return {p for p in pairs if p in held}
 
@@ -267,26 +268,23 @@ def test_a_run_whose_scope_holds_nothing_still_locks_and_marks(
         assert [_locked(tx) for tx in conn.transactions] == [[("MARK", ("o",))]]
 
 
-def test_the_reports_read_binds_pairs_cut_to_one_parameter_in_sequence(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from server.core import ch
+def test_the_reports_read_asks_postgres_on_the_walks_connection() -> None:
+    """Every report is a Postgres head under the Postgres authority: one statement on the
+    walk's connection, the pairs bound as two arrays; no pair, no statement."""
+    sent: list[tuple[str, tuple[Any, ...]]] = []
 
-    sent: list[tuple[list[tuple[str, str]], bool]] = []
+    class _Walk:
+        async def fetch(self, sql: str, *args: Any) -> list[dict[str, str]]:
+            sent.append((sql, args))
+            return [{"namespace": "ns", "report_id": "a"}]
 
-    class _CH:
-        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, str]]:
-            assert "FROM loom.knowledge_reports" in sql and "FINAL" not in sql
-            sent.append((params["pairs"], ch.sequential_reads_active()))
-            return [{"namespace": ns, "report_id": r} for ns, r in params["pairs"][:1]]
-
-    monkeypatch.setattr(ch, "get_client", lambda: _CH())
-    pairs = [("ns", f"{i:0>40}") for i in range(3000)]
-    held = asyncio.run(steps_pg._held_reports("o", pairs))
-    assert len(sent) > 1
-    assert all(seq and ch_params.fits(part) for part, seq in sent)
-    assert [p for part, _ in sent for p in part] == pairs
-    assert held == {part[0] for part, _ in sent}
+    held = asyncio.run(steps_pg._held_reports(_Walk(), "o", [("ns", "a"), ("ns", "b")]))
+    assert held == {("ns", "a")}
+    ((sql, args),) = sent
+    assert "FROM loom.knowledge_reports WHERE org = $1" in sql and "unnest($2" in sql
+    assert args == ("o", ["ns", "ns"], ["a", "b"])
+    assert asyncio.run(steps_pg._held_reports(_Walk(), "o", [])) == set()
+    assert len(sent) == 1
 
 
 @pytest.mark.parametrize("bad", ["u\x00", "u\ud800"])
@@ -356,7 +354,9 @@ def test_a_users_residue_counts_their_supporters_and_the_orphan_drafts(
         {"namespace": "a", "candidate_id": UUID(int=i), "source_resource_id": f"report:r{i}"}
         for i in range(3)
     ]
-    conn = _Conn({steps_pg._REPORT_DRAFTS: [drafts], steps_pg._PERSON_PAGE: []})
+    conn = _Conn(
+        {steps_pg._REPORT_DRAFTS: [drafts], steps_pg._PERSON_PAGE: [], steps_pg._LABEL_SET_WIDE: []}
+    )
     _run(monkeypatch, conn, {("a", "r0")})
     monkeypatch.setattr(pg, "enabled", lambda: True)
     out = asyncio.run(steps_pg.pg_residue("o", "user_id", "u1"))
@@ -386,17 +386,28 @@ def test_a_namespaces_residue_counts_both_tables_and_jobs_once(
 
 
 def _indexes(table: str) -> list[str]:
-    return re.findall(
-        rf"CREATE INDEX IF NOT EXISTS \w+\s+ON loom\.{table} [^;]+;", MIGRATION.read_text()
-    )
+    """The indexes of `table` the migrations leave: each one a file builds and no later
+    file drops."""
+    built: dict[str, str] = {}
+    for path in sorted(MIGRATION.parent.glob("*.sql")):
+        sql = path.read_text()
+        for name, index in re.findall(
+            rf"CREATE INDEX (?:IF NOT EXISTS |CONCURRENTLY )(\w+)\s+ON loom\.{table}\s([^;]+;)",
+            sql,
+        ):
+            built[name] = index
+        for name in re.findall(r"DROP INDEX (?:CONCURRENTLY )?(?:IF EXISTS )?loom\.(\w+)", sql):
+            built.pop(name, None)
+    return list(built.values())
 
 
 def test_the_partial_indexes_spell_the_domain_kinds() -> None:
     """A partial index serves a statement only when the statement spells its predicate."""
     text = " ".join(" ".join(_indexes("learning_candidates")).split())
-    kinds = ", ".join(f"'{k}'" for k in PRIVATE_CANDIDATE_KINDS)
-    assert f"source_kind IN ({kinds})" in text
-    assert text.count(f"source_kind = '{CURATOR_DRAFT_KIND}'") == 3
+    kinds = " OR ".join(f"source_kind = '{k}'" for k in PRIVATE_CANDIDATE_KINDS)
+    assert f"proposed_value <> '' AND ({kinds})" in text
+    # The open, decided and report drafts' indexes, and the private kinds'.
+    assert text.count(f"source_kind = '{CURATOR_DRAFT_KIND}'") == 4
     report = f"source_resource_id LIKE '{REPORT_SOURCE_PREFIX}%'"
     assert report in text and report in steps_pg._REPORT_DRAFTS
     assert f"source_kind = '{CURATOR_DRAFT_KIND}' AND proposed_value <> ''" in (

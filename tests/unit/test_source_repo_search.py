@@ -10,6 +10,7 @@ import pytest
 import pytest_asyncio
 
 from server.core.diagnostics import codes_only
+from server.core.read_envelope import CoverageNotes, SourceNote
 from server.knowledge.api.models_knowledge import (
     KnowledgeSearchInput,
     KnowledgeSearchOutput,
@@ -19,7 +20,7 @@ from server.knowledge.app import knowledge_search as search
 from server.knowledge.app import repo_docs, source_access
 from server.knowledge.app.source_corpus import LostCorpus
 from server.observability import degradations
-from tests.unit.clock_fake import ManualClock
+from tests.unit.clock_fake import ManualClock, needs_function_loop
 
 
 def hit(uri, score, namespace):
@@ -41,7 +42,7 @@ def install(monkeypatch, *, revoke=False, extra_error=False, base_error=False):
     expired = False
     base_ready = asyncio.Event()
 
-    async def resolve(inp):
+    async def resolve(inp, *, scope=None):
         events.append("resolve:" + inp.namespace)
         return search.SearchRequest(inp.model_copy(deep=True), (inp.namespace,), ())
 
@@ -150,7 +151,7 @@ async def test_additive_scope_failure_keeps_the_base_and_drops_its_discovery_sco
     original = search.resolve_search
     cleanup = []
 
-    async def resolve(inp):
+    async def resolve(inp, *, scope=None):
         if inp.namespace == "repo":
             if failure == "error":
                 raise RuntimeError("PRIVATE-SCOPE-DETAIL")
@@ -172,7 +173,7 @@ async def test_additive_scope_failure_keeps_the_base_and_drops_its_discovery_sco
 async def test_base_scope_failure_never_starts_discovery_or_providers(monkeypatch):
     events, _ = install(monkeypatch)
 
-    async def fail(inp):
+    async def fail(inp, *, scope=None):
         raise RuntimeError("base scope refused")
 
     monkeypatch.setattr(search, "resolve_search", fail)
@@ -281,7 +282,8 @@ async def test_actual_checked_children_publish_only_their_cached_ordinary_rerend
 
 
 @pytest_asyncio.fixture(loop_scope="function")
-async def renewal_clock(monkeypatch):
+async def renewal_clock(request, monkeypatch):
+    needs_function_loop(request)
     before = set(asyncio.all_tasks())
     loop = asyncio.get_running_loop()
     idle_clock = ManualClock(t=loop.time())
@@ -580,3 +582,69 @@ async def test_a_served_pass_lists_its_legs_notes_once(monkeypatch):
         "knowledge: lexical_leg_dropped (TimeoutError)",
         "rerank: input_order_kept (TimeoutError)",
     ]
+
+
+@pytest.mark.parametrize("sampled", ["home", "repo", None])
+async def test_a_merged_answer_is_incomplete_when_either_ranking_read_a_sample(
+    monkeypatch, sampled
+):
+    """Fails when the merged answer drops how a ranking over a sample scored, the
+    repository's included, or names a sample when neither ranking read one."""
+    install(monkeypatch)
+    request = await repo_docs.resolve_repo_search(INPUT, repo_namespace="repo")
+    children = []
+    for ns, score in (("home", 0.9), ("repo", 0.8)):
+        output = KnowledgeSearchOutput(results=[hit(ns, score, ns)], embedding_model="m")
+        output._lexical = "capped" if ns == sampled else "pruned"
+        children.append(search.CheckedSearch(output, None, SimpleNamespace(marked=False), [], 0))
+    out = repo_docs.RepoSearch(request, *children).output
+    assert [h.source_uri for h in out.results] == ["home", "repo"]
+    assert out._lexical == ("pruned" if sampled is None else "capped")
+    assert [child.output._lexical for child in children] == [
+        "capped" if ns == sampled else "pruned" for ns in ("home", "repo")
+    ]
+
+
+@pytest.mark.parametrize("cold", ["home", "repo", None])
+async def test_a_merged_answer_is_cold_when_either_search_read_cold(monkeypatch, cold):
+    """Fails when the merged answer drops a cold vector read, the repository's included,
+    or names one when both searches read warm."""
+    install(monkeypatch)
+    request = await repo_docs.resolve_repo_search(INPUT, repo_namespace="repo")
+    children = []
+    for ns, score in (("home", 0.9), ("repo", 0.8)):
+        output = KnowledgeSearchOutput(results=[hit(ns, score, ns)], embedding_model="m")
+        output._tier = "cold" if ns == cold else "warm"
+        children.append(search.CheckedSearch(output, None, SimpleNamespace(marked=False), [], 0))
+    assert repo_docs.RepoSearch(request, *children).output._tier == (
+        "warm" if cold is None else "cold"
+    )
+
+
+@pytest.mark.parametrize("repo_hits", [1, 0], ids=["repo_hit", "no_repo_hit"])
+async def test_a_merged_answer_carries_the_notes_of_both_searches(monkeypatch, repo_hits):
+    """Fails when the merged answer keeps only the base search's coverage notes, whether
+    or not the repository search served a hit, or adds them to a search's own slot, which
+    then grows on every read of the answer."""
+    install(monkeypatch)
+    request = await repo_docs.resolve_repo_search(INPUT, repo_namespace="repo")
+    children = []
+    for ns, reason, hits in (
+        ("home", "source_withheld", 1),
+        ("repo", "connect_to_read", repo_hits),
+    ):
+        output = KnowledgeSearchOutput(results=[hit(ns, 0.9, ns)][:hits], embedding_model="m")
+        note = SourceNote(name=ns + " wiki", namespace=ns)
+        output._coverage_notes.add(
+            CoverageNotes(sources=[(reason, note)], rechecked=1, recheck_unavailable=[ns])
+        )
+        children.append(search.CheckedSearch(output, None, SimpleNamespace(marked=False), [], 0))
+    merged = repo_docs.RepoSearch(request, *children)
+    for _ in range(2):
+        notes = merged.output._coverage_notes
+        assert [(reason, n.name) for reason, n in notes.sources] == [
+            ("source_withheld", "home wiki"),
+            ("connect_to_read", "repo wiki"),
+        ]
+        assert notes.recheck_unavailable == ["home", "repo"]
+    assert [len(child.output._coverage_notes.sources) for child in children] == [1, 1]

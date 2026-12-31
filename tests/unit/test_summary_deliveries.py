@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 
 from server.core import lease_writes, pg, pg_lease, rmt_carry
-from server.core.errors import BackendUnavailableError
+from server.core.errors import BackendUnavailableError, ErasureUnfinished
 from server.erasure.store import consent, steps_pg
 from server.memory.store import blacklist_policy, pg_memory, refusals, summary_sources
 from server.settings import settings
@@ -178,10 +178,10 @@ async def test_an_open_erasure_refuses_a_digest_before_its_delivery(
 
     async def unfinished(*_a: Any) -> None:
         log.append(("check", None))
-        raise refusals.ErasureUnfinished("an erasure is running", whole_namespace=True)
+        raise ErasureUnfinished("an erasure is running", whole_namespace=True)
 
     monkeypatch.setattr(refusals, "check_postgres", unfinished)
-    with pytest.raises(refusals.ErasureUnfinished):
+    with pytest.raises(ErasureUnfinished):
         await summary_sources.insert_verified_summaries(_CH(log), [ROW])
     assert fences == []
     assert _kinds(log) == ["BEGIN", "lock", "check", "ROLLBACK"]
@@ -265,7 +265,7 @@ class _PageConn:
 
     async def fetchrow(self, sql: str, *args: Any) -> dict[str, Any]:
         self.log.append(("sql", sql))
-        return {"n": 1, "live": 1, "old_revisions": 0, "left_s": [2.0]}
+        return {"n": 1, "live": 1, "left_s": [2.0]}
 
 
 async def _one_page(
@@ -285,7 +285,7 @@ async def _one_page(
         async def lock_namespaces(self, *_a: Any) -> None:
             log.append(("namespace-lock", None))
 
-    async def candidates(*_a: Any) -> tuple[list[Any], bool]:
+    async def candidates(*_a: Any, **_k: Any) -> tuple[list[Any], bool]:
         return [(("n", memory_id), 1)], True
 
     async def nothing(*_a: Any, **_k: Any) -> Any:
@@ -353,7 +353,7 @@ async def test_a_namespace_erasure_deletes_a_marker_committed_after_its_last_pag
     markers: list[str] = []
     steps: list[str] = []
 
-    async def pages(*_a: Any) -> tuple[int, list[float]]:
+    async def pages(*_a: Any, **_k: Any) -> tuple[int, list[float]]:
         steps.append("pages")
         return 1, [12.5]
 

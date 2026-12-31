@@ -1,9 +1,12 @@
 """`loom decisions extract --repo` end to end against a live ClickHouse: a design document
 added with knowledge.add to a person's namespace names a class of an indexed repository;
 the extractor resolves it in the repository's trunk and writes the decision beside the
-document (`--into source`) or into the trunk (`--into repo`); memory.for_file, asked the
-way the coding plugins' pre-edit hook asks, serves it to a caller who reads where it went
-and to no one else.
+document (`--into source`), where memory.for_file, asked the way the coding plugins'
+pre-edit hook asks, serves it to a caller who reads that namespace and to no one else.
+Into the trunk (`--into repo`) nothing is mined: a decision derived there from the
+person's document would be labelled with the person's namespace, which the trunk's
+readers do not all read, and a decision is stored only where every reader of its
+namespace may read it.
 
 Handlers run in-process, as the CLI runs them; skips without LOOM_CH_HOST (house rule).
 """
@@ -114,18 +117,14 @@ async def env(ch_client, monkeypatch):
 
 
 async def _extract(person: str, into: str) -> Any:
+    """The person's document mined into `into`, as the CLI runs it; the run's report."""
     from server.memory.app.decision_extract import extract_document
     from server.memory.domain.provenance import cli_actor, pipeline_actor
 
-    # As the CLI runs it.
     with pipeline_actor(cli_actor("decisions")):
-        report = await extract_document(
+        return await extract_document(
             ORG, person, "design/storage.md", dry_run=False, repo="acme/widgets", into=into
         )
-    assert report.error == "", report.error
-    assert [r.action for r in report.records] == ["written"], report
-    assert any(f"exact -> {PATH}" in s for s in report.records[0].signals)
-    return report
 
 
 async def _for_file(namespace: str, tags: list[str], extra: list[str], auth: Any) -> list[Any]:
@@ -180,7 +179,10 @@ async def _assert_written(hit: Any, person: str) -> None:
 
 async def test_into_source_serves_the_decision_in_the_documents_namespace(env) -> None:
     trunk, person, tag = env
-    await _extract(person, "source")
+    report = await _extract(person, "source")
+    assert report.error == "", report.error
+    assert [r.action for r in report.records] == ["written"], report
+    assert any(f"exact -> {PATH}" in s for s in report.records[0].signals)
     hook_tags = [tag]
     (hit,) = await _for_file(person, hook_tags, [trunk], _auth(person))
     assert hit.namespace == person and tag in hit.tags
@@ -193,15 +195,25 @@ async def test_into_source_serves_the_decision_in_the_documents_namespace(env) -
     assert await _for_file(reader, hook_tags, [trunk], _auth(reader, trunk)) == []
 
 
-async def test_into_repo_serves_the_decision_to_repository_readers_only(env) -> None:
+async def test_into_repo_mines_nothing_from_a_document_the_trunk_does_not_reach(
+    env: tuple[str, str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.core import instances
+    from server.settings import settings
+
+    async def current(migration: int) -> bool:
+        return True  # this process sends no heartbeat: every live build runs this one
+
     trunk, person, tag = env
-    await _extract(person, "repo")
+    # Auth on: with auth off every caller reads every namespace, so no row is labelled.
+    monkeypatch.setattr(settings, "auth_required", True)
+    monkeypatch.setattr(settings, "identity_provider", "")
+    monkeypatch.setattr(instances, "fleet_at_cached", current)
+    report = await _extract(person, "repo")
+    assert report.error.startswith(f"its decisions would be labelled {person}, "), report
+    assert report.records == []
     reader = f"reader-{person}"
     hook_tags = [tag]
-    (hit,) = await _for_file(reader, hook_tags, [trunk], _auth(reader, trunk))
-    assert hit.namespace == trunk and tag not in hit.tags
-    await _assert_written(hit, person)
-    # Nothing was written beside the document.
-    assert await _for_file(person, hook_tags, [], _auth(person)) == []
-    # A caller who cannot read the trunk is not served it.
-    assert await _for_file(reader, hook_tags, [trunk], _auth(reader)) == []
+    # Nothing was written into the trunk, nor beside the document.
+    assert await _for_file(reader, hook_tags, [trunk], _auth(reader, trunk)) == []
+    assert await _for_file(person, hook_tags, [trunk], _auth(person, trunk)) == []

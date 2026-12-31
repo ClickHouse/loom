@@ -12,14 +12,19 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, NamedTuple, NotRequired, TypedDict, cast
+from typing import Any, Final, NamedTuple, NotRequired, TypedDict, cast
 
+from server.core import label_scope
+from server.core.ch import decision_reads, sequential_reads
 from server.core.key_range import after_key_params, after_key_sql
-from server.core.repo_base import _CHClient, _default_client, query_all_sliced
+from server.core.repo_base import _CHClient, _default_client, _Reads, query_all_sliced
 from server.knowledge.domain.anchor_rows import version_after
 from server.knowledge.domain.sections import SectionCol
 
 TABLE = "loom.document_parses"
+# The `doc_version` of a tombstone no parse carries on from (`left_behind`): the version of
+# no document, as a document's version is a clock.
+LEFT_BEHIND: Final = 0
 # not a setting: a record per document; one write or outline reads a handful
 _RECORDS_MAX = 1_000
 # The elements of an `md_links` tuple, in column order.
@@ -88,10 +93,12 @@ def current_semi_join(
 ) -> str:
     """`is_current` as a term of a statement over the documents: those of `org`'s
     `namespaces` whose current record also holds `where` (a predicate over the record's
-    columns, its values already in `params`). It binds the org and namespaces it reads, so
-    it needs no parameter of the statement it is nested in. Matching the text's hash keeps
-    a document after a metadata-only write, which moves its version but leaves its hash; a
-    document stored without a hash matches by version."""
+    columns, its values already in `params`). `namespaces` is every name the statement
+    reads documents under, a readable shadow included (`label_scope.read_names`): a
+    labelled document's record is stored under the shadow. It binds the org and namespaces
+    it reads, so it needs no parameter of the statement it is nested in. Matching the
+    text's hash keeps a document after a metadata-only write, which moves its version but
+    leaves its hash; a document stored without a hash matches by version."""
     params["parsed_org"], params["parsed_ns"] = org, list(namespaces)
     records = (
         f"FROM {TABLE} FINAL WHERE org = {{parsed_org:String}}"
@@ -194,6 +201,38 @@ async def page_parses(
         if is_current(cast(TextStamp, r), content_sha256=sha, version=version):
             current[key] = dict(r["properties"])
     return PageParses(counts, current, bounds, decision_counts)
+
+
+async def link_targets(
+    org: str,
+    heads: Mapping[tuple[str, str], tuple[str, int]],
+    *,
+    links_since: int,
+    ch: _Reads | None = None,
+) -> dict[tuple[str, str], list[tuple[str, str, str]]]:
+    """Local targets and their alternate addresses for the current text of a search page."""
+    if not heads:
+        return {}
+    ch = ch or _default_client()
+    rows = await ch.query_all(
+        f"""
+        SELECT namespace, source_uri, content_sha256, doc_version, tombstoned_at,
+               arrayMap(l -> [l.target_namespace, l.target_uri, l.alt_uri], md_links) AS targets
+        FROM {TABLE} FINAL
+        WHERE org = {{org:String}}
+          AND (namespace, source_uri) IN {{docs:Array(Tuple(String, String))}}
+          AND tombstoned_at IS NULL AND parse_version >= {{since:UInt16}}
+        LIMIT {{n:UInt32}}
+        """,
+        {"org": org, "docs": sorted(heads), "since": links_since, "n": len(heads)},
+    )
+    found: dict[tuple[str, str], list[tuple[str, str, str]]] = {}
+    for row in rows:
+        key = (row["namespace"], row["source_uri"])
+        sha, version = heads[key]
+        if is_current(cast(TextStamp, row), content_sha256=sha, version=version):
+            found[key] = [(ns, uri, alt) for ns, uri, alt in row["targets"]]
+    return found
 
 
 async def records(
@@ -321,6 +360,38 @@ _NAMES_DECISIONS = (
 )
 
 
+async def text_stamps(
+    org: str, keys: Sequence[tuple[str, str]], *, ch: _CHClient | None = None
+) -> dict[tuple[str, str], TextStamp]:
+    """(namespace, source_uri) -> which text the record of each of `keys` that has one was
+    parsed from, tombstones included, the keys bound a slice at a time. A decision
+    statement read sequentially consistent: it decides whether a new mark episode of a
+    document stored in a derived shadow takes its head's label (`mark_writes.write_wave`),
+    and a replica behind reads the record of the document the head replaced."""
+    wanted = sorted(set(keys))
+    with decision_reads(), sequential_reads():
+        rows = await query_all_sliced(
+            ch or _default_client(),
+            f"""
+            SELECT namespace, source_uri, content_sha256, doc_version, tombstoned_at
+            FROM {TABLE} FINAL
+            WHERE org = {{org:String}}
+              AND (namespace, source_uri) IN {{keys:Array(Tuple(String, String))}}
+            LIMIT {{n:UInt32}}
+            """,
+            {"org": org, "keys": wanted, "n": len(wanted)},
+            "keys",
+        )
+    return {
+        (str(r["namespace"]), str(r["source_uri"])): TextStamp(
+            content_sha256=str(r["content_sha256"]),
+            doc_version=int(r["doc_version"]),
+            tombstoned_at=r["tombstoned_at"],
+        )
+        for r in rows
+    }
+
+
 class Currency(TypedDict):
     """What decides whether a record is behind its document, read narrowly."""
 
@@ -427,15 +498,34 @@ async def repos_of_namespaces(
     limit: int = REPOS_OF_NAMESPACES_MAX,
     ch: _CHClient | None = None,
 ) -> list[str]:
-    """The repositories (ids) the live records of `namespaces` are scoped to, readable or
-    not: the first `limit` by id, so a cut list is the same at every read."""
+    """The repositories (ids) the live records of `namespaces` are scoped to, whether or
+    not the caller reads the repository: the first `limit` by id, so a cut list is the
+    same at every read. A record holds no label column and is stored under the name its
+    document is, a labelled one's under the target's shadow, so the records are read
+    under every name the request's label scope reads (`label_scope.key_sql`) and, for a
+    scope that leaves rows out, only those of the documents its condition admits: no
+    repository, nor the cut, depends on a document the caller cannot read. That read of
+    the documents is bounded by the addresses of the records scoped to a repository."""
     if not namespaces:
         return []
+    scope = await label_scope.scope(org, namespaces)
+    params: dict[str, Any] = {"org": org, "limit": int(limit)}
+    scoped = (
+        f"FROM {TABLE} FINAL WHERE org = {{org:String}} AND {label_scope.key_sql(scope, params)}"
+        " AND tombstoned_at IS NULL AND notEmpty(repo_ids)"
+    )
+    admitted = ""
+    if not scope.plain:
+        admits = label_scope.namespaces_sql(scope, params, prefix="rd")
+        admitted = (
+            " AND (namespace, source_uri) IN (SELECT namespace, source_uri FROM loom.documents"
+            f" FINAL WHERE org = {{org:String}} AND {admits} AND (namespace, source_uri) IN"
+            f" (SELECT namespace, source_uri {scoped}))"
+        )
     rows = await (ch or _default_client()).query_all(
-        f"SELECT DISTINCT arrayJoin(repo_ids) AS repo_id FROM {TABLE} FINAL"
-        " WHERE org = {org:String} AND namespace IN {ns:Array(String)}"
-        " AND tombstoned_at IS NULL ORDER BY repo_id LIMIT {limit:UInt32}",
-        {"org": org, "ns": list(namespaces), "limit": int(limit)},
+        f"SELECT DISTINCT arrayJoin(repo_ids) AS repo_id {scoped}{admitted}"
+        " ORDER BY repo_id LIMIT {limit:UInt32}",
+        params,
     )
     return [str(r["repo_id"]) for r in rows if r["repo_id"]]
 
@@ -445,6 +535,46 @@ def tombstone(row: ParseRow, at: datetime, *, actor: str) -> ParseRow:
     write parses again."""
     version = version_after(row["version"], at)
     return cast(ParseRow, {**row, "actor": actor, "tombstoned_at": at, "version": version})
+
+
+def left_behind(row: ParseRow, at: datetime, *, actor: str) -> ParseRow:
+    """A tombstone version of `row`, written by `actor`, that no later parse at its
+    address carries on from (`carried_on`): the record of a deleted document a writer
+    who is not served it writes over. Its `doc_version` is `LEFT_BEHIND`; a write whose
+    row is known not to have landed puts the version back (`carried_again`). A
+    tombstone keeps its instant, by which a restore of that document within the revive
+    window finds what its delete tombstoned and sets the version again
+    (`anchoring.revive`). Past that window, or when the revive fails, the record stays
+    as it is: the restored document's next parse and its owner's next write over the
+    deleted document both read it as none and key every section anew."""
+    return cast(
+        ParseRow,
+        {
+            **row,
+            "actor": actor,
+            "tombstoned_at": row["tombstoned_at"] or at,
+            "doc_version": LEFT_BEHIND,
+            "version": version_after(row["version"], at),
+        },
+    )
+
+
+def carried_again(left: ParseRow, doc_version: int, *, at: datetime) -> ParseRow:
+    """`left`, a record `left_behind` wrote, as one a parse at its address carries on from
+    again: `doc_version`, the version of its document it held, back, a version above
+    `left`'s. It stays the tombstone `left` is, at its instant: the end of a deleted
+    document stores `left` only once the delete's effects it writes are in
+    (`document_effects.end_left_behind`), so the record agrees with them."""
+    return cast(
+        ParseRow,
+        {**left, "doc_version": doc_version, "version": version_after(left["version"], at)},
+    )
+
+
+def carried_on(rec: ParseRow) -> bool:
+    """Whether a parse at `rec`'s address reads `rec` as its previous record: every
+    record but a tombstone `left_behind` wrote."""
+    return rec["tombstoned_at"] is None or rec["doc_version"] != LEFT_BEHIND
 
 
 async def insert(rows: Sequence[ParseRow], *, ch: _CHClient | None = None) -> None:
@@ -457,13 +587,15 @@ async def insert(rows: Sequence[ParseRow], *, ch: _CHClient | None = None) -> No
 
 # A record is current for the live document when it holds the same text: the same
 # content_sha256, or for a record stored without one the same version (`is_current`).
-# `p` is the record, `d` the document row.
+# `p` is the record, `d` the document row, matched by namespace and address: a target and
+# its derived shadow may each hold a document at one address, and the request may read
+# only one of them.
 CURRENT_SQL = (
     "if(p.content_sha256 != '', p.content_sha256 = d.content_sha256, p.doc_version = d.version)"
 )
 _LIVE_DOCUMENTS = (
-    "SELECT source_uri, {cols} FROM loom.documents FINAL WHERE org = {{org:String}}"
-    " AND namespace = {{ns:String}}{one} AND superseded_at IS NULL{checked}"
+    "SELECT namespace, source_uri, {cols} FROM loom.documents FINAL WHERE org = {{org:String}}"
+    " AND {names}{one} AND superseded_at IS NULL{checked}"
 )
 
 
@@ -472,16 +604,31 @@ def _one(column: str, source_uri: str) -> str:
     return f" AND {column} = {{uri:String}}" if source_uri else ""
 
 
-def _current_of_live(source_uri: str, *, checked: bool = False) -> str:
-    """CURRENT_SQL as a semi-join on `p`, the records current for the namespace's live
-    documents or for the one at `source_uri` (with `checked`, only those the content
-    checks measure: `check_off` unset): two key-prefix reads of light columns, never
-    `content`, point reads for one document."""
-    kw = {"one": _one("source_uri", source_uri), "checked": " AND check_off = 0" if checked else ""}
+async def _scoped(
+    params: dict[str, Any], org: str, namespace: str, *, alias: str = "p"
+) -> tuple[str, str]:
+    """The namespace's documents the request reads (`label_scope.namespaces_sql`), and the
+    same namespaces by name for the parse records beside them, under `alias`
+    (`label_scope.key_sql`), each bound in `params`."""
+    scope = await label_scope.scope(org, [namespace])
+    names = label_scope.namespaces_sql(scope, params)
+    return names, label_scope.key_sql(scope, params, alias=alias)
+
+
+def current_of_live(source_uri: str, names: str, *, checked: bool = False) -> str:
+    """CURRENT_SQL as a semi-join on `p`, the records current for the live documents
+    `names` (the label scope's condition) keeps, or for the one at `source_uri` (with
+    `checked`, only those the content checks measure: `check_off` unset): two key-prefix
+    reads of light columns, never `content`, point reads for one document."""
+    kw = {
+        "names": names,
+        "one": _one("source_uri", source_uri),
+        "checked": " AND check_off = 0" if checked else "",
+    }
     return (
-        "((p.content_sha256 != '' AND (p.source_uri, p.content_sha256) IN ("
+        "((p.content_sha256 != '' AND (p.namespace, p.source_uri, p.content_sha256) IN ("
         + _LIVE_DOCUMENTS.format(cols="content_sha256", **kw)
-        + ")) OR (p.content_sha256 = '' AND (p.source_uri, p.doc_version) IN ("
+        + ")) OR (p.content_sha256 = '' AND (p.namespace, p.source_uri, p.doc_version) IN ("
         + _LIVE_DOCUMENTS.format(cols="version", **kw)
         + f"))){_one('p.source_uri', source_uri)}"
     )
@@ -509,6 +656,13 @@ async def parse_coverage(
     have one at `links_since` or later that holds fewer links than their text, and how
     many have one older than `bytes_since`."""
     current = f"p.source_uri != '' AND {CURRENT_SQL}"
+    params: dict[str, Any] = {
+        "org": org,
+        "uri": source_uri,
+        "since": int(links_since),
+        "bytes_since": int(bytes_since),
+    }
+    names, keys = await _scoped(params, org, namespace, alias="")
     row = await (ch or _default_client()).query_one(
         f"""
         SELECT count() AS live,
@@ -517,22 +671,17 @@ async def parse_coverage(
                countIf({current} AND p.parse_version >= {{since:UInt16}}
                        AND p.md_links_cut = 1) AS links_cut,
                countIf({current} AND p.parse_version < {{bytes_since:UInt16}}) AS before_bytes
-        FROM (SELECT source_uri, version, content_sha256 FROM loom.documents FINAL
-              WHERE org = {{org:String}} AND namespace = {{ns:String}}
+        FROM (SELECT namespace, source_uri, version, content_sha256 FROM loom.documents FINAL
+              WHERE org = {{org:String}} AND {names}
                 AND superseded_at IS NULL{_one("source_uri", source_uri)}) AS d
-        LEFT JOIN (SELECT source_uri, doc_version, content_sha256, parse_version, md_links_cut
+        LEFT JOIN (SELECT namespace, source_uri, doc_version, content_sha256, parse_version,
+                          md_links_cut
                    FROM {TABLE} FINAL
-                   WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                   WHERE org = {{org:String}} AND {keys}
                      AND tombstoned_at IS NULL{_one("source_uri", source_uri)}) AS p
-        ON p.source_uri = d.source_uri
+        ON p.namespace = d.namespace AND p.source_uri = d.source_uri
         """,
-        {
-            "org": org,
-            "ns": namespace,
-            "uri": source_uri,
-            "since": int(links_since),
-            "bytes_since": int(bytes_since),
-        },
+        params,
     )
     return ParseCoverage(
         live=int(row["live"]) if row else 0,
@@ -554,17 +703,24 @@ async def warned(
 ) -> list[tuple[str, str]]:
     """(source_uri, anchor_warnings) of each document whose current record holds a
     warning, from `after_uri` on, in order, at most `limit`."""
+    params: dict[str, Any] = {
+        "org": org,
+        "uri": source_uri,
+        "after": after_uri,
+        "limit": int(limit),
+    }
+    names, keys = await _scoped(params, org, namespace)
     rows = await (ch or _default_client()).query_all(
         f"""
         SELECT p.source_uri AS uri, p.anchor_warnings AS warnings
         FROM {TABLE} AS p FINAL
-        WHERE p.org = {{org:String}} AND p.namespace = {{ns:String}} AND p.tombstoned_at IS NULL
-          AND p.anchor_warnings != '[]' AND {_current_of_live(source_uri)}
+        WHERE p.org = {{org:String}} AND {keys} AND p.tombstoned_at IS NULL
+          AND p.anchor_warnings != '[]' AND {current_of_live(source_uri, names)}
           AND p.source_uri >= {{after:String}}
         ORDER BY p.source_uri
         LIMIT {{limit:UInt32}}
         """,
-        {"org": org, "ns": namespace, "uri": source_uri, "after": after_uri, "limit": int(limit)},
+        params,
     )
     return [(str(r["uri"]), str(r["warnings"])) for r in rows]
 
@@ -598,18 +754,20 @@ def _link_rows(rows: Sequence[dict[str, Any]]) -> list[MdLinkRow]:
 _OWN_NAMESPACE = "l.target_namespace IN ('', {ns:String})"
 
 
-def _links_of_live(source_uri: str, where: str) -> str:
+def _links_of_live(source_uri: str, where: str, scoped: tuple[str, str]) -> str:
     """The links holding `where` of the records current for live documents (or the one at
-    `source_uri`) at `since` or later. The records are chosen in a subquery: a filter beside
-    the ARRAY JOIN moves to PREWHERE, where ClickHouse refuses the statement whose sets of
-    live documents are empty (a report of a deleted document)."""
+    `source_uri`) at `since` or later, under the label scope's terms `scoped` (`_scoped`).
+    The records are chosen in a subquery: a filter beside the ARRAY JOIN moves to PREWHERE,
+    where ClickHouse refuses the statement whose sets of live documents are empty (a report
+    of a deleted document)."""
+    names, keys = scoped
     return f"""
         SELECT p.source_uri AS uri, i AS ordinal, l.section_key AS section_key, l.line AS line,
                l.raw AS raw, l.target_namespace AS target_namespace, l.target_uri AS target_uri
         FROM (SELECT source_uri, md_links FROM {TABLE} AS p FINAL
-              WHERE p.org = {{org:String}} AND p.namespace = {{ns:String}}
+              WHERE p.org = {{org:String}} AND {keys}
                 AND p.tombstoned_at IS NULL AND p.parse_version >= {{since:UInt16}}
-                AND {_current_of_live(source_uri)}) AS p
+                AND {current_of_live(source_uri, names)}) AS p
         ARRAY JOIN p.md_links AS l, arrayEnumerate(p.md_links) AS i
         WHERE {where}"""
 
@@ -629,24 +787,26 @@ async def unresolved_links(
     ordinal) in that order, at most `limit`. The anti-join runs in ClickHouse; a one-user
     document exists for every reader of the namespace, as knowledge.get serves it."""
     since = f" AND {after_key_sql(('p.source_uri', 'i'), ('String', 'UInt32'))}" if after else ""
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "uri": source_uri,
+        "since": int(links_since),
+        "limit": int(limit),
+        **after_key_params(after or ()),
+    }
+    scoped = await _scoped(params, org, namespace)
     live = (
         "SELECT source_uri FROM loom.documents FINAL WHERE org = {org:String}"
-        " AND namespace = {ns:String} AND superseded_at IS NULL"
+        f" AND {scoped[0]} AND superseded_at IS NULL"
     )
     rows = await (ch or _default_client()).query_all(
-        f"""{_links_of_live(source_uri, _OWN_NAMESPACE)} AND l.target_uri NOT IN ({live})
+        f"""{_links_of_live(source_uri, _OWN_NAMESPACE, scoped)} AND l.target_uri NOT IN ({live})
           AND (l.alt_uri = '' OR l.alt_uri NOT IN ({live})){since}
         ORDER BY uri, ordinal
         LIMIT {{limit:UInt32}}
         """,
-        {
-            "org": org,
-            "ns": namespace,
-            "uri": source_uri,
-            "since": int(links_since),
-            "limit": int(limit),
-            **after_key_params(after or ()),
-        },
+        params,
     )
     return _link_rows(rows)
 
@@ -663,18 +823,20 @@ async def cross_links(
     """The links of current records (at `links_since` or later) into other namespaces, in
     (source_uri, ordinal) order, at most `limit`: whether each target exists for the caller
     is decided by its reader."""
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "uri": source_uri,
+        "since": int(links_since),
+        "limit": int(limit),
+    }
+    scoped = await _scoped(params, org, namespace)
     rows = await (ch or _default_client()).query_all(
-        f"""{_links_of_live(source_uri, f"NOT ({_OWN_NAMESPACE})")}
+        f"""{_links_of_live(source_uri, f"NOT ({_OWN_NAMESPACE})", scoped)}
         ORDER BY uri, ordinal
         LIMIT {{limit:UInt32}}
         """,
-        {
-            "org": org,
-            "ns": namespace,
-            "uri": source_uri,
-            "since": int(links_since),
-            "limit": int(limit),
-        },
+        params,
     )
     return _link_rows(rows)
 
@@ -715,6 +877,16 @@ async def over_budget(
     out, and so is one ingested from a file or converted by a sync (`format`): neither is
     written as text, and a repository's document is neither (the caller decides the owner
     of the rest)."""
+    params: dict[str, Any] = {
+        "org": org,
+        "uri": source_uri,
+        "bytes_since": int(bytes_since),
+        "doc": int(document_bytes),
+        "sec": int(section_bytes),
+        "after": after_uri,
+        "limit": int(limit),
+    }
+    names, keys = await _scoped(params, org, namespace)
     rows = await (ch or _default_client()).query_all(
         f"""
         SELECT p.source_uri AS source_uri, p.content_bytes AS content_bytes,
@@ -729,13 +901,13 @@ async def over_budget(
                toString(d.format) AS format, d.ingestion_id AS ingestion_id
         FROM {TABLE} AS p FINAL
         INNER JOIN (
-            SELECT source_uri, version, content_sha256, tags, metadata, actor, format,
-                   ingestion_id
+            SELECT namespace, source_uri, version, content_sha256, tags, metadata, actor,
+                   format, ingestion_id
             FROM loom.documents FINAL
-            WHERE org = {{org:String}} AND namespace = {{ns:String}}{_one("source_uri", source_uri)}
+            WHERE org = {{org:String}} AND {names}{_one("source_uri", source_uri)}
               AND superseded_at IS NULL AND check_off = 0 AND ingestion_id = '' AND format = ''
-        ) AS d ON d.source_uri = p.source_uri
-        WHERE p.org = {{org:String}} AND p.namespace = {{ns:String}} AND p.tombstoned_at IS NULL
+        ) AS d ON d.namespace = p.namespace AND d.source_uri = p.source_uri
+        WHERE p.org = {{org:String}} AND {keys} AND p.tombstoned_at IS NULL
           AND {CURRENT_SQL} AND p.parse_version >= {{bytes_since:UInt16}} AND p.fm_check != 0
           AND (p.content_bytes > {{doc:UInt32}} OR arrayExists(b -> b > {{sec:UInt32}},
                                                                p.section_bytes))
@@ -743,16 +915,7 @@ async def over_budget(
         ORDER BY p.source_uri
         LIMIT {{limit:UInt32}}
         """,
-        {
-            "org": org,
-            "ns": namespace,
-            "uri": source_uri,
-            "bytes_since": int(bytes_since),
-            "doc": int(document_bytes),
-            "sec": int(section_bytes),
-            "after": after_uri,
-            "limit": int(limit),
-        },
+        params,
     )
     return [
         OverBudgetRow(
@@ -781,7 +944,8 @@ class IdenticalBody(TypedDict):
 
     body_sha256: str
     documents: int
-    places: list[tuple[str, str]]  # (source_uri, section key), in order
+    # (source_uri, section key, the namespace whose record holds it), in order
+    places: list[tuple[str, str, str]]
 
 
 async def identical_bodies(
@@ -795,53 +959,63 @@ async def identical_bodies(
     """The section texts of at least `min_chars` characters that the current records of
     two or more of the namespace's live documents hold, by text hash, each with its first
     IDENTICAL_PLACES places: documents with `check_off` or `loom-check: false` left out.
-    With `source_uri`, only the texts that document holds, its own places first. True
-    when texts past the first IDENTICAL_BODIES_MAX were left."""
+    Documents count by address and a place is one address and section key, named with
+    the namespace whose record holds it: the target's when the documents of both names
+    there hold it. With `source_uri`, only the texts that document holds, its own places
+    first. True when texts past the first IDENTICAL_BODIES_MAX were left."""
+    params: dict[str, Any] = {
+        "org": org,
+        "uri": source_uri,
+        "min_chars": int(min_chars),
+        "places": IDENTICAL_PLACES,
+        "limit": IDENTICAL_BODIES_MAX + 1,
+    }
+    names, keys = await _scoped(params, org, namespace)
     # one document's report: the texts of its record alone, kept where its current record
     # holds them (its places sort first)
     own, held = (
         (
             f"""
           AND tupleElement(s, 'body_sha256') IN (
-              SELECT arrayJoin(sections.body_sha256) FROM {TABLE} FINAL
-              WHERE org = {{org:String}} AND namespace = {{ns:String}}
-                AND source_uri = {{uri:String}} AND tombstoned_at IS NULL)""",
+              SELECT arrayJoin(sections.body_sha256) FROM {TABLE} AS p FINAL
+              WHERE p.org = {{org:String}} AND {keys}
+                AND p.source_uri = {{uri:String}} AND p.tombstoned_at IS NULL)""",
             " AND tupleElement(places[1], 1) = {uri:String}",
         )
         if source_uri
         else ("", "")
     )
+    # One row a place: a target's name sorts before its shadow's, so `min` names a place
+    # both hold by the target's record.
     rows = await (ch or _default_client()).query_all(
         f"""
-        SELECT tupleElement(s, 'body_sha256') AS body, uniqExact(p.source_uri) AS documents,
+        SELECT body, uniqExact(address) AS documents,
                arraySlice(arraySort(x -> (tupleElement(x, 1) != {{uri:String}}, x),
-                                    groupArray((p.source_uri, tupleElement(s, 'key')))),
+                                    groupArray((address, section_key, stored_in))),
                           1, {{places:UInt32}}) AS places
-        FROM {TABLE} AS p FINAL
-        ARRAY JOIN p.sections AS s
-        WHERE p.org = {{org:String}} AND p.namespace = {{ns:String}} AND p.tombstoned_at IS NULL
-          AND p.fm_check != 0 AND tupleElement(s, 'body_sha256') != ''
-          AND tupleElement(s, 'end') - tupleElement(s, 'start') >= {{min_chars:UInt32}}
-          AND {_current_of_live("", checked=True)}{own}
+        FROM (
+            SELECT tupleElement(s, 'body_sha256') AS body, p.source_uri AS address,
+                   tupleElement(s, 'key') AS section_key, min(p.namespace) AS stored_in
+            FROM {TABLE} AS p FINAL
+            ARRAY JOIN p.sections AS s
+            WHERE p.org = {{org:String}} AND {keys} AND p.tombstoned_at IS NULL
+              AND p.fm_check != 0 AND tupleElement(s, 'body_sha256') != ''
+              AND tupleElement(s, 'end') - tupleElement(s, 'start') >= {{min_chars:UInt32}}
+              AND {current_of_live("", names, checked=True)}{own}
+            GROUP BY body, address, section_key
+        )
         GROUP BY body
         HAVING documents >= 2{held}
         ORDER BY body
         LIMIT {{limit:UInt32}}
         """,
-        {
-            "org": org,
-            "ns": namespace,
-            "uri": source_uri,
-            "min_chars": int(min_chars),
-            "places": IDENTICAL_PLACES,
-            "limit": IDENTICAL_BODIES_MAX + 1,
-        },
+        params,
     )
     bodies = [
         IdenticalBody(
             body_sha256=str(r["body"]),
             documents=int(r["documents"]),
-            places=[(str(u), str(k)) for u, k in r["places"]],
+            places=[(str(u), str(k), str(n)) for u, k, n in r["places"]],
         )
         for r in rows[:IDENTICAL_BODIES_MAX]
     ]

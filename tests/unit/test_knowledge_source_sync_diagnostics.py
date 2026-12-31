@@ -27,7 +27,7 @@ def boundary(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def lease(src: Any, worker: str = "") -> Any:
         yield None
 
-    async def start(src: Any, *, prompt: bool = False, wait_s: float) -> tuple[Any, dict[str, str]]:
+    async def start(src: Any, run: Any, *, wait_s: float) -> tuple[Any, dict[str, str]]:
         return src, {}
 
     async def state(src: Any, prior: Any, turn: Any, *, wait_s: float) -> None:
@@ -36,7 +36,11 @@ def boundary(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     def failure(error: Exception, *args: Any) -> None:
         seen["failures"].append((type(error).__name__, str(error)))
 
-    monkeypatch.setattr(sync, "_source_turn", lease)
+    async def no_gate(src: Any, state: Any) -> None:
+        return None  # a mirrored turn's rules, holds and list: none here
+
+    monkeypatch.setattr(sync, "_opened_gate", no_gate)
+    monkeypatch.setattr(sync, "source_turn", lease)
     monkeypatch.setattr(sync, "_turn_start", start)
     monkeypatch.setattr(sync, "_write_state", state)
     monkeypatch.setattr(sync.pass_context, "note_failure", failure)
@@ -144,7 +148,7 @@ def test_per_file_failures_emit_no_mirrored_log(
     mirrored: bool,
     stage: str,
 ) -> None:
-    async def fetch(*args: Any) -> Any:
+    async def fetch(*args: Any, **_kw: Any) -> Any:
         if stage == "extract":
             raise extractors.ExtractionFailed("corrupt", "private extractor output")
         if stage == "fetch":

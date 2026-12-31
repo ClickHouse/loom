@@ -33,6 +33,12 @@
       "login": "loom login --server '<server-url>' --profile p"
     },
     {
+      "name": "a server whose host part holds %40",
+      "profile": "p",
+      "server": "https://ci:made-up%40git.example",
+      "login": "loom login --server '<server-url>' --profile p"
+    },
+    {
       "name": "a profile that begins with a dash",
       "profile": "-p",
       "server": "https://loom.example",

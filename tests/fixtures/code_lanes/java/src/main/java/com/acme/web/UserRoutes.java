@@ -12,6 +12,6 @@ import org.springframework.web.reactive.function.server.ServerResponse;
 public class UserRoutes {
   @Bean
   RouterFunction<ServerResponse> userRouter(UserHandler h) {
-    return nest(path("/v2"), route(GET("/users"), h::list).andRoute(POST("/users"), h::create));
+    return nest(path("/v2"), route(GET("/users"), h::list).andRoute(POST("/users"), req -> h.create(req)));
   }
 }

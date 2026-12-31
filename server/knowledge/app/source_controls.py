@@ -24,7 +24,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any, NamedTuple, TypeVar
 
-from server.auth import authz, machines
+from server.auth import authz, machines, reach
 from server.core import ch, ch_params
 from server.core.ch import sequential_reads
 from server.core.datetimes import utc_now
@@ -32,7 +32,6 @@ from server.core.errors import (
     BadConfigError,
     HoldsUnreadableError,
     NotFoundError,
-    OverloadedError,
     PreconditionFailedError,
     ValidationError,
 )
@@ -52,26 +51,39 @@ from server.knowledge.app import document_removals, legal_holds, source_rules, s
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain import store_check as check
-from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable, unreadable_message
+from server.knowledge.domain.legal_holds import (
+    HeldSet,
+    HoldsUnreadable,
+    source_names_of,
+    unreadable_message,
+)
+from server.knowledge.domain.removals import MAX_CANDIDATES, MECHANISM_OF_CAUSE
 from server.knowledge.domain.source_controls import (
     ACTING_STATES,
+    APPLIED_FIELDS,
+    AUTHORED_KINDS,
     CHANGE_CAUSES,
     CHANGE_STATES,
     CHANGES_WINDOW,
     PENDING_DELAY,
     PREVIEW_TTL,
     RETENTION_CAUSES,
+    RETENTION_GATES,
     RETENTION_KINDS,
     RETENTION_UNREADABLE,
+    SOURCE_BACKFILL_MIGRATION,
     SOURCE_CONTROLS_MIGRATION,
     UNREADABLE_RESTORED,
+    BotThreads,
     Change,
     Controls,
+    ControlsReadFailed,
     ControlsUnreadable,
     Item,
     RetentionRequest,
     StateDelta,
     StoredControls,
+    Thread,
     bucket_of,
     by_type_of,
     counts_of,
@@ -86,7 +98,10 @@ from server.knowledge.domain.source_controls import (
     merge_blocked,
     not_governable,
     restored_sentence,
+    retention_not_governable,
+    shortened,
     store_kind_refused,
+    stored_disclosure,
     utc_instant,
 )
 from server.knowledge.domain.sources import KnowledgeSource
@@ -110,15 +125,25 @@ log = logging.getLogger(__name__)
 # counts are lower bounds and `decisions_exact` false.
 # not a setting: it holds one preview to at most 30 statements
 DECISION_COUNT_MAX = 5_000
-CANDIDATE_PAGE = document_removals.MAX_CANDIDATES
+CANDIDATE_PAGE = MAX_CANDIDATES
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _STALE = "The documents changed since this preview. Review the new counts and confirm again."
+_MOVED = "This source's retention changed meanwhile. Review it and save again."
+_CONTROLS_UNREADABLE = (
+    "Loom couldn't read this source's controls: save its retention again, on or off, then "
+    "make this change."
+)
 _SYNC_OFF = "Loom cannot ask Zoom while source syncing is off on this deployment; ask the operator."
 _CHECK_REQUIRED = "Loom needs a finished Zoom check first."
 _FOLLOWING = (
     "This source already deletes the transcripts Zoom deletes: Loom asks Zoom about each one "
     "every week, so there is no check to start."
 )
+BACKFILL_KIND_TEXT = (
+    "backfill_days and backfill_all apply to a source assigned to a worker (worker, mapped, "
+    "table, push or feed sources); a slack source sets its window when it is added."
+)
+SCOPE_TEXT = "This source's documents are not discussions; its retention takes scope all."
 T = TypeVar("T")
 
 
@@ -127,20 +152,34 @@ T = TypeVar("T")
 # ======================================================================================
 
 
-async def require_controls_fleet() -> None:
+async def require_controls_fleet(
+    kind: str = "", retention_days: int = 0, *, assigned: bool = False
+) -> None:
     """A write of source controls is refused until every live replica runs the controls
-    migration: a build before it would fetch an item past a retention it does not read."""
-    if not await machines.fleet_at(ch.get_client(), SOURCE_CONTROLS_MIGRATION):
-        raise OverloadedError(
-            "not every Loom server runs this version yet; try again in a minute",
-            retry_after_s=30,
-        )
+    migration: a build before it would fetch an item past a retention it does not read.
+    One of a retention above 0 on a `kind` of `RETENTION_GATES` waits for that kind's
+    migration too: an older build reads the row as unreadable. Any write of an `assigned`
+    source's controls waits for the backfill migration instead: a build before it stores
+    the source's uploads past their retention or window."""
+    first = SOURCE_BACKFILL_MIGRATION if assigned else SOURCE_CONTROLS_MIGRATION
+    await machines.require_fleet(ch.get_client(), first)
+    if retention_days and (at := RETENTION_GATES.get(kind)):
+        await machines.require_fleet(ch.get_client(), at)
 
 
 def require_governable(src: KnowledgeSource) -> None:
-    """Only a source whose copies live in the namespace takes controls."""
-    if not domain.served(src):
+    """Exclusions and document rules: a source this build serves, or a mirrored source the
+    sync writes into the namespace's mirror (`domain.governed`)."""
+    if not domain.governed(src):
         raise not_governable(src.name)
+
+
+def require_retention_governable(src: KnowledgeSource) -> None:
+    """Retention: a source this build serves, or one assigned to a worker subject whose
+    copies live in the namespace (`domain.retention_governed`). Only the assigned one also
+    takes the first-run window, and only a served recording source the store check."""
+    if not domain.retention_governed(src):
+        raise retention_not_governable(src)
 
 
 def require_controls_kind(src: KnowledgeSource) -> None:
@@ -154,18 +193,84 @@ def require_controls_kind(src: KnowledgeSource) -> None:
 # ======================================================================================
 
 
-async def stored_controls(src: KnowledgeSource) -> StoredControls:
-    """The source's stored controls; the defaults with no row or a row of another source
-    id. ControlsUnreadable for an unreadable row or a failed read."""
+async def _stored_row(src: KnowledgeSource) -> dict[str, Any] | None:
+    """The source's controls row as stored, None with none. ControlsReadFailed for a
+    failed read."""
     try:
         with sequential_reads():  # a replica behind an op's write would answer the old value
             rows = await store.read_controls(src.org, src.namespace, [src.name])
     except Exception as e:  # a failed read is an unreadable row: fail closed
-        raise ControlsUnreadable("the controls could not be read") from e
-    row = rows.get(src.name)
+        raise ControlsReadFailed("the controls could not be read") from e
+    return rows.get(src.name)
+
+
+async def stored_controls(src: KnowledgeSource) -> StoredControls:
+    """The source's stored controls; the defaults with no row or a row of another source
+    id. ControlsUnreadable for a row that does not decode, which it carries as `row`, and
+    for a failed read, which is a ControlsReadFailed."""
+    row = await _stored_row(src)
     if row is None:
         return StoredControls(defaults(src.kind, src.source_id), "")
-    return decode_controls(row, kind=src.kind, source_id=src.source_id)
+    try:
+        return decode_controls(row, kind=src.kind, source_id=src.source_id)
+    except ControlsUnreadable as unread:
+        unread.row = row
+        raise
+
+
+async def stored_for_change(src: KnowledgeSource, unchanged: str) -> StoredControls:
+    """`stored_controls` for a write that stores one control changed and carries the rest.
+    Controls this build cannot read refuse the write 409 `retention_unreadable`, so nothing
+    is written: the row it would write holds only what this build decodes. `unchanged` says
+    what the refusal leaves as it is ("its recording links are unchanged"), and the refusal
+    names the step that lets the change pass (`unreadable_refusal`)."""
+    try:
+        return await stored_controls(src)
+    except ControlsUnreadable as unread:
+        raise unreadable_refusal(src, unchanged, unread) from None
+
+
+def unreadable_refusal(
+    src: KnowledgeSource, unchanged: str, unread: ControlsUnreadable
+) -> PreconditionFailedError:
+    """The 409 `retention_unreadable` of a change of one of `src`'s controls over controls
+    this build cannot read (`unread`), which leaves `unchanged` as it is. A failed read is
+    `retryable`. A row that does not decode is rewritten by a retention save where the
+    source takes retention (`_keeps_unsent`); a source that takes none waits for the build
+    that reads the row."""
+    if isinstance(unread, ControlsReadFailed):
+        return PreconditionFailedError(
+            f"Loom couldn't read this source's controls, so {unchanged}. Send the change "
+            "again in a minute.",
+            reason=RETENTION_UNREADABLE,
+            category="dependency",
+            retryable=True,
+        )
+    step = (
+        "Save its retention again with knowledge.source.set_retention, then send the change again."
+        if domain.retention_governed(src)
+        else "Send the change again once every Loom server runs the version that reads it."
+    )
+    return PreconditionFailedError(
+        f"This source's controls store a value this server does not read, so {unchanged}. {step}",
+        reason=RETENTION_UNREADABLE,
+    )
+
+
+def undecoded_for_off(
+    src: KnowledgeSource, unread: ControlsUnreadable
+) -> tuple[str, Mapping[str, Any]] | None:
+    """The disclosure option and the stored row of a source whose controls row does not
+    decode (`unread`, as `stored_controls` raised it), for the one write taken over such a
+    row: `off`, which restricts whatever the row's other controls hold, stored with them
+    as read (`write_disclosure_off`). None when the read failed, and when the row stores an
+    option this build does not write, which is another build's to change. The row is one
+    of `src`'s id: a row of another id decodes as the defaults and raises nothing."""
+    row = unread.row
+    if row is None:
+        return None
+    held = stored_disclosure(row, src.source_id)
+    return None if held is None else (held, row)
 
 
 async def controls_of(src: KnowledgeSource) -> Controls:
@@ -205,6 +310,14 @@ async def write_controls(
     await store.insert_controls(
         [store.controls_row(src, controls, raw_scope, actor=actor, version=version)]
     )
+
+
+async def write_disclosure_off(src: KnowledgeSource, row: Mapping[str, Any], *, actor: str) -> None:
+    """Write the stored controls `row` of `src` back with disclosure `off` and every other
+    control as read, never decoded (`undecoded_for_off`). The caller holds the sources
+    lease and read `row` under it. Two statements (version, insert)."""
+    version = await store.controls_next_version(src.org, src.namespace, src.name)
+    await store.insert_controls([store.disclosure_off_row(src, row, actor=actor, version=version)])
 
 
 class UnreadableChange(NamedTuple):
@@ -289,7 +402,8 @@ async def read_state(src: KnowledgeSource) -> SourceState:
 @dataclass(slots=True)
 class Plan:
     """The source's items past the new cut-off at `now`, read once: every live bucket's
-    set is a subset of it (an earlier bucket's cut-off is earlier)."""
+    set is a subset of it (an earlier bucket's cut-off is earlier). For a chat source,
+    also every thread a live bucket may count as shortened."""
 
     src: KnowledgeSource
     before: Controls
@@ -299,6 +413,7 @@ class Plan:
     unknown_time: int
     values: dict[str, Any]  # the hash's `values`
     fingerprint: tuple[Any, ...]  # SourceState.fingerprint() the plan was read on
+    threads: list[Thread] = field(default_factory=list)  # in address order
     _encoded: list[bytes] = field(init=False, repr=False)
     _times: list[datetime] = field(init=False, repr=False)
     _was_in: list[bool] = field(init=False, repr=False)
@@ -313,8 +428,20 @@ class Plan:
         """The items the change deletes at `as_of`, in address order."""
         return self._select(as_of, self.items)
 
+    def shortened(self, as_of: datetime) -> list[Thread]:
+        """The threads the change removes older messages from at `as_of`."""
+        return shortened(self.threads, self.src.kind, self.before, self.after, as_of)
+
+    def shortened_held(self, as_of: datetime, held: HeldSet) -> tuple[int, int]:
+        """`shortened(as_of)` counted (no hold keeps, a hold keeps): by address or by any
+        source the thread is tagged with, as the governance pass tests them."""
+        threads = self.shortened(as_of)
+        kept = sum(1 for t in threads if held.covers(source_names_of(t.tags), t.uri))
+        return len(threads) - kept, kept
+
     def preview(self, as_of: datetime) -> str:
-        return digest_sorted(self.values, as_of, self._select(as_of, self._encoded))
+        n = len(self.shortened(as_of))
+        return digest_sorted(self._hashed(n), as_of, self._select(as_of, self._encoded))
 
     async def match(self, sha: str) -> datetime | None:
         """The bucket whose preview `sha` is, or None: newest first, stopping at the first
@@ -324,11 +451,18 @@ class Plan:
         return await asyncio.to_thread(self._match, sha)
 
     def _match(self, sha: str) -> datetime | None:
+        """A bucket whose preview deletes or shortens something, as a confirm needs."""
         for b in live_buckets(self.now):
             chosen = self._select(b, self._encoded)
-            if chosen and digest_sorted(self.values, b, chosen) == sha:
+            n = len(self.shortened(b))
+            if (chosen or n) and digest_sorted(self._hashed(n), b, chosen) == sha:
                 return b
         return None
+
+    def _hashed(self, shortened: int) -> dict[str, Any]:
+        """The hash's `values` with the count of `shortened` threads, held ones included,
+        when there are any, so a preview made before it moved no longer confirms."""
+        return {**self.values, "shortened": shortened} if shortened else self.values
 
     def _select(self, at: datetime, column: Sequence[T]) -> list[T]:
         """Entries of `column` (parallel to `items`) newly past retention at `at`: the
@@ -360,23 +494,33 @@ async def plan_retention(
     src: KnowledgeSource, state: SourceState, before: Controls, after: Controls, now: datetime
 ) -> Plan:
     """Read outside the sources lease."""
-    rows = await gov_store.plan_items(
+    items, unknown_time = await gov_store.plan_items(
         src.org,
         src.namespace,
         domain.source_tag(src.name),
         types=scope_types(src, after),
         cutoff=after.cutoff(now) or _EPOCH,
     )
-    items = [r for r in rows if r.item_time is not None]
+    threads: list[Thread] = []
+    if (cut := after.cutoff(now)) is not None and after.rewrites_threads(src.kind):
+        oldest = min(live_buckets(now))
+        threads = await gov_store.plan_threads(
+            src.org,
+            src.namespace,
+            domain.source_tag(src.name),
+            first_before=cut,
+            last_from=after.cutoff(oldest) or cut,
+        )
     return Plan(
         src,
         before,
         after,
         now,
         items,
-        len(rows) - len(items),
+        unknown_time,
         _values(src, after),
         state.fingerprint(),
+        threads,
     )
 
 
@@ -393,6 +537,7 @@ async def would_delete_answer(
         )
         for a, b in effects.values():
             unfrozen, frozen = unfrozen + a, frozen + b
+    shortened_n, shortened_held = await asyncio.to_thread(plan.shortened_held, as_of, held)
     return WouldDelete(
         documents=len(unheld),
         by_type=RetentionByType(**by_type_of(i.item_type for i in unheld)),
@@ -402,6 +547,8 @@ async def would_delete_answer(
         decisions_exact=len(unheld) <= DECISION_COUNT_MAX,
         documents_on_hold=len(items) - len(unheld),
         unknown_time=plan.unknown_time,
+        shortened=shortened_n,
+        shortened_on_hold=shortened_held,
         as_of=as_of,
         expires_at=as_of + PREVIEW_TTL,
         preview_sha256=await asyncio.to_thread(plan.preview, as_of) if with_hash else "",
@@ -473,10 +620,25 @@ class GovernanceView:
     rules: list[RuleOut] | None = None  # namespace admins only
     follow_store: bool = False  # off when unreadable
     store_check: StoreCheck | None = None  # a recording source's, for an admin only
+    # The follow candidates governance holds over the absent share, while it follows.
+    store_deleted_held: int = 0
+    secret_policy: str = ""  # '' for the deployment default, and when unreadable
+    secret_allow_pattern_count: int = 0
+    exclude_authors: list[str] | None = None  # a chat source's, for an admin only
+    bot_threads: dict[str, Any] | None = None  # a chat source's, for an admin only
+    # An assigned source's first-run window; None reads every item, and on every other
+    # source, whose entry keeps its own (a Slack source's, from its channels' read).
+    backfill_days: int | None = None
+    unfurl_json: str = ""  # the unfurl option as stored, raw; '' when unreadable
+    disclosure: str = "declassify_role"  # `off` when unreadable: no disclosure is offered
+    mining_json: str = ""  # the mining options as stored, raw; '' when unreadable
 
     def fields(self) -> dict[str, Any]:
-        """The entry fields list and inspect set."""
+        """The entry fields list and inspect set; `backfill_days` only when a window is
+        stored, so None leaves the entry's own."""
+        window = {} if self.backfill_days is None else {"backfill_days": self.backfill_days}
         return {
+            **window,
             "rule_counts": self.rule_counts,
             "excluded_items": self.excluded_items,
             "rules": self.rules,
@@ -491,6 +653,11 @@ class GovernanceView:
             "optout_reaction": self.optout_reaction,
             "follow_store": self.follow_store,
             "store_check": self.store_check,
+            "secret_policy": self.secret_policy,
+            "secret_allow_pattern_count": self.secret_allow_pattern_count,
+            "exclude_authors": self.exclude_authors,
+            "bot_threads": self.bot_threads,
+            "disclosure": self.disclosure,
         }
 
 
@@ -502,16 +669,17 @@ async def governance_views(
     admin: bool,
     syncs: Mapping[str, Mapping[str, str]] | None = None,
 ) -> dict[str, GovernanceView]:
-    """One view per served source: four statements (controls, acting changes, governance
-    rows, exclusion rules), a fifth for an admin shown a recording source (its store check
-    rows), the namespace's retention, whatever the count, and the sync states when the
-    caller has not read them (`syncs`). A failed read answers every view unreadable (the
-    source's sync reads blocked too), never the defaults."""
-    served = [s for s in sources if domain.served(s)]
-    if not served:
+    """One view per source that takes retention (`domain.retention_governed`): four
+    statements (controls, acting changes, governance rows, exclusion rules), a fifth for an
+    admin shown a recording source (its store check rows), the namespace's retention,
+    whatever the count, and the sync states when the caller has not read them (`syncs`). A
+    failed read answers every view unreadable (the source's sync reads blocked too), never
+    the defaults."""
+    with_views = [s for s in sources if domain.retention_governed(s)]
+    if not with_views:
         return {}
-    names = [s.name for s in served]
-    recordings = [s.name for s in served if s.kind == "recording"]
+    names = [s.name for s in with_views]
+    recordings = [s.name for s in with_views if s.kind == "recording"]
     now = utc_now()
     try:
         controls = await store.read_controls(org, namespace, names)
@@ -522,7 +690,7 @@ async def governance_views(
         rule_rows = await rules_store.read_active(org, namespace, names)
         if syncs is None:
             syncs = await sources_store.read_states(
-                org, namespace, {s.name: s.source_id for s in served}
+                org, namespace, {s.name: s.source_id for s in with_views}
             )
         checks = (
             await check_store.read_checks(org, namespace, recordings)
@@ -532,7 +700,7 @@ async def governance_views(
         ns_days, ns_owner = await namespace_retention(org, namespace)
     except Exception as e:  # noqa: BLE001 — the list answers; the sources read unreadable
         degradations.partial("knowledge.source", "governance_unread", e)
-        return {s.name: _unread_view(s) for s in served}
+        return {s.name: _unread_view(s) for s in with_views}
     by_source: dict[str, list[Mapping[str, Any]]] = {}
     for r in changes:
         by_source.setdefault(str(r["source_name"]), []).append(r)
@@ -540,7 +708,7 @@ async def governance_views(
     for r in rule_rows:
         rules_by.setdefault(str(r["source_name"]), []).append(r)
     views: dict[str, GovernanceView] = {}
-    for s in served:
+    for s in with_views:
         view = _view(
             s,
             controls.get(s.name),
@@ -553,8 +721,9 @@ async def governance_views(
             if admin and s.kind == "recording"
             else None,
         )
-        sync = domain.json_object((syncs.get(s.name) or {}).get("detail", ""))
-        _rules_view(view, s, rules_by.get(s.name, []), states.get(s.name), sync, admin=admin)
+        if domain.governed(s):  # an assigned source takes no exclusion rules
+            sync = domain.json_object((syncs.get(s.name) or {}).get("detail", ""))
+            _rules_view(view, s, rules_by.get(s.name, []), states.get(s.name), sync, admin=admin)
         views[s.name] = view
     return views
 
@@ -592,7 +761,16 @@ def _rules_view(
 def _unread_view(src: KnowledgeSource) -> GovernanceView:
     controls = defaults(src.kind, src.source_id)
     return GovernanceView(
-        True, True, 0, controls.retention_scope, None, 0, 0, [], rules_unreadable=True
+        True,
+        True,
+        0,
+        controls.retention_scope,
+        None,
+        0,
+        0,
+        [],
+        rules_unreadable=True,
+        disclosure="off",
     )
 
 
@@ -632,6 +810,7 @@ def _view(
         counts_of(state.detail) if state and state.source_id == src.source_id else counts_of({})
     )
     held = counts["retention_pending_held"]
+    follows = src.kind == "recording" and controls.follow_store
     return GovernanceView(
         unreadable=controls_unreadable or changes_unreadable,
         controls_unreadable=controls_unreadable,
@@ -645,14 +824,39 @@ def _view(
         pending_changes=pending,
         recording_links=src.kind == "recording" and controls.recording_links,
         optout_reaction=controls.optout_reaction,
-        follow_store=src.kind == "recording" and controls.follow_store,
+        follow_store=follows,
         store_check=check_view,
+        store_deleted_held=counts["store_deleted_held"] if follows else 0,
+        secret_policy=controls.secret_policy,
+        secret_allow_pattern_count=len(controls.secret_allow_patterns),
+        exclude_authors=(
+            list(controls.exclude_authors) if admin and src.kind in AUTHORED_KINDS else None
+        ),
+        bot_threads=(
+            _bot_threads_view(controls.bot_threads)
+            if admin and src.kind in AUTHORED_KINDS
+            else None
+        ),
+        backfill_days=controls.backfill_days,
+        unfurl_json=controls.unfurl_json,
+        disclosure="off" if controls_unreadable else controls.disclosure,
+        mining_json=controls.mining_json,
     )
 
 
+def _bot_threads_view(rule: BotThreads) -> dict[str, Any]:
+    """A chat source's bot thread rule as the wire shows it (`KnowledgeSourceBotThreads`)."""
+    return {
+        "exclude": rule.exclude,
+        "keep_channels": list(rule.keep_channels),
+        "keep_authors": list(rule.keep_authors),
+    }
+
+
 async def is_admin(org: str, namespace: str) -> bool:
-    """One admin check per response; None counts as not admin."""
-    return await authz.row_reach(org, namespace, Role.ADMIN) is True
+    """One admin check per response; None counts as not admin, and a request narrowed to
+    an audience is none."""
+    return not reach.narrowed() and await authz.row_reach(org, namespace, Role.ADMIN) is True
 
 
 # ======================================================================================
@@ -669,20 +873,13 @@ async def handle_knowledge_source_set_retention(
     if input.start_store_check:  # sent alone
         return await _start_store_check(input, name)
     # Everything below reads outside the sources lease; a dry run never takes it.
-    with sequential_reads():
-        src = await source_ops._source_or_404(input.org, input.namespace, name)
-    require_governable(src)
-    _refuse_follow(input, src)
-    if input.retention_days:
-        require_controls_kind(src)
-    state = await read_state(src)
-    if not state.changes_readable:
-        raise _change_unreadable(state)
-    if not input.dry_run:
-        await require_controls_fleet()
+    src, state = await _checked(input, name)
     stored = state.stored or StoredControls(defaults(src.kind, src.source_id), "")
     before = stored.controls
     after = merge(src.kind, stored, _request(input))
+    # The window deletes nothing, so it is in force at once, beside a retention change
+    # that waits its hour.
+    in_force = replace(before, backfill_days=after.backfill_days)
     if (
         state.stored is not None
         and after == before
@@ -695,6 +892,10 @@ async def handle_knowledge_source_set_retention(
             state=state,
             store_check=await _check_shown(src) if input.follow_store else None,
         )
+    if state.stored is not None and in_force != before and after == in_force:  # the window alone
+        if input.dry_run:  # the values in force; nothing is written
+            return await _answer(src, before, changed=False, state=state)
+        return await _set_window(input, src, after)
     if (waiting := state.pending_retention()) is not None:
         raise _change_pending(waiting)
     if input.follow_store is not None:  # on previews the check's finds; off is at once
@@ -708,21 +909,26 @@ async def handle_knowledge_source_set_retention(
         return await _answer(
             src, before, changed=False, unreadable=state.stored is None, would_delete=would
         )
-    deletes = bool(await asyncio.to_thread(plan.at, as_of))
-    matched = await _confirmed(src, input, plan, as_of, held) if deletes else None
+    deletes, confirms = await _takes_confirm(plan, as_of)
+    matched = await _confirmed(src, input, plan, as_of, held, deletes=deletes) if confirms else None
     chosen = await asyncio.to_thread(plan.at, matched) if matched is not None else []
     change: Change | None = None
     async with source_ops.sources_lease(input.org, input.namespace):  # re-read, compare, write
         with sequential_reads():
             again = await source_ops._source_or_404(input.org, input.namespace, name)
+        # The fingerprint misses a switch to a mirror that found no change to cancel.
+        require_retention_governable(again)
         fresh = await read_state(again)
         moved = fresh.fingerprint() != plan.fingerprint
-        if not moved and not deletes:  # deletes nothing: in force at once
+        if not moved and not confirms:  # deletes nothing: in force at once
             await write_controls(src, after, actor=writer_actor(), raw_scope=_raw(stored, input))
             await _clear_blocked(src, (RETENTION_UNREADABLE,))
         elif not moved:
-            if state.stored is None:  # rewrite an unreadable row with the values in force
-                await write_controls(src, before, actor=writer_actor(), raw_scope="")
+            # An unreadable row is rewritten with the values in force, a new window too.
+            if state.stored is None or in_force != before:
+                await write_controls(
+                    src, in_force, actor=writer_actor(), raw_scope=stored.raw_scope
+                )
             change = await _open_change_row(
                 src,
                 chosen,
@@ -736,19 +942,106 @@ async def handle_knowledge_source_set_retention(
         raise await _refusal_on(again, fresh, input, held)
     if change is not None:
         await _record_change_candidates(src, change, chosen)
-        await _after_controls_change(src, before, held)
-        return await _answer(src, before, changed=True, pending_change=change)
+        await _after_controls_change(src, in_force, held)
+        return await _answer(
+            src,
+            in_force,
+            changed=True,
+            pending_change=change,
+            previous=_previous(before) if in_force != before else None,
+        )
     await _after_controls_change(src, after, held)
+    return await _answer(src, after, changed=True, previous=_previous(before))
+
+
+async def _set_window(
+    input: KnowledgeSourceSetRetentionInput, src: KnowledgeSource, after: Controls
+) -> KnowledgeSourceSetRetentionOutput:
+    """A save that changes only an assigned source's first-run window, which deletes
+    nothing: in force at once with no plan, whether a retention change waits its hour or
+    not, which the answer names. The source and its controls are read again under the
+    lease: a source switched to a mirror since the first read is refused, retention a
+    pass or another admin wrote meanwhile stays, and a row that no longer decodes is
+    refused, since the first read's values would undo what changed it."""
+    async with source_ops.sources_lease(input.org, input.namespace):  # re-read, set, write
+        again = await source_ops.fresh_under_lease(src, "knowledge.source.set_retention")
+        require_retention_governable(again)
+        fresh = await read_state(again)
+        if (current := fresh.stored) is None:
+            raise PreconditionFailedError(_MOVED, reason="preview_stale")
+        in_force = replace(current.controls, backfill_days=after.backfill_days)
+        await write_controls(again, in_force, actor=writer_actor(), raw_scope=current.raw_scope)
     return await _answer(
-        src,
-        after,
-        changed=True,
-        previous=RetentionValues(**before.retention_values()),
+        again, in_force, changed=True, state=fresh, previous=_previous(current.controls)
     )
 
 
+async def _checked(
+    input: KnowledgeSourceSetRetentionInput, name: str
+) -> tuple[KnowledgeSource, SourceState]:
+    """The source a save names and its state, read outside the sources lease, once every
+    refusal that needs no plan has passed: a source that takes no retention, fields it
+    does not take, unreadable changes, a save over a controls row that does not decode
+    that would keep fields it does not send (`_keeps_unsent`), and a fleet behind for a
+    write."""
+    with sequential_reads():
+        src = await source_ops._source_or_404(input.org, input.namespace, name)
+    require_retention_governable(src)
+    _refuse_follow(input, src)
+    # A Slack source sets its window when it is added; an assigned source's documents are
+    # no discussions.
+    assigned = domain.is_assigned(src)
+    if _window_sent(input) and not assigned:
+        raise BadConfigError(BACKFILL_KIND_TEXT, reason="backfill_not_supported")
+    if assigned and input.retention_scope == "discussions":
+        raise BadConfigError(SCOPE_TEXT, reason="retention_scope_not_supported")
+    if input.retention_days:
+        require_controls_kind(src)
+    state = await read_state(src)
+    if not state.changes_readable:
+        raise _change_unreadable(state)
+    if state.stored is None and _keeps_unsent(input):
+        # The defaults it would be saved beside would undo the retention, scope and
+        # secret policy the row holds.
+        raise PreconditionFailedError(_CONTROLS_UNREADABLE, reason=RETENTION_UNREADABLE)
+    if not input.dry_run:
+        await require_controls_fleet(src.kind, input.retention_days or 0, assigned=assigned)
+    return src, state
+
+
+async def _takes_confirm(plan: Plan, as_of: datetime) -> tuple[bool, bool]:
+    """(deletes, confirms): a change that deletes documents or cuts messages from threads,
+    held ones included as they go once the hold ends, takes the typed confirm and the
+    pending hour; any other is in force at once."""
+    deletes = bool(await asyncio.to_thread(plan.at, as_of))
+    return deletes, deletes or bool(await asyncio.to_thread(plan.shortened, as_of))
+
+
 def _request(input: KnowledgeSourceSetRetentionInput) -> RetentionRequest:
-    return RetentionRequest(input.retention_days, input.retention_scope, input.follow_store)
+    return RetentionRequest(
+        input.retention_days,
+        input.retention_scope,
+        input.follow_store,
+        input.backfill_days,
+        input.backfill_all,
+    )
+
+
+def _previous(controls: Controls) -> RetentionValues:
+    """The values a call that changed them at once replaced."""
+    return RetentionValues(**controls.retention_values(), backfill_days=controls.backfill_days)
+
+
+def _window_sent(input: KnowledgeSourceSetRetentionInput) -> bool:
+    return input.backfill_days is not None or input.backfill_all
+
+
+def _keeps_unsent(input: KnowledgeSourceSetRetentionInput) -> bool:
+    """Whether a save sends no `retention_days`, the one field whose save rewrites the
+    whole controls row by design: it keeps every field it does not send as stored. A
+    `follow_store` save is one, since it goes in a save of its own (`_refuse_follow`): it
+    writes the row it read with the switch turned."""
+    return input.retention_days is None
 
 
 def _refuse_follow(input: KnowledgeSourceSetRetentionInput, src: KnowledgeSource) -> None:
@@ -807,6 +1100,7 @@ async def _start_store_check(
         input.retention_days is not None
         or input.retention_scope
         or input.follow_store is not None
+        or _window_sent(input)
         or input.dry_run
         or input.confirm
         or input.preview_sha256
@@ -814,7 +1108,7 @@ async def _start_store_check(
         raise ValidationError("start_store_check: send it alone")
     with sequential_reads():
         src = await source_ops._source_or_404(input.org, input.namespace, name)
-    require_governable(src)
+    require_retention_governable(src)
     if src.kind != "recording":
         raise store_kind_refused(src.kind, "start_store_check")
     if not settings.knowledge_source_sync_enabled:
@@ -925,12 +1219,9 @@ async def _follow_on(
     after = replace(before, follow_store=True)
     current = await store_check.read_check(src)
     shown = store_check.view(current, utc_now())
-    unreadable = state.stored is None
     if shown.state != "done":
         if input.dry_run:
-            return await _answer(
-                src, before, changed=False, unreadable=unreadable, store_check=shown
-            )
+            return await _answer(src, before, changed=False, store_check=shown)
         raise _check_required(shown)
     held = await _held(src)
     now = utc_now()
@@ -939,14 +1230,7 @@ async def _follow_on(
     if input.dry_run:
         would = await would_delete_answer(plan, as_of, held, with_hash=True)
         would.store_check = shown
-        return await _answer(
-            src,
-            before,
-            changed=False,
-            unreadable=unreadable,
-            would_delete=would,
-            store_check=shown,
-        )
+        return await _answer(src, before, changed=False, would_delete=would, store_check=shown)
     deletes = bool(plan.items)
     if deletes:
         await _confirmed(src, input, plan, as_of, held)
@@ -967,8 +1251,6 @@ async def _follow_on(
             await write_controls(src, after, actor=writer_actor(), raw_scope=stored.raw_scope)
             await _clear_blocked(src, (RETENTION_UNREADABLE,))
         elif not moved:
-            if state.stored is None:  # rewrite an unreadable row with the values in force
-                await write_controls(src, before, actor=writer_actor(), raw_scope="")
             change = await _open_change_row(
                 src,
                 plan.items,
@@ -990,7 +1272,7 @@ async def _follow_on(
         src,
         after,
         changed=True,
-        previous=RetentionValues(**before.retention_values()),
+        previous=_previous(before),
         store_check=shown,
     )
 
@@ -1036,7 +1318,7 @@ async def _follow_off(
     before = stored.controls
     after = replace(before, follow_store=False)
     if input.dry_run:
-        return await _answer(src, before, changed=False, unreadable=state.stored is None)
+        return await _answer(src, before, changed=False)
     ids = [follow_change_id(src.source_id), *_applied_check_ids(state)]
     async with source_ops.sources_lease(input.org, input.namespace):  # re-read, compare, write
         with sequential_reads():
@@ -1044,7 +1326,8 @@ async def _follow_off(
         fresh = await read_state(again)
         moved = fresh.fingerprint() != state.fingerprint()
         if not moved:
-            await _add_unsettled(src, ids)
+            # Off, nothing is held: the held count goes with the candidates it counted.
+            await _add_unsettled(src, ids, counts={"store_deleted_held": 0})
             await write_controls(src, after, actor=writer_actor(), raw_scope=stored.raw_scope)
             await _clear_blocked(src, (RETENTION_UNREADABLE,))
     if moved:
@@ -1052,15 +1335,10 @@ async def _follow_off(
             raise _change_unreadable(fresh)
         if (waiting := fresh.pending_retention()) is not None:
             raise _change_pending(waiting)
-        raise PreconditionFailedError(
-            "This source's retention changed meanwhile. Review it and save again.",
-            reason="preview_stale",
-        )
+        raise PreconditionFailedError(_MOVED, reason="preview_stale")
     for change_id in ids:  # paged and idempotent
         await document_removals.cancel_candidates(src.org, src.namespace, change_id)
-    return await _answer(
-        src, after, changed=True, previous=RetentionValues(**before.retention_values())
-    )
+    return await _answer(src, after, changed=True, previous=_previous(before))
 
 
 def _applied_check_ids(state: SourceState) -> list[str]:
@@ -1083,14 +1361,16 @@ async def _confirmed(
     plan: Plan,
     as_of: datetime,
     held: HeldSet,
+    *,
+    deletes: bool = True,
 ) -> datetime:
-    """The bucket of the dry run a deleting change confirms: the source's name typed in
-    `confirm`, and a hash one of the live buckets still answers."""
+    """The bucket of the dry run a deleting or shortening change confirms: the source's
+    name typed in `confirm`, and a hash one of the live buckets still answers."""
     if domain.normalize_name(input.confirm) != src.name:
         would = await would_delete_answer(plan, as_of, held, with_hash=False)
+        what = "these documents" if deletes else "these messages"
         raise ValidationError(
-            f"Type the source's name ({domain.shown(src.name)}) in `confirm` to delete "
-            "these documents.",
+            f"Type the source's name ({domain.shown(src.name)}) in `confirm` to delete {what}.",
             code="CONFIRM_REQUIRED",
             would_delete=would.model_dump(mode="json"),
         )
@@ -1105,10 +1385,14 @@ def _raw(stored: StoredControls, input: KnowledgeSourceSetRetentionInput) -> str
 
 
 async def _held(src: KnowledgeSource) -> HeldSet:
-    """The namespace's held set; HOLDS_UNREADABLE when it cannot be read, since an unread
-    hold state would count everything held."""
+    """The held set of where the source's copies live (its namespace, or a mirrored
+    source's mirror); HOLDS_UNREADABLE when it cannot be read, since an unread hold state
+    would count everything held. A mirrored source in a namespace with no mirror holds no
+    copy, so none is held."""
+    if not domain.has_home(src):
+        return HeldSet({}, {})
     try:
-        return await legal_holds.held_set(src.org, src.namespace)
+        return await legal_holds.held_set(src.org, domain.home(src)[0])
     except HoldsUnreadable as e:
         log.warning("legal holds unread: %s", type(e).__name__)
         raise HoldsUnreadableError(unreadable_message("holds")) from e
@@ -1209,6 +1493,7 @@ async def _record_change_candidates(
     change; a cancel that won meanwhile cancels the candidates again. Partial candidates
     are harmless: the apply is driven by the controls."""
     uris = [i.uri for i in items]
+    decided = document_removals.decided_for(src, MECHANISM_OF_CAUSE[change.cause])
     for start in range(0, len(uris), CANDIDATE_PAGE):
         await document_removals.record_candidates(
             src.org,
@@ -1218,6 +1503,7 @@ async def _record_change_candidates(
             source=src,
             change_id=change.change_id,
             deletes_at=change.deletes_at,
+            decided=decided,
             rule_id=change.rule_id,
         )
     with sequential_reads():
@@ -1228,7 +1514,7 @@ async def _record_change_candidates(
 
 async def recount(src: KnowledgeSource, controls: Controls, held: HeldSet | None) -> dict[str, int]:
     """The governance row's counts under `controls`: one statement (and one more per
-    further list of held addresses one parameter carries)."""
+    further list of held addresses one parameter carries, twice for a chat source)."""
     found = await gov_store.counts(
         src.org,
         src.namespace,
@@ -1237,10 +1523,13 @@ async def recount(src: KnowledgeSource, controls: Controls, held: HeldSet | None
         cutoff=controls.cutoff(utc_now()) or _EPOCH,
         held=sorted(held.docs) if held is not None else (),
         whole_source_held=held is not None and src.name in held.sources,
+        threads=controls.rewrites_threads(src.kind),
+        held_tags=held.source_tags() if held is not None else (),
     )
+    # A held thread with messages past retention keeps them while held: pending, held.
     return {
-        "retention_pending": found.past,
-        "retention_pending_held": found.past_held,
+        "retention_pending": found.past + found.straddling_held,
+        "retention_pending_held": found.past_held + found.straddling_held,
         "retention_unknown_time": found.unknown_time,
     }
 
@@ -1264,10 +1553,12 @@ async def _after_controls_change(
         log.warning("knowledge.source.set_retention: %s: counts not written: %s", src.name, e)
 
 
-async def _add_unsettled(src: KnowledgeSource, ids: Sequence[str]) -> None:
+async def _add_unsettled(
+    src: KnowledgeSource, ids: Sequence[str], *, counts: Mapping[str, int] | None = None
+) -> None:
     """Under the caller's lease: ids whose candidates governance cancels if this call's
-    own cancel does not finish. A concurrent pass keeps them (it drops only what it
-    settled)."""
+    own cancel does not finish, with any `counts` the same write replaces. A concurrent
+    pass keeps them (it drops only what it settled)."""
     if isinstance(ids, str):
         raise TypeError("_add_unsettled takes a sequence of change ids, not one id")
     await gov_store.update_state(
@@ -1275,7 +1566,7 @@ async def _add_unsettled(src: KnowledgeSource, ids: Sequence[str]) -> None:
         src.namespace,
         src.name,
         source_id=src.source_id,
-        delta=StateDelta(add_unsettled=tuple(ids)),
+        delta=StateDelta(add_unsettled=tuple(ids), counts=counts),
     )
 
 
@@ -1318,6 +1609,7 @@ async def _answer(
         follow_store=controls.follow_store,
         store_check=store_check,
         effective_retention=effective_retention(controls, ns_days, ns_owner),
+        backfill_days=controls.backfill_days,
         changed=changed,
         would_delete=would_delete,
         pending_change=pending_view(pending, admin=True) if pending is not None else None,
@@ -1339,6 +1631,7 @@ async def _cancel_call(
         input.retention_days is not None
         or input.retention_scope
         or input.follow_store is not None
+        or _window_sent(input)
         or input.start_store_check
         or input.dry_run
         or input.confirm
@@ -1348,7 +1641,7 @@ async def _cancel_call(
     async with source_ops.sources_lease(input.org, input.namespace):  # keyed reads, two inserts
         with sequential_reads():
             src = await source_ops._source_or_404(input.org, input.namespace, name)
-        require_governable(src)
+        require_retention_governable(src)
         state = await read_state(src)
         change, written = await _cancel(src, state, input.cancel_pending)
     if written:  # after the lease: paged and idempotent
@@ -1399,6 +1692,18 @@ async def _cancel(
     await _write_change_state(src, change, "cancelled")
     await _add_unsettled(src, (change.change_id,))
     return change, True
+
+
+async def cancel_pending_retention(src: KnowledgeSource) -> None:
+    """Under the sources lease, as `src` stops taking retention (an assigned source's
+    switch to a mirror): cancel its pending retention change and put the id into
+    `unsettled`, so the governance pass cancels the change's candidates as an orphan's.
+    Left pending, the change would wait where no view shows it and no cancel reaches it,
+    and apply at once on a switch back. Two statements, six with a change."""
+    change = (await read_state(src)).pending_retention()
+    if change is not None:
+        await _write_change_state(src, change, "cancelled")
+        await _add_unsettled(src, (change.change_id,))
 
 
 async def _cancel_unreadable(
@@ -1456,7 +1761,8 @@ def _acting(row: Mapping[str, Any], since: datetime) -> bool:
 # Audit subject: values and counts, never an address or a title
 # ======================================================================================
 
-AUDITED_FIELDS = ("retention_days", "retention_scope", "follow_store")
+# A pending change carries APPLIED_FIELDS; a first-run window is in force at once.
+AUDITED_FIELDS = (*APPLIED_FIELDS, "backfill_days")
 
 
 def set_retention_audit_subject(
@@ -1464,24 +1770,28 @@ def set_retention_audit_subject(
 ) -> dict[str, Any]:
     change = response.get("pending_change") or {}
     would = response.get("would_delete") or {}
+    in_force = {k: response[k] for k in AUDITED_FIELDS if k in response}
+    asked = _asked(input, in_force)
     if input.cancel_pending:
         action = "cancel"
     elif input.start_store_check and response["changed"]:
         action = "store_check"
     elif input.dry_run:
         action = "preview"
-    elif change and response["changed"]:
+    elif change and response["changed"] and _opens_change(asked, in_force):
         action = "pending"
     else:
         action = "set" if response["changed"] else "unchanged"
-    in_force = {k: response[k] for k in AUDITED_FIELDS if k in response}
+    after = (change.get("next") if action == "pending" else None) or asked
+    if action == "pending" and _window_sent(input):  # in force at once, beside the change
+        after = {**after, "backfill_days": response.get("backfill_days")}
     return {
         "org": input.org,
         "namespace": input.namespace,
         "name": response["name"],
         "action": action,
         "before": response.get("previous") or in_force,
-        "after": (change.get("next") if action == "pending" else None) or _asked(input, in_force),
+        "after": after,
         "change_id": input.cancel_pending or (change.get("id", "") if action == "pending" else ""),
         "documents": change.get("documents", 0)
         if action == "pending"
@@ -1494,10 +1804,20 @@ def set_retention_audit_subject(
     }
 
 
+def _opens_change(asked: Mapping[str, Any], in_force: Mapping[str, Any]) -> bool:
+    """Whether a call that answered a pending change asked for it: a value a change
+    carries differs from the one in force. A save of the window alone, or of the values in
+    force, answers the change that waits and opens none."""
+    return any(asked.get(k) != in_force.get(k) for k in APPLIED_FIELDS)
+
+
 def _asked(input: KnowledgeSourceSetRetentionInput, in_force: Mapping[str, Any]) -> dict[str, Any]:
     """The asked values, unset fields taken as in force (preview, unchanged, set; for a
-    cancel the values restored)."""
-    return {
+    cancel the values restored); `backfill_all` asks for no window."""
+    asked = {
         k: v if (v := getattr(input, k, None)) is not None else in_force.get(k)
         for k in AUDITED_FIELDS
     }
+    if input.backfill_all:
+        asked["backfill_days"] = None
+    return asked

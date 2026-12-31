@@ -29,6 +29,7 @@ from server.cli._client import (
     agent_mode,
     connect,
     given_token_org,
+    json_headers,
     jwt_claims,
     loom_config,
     option,
@@ -38,7 +39,7 @@ from server.cli._client import (
     server_shown,
 )
 from server.cli._ingest_http import ledger_reader
-from server.cli._ingest_off_record import LedgerMark, OffView, ledger_scope, off_view
+from server.cli._ingest_off_record import LedgerRead, OffView, ledger_scope, off_view
 from server.cli._ingest_sessions import BATCH_RE, StatusLine, new_batch_id, no_token
 from server.cli._proposed import stored_as_proposal
 from server.cli._transcript_exports import redact_secrets
@@ -55,7 +56,7 @@ from server.cli.native_memory import (
     native_mark,
     native_memory_line,
 )
-from server.code.domain.index.remote import repo_tag
+from server.code.domain.index.remote import reference_tag
 from server.core.hashing import sha256_text, sha256_value
 
 # not a setting: one op call
@@ -355,7 +356,7 @@ def off_checker(
     project_folder: str,
     home: Path,
     tmp: Path,
-    ledger: Callable[[str], LedgerMark | None],
+    ledger: LedgerRead,
     status: StatusLine | None = None,
     sessions: int = 0,
 ) -> Callable[[NativeEntry], str]:
@@ -606,12 +607,14 @@ def project_scope(project: Path, me: str) -> tuple[str, str]:
     real path: Claude Code keeps one notes folder per main checkout, so a linked worktree
     keys the notes as its main checkout does, while a second clone, another project of
     the same name or another person's checkout at the same path keys its own. The tag is
-    the repository's `repo:<10 hex>`, which the plugin's captures carry, else
+    the repository's `repo:<10 hex>`, which the plugin's captures carry from the same
+    remote (`reference_tag` and the plugins reduce it by one rule, and `checkout_remote`
+    names the one bound the plugins add), else
     `project:<name>` with the checkout's own name, as they carry it."""
     root = os.path.realpath(native_memory.main_root(project).path)
     digest = sha256_text(f"{me}\0{root}")[:8]
     scope = f"{slug(Path(root).name or 'default')}-{digest}"
-    if tag := repo_tag(native_memory.checkout_remote(project, os.environ)):
+    if tag := reference_tag(native_memory.checkout_remote(project, os.environ)):
         return scope, tag
     override = os.environ.get("LOOM_PROJECT_NAME", "").strip()
     return scope, f"project:{override or project.name or 'default'}"
@@ -684,7 +687,7 @@ def _off_reason(
     """The run's off check, with the ledger of the target namespace and of the one the
     plugin records to, read once per origin session."""
     home = _home()
-    headers = {"Content-Type": "application/json", "Authorization": f"Bearer {t.token}"}
+    headers = json_headers(t.token, may_declare=False)
     scope = ledger_scope(t.namespace, home=home, env=os.environ, claims=jwt_claims(t.token))
     ledger = ledger_reader(
         t.base, t.org, scope.namespaces(str(project)), headers, on_wait=status.show_now
@@ -797,7 +800,7 @@ class _Report:
     def _readers_line(self, include_personal: bool) -> str:
         r, ns = self.who, self.t.namespace
         if r.alone:
-            return f"only you can read {ns}"
+            return f"you and the organisation's admins can read {ns}"
         if r.public:
             line = f"{ns} is public in {self.t.org}"
         elif r.count is None:
@@ -957,7 +960,7 @@ def _versions(call: OpCaller, ident: dict[str, Any], tag: str) -> list[dict[str,
 def _undo_row(
     call: OpCaller, t: _Target, row: dict[str, Any], batch: str, keys: set[str], apply: bool
 ) -> tuple[str, str]:
-    """One row of the batch: (removed | withdrawn | restored | kept | failed, detail).
+    """One row of the batch: (removed | retracted | restored | kept | failed, detail).
     `keys`: the keys of every row of the batch. Without `apply` the restore is a
     `dry_run`, so the answer is what `apply` does to Loom as it is now."""
     ident = {
@@ -1025,18 +1028,19 @@ def _undo_row(
         if key in keys:
             return "kept", f"its earlier text is what this import wrote under {key}"
         held = f"its earlier text is held under {key}"
-    done = "withdrawn" if head.get("status") == "proposed" else "removed"
+    # Not "withdrawn": memory.delete_version's withdrawal refuses no text, and this delete does.
+    done = "retracted" if head.get("status") == "proposed" else "removed"
     if apply:
         status, out = call.send("memory.delete_version", {**ident, "version": head.get("version")})
         if status == 409 or (status == 200 and out.get("reason") == "version_changed"):
             return "kept", "changed since the import"
         if status != 200:
             return "failed", failure_line(status, out)
-    return done, held or ("proposal withdrawn" if done == "withdrawn" else "")
+    return done, held or ("proposal retracted" if done == "retracted" else "")
 
 
 def run_undo(t: _Target, call: OpCaller, batch: str, *, apply: bool) -> int:
-    """Remove what one import wrote: a key it created is deleted (a proposal withdrawn),
+    """Remove what one import wrote: a key it created is deleted (a proposal retracted),
     a key it revised gets its earlier value back, a key changed since is kept."""
     body = _list_body(
         t, f"native/{t.client}/", [*_ROW_FIELDS, "memory_type"], tags=[f"import-batch:{batch}"]
@@ -1051,17 +1055,17 @@ def run_undo(t: _Target, call: OpCaller, batch: str, *, apply: bool) -> int:
             file=sys.stderr,
         )
         return 3
-    counts = dict.fromkeys(("removed", "withdrawn", "restored", "kept", "failed"), 0)
+    counts = dict.fromkeys(("removed", "retracted", "restored", "kept", "failed"), 0)
     keys = {str(r.get("memory_key")) for r in rows}
     for row in sorted(rows, key=lambda r: str(r.get("memory_key"))):
         done, detail = _undo_row(call, t, row, batch, keys, apply)
         counts[done] += 1
         sep = " " if done == "restored" else " — "
         print(f"  {done:<10} {row['memory_key']}" + (f"{sep}{detail}" if detail else ""))
-    summary = ", ".join(f"{counts[k]} {k}" for k in ("removed", "withdrawn", "restored", "kept"))
+    summary = ", ".join(f"{counts[k]} {k}" for k in ("removed", "retracted", "restored", "kept"))
     failed = f", {counts['failed']} failed" if counts["failed"] else ""
     print(f"Undo of {batch}: {summary}{failed}.")
-    if counts["removed"] + counts["withdrawn"]:
+    if counts["removed"] + counts["retracted"]:
         # memory.delete_version records the text it removes as refused.
         when = "Loom now refuses" if apply else "With --apply, Loom then refuses"
         print(
@@ -1143,8 +1147,9 @@ def _add_native_import_parser(sub: Any) -> None:
         "--namespace",
         default="",
         help="default: where the plugin hooks write: under LOOM_PROJECT_SCOPE=namespace the "
-        "project's own (LOOM_PROJECT_NAME, else the checkout's name), else LOOM_NAMESPACE, "
-        "~/.loom/config.json, the token's first namespace, coding",
+        "project's own (LOOM_PROJECT_NAME as given, else the checkout's name lowercased with "
+        "each run of other characters one hyphen), else LOOM_NAMESPACE, "
+        "~/.loom/config.json, the token's saves_to, its first namespace, coding",
     )
     p.add_argument(
         "--agent",

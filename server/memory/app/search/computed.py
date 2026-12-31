@@ -9,12 +9,13 @@ import asyncio
 import logging
 from typing import TYPE_CHECKING, Any
 
+from server.core.background import read_beside
 from server.core.ch import get_client
 from server.core.errors import VectorInputTooLargeError
 from server.embedding.bound import bounded_embed
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.app import identity as identity_app
-from server.memory.app.search import date_window
+from server.memory.app.search import date_window, type_check
 from server.memory.app.search.budget import SearchBudget
 from server.memory.app.search.context import SearchContext
 from server.memory.app.search.evidence import (
@@ -26,6 +27,8 @@ from server.memory.app.search.evidence_support import _evidence_support_count
 from server.memory.app.search.knobs import _floor_mode, _noise_floor
 from server.memory.app.search.scope import _SearchRun
 from server.memory.domain.graph_quality import entity_spellings
+from server.memory.domain.pack_rule import rule_of
+from server.memory.domain.search_sql import hard_tag_filter
 from server.observability import degradations
 
 if TYPE_CHECKING:
@@ -80,6 +83,24 @@ async def _predicate_verbs(ctx: SearchContext, predicate: str | None) -> list[st
     return await expand_verb_synonyms(predicate, on_llm_call=ctx.search_budget.note_llm_call)
 
 
+def _computes(input: MemorySearchInput) -> bool:
+    """False under `reviewed_only`, a date window or an entity type: a computed row is no
+    memory row, and one placed in the window would hold a checked row's place until the
+    last guard dropped it."""
+    return (
+        not getattr(input, "reviewed_only", False)
+        and not date_window.asked(input)
+        and not type_check.asked(input)
+    )
+
+
+def aggregate_refused(input: MemorySearchInput) -> bool:
+    """True when no derived aggregate may answer the search: where no computed row may
+    (`_computes`), and under a hard tag filter, as the derived records it counts carry
+    no tags."""
+    return not _computes(input) or hard_tag_filter(input) is not None
+
+
 async def _maybe_derived_aggregate(ctx: SearchContext) -> dict[str, Any] | None:
     """Derived-answer aggregate leg. Gated on the derived-answer query
     shapes; fail-open to None. An LLM-free read (`_is_llm_free`) makes no
@@ -95,6 +116,7 @@ async def _maybe_derived_aggregate(ctx: SearchContext) -> dict[str, Any] | None:
     if ctx.query_shape in ("aggregational", "temporal_diff") and not ctx.stated_value_update:
         try:
             from server.memory.app.retrieval import fetch_derived_aggregate
+            from server.memory.domain.probation import held_out
 
             intent = ctx.parser_derived_intent
             if intent is None and not ctx.llm_free:
@@ -133,6 +155,8 @@ async def _maybe_derived_aggregate(ctx: SearchContext) -> dict[str, Any] | None:
                         category_canonical_expanded=cat_expanded,
                         object_canonical_expanded=obj_expanded,
                         verbs=verbs,
+                        rule=rule_of(input),
+                        probation=held_out(),
                         **_read_identity(input),
                     )
                 )
@@ -153,6 +177,8 @@ async def _maybe_derived_aggregate(ctx: SearchContext) -> dict[str, Any] | None:
                         subject_canonical_expanded=subj_expanded,
                         object_canonical_expanded=obj_expanded,
                         verbs=verbs,
+                        rule=rule_of(input),
+                        probation=held_out(),
                         **_read_identity(input),
                     )
                     broadened = agg is not None
@@ -189,7 +215,10 @@ async def _maybe_temporal_diff(ctx: SearchContext) -> dict[str, Any] | None:
             operands = list(ctx.temporal_diff_spec["operands"])
             to_observation = bool(ctx.temporal_diff_spec["to_observation"])
             operand_vecs = await asyncio.gather(
-                *[bounded_embed(ctx.embedder, o, ctx.actual_work) for o in operands]
+                *[
+                    bounded_embed(ctx.embedder, o, ctx.actual_work, reads=ctx.reads)
+                    for o in operands
+                ]
             )
             ctx.actual_work["embedding_calls"] = int(ctx.actual_work["embedding_calls"]) + len(
                 operands
@@ -200,11 +229,14 @@ async def _maybe_temporal_diff(ctx: SearchContext) -> dict[str, Any] | None:
                 namespace=input.namespace,
                 agent=input.agent,
                 user_id=input.user_id,
+                session_id=input.session_id,
+                session_ids=list(input.session_ids or []),
                 operand_vecs=list(operand_vecs),
                 embedding_model=ctx.embedder.model_name,
                 observation_date=ctx.obs_date,
                 to_observation=to_observation,
                 run_id=str(getattr(input, "run_id", "") or ""),
+                tag_filter=hard_tag_filter(input),
             )
         except Exception as e:  # noqa: BLE001 — the hits answer without the date difference
             degradations.partial("memory.search", "temporal_diff_dropped", e)
@@ -220,7 +252,7 @@ def _computed_answer_inputs(
     difference) need — their compute-once caches from the cascade's plan
     cache and the parser's specs. Returns the derived cache, the
     stated-value-update flag, the parser's derived intent, the temporal-diff
-    cache and its spec."""
+    cache and its spec, None for a pack (`_serve_line`)."""
     # Derived-answer aggregate leg. Computed lazily and at most once so the
     # fallback early-return and main return attach the SAME COUNT/SUM/
     # date-diff. Gated on the derived-answer query shapes; fail-open to None.
@@ -241,10 +273,16 @@ def _computed_answer_inputs(
     # the interval server-side with dateDiff. Computed at most once, cached
     # so early-return and main return attach the SAME interval. Fail-open to
     # None — a missing operand falls back to normal recall, never a guess.
+    # A pack asks for none: the row names no memory the pack could judge, and
+    # the operand read matches one agent, where a pack reads every agent's rows.
     _temporal_diff_cache: dict[str, Any] = search_budget.plan_cache.setdefault(
         ("temporal_diff", input.namespace, input.query), {}
     )
-    _temporal_diff_spec = parsed_intent.temporal_diff_spec() if parsed_intent is not None else None
+    _temporal_diff_spec = (
+        parsed_intent.temporal_diff_spec()
+        if parsed_intent is not None and input._serve_line is None
+        else None
+    )
     return (
         _derived_aggregate_cache,
         _stated_value_update,
@@ -258,54 +296,92 @@ async def _floor_and_computed_evidence(
     ctx: SearchContext, run: _SearchRun, final_hits: list[_MemorySearchHit]
 ) -> tuple[list[_MemorySearchHit], dict[str, Any] | None, int]:
     """Phase 20: the final noise floor, then the computed-evidence row
-    (date difference, else derived aggregate) pinned first, then the
-    belief-sources support count. Returns the hits, the derived aggregate
-    and the support count."""
+    (date difference, else derived aggregate) pinned first, beside the
+    belief-sources support count of the floored hits, which a computed row
+    does not change since it names no memory. The count is a task beside the
+    computed legs (`read_beside`): their failure or the request's cancellation
+    stops it, and a count that cannot be read is 0. Returns the hits, the
+    derived aggregate and the support count."""
     input = ctx.input
     _clock = ctx.clock
-    # The noise floor runs last, on the fused and assembled window.
+    # A parked page uses this search's scores and filters. It cannot
+    # recover a dropped row or the body of a weak match on the next read.
+    floor = _noise_floor(input, run.ns_calibration)
+    mode = _floor_mode(input)
+    chosen = input.min_similarity is not None
+    window = final_hits
     final_hits = _apply_min_similarity_floor(
-        final_hits,
-        _noise_floor(input, run.ns_calibration),
-        top_k=int(input.top_k),
-        mode=_floor_mode(input),
+        window, floor, top_k=int(input.top_k), mode=mode, chosen=chosen
     )
+    # A rejected key can draw from the ranked remainder without a page request.
+    if (
+        getattr(input, "paging", False) or ctx.actual_work.get("identifier_pinned")
+    ) and ctx.page_tail:
+        # A weak predecessor can outrank its successor. Give it the
+        # same history check as that successor before discarding it.
+        if mode == "drop" and not chosen and input.include_superseded:
+            kept = {id(h) for h in final_hits}
+            ctx.page_tail[:0] = [h for h in window if h.superseded_by and id(h) not in kept]
+        ctx.page_tail = _apply_min_similarity_floor(
+            ctx.page_tail,
+            floor,
+            top_k=len(ctx.page_tail),
+            mode=mode,
+            chosen=chosen,
+            beside=final_hits,
+        )
     # Computed-evidence injection: a computed scalar rides results[] as the
     # first row, before the abstain/calibration block so confidence accounts
     # for it. Two legs in precedence order:
     #   1. Deterministic date-difference — correct for date-diff shapes;
     #      suppresses the single-predicate span aggregate when it fires.
     #   2. Derived aggregate (count / sum / single-predicate span).
-    # Under `reviewed_only` or a date window neither runs: a computed row is no memory row,
-    # and one placed in the window would hold a checked row's place until the last guard
-    # dropped it.
-    computes = not getattr(input, "reviewed_only", False) and not date_window.asked(input)
-    temporal_diff = await _maybe_temporal_diff(ctx) if computes else None
-    derived_aggregate = (
-        await _maybe_derived_aggregate(ctx) if computes and not temporal_diff else None
+    # Neither runs under `reviewed_only` or a date window (`_computes`). Under a hard tag
+    # filter the date difference reads the rows the filter keeps (`tag_filter`), and the
+    # aggregate does not run (`aggregate_refused`).
+    (temporal_diff, derived_aggregate), evidence_support_count = await read_beside(
+        _computed_rows(ctx),
+        _support_or_none(input, list(final_hits)),
+        name="memory.search.evidence_support",
     )
-    _clock.mark("computed")
+    # A new list each: `final_hits` can be `ctx.final_hits` itself, whose rows recall credit
+    # names, and a computed row is no memory.
     if temporal_diff and not any(getattr(h, "source", "") == "computed" for h in final_hits):
-        final_hits.insert(
-            0,
+        final_hits = [
             _temporal_diff_evidence_hit(temporal_diff, final_hits, namespace=input.namespace),
-        )
+            *final_hits,
+        ]
     elif derived_aggregate and not any(
         getattr(h, "memory_key", "") == "derived_aggregate" for h in final_hits
     ):
-        final_hits.insert(
-            0,
-            _derived_evidence_hit(
-                derived_aggregate,
-                final_hits,
-                namespace=input.namespace,
-            ),
-        )
-    evidence_support_count = 0
+        final_hits = [
+            _derived_evidence_hit(derived_aggregate, final_hits, namespace=input.namespace),
+            *final_hits,
+        ]
+    _clock.mark("evidence_support")
+    return final_hits, derived_aggregate, evidence_support_count
+
+
+async def _computed_rows(
+    ctx: SearchContext,
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    """The date difference, else the derived aggregate (`_floor_and_computed_evidence`)."""
+    input = ctx.input
+    temporal_diff = await _maybe_temporal_diff(ctx) if _computes(input) else None
+    derived_aggregate = (
+        await _maybe_derived_aggregate(ctx)
+        if not temporal_diff and not aggregate_refused(input)
+        else None
+    )
+    ctx.clock.mark("computed")
+    return temporal_diff, derived_aggregate
+
+
+async def _support_or_none(input: MemorySearchInput, hits: list[_MemorySearchHit]) -> int:
+    """The support count of `hits`, or 0, named in `degraded`, when it cannot be read."""
     try:
-        evidence_support_count = await _evidence_support_count(input, final_hits)
+        return await _evidence_support_count(input, hits)
     except Exception as e:  # noqa: BLE001 — calibration reads no support: confidence may drop
         degradations.partial("memory.search", "evidence_support_unread", e)
         log.warning("evidence support lookup failed (non-fatal): %s", e)
-    _clock.mark("evidence_support")
-    return final_hits, derived_aggregate, evidence_support_count
+        return 0

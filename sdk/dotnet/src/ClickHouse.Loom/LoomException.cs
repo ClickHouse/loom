@@ -2,7 +2,10 @@ using System.Text.Json;
 
 namespace ClickHouse.Loom;
 
-/// <summary>A non-2xx answer from Loom, or a call that got no answer.</summary>
+/// <summary>
+/// A non-2xx answer from Loom, a call that got no answer, or a 2xx answer the client refuses, such as
+/// <see cref="LoomClient.PrivateNotKept"/>, where the write was stored.
+/// </summary>
 /// <remarks>
 /// Match on <see cref="Code"/> (for example <c>NOT_FOUND</c> or <c>RATE_LIMITED</c>), never on the
 /// message. <see cref="Category"/> says whose move it is (<c>input</c>, <c>auth</c>, <c>capacity</c>,
@@ -41,7 +44,7 @@ public sealed class LoomException : Exception
     /// <summary>The HTTP status; 0 when no answer came (a connection failure or a timeout).</summary>
     public int Status { get; }
 
-    /// <summary>The server's <c>detail.code</c>; empty when the answer named none.</summary>
+    /// <summary>The server's <c>detail.code</c>, or the client's own code; empty when the answer named none.</summary>
     public string Code { get; }
 
     public string Category { get; }
@@ -54,13 +57,29 @@ public sealed class LoomException : Exception
     /// <summary>The <c>X-Request-Id</c> of the call, which finds it in the server's log.</summary>
     public string RequestId { get; }
 
-    /// <summary>The whole <c>detail</c> object, for the fields a code adds (such as <c>current_sha256</c>).</summary>
+    /// <summary>
+    /// The whole <c>detail</c> object, for the fields a code adds (such as <c>current_sha256</c>); for
+    /// <see cref="LoomClient.PrivateNotKept"/>, the answer of the save.
+    /// </summary>
     public JsonElement Detail { get; }
 
-    /// <summary>The error for a non-2xx answer: the envelope's fields, else the status's class.</summary>
+    // The message of the error for an answer with a redirect status. It holds no part of the
+    // answer's body or of its Location header.
+    private const string RedirectMessage =
+        "the server answered a redirect, which the client does not follow: set BaseUrl to the address it redirects to";
+
+    /// <summary>
+    /// The error for a non-2xx answer: the envelope's fields, else the status's class. Nothing of a
+    /// redirect's body is read: its error has the fixed message, the status's class and no code.
+    /// </summary>
     internal static LoomException FromResponse(
         string op, int status, JsonElement? body, string requestId, double? retryAfterHeader)
     {
+        if (status is 301 or 302 or 303 or 307 or 308)
+        {
+            return new LoomException(
+                op, status, "", RedirectMessage, CategoryOf(status), RetryableOf(status), retryAfterHeader, requestId, null, null);
+        }
         JsonElement detail = Json.EmptyObject;
         if (body is { ValueKind: JsonValueKind.Object } b && b.TryGetProperty("detail", out var d))
         {

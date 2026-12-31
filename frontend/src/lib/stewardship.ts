@@ -1,11 +1,33 @@
 import type { KnowledgeCoverage } from "../api/knowledge";
-import type { ItemTarget } from "../api/stewardship";
+import type { ItemTarget, StewardshipItem } from "../api/stewardship";
 import { ApiError } from "./errors";
 import { errorLine } from "./errorWords";
 import { fmtInt } from "./format";
 import { isOpAbsent } from "./opAbsent";
 
 // The words of stewardship, one place for the Review queue's tab and the item dialog.
+
+/** The maximum number of schedules to request in one read. */
+export const STEWARDSHIP_LIMIT = 500;
+
+export type ReviewGroups = { known: ReadonlyMap<string, boolean>; complete: boolean };
+
+/** List groups already named in this namespace, including any we should no longer offer. */
+export function reviewGroups(items: readonly StewardshipItem[]): ReadonlyMap<string, boolean> {
+  const groups = new Map<string, boolean>();
+  for (const { steward, problem } of items) {
+    if (steward?.startsWith("group:")) groups.set(steward, problem !== "group_inactive");
+  }
+  return groups;
+}
+
+/** A schedule needs a key that memory.get can reopen for one writer. */
+export function memoryReviewIssue(key: string, agent: string | undefined): string | null {
+  if (!key) return "A review needs a memory key. This memory has none.";
+  if (key.startsWith("chunk:")) return "This key opens a passage. Choose the original memory for review.";
+  if (agent === "*") return "The name “*” can match any writer. Choose a memory with a specific writer.";
+  return null;
+}
 
 /** One label per state the server sends (`views/admin/Stewardship.test.tsx` checks them
  *  against the generated SDK's values). */
@@ -22,9 +44,9 @@ export const STATE_LABEL: Record<string, string> = {
 
 /** One label per problem the server sends: what keeps the named steward from acting. */
 export const PROBLEM_LABEL: Record<string, string> = {
-  unassigned: "No steward",
-  steward_revoked: "Steward's sign-in is revoked",
-  steward_no_grant: "Steward has no writer grant",
+  unassigned: "No review owner",
+  steward_revoked: "Sign-in revoked",
+  steward_no_grant: "Needs writer access",
   group_inactive: "Group inactive",
 };
 
@@ -75,6 +97,9 @@ export const DOCUMENT_UNAVAILABLE_WHY =
 /** The name an item is shown under: a memory's key, a document's address. */
 export const targetName = (target: ItemTarget) => (target.kind === "document" ? target.uri : target.key);
 
+/** A key may have both a default writer and an unnamed writer. */
+export const reviewWriter = (agent: string) => (agent === "-" ? "the default writer" : agent || "an unnamed writer");
+
 /** What a review of a document covers, under the text. */
 export const DOCUMENT_REVIEW_COVERS =
   "A review covers the title and the extracted text shown here. An edit to spacing or line breaks alone keeps the review.";
@@ -93,7 +118,8 @@ export function coverageLine(coverage: KnowledgeCoverage | null | undefined): st
   return `${read}${lost.length ? `; not kept: ${lost.join(", ")}` : ""}. The text shown is what was read.`;
 }
 
-export const ABSENT = "Stewardship is not available on this deployment yet.";
+export const BACKUP_OWNER_HINT = "Choose a person as the backup owner.";
+export const ABSENT = "Review scheduling is unavailable on this deployment.";
 
 /** The days between reviews the server accepts for an item under stewardship. */
 export const MIN_DAYS = 30;
@@ -124,20 +150,25 @@ export interface AssignRefusal {
  *  every other refusal (a sensitive or oversized memory, the namespace's ceiling, a rollout
  *  in progress, a role the server refuses) go over the form. `groups` is false for the
  *  fallback steward, which is a person: its line does not suggest a group. `document` says
- *  the target is a document, which is not found when one user owns it or when it is a copy
- *  from a connected source, which the Library lists with the namespace's own. */
+ *  the target is a document. A mirror can serve a copy the namespace does not own. */
 export function assignRefusal(e: unknown, groups = true, document = false): AssignRefusal {
   if (!(e instanceof ApiError)) return { field: null, text: errorLine(e) };
   if (e.code === "RESOURCE_NOT_FOUND")
     return {
       field: null,
       text: document
-        ? "This document takes no steward: it is not live any more, it belongs to one user, or it is a copy from a connected source."
-        : "This memory is not live any more, so it takes no steward. It may have been deleted, renamed or replaced.",
+        ? "Choose a shared document stored in this namespace. This one may be unavailable, personal or stored only in a source mirror."
+        : "This memory is not live any more. Choose a current shared memory to schedule a review.",
     };
   if (isOpAbsent(e)) return { field: null, text: ABSENT };
   if (e.status !== 422) return { field: null, text: errorLine(e) };
   const said = e.serverMessage;
+  if (
+    !groups &&
+    (said === "steward: the fallback steward is a person, not a group" ||
+      said.startsWith("a steward is a Loom account or a group; "))
+  )
+    return { field: "steward", text: BACKUP_OWNER_HINT };
   const named = /^(steward|review_every_days): (.+)$/s.exec(said);
   if (named) return { field: named[1] === "steward" ? "steward" : "interval", text: sentence(named[2]) };
   // The server's line names the call that grants; the dashboard names the place.
@@ -148,7 +179,11 @@ export function assignRefusal(e: unknown, groups = true, document = false): Assi
       text: `${ungranted[1]} holds no writer or admin grant on this namespace. Grant one under Members${groups ? ", or name a group" : ""}.`,
     };
   const revoked = /^(.+) cannot sign in; name another steward$/.exec(said);
-  if (revoked) return { field: "steward", text: `${revoked[1]} cannot sign in. Name another steward.` };
+  if (revoked)
+    return {
+      field: "steward",
+      text: `${revoked[1]} cannot sign in. Choose another ${groups ? "review" : "backup"} owner.`,
+    };
   if (/^a steward is a Loom account or a group; |^group .+ is not a live group/.test(said))
     return { field: "steward", text: sentence(said) };
   return { field: null, text: errorLine(e) };

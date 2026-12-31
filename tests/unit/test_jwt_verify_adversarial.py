@@ -3,9 +3,10 @@
 Algorithm confusion, a wrong or odd `kid`, tampering, the registered claims
 and malformed Loom claims all end in TokenError — never an uncaught PyJWT
 error (a 500) and never an AuthInfo built from a claim of the wrong shape.
-Two shapes are refused with them: a `sub` that is empty or blank or has
-whitespace around its name, and an `ns_roles` that is neither left out nor
-null and is not an object with an entry. `mint_token` signs neither.
+Two shapes are refused with them: a `sub` the subject rule refuses (empty or
+blank, with whitespace around its name, holding a NUL, spelled like a grant
+principal, or `-`), and an `ns_roles` that is neither left out nor null and is
+not an object with an entry. `mint_token` signs neither.
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ import hashlib
 import hmac
 import json
 import time
+from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 
@@ -23,8 +25,17 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 
 from server.auth import keyring, revocation
-from server.auth.jwt import TokenError, mint_token, verify_token
+from server.auth.jwt import (
+    _NOT_FOR_END_USERS,
+    RevocationUnavailable,
+    TokenError,
+    mint_token,
+    verify_token,
+)
+from server.core import principals
+from server.core.naming import MINT_NAMESPACES_MAX
 from server.settings import settings
+from tests import end_user_issuer
 
 _SECRET = "s" * 40
 
@@ -140,22 +151,24 @@ def test_a_wrong_key_or_a_tampered_payload_is_refused() -> None:
     _refused(f"{head}.{forged_body}.{sig}")
 
 
+# Each case builds its claims when it runs: in a run that lasts over an hour, a token
+# dated an hour after collection is no longer in the future when its case runs.
 @pytest.mark.parametrize(
     "claims",
     [
-        _claims(iss="elsewhere"),
-        _claims(aud="another-service"),
-        _claims(exp=int(time.time()) - 3600),
-        _claims(iat=int(time.time()) + 3600),
-        _claims(nbf=int(time.time()) + 3600),
-        _claims(iat=None),
-        _claims(sub=None),
+        lambda: _claims(iss="elsewhere"),
+        lambda: _claims(aud="another-service"),
+        lambda: _claims(exp=int(time.time()) - 3600),
+        lambda: _claims(iat=int(time.time()) + 3600),
+        lambda: _claims(nbf=int(time.time()) + 3600),
+        lambda: _claims(iat=None),
+        lambda: _claims(sub=None),
         # PyJWT validates a numeric string; Loom read it as "no expiry" and let it
         # delegate a 90-day child from a parent with minutes left
-        _claims(exp=str(int(time.time()) + 600)),
-        _claims(iat=str(int(time.time()))),
-        _claims(exp=True),
-        _claims(sub=7),
+        lambda: _claims(exp=str(int(time.time()) + 600)),
+        lambda: _claims(iat=str(int(time.time()))),
+        lambda: _claims(exp=True),
+        lambda: _claims(sub=7),
     ],
     ids=[
         "iss",
@@ -171,8 +184,8 @@ def test_a_wrong_key_or_a_tampered_payload_is_refused() -> None:
         "sub-int",
     ],
 )
-def test_the_registered_claims_are_enforced(claims: dict[str, Any]) -> None:
-    _refused(_hs(claims))
+def test_the_registered_claims_are_enforced(claims: Callable[[], dict[str, Any]]) -> None:
+    _refused(_hs(claims()))
 
 
 @pytest.mark.parametrize(
@@ -246,6 +259,8 @@ def test_a_refused_subject_and_a_refused_role_map_say_which_claim_is_refused() -
     assert _refused(_hs(_claims(sub=""))) == blank
     assert _refused(_hs(_claims(sub="  "))) == blank
     assert _refused(_hs(_claims(sub=" alice "))) == blank
+    nul = "claim 'sub': a token subject may not contain a NUL character"
+    assert _refused(_hs(_claims(sub="a\x00b"))) == nul
     no_entry = "claim 'ns_roles' must be an object with at least one entry"
     assert _refused(_hs(_claims(ns_roles={}))) == no_entry
     assert _refused(_hs(_claims(ns_roles=[["shop", "admin"]]))) == no_entry
@@ -262,6 +277,64 @@ def test_a_role_map_is_absent_null_or_holds_an_entry() -> None:
     # An entry that names no grant role is still a map: it confers nothing.
     odd = verify_token(_hs(_claims(ns_roles={"shop": "org_admin"})))
     assert odd.has_ns_roles() and odd.best_ns_role() is None
+
+
+def test_a_working_claim_is_absent_null_or_an_object_of_role_names() -> None:
+    """`ns_working`, a delegation token's roles on its bot's working namespaces, is read
+    only as a map of namespace to role name: any other shape refuses the token."""
+    assert verify_token(_hs(_claims())).working_roles == ()
+    assert verify_token(_hs({**_claims(), "ns_working": None})).working_roles == ()
+    held = verify_token(_hs(_claims(ns_working={"desk": "writer"})))
+    assert held.working_roles == (("desk", "writer"),) and not held.has_ns_roles()
+    refused = "claim 'ns_working' must be an object of role names"
+    for value in ([["desk", "writer"]], "desk", {"desk": 2}):
+        assert _refused(_hs(_claims(ns_working=value))) == refused
+
+
+def test_only_an_answer_token_made_for_its_subject_names_the_bot_it_acts_through() -> None:
+    """`impersonated_by` on a token is an assistant answer's: the bot whose call for the
+    subject it serves. On any other token, or naming anything but a bot, it would make a
+    bot's reach read as acting for the subject, so the token is refused."""
+    answer = _claims(jti="assistant-answer-1", creator="alice")
+    assert verify_token(_hs(answer)).impersonated_by == ""
+    assert verify_token(_hs({**answer, "impersonated_by": "sa:desk"})).impersonated_by == "sa:desk"
+    refused = "claim 'impersonated_by' is carried only by an answer for a bot's call"
+    for claims in (
+        {**answer, "impersonated_by": "desk"},
+        {**answer, "impersonated_by": "sa:"},
+        {**answer, "impersonated_by": ["sa:desk"]},
+        {**_claims(jti="t-1", creator="alice"), "impersonated_by": "sa:desk"},
+        {**_claims(jti="assistant-answer-1"), "impersonated_by": "sa:desk"},
+    ):
+        assert _refused(_hs(claims)) == refused, claims
+    # A delegation token's answer keeps its bot in `act`: that bot reads as the person and
+    # never acts for them.
+    consent = "c" * 32
+    delegated = {
+        **answer,
+        "act": {"sub": "sa:desk"},
+        "delegation_id": consent,
+        "parents": [consent],
+        "parent_subjects": ["sa:desk"],
+        "parent_iats": [answer["iat"]],
+        "ceiling_bound": True,
+    }
+    assert verify_token(_hs(delegated)).act == "sa:desk"
+    assert _refused(_hs({**delegated, "impersonated_by": "sa:desk"})) == refused
+
+
+@pytest.mark.parametrize("claim", _NOT_FOR_END_USERS)
+def test_an_end_user_token_carries_no_claim_of_another_principal(
+    monkeypatch: pytest.MonkeyPatch, claim: str
+) -> None:
+    """An end-user issuer signs one user and nothing more: a token of it that carries a
+    claim of Loom's own tokens, a delegation's working roles (`ns_working`) among them, is
+    refused, whatever the claim holds."""
+    monkeypatch.setattr(
+        settings, "jwt_end_user_issuers_json", end_user_issuer.issuers_setting(_PUBLIC)
+    )
+    token = end_user_issuer.mint("acme", "u-1", private_pem=_PRIVATE, **{claim: {"desk": "x"}})
+    assert _refused(token) == f"an end-user token carries no {claim} claim"
 
 
 def test_a_subject_with_whitespace_inside_its_name_is_signed_and_verified() -> None:
@@ -282,6 +355,126 @@ def test_mint_signs_no_subject_verification_refuses(subject: str) -> None:
     around its name."""
     with pytest.raises(ValueError, match="nor start or end with whitespace"):
         mint_token(subject, "acme", ["shop"], ["viewer"])
+
+
+_NO_CALLER = "a token subject may not be '-', which stands for no caller"
+
+
+def test_a_token_whose_subject_is_the_sentinel_is_refused_and_the_refusal_names_the_claim() -> None:
+    """`-` is what a row and the run ledger hold where no caller is known: a token under
+    it would be read as no caller, so verification refuses it and names the claim."""
+    assert _refused(_hs(_claims(sub="-"))) == f"claim 'sub': {_NO_CALLER}"
+
+
+def test_a_refused_subject_is_refused_before_the_revocation_list_is_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when verification reads the revocation list before the subject rule: with the
+    list not loaded, a token whose `sub` is `-` is refused for its claim, which no retry
+    lifts, and a token under a subject the rule admits is told the list is unavailable."""
+    monkeypatch.setattr(revocation, "_loaded", False)
+    with pytest.raises(TokenError) as refused:
+        verify_token(_hs(_claims(sub="-")))
+    assert type(refused.value) is TokenError
+    assert str(refused.value) == f"claim 'sub': {_NO_CALLER}"
+    with pytest.raises(RevocationUnavailable):
+        verify_token(_hs(_claims(sub="alice")))
+
+
+def test_an_op_posted_with_a_token_whose_subject_is_the_sentinel_answers_401(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the op endpoint serves a token whose `sub` is `-`, or refuses it with
+    another status or code than 401 `AUTH_INVALID` and the claim's reason."""
+    from fastapi.testclient import TestClient
+
+    from server.main import app
+
+    monkeypatch.setattr(settings, "auth_required", True)
+    monkeypatch.setattr(settings, "identity_provider", "")
+    assert settings.auth_actually_required()
+    answer = TestClient(app).post(
+        "/v1/memory.search",
+        json={"org": "acme", "namespace": "shop", "query": "q"},
+        headers={"Authorization": f"Bearer {_hs(_claims(sub='-'))}"},
+    )
+    assert answer.status_code == 401, answer.text
+    detail = answer.json()["detail"]
+    assert (detail["code"], detail["message"]) == ("AUTH_INVALID", f"claim 'sub': {_NO_CALLER}")
+
+
+def test_mint_signs_no_sentinel_subject() -> None:
+    """Fails when `mint_token` signs `-`, which verification refuses."""
+    with pytest.raises(ValueError) as refused:
+        mint_token("-", "acme", ["shop"], ["viewer"])
+    assert str(refused.value) == f"{_NO_CALLER}: '-'"
+
+
+@pytest.mark.parametrize(
+    ("subject", "refused"),
+    [
+        ("", True),
+        ("  ", True),
+        (" alice ", True),
+        ("a\x00b", True),
+        ("user:u-1", True),
+        ("acme/user:u-1", True),
+        ("everyone", True),
+        ("Unmapped:U1", True),
+        ("-", True),
+        ("Alice Smith", False),
+        ("a-b", False),
+        ("--", False),
+        ("sa:--c84b56", False),
+        ('sa:it\'s a "test"-c84b56', False),
+    ],
+    ids=[
+        "empty",
+        "blank",
+        "padded",
+        "nul",
+        "user",
+        "end-user-key",
+        "everyone",
+        "unmapped",
+        "sentinel",
+        "space-inside",
+        "hyphen-inside",
+        "two-hyphens",
+        "token-named-hyphen",
+        "both-quote-marks",
+    ],
+)
+def test_one_rule_reads_a_subject_at_the_mint_and_at_verification(
+    subject: str, refused: bool
+) -> None:
+    """Fails when the mint signs a subject verification refuses, when verification serves
+    one the mint refuses, or when either reads a subject another way than the rule: the
+    rule answers a reason exactly where both refuse, and each says that reason."""
+    if not refused:
+        assert verify_token(mint_token(subject, "acme", ["shop"], ["viewer"])).subject == subject
+        assert verify_token(_hs(_claims(sub=subject))).subject == subject
+        assert principals.subject_refusal(subject) is None
+        return
+    with pytest.raises(ValueError) as unsigned:
+        mint_token(subject, "acme", ["shop"], ["viewer"])
+    unverified = _refused(_hs(_claims(sub=subject)))
+    reason = principals.subject_refusal(subject)
+    assert reason is not None
+    assert str(unsigned.value) == f"{reason}: {subject!r}"
+    assert unverified == f"claim 'sub': {reason}"
+
+
+def test_a_claim_past_a_mint_maximum_or_with_an_entry_that_names_no_namespace_verifies() -> None:
+    """Fails when verification refuses, cuts or rewrites a signed claim that a mint
+    route refuses to sign: more names than a mint takes, more `roles` entries than there
+    are grant roles, and entries that name no namespace."""
+    named = [f"team-{index:03d}" for index in range(MINT_NAMESPACES_MAX + 1)]
+    named += ["", "-", " padded "]
+    roles = ["viewer", "writer", "admin", "viewer"]
+    verified = verify_token(_hs(_claims(namespaces=named, roles=roles)))
+    assert list(verified.namespaces) == named
+    assert [role.name.lower() for role in verified.roles] == roles
 
 
 def test_mint_signs_no_role_map_without_an_entry() -> None:

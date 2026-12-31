@@ -8,6 +8,9 @@ Embedding-row side-effects also live here (insert at promote time,
 versioned re-emit tombstone at demote time) since they're tightly coupled
 to the shared lifecycle — keeping them off in a separate repo would
 let the two go out of sync.
+
+Under the Postgres authority every read here by key or by namespace reads the shared heads
+(`pg_shared`), and loom.shared stays their projection, which scans read.
 """
 
 from __future__ import annotations
@@ -15,39 +18,22 @@ from __future__ import annotations
 import json
 from collections.abc import Sequence
 from datetime import datetime
+from functools import partial
 from typing import Any
 
+from server.core import pg, request_work
+from server.core.ch import decision_reads
 from server.core.ch_writes import mirrored_insert_settings
 from server.core.hashing import served_row_value, sha256_value
-from server.core.repo_base import _CHClient, _default_client, query_all_sliced
-from server.core.rmt_carry import register
+from server.core.repo_base import _CHClient, _default_client, _Reads, query_all_sliced
 from server.memory.domain.definitions import DEFINITION_KEY_PREFIX
+from server.memory.domain.excerpt import build_excerpt
 from server.memory.domain.memory_types import DEFINITION
+from server.memory.domain.promotion_source import copy_source_key
 from server.memory.domain.search_types import SHARED_AGENT
+from server.memory.store import pg_shared
+from server.memory.store.rows import EMBEDDING_PERSISTED_COLS, SHARED_PERSISTED_COLS
 from server.memory.store.sql import _SEQUENTIAL, read_your_writes_enabled
-
-# Every persisted column of loom.shared, in DDL order. `ch.insert` takes its
-# column list from the row, and FINAL serves the DDL default of a column the
-# newest version omits over the value the promotion wrote.
-SHARED_PERSISTED_COLS: tuple[str, ...] = (
-    "org",
-    "namespace",
-    "memory_key",
-    "value",
-    "memory_type",
-    "confidence",
-    "promoted_from",
-    "promotion_event",
-    "promoted_from_candidate_id",
-    "promoted_by",
-    "rationale",
-    "promoted_at",
-    "reversible_until",
-    "superseded_by",
-    "tombstoned_at",
-    "version",
-)
-register("loom.shared", key=("org", "namespace", "memory_key"), columns=SHARED_PERSISTED_COLS)
 
 
 async def insert_shared_row(
@@ -77,9 +63,11 @@ async def insert_shared_row(
         async with shared_retirement(ch, row) as publish:
             if publish:
                 await ch.insert("loom.shared", [row], settings=mirrored_insert_settings())
+                request_work.note_accepted()
         return
     assert_shared_publication(row)
     await ch.insert("loom.shared", [row], settings=mirrored_insert_settings())
+    request_work.note_accepted()
 
 
 async def insert_shared_embedding(
@@ -112,12 +100,20 @@ async def insert_shared_embedding(
     )
 
 
+def source_excerpt(source: Any, *, read_escapes: bool = True) -> str:
+    """The excerpt of a shared copy of `source` (a memory row): its value's, under the
+    source's key, as `memory.promote` cuts it. `read_escapes=False`: the cut that keeps
+    the value's `\\uXXXX` escapes, which N-1 makes (`docs/architecture/rolling-upgrades.md`)."""
+    serialized = json.dumps(source.value, default=str)
+    return build_excerpt(serialized, memory_key=source.memory_key, read_escapes=read_escapes)
+
+
 async def shared_embedding_source(
     row: dict[str, Any], *, ch: _CHClient
 ) -> tuple[dict[str, Any], Any, set[str]] | None:
-    """The complete approved source behind this shared cache row, if it still agrees."""
-    from server.core import pg
-    from server.memory.domain.excerpt import build_excerpt
+    """The complete approved source behind this shared cache row, if it still agrees: its
+    excerpt is the source's (`source_excerpt`), cut either way, so this build also fills a
+    stub N-1 wrote."""
     from server.memory.domain.promotion_source import promotion_keys, promotion_users
     from server.memory.domain.temporal_sql import SERVED_STATUSES
     from server.memory.store import pg_memory
@@ -135,6 +131,7 @@ async def shared_embedding_source(
     if keys is None:
         return None
     if pg.enabled():
+        await request_work.withhold_store_parts_in(row["org"])
         raw_heads = await pg_memory.heads_by_keys(keys, include_tombstoned=True, durable=True)
         heads = {key: _hydrate(head) for key, head in raw_heads.items()}
     else:
@@ -153,9 +150,8 @@ async def shared_embedding_source(
             or source.sensitivity == "high"
         ):
             continue
-        if row.get("content_excerpt") == build_excerpt(
-            json.dumps(source.value, default=str), memory_key=source.memory_key
-        ):
+        excerpt = row.get("content_excerpt")
+        if excerpt in (source_excerpt(source), source_excerpt(source, read_escapes=False)):
             return shared, source, users
     return None
 
@@ -163,10 +159,17 @@ async def shared_embedding_source(
 async def repair_shared_embeddings(
     rows: list[dict[str, Any]], *, ch: _CHClient
 ) -> list[dict[str, Any]]:
-    """Repair a shared mirror only while its full promoted source still qualifies."""
+    """Repair a shared mirror only while its full promoted source still qualifies.
+
+    Under Postgres the repair commits a held `shared.publish` job of the head, which carries
+    no row, while the head is still the one proved, and sends the vector after the commit
+    under the job's lease: an erasure, a redaction or a demote that commits after it scrubs
+    the job and waits the lease out before it deletes or retires the vectors. No ClickHouse
+    statement runs while the transaction is open."""
     from server.core.hashing import sha256_value
     from server.memory.domain.trust import verification_state
     from server.memory.store.refusals import source_publication
+    from server.settings import settings
 
     written = []
     for row in rows:
@@ -175,48 +178,76 @@ async def repair_shared_embeddings(
             continue
         shared, source, users = proof
         digest = sha256_value(source.value)
-        async with source_publication(ch, source, row["memory_key"], refusal_users=users) as mark:
-            current = await fetch_shared(
-                row["org"], row["namespace"], row["memory_key"], strong=True, ch=ch
-            )
-            if current != shared:
-                continue
-            mark(True)
-            await insert_shared_embedding(
-                {
-                    **row,
-                    "content_sha256": digest,
-                    "source_class": source.source_class,
-                    "verified": int(
-                        verification_state(source.verified_by, source.verified_sha256, digest)
-                        in ("human", "process")
-                    ),
-                },
-                ch=ch,
-            )
-            mark(False)
-            written.append(row)
+        vector = {
+            **row,
+            "content_sha256": digest,
+            "source_class": source.source_class,
+            "verified": int(
+                verification_state(source.verified_by, source.verified_sha256, digest)
+                in ("human", "process")
+            ),
+        }
+        job = None
+        key = (row["org"], row["namespace"], row["memory_key"])
+        async with source_publication(ch, source, row["memory_key"], refusal_users=users) as pub:
+            if pg.enabled():
+                head = await pg_shared.read_head(*key, conn=pub.conn, lock="SHARE")
+                if head is None or head.row != shared:
+                    continue
+                job = await pg_shared.enqueue_repair(
+                    pub.conn, *key, head, lease_s=settings.pg_publish_lease_seconds
+                )
+            else:
+                if await fetch_shared(*key, strong=True, ch=ch) != shared:
+                    continue
+                pub.mark(True)
+                await insert_shared_embedding(vector, ch=ch)
+                pub.mark(False)
+        if job is not None:
+            # A failed send raises, for the embedding worker to try the repair again: the
+            # job carries no row, so the publish loop cannot send the vector.
+            await pg_shared.send_held(job, partial(pg_shared.insert_vectors, [vector], ch=ch))
+        written.append(row)
     return written
+
+
+# What `guidance_heads` reads of each row beside its key.
+_GUIDANCE_COLUMNS = (
+    "value",
+    "version",
+    "memory_type",
+    "superseded_by",
+    "tombstoned_at",
+    "promoted_from",
+)
 
 
 async def guidance_heads(
     org: str, keys: Sequence[tuple[str, str]]
 ) -> dict[tuple[str, str], dict[str, Any]]:
-    """Current lifecycle of shared rows named by the authorized search window."""
+    """Current lifecycle of shared rows named by the authorized search window: under the
+    Postgres authority their heads, a tombstone included."""
     if not keys:
         return {}
-    rows = await query_all_sliced(
-        _default_client(),
-        f"""
-        SELECT namespace, memory_key, value, version, superseded_by, tombstoned_at
-        FROM loom.shared FINAL
-        PREWHERE org = {{org:String}}
-          AND (namespace, memory_key) IN {{keys:Array(Tuple(String, String))}}
-        {_SEQUENTIAL if read_your_writes_enabled() else ""}
-        """,
-        {"org": org, "keys": sorted(set(keys))},
-        "keys",
-    )
+    if pg.enabled():
+        heads = await pg_shared.head_rows(org, keys)
+        rows = [
+            {"namespace": ns, "memory_key": key, **{c: row.get(c) for c in _GUIDANCE_COLUMNS}}
+            for (ns, key), row in heads.items()
+        ]
+    else:
+        rows = await query_all_sliced(
+            _default_client(),
+            f"""
+            SELECT namespace, memory_key, {", ".join(_GUIDANCE_COLUMNS)}
+            FROM loom.shared FINAL
+            PREWHERE org = {{org:String}}
+              AND (namespace, memory_key) IN {{keys:Array(Tuple(String, String))}}
+            {_SEQUENTIAL if read_your_writes_enabled() else ""}
+            """,
+            {"org": org, "keys": sorted(set(keys))},
+            "keys",
+        )
     # The body a shared hit serves is hashed as `shared_embedding_source` hashes it.
     return {
         (str(r["namespace"]), str(r["memory_key"])): {
@@ -239,11 +270,15 @@ async def fetch_shared(
     collapses earlier promotions/demotes. Returns the row dict; the
     caller checks `tombstoned_at` for liveness. `strong` reads every
     acknowledged write, a write another replica made just before included.
+    Under the Postgres authority the key's head, which every read sees.
 
     `promoted_from_candidate_id` is NULL for the auto-promote path;
     populated by learnings.review so memory.lineage resolves the
     candidate by FK lookup instead of a time-window match.
     """
+    if pg.enabled():
+        head = await pg_shared.read_head(org, namespace, memory_key)
+        return None if head is None else head.row
     ch = ch or _default_client()
     return await ch.query_one(
         """
@@ -258,6 +293,31 @@ async def fetch_shared(
         + (_SEQUENTIAL if strong else ""),
         params={"org": org, "ns": namespace, "memory_key": memory_key},
     )
+
+
+async def promotion_heads(
+    org: str, namespace: str, keys: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[str, dict[str, Any]]:
+    """The `promoted_from` entries and `tombstoned_at` of each of `keys`' shared rows in
+    `namespace`, a tombstone included, by key; a key with no row is left out. One keyed
+    statement a slice of the keys, reading every acknowledged write with the condition
+    cache off (it decides whether a row is demoted before a purge); under the Postgres
+    authority the keys' heads."""
+    if not keys:
+        return {}
+    if pg.enabled():
+        heads = await pg_shared.head_rows(org, [(namespace, k) for k in keys])
+        return {key: row for (_, key), row in heads.items()}
+    with decision_reads():
+        rows = await query_all_sliced(
+            ch or _default_client(),
+            "SELECT memory_key, promoted_from, tombstoned_at FROM loom.shared FINAL"
+            " WHERE org = {org:String} AND namespace = {ns:String}"
+            " AND memory_key IN {keys:Array(String)} " + _SEQUENTIAL,
+            {"org": org, "ns": namespace, "keys": sorted(set(keys))},
+            "keys",
+        )
+    return {str(r["memory_key"]): r for r in rows}
 
 
 async def tombstone_shared_embedding(
@@ -311,7 +371,10 @@ async def definition_rows(
     """The live shared definitions' key, `value`, `promoted_from`, `promoted_at`,
     `promotion_event` and `total` (the count of every live shared definition), the most
     recently promoted first (`promoted_at`, then `promotion_event` as text), at most twice
-    `ceiling`, read strongly. Past the first `ceiling` the value is ''."""
+    `ceiling`, read strongly. Past the first `ceiling` the value is ''. Under the Postgres
+    authority from the heads."""
+    if pg.enabled():
+        return await pg_shared.definition_rows(org, namespace, ceiling)
     ch = ch or _default_client()
     return await ch.query_all(
         """
@@ -344,7 +407,13 @@ async def definition_rows(
 
 
 async def shared_definitions(
-    org: str, namespace: str, limit: int, *, strong: bool = True, ch: _CHClient | None = None
+    org: str,
+    namespace: str,
+    limit: int,
+    *,
+    strong: bool = True,
+    ch: _CHClient | None = None,
+    conn: Any = None,
 ) -> list[dict[str, Any]]:
     """The live shared definitions' keys with the `term` and `aliases` their values hold and
     their `promoted_from`, `promoted_at` and `promotion_event`, the most recently promoted
@@ -352,7 +421,12 @@ async def shared_definitions(
     `strong` reads with sequential consistency.
 
     A term that is not a string reads as '', aliases that are not an array as [], and an
-    alias that is not a string as its JSON text."""
+    alias that is not a string as its JSON text. Under the Postgres authority from the
+    heads, on `conn` (a promotion's transaction) when given; there a head whose names
+    Postgres cannot take out of its value, such as a sealed one, leaves the store whole
+    (`pg_shared.definitions`)."""
+    if pg.enabled():
+        return await pg_shared.definitions(org, namespace, limit, conn=conn)
     ch = ch or _default_client()
     return await ch.query_all(
         """
@@ -378,19 +452,86 @@ async def shared_definitions(
     )
 
 
-async def shared_values(
-    org: str, namespace: str, keys: list[str], *, ch: _CHClient | None = None
-) -> dict[str, tuple[str, int]]:
-    """The stored `value` (JSON text) and the version of each live shared row under `keys`."""
+async def live_copies(
+    org: str, namespace: str, keys: Sequence[str], *, ch: _Reads | None = None
+) -> dict[str, dict[str, Any]]:
+    """The live shared row under each of `keys` (its JSON `value`, type, version and
+    `promoted_from`), by key: under the Postgres authority each live head's."""
     if not keys:
         return {}
+    if pg.enabled():
+        heads = await pg_shared.head_rows(org, [(namespace, k) for k in keys])
+        return {key: row for (_, key), row in heads.items() if row.get("tombstoned_at") is None}
     ch = ch or _default_client()
     rows = await ch.query_all(
         """
-        SELECT memory_key, value, version FROM loom.shared FINAL
+        SELECT memory_key, value, memory_type, version, promoted_from FROM loom.shared FINAL
         WHERE org = {org:String} AND namespace = {ns:String}
           AND memory_key IN {keys:Array(String)} AND tombstoned_at IS NULL
         """,
-        params={"org": org, "ns": namespace, "keys": keys},
+        params={"org": org, "ns": namespace, "keys": list(keys)},
     )
-    return {r["memory_key"]: (r["value"], int(r["version"])) for r in rows}
+    return {r["memory_key"]: r for r in rows}
+
+
+async def shared_values(
+    org: str, namespace: str, keys: list[str], *, ch: _CHClient | None = None
+) -> dict[str, tuple[str, int]]:
+    """The stored `value` (JSON text) and the version of each live shared row under `keys`
+    (`live_copies`)."""
+    copies = await live_copies(org, namespace, keys, ch=ch)
+    return {key: (str(row["value"]), int(row["version"])) for key, row in copies.items()}
+
+
+# What memory.reindex carries of a shared copy's vector row: every persisted column but the
+# excerpt's lemmas, the vectors and the fill state, which the reindexed row sets.
+_REINDEX_CARRIED = ", ".join(
+    c
+    for c in EMBEDDING_PERSISTED_COLS
+    if c
+    not in (
+        "content_excerpt_lemma",
+        "embedding_model",
+        "embedding_dim",
+        "embedding",
+        "memory_key_embedding",
+        "memory_key_embedding_dim",
+        "embed_attempts",
+        "embed_last_error",
+        "embed_failed_at",
+        "embed_retry_at",
+    )
+)
+
+
+async def reindex_copies(
+    org: str, namespace: str, embedding_model: str, keys: Sequence[str], *, ch: _CHClient
+) -> list[dict[str, Any]]:
+    """memory.reindex's rows of the shared copies under `keys`: the live vector row of
+    `embedding_model` of each live copy, its `content_excerpt` the one this build cuts from
+    the copy (`copy_source_key`). Its insert proves it against the copy's source and takes
+    the source's hash, provenance and attestation (`repair_shared_embeddings`)."""
+    copies = await live_copies(org, namespace, keys, ch=ch)
+    vectors = await query_all_sliced(
+        ch,
+        f"""
+        SELECT {_REINDEX_CARRIED} FROM loom.memory_embeddings FINAL
+        WHERE org = {{org:String}} AND namespace = {{ns:String}} AND agent = {{agent:String}}
+          AND user_id = '-' AND session_id = '-' AND scope = 'shared'
+          AND embedding_model = {{model:String}} AND memory_key IN {{keys:Array(String)}}
+          AND tombstoned_at IS NULL
+        """,
+        {
+            "org": org,
+            "ns": namespace,
+            "agent": SHARED_AGENT,
+            "model": embedding_model,
+            "keys": sorted(copies),
+        },
+        "keys",
+    )
+    return [
+        {**v, "content_excerpt": build_excerpt(str(c["value"]), memory_key=copy_source_key(c))}
+        for v in vectors
+        if (c := copies.get(v["memory_key"]))
+    ]

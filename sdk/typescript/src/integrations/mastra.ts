@@ -2,20 +2,21 @@
  * Loom as tools for Mastra agents.
  *
  * `loomTools` returns Loom's agent verbs (`loom_remember`, `loom_recall`,
- * `loom_ask`, `loom_offload`, `loom_fetch`, `loom_note`) as Mastra tools built
- * with `createTool`, keyed by name as a Mastra `Agent` takes them, so the model
- * keeps and reads long-term memory in Loom during a run:
+ * `loom_ask`, `loom_offload`, `loom_read_parked`, `loom_note`) as Mastra tools
+ * built with `createTool`, keyed by name as a Mastra `Agent` takes them, so the
+ * model keeps and reads long-term memory in Loom during a run:
  *
  *     const assistant = new Agent({ id: "assistant", name: "assistant", model, instructions, tools: loomTools(bot, { userId: "alice" }) });
  *
  * The tools are `AgentTools` (the same names, schemas and results as
- * `agent.tools()`), bound to one scope. `@mastra/core` is an optional peer
+ * `agent.tools()`), bound to one scope, or `opts.tools` in their place, such as a loaded
+ * `agent.tools(scope, { toolset: "context" })`. `@mastra/core` is an optional peer
  * dependency.
  */
 
 import { createTool } from "@mastra/core/tools";
 import type { Agent, Scope } from "../agent.js";
-import { AgentTools, type AgentToolsOptions } from "../tools.js";
+import { frameworkTools, type LoomToolsOptions } from "../tools.js";
 
 export { LoomMemoryStorage, type LoomMemoryStorageOptions } from "./mastra-memory.js";
 
@@ -26,9 +27,9 @@ type InputSchema = NonNullable<Parameters<typeof createTool>[0]["inputSchema"]>;
 export function loomTools(
   agent: Agent,
   scope: Scope = {},
-  opts: AgentToolsOptions = {},
+  opts: LoomToolsOptions = {},
 ): Record<string, ReturnType<typeof createTool>> {
-  const tools = new AgentTools(agent, scope, opts);
+  const tools = frameworkTools(agent, scope, opts);
   return Object.fromEntries(
     tools.definitions().map((spec) => [
       spec.name,

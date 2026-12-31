@@ -91,8 +91,8 @@ async def native_response(monkeypatch: pytest.MonkeyPatch, body: RefusalBody) ->
     )
     monkeypatch.setattr(agent_http, "get_model_client", _http.get_model_client)
 
-    async def request(*_: object) -> tuple[str, dict, dict]:
-        return "https://gateway.example/v1/responses", {"X-Agent": "test"}, {"model": "m"}
+    async def request(*_: object) -> tuple[str, dict, dict, list]:
+        return "https://gateway.example/v1/responses", {"X-Agent": "test"}, {"model": "m"}, []
 
     monkeypatch.setattr(agent_http.HTTPAgentModel, "_request", request)
     try:

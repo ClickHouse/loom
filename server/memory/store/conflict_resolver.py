@@ -26,12 +26,16 @@ from __future__ import annotations
 
 import asyncio
 import calendar
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any, NamedTuple
 
-from server.core.naming import SENTINEL, is_anonymous_user, session_spellings
-from server.core.repo_base import _CHClient, _default_client
+from server.core import pg_registry
+from server.core.ch import decision_reads, sequential_reads
+from server.core.ch_params import chunks
+from server.core.naming import SENTINEL, is_anonymous_user, session_spellings, shadow_name_sql
+from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.memory.domain import fact_scope, memory_stage
 from server.memory.domain.transcript_rows import (
     EVENT_SOURCE_TRACE,
@@ -47,7 +51,7 @@ RELEASED_MARK = datetime(1970, 1, 1, 0, 0, 3, tzinfo=UTC)
 # An older build's lost mark is owed once its own settle had this long to land.
 LEGACY_MARK_GRACE_SECONDS = 60  # not a setting: an older build's settle timing
 
-# Live, private, embedded rows; the minmax index on conflict_checked_at prunes the rest.
+# The namespace's own live, embedded rows; the minmax index on conflict_checked_at prunes the rest.
 _LIVE_VECTOR = """tombstoned_at IS NULL
           AND scope = 'private'
           AND status IN ('active', 'conflicted')
@@ -69,11 +73,16 @@ ERASING_ORGS_SQL = f"""
 # soft-deleted by namespace.delete (its data stays in place; an unregistered namespace
 # has no directory row and is live), an org with an erasure queued, running or failed
 # and due a retry (its saga deletes what the resolver would write a new version of),
-# and the namespaces in `capped` (over their daily cost cap, read by the worker).
+# the namespaces in `capped` (over their daily cost cap, read by the worker), and a
+# derived shadow's rows: it holds rows of several label sets, whose readers differ, and a
+# cluster is read with no label set, so a row would be judged against another set's. No
+# row there is flagged (`conflicts.mark_peers_conflicted`) or left owed
+# (`conflicts.same_key_mark`).
 _NOT_SKIPPED = f"""(org, namespace) NOT IN (
               SELECT org, namespace FROM loom.namespaces FINAL WHERE NOT active)
           AND org NOT IN ({ERASING_ORGS_SQL})
-          AND (org, namespace) NOT IN {{capped:Array(Tuple(String, String))}}"""
+          AND (org, namespace) NOT IN {{capped:Array(Tuple(String, String))}}
+          AND NOT {shadow_name_sql()}"""
 
 # An owed row older than `max_age` days is no longer read: it stays as it was written.
 # The table is partitioned by month of created_at, so older months are pruned.
@@ -160,10 +169,13 @@ async def queued_namespaces(
     `conflicted` rows, the queue would read: the pairs the worker checks against their
     cost caps. A superset (any version counts): an extra pair is only checked."""
     ch = ch or _default_client()
-    sql = _queued_pairs(_OWED)
-    if recheck:
-        sql += f" UNION DISTINCT {_queued_pairs(_UNJUDGED)}"
-    rows = await ch.query_all(sql, {"capped": [], "max_age": int(max_age_days)})
+    params: dict[str, Any] = {"capped": [], "max_age": int(max_age_days)}
+    with pg_registry.skipping() as registry:  # an org owing a registry delivery waits
+        left_out = await registry.term(params)
+        sql = _queued_pairs(_OWED + left_out)
+        if recheck:
+            sql += f" UNION DISTINCT {_queued_pairs(_UNJUDGED + left_out)}"
+        rows = await ch.query_all(sql, params)
     return [(str(r["org"]), str(r["namespace"])) for r in rows]
 
 
@@ -181,7 +193,7 @@ async def owed_rows(
     cap a busy namespace may never drain, and its latest writes are the ones a read
     needs judged. None of a namespace in `capped`, none older than `max_age_days`."""
     ch = ch or _default_client()
-    params = {
+    params: dict[str, Any] = {
         "lim": int(limit),
         "capped": _capped(capped),
         "seed": int(seed),
@@ -189,7 +201,9 @@ async def owed_rows(
     }
     if held:
         params["held"] = list(held)
-    return await ch.query_all(_in_turns(_OWED, newest_first=True, held=bool(held)), params)
+    with pg_registry.skipping() as registry:  # an org owing a registry delivery waits
+        where = _OWED + await registry.term(params)
+        return await ch.query_all(_in_turns(where, newest_first=True, held=bool(held)), params)
 
 
 async def unjudged_conflicted_rows(
@@ -204,10 +218,12 @@ async def unjudged_conflicted_rows(
     older build's judge), and conflicted distilled events an older build judged, in turns
     across namespaces as `owed_rows`; none of a namespace in `capped`."""
     ch = ch or _default_client()
-    params = {"lim": int(limit), "capped": _capped(capped), "seed": int(seed)}
+    params: dict[str, Any] = {"lim": int(limit), "capped": _capped(capped), "seed": int(seed)}
     if held:
         params["held"] = list(held)
-    return await ch.query_all(_in_turns(_UNJUDGED, held=bool(held)), params)
+    with pg_registry.skipping() as registry:  # an org owing a registry delivery waits
+        where = _UNJUDGED + await registry.term(params)
+        return await ch.query_all(_in_turns(where, held=bool(held)), params)
 
 
 async def under_erasure(org: str, *, ch: _CHClient | None = None) -> bool:
@@ -220,6 +236,16 @@ async def under_erasure(org: str, *, ch: _CHClient | None = None) -> bool:
         {"org": org},
     )
     return bool(rows and int(rows[0]["n"]))
+
+
+async def erasing_orgs(*, ch: _CHClient | None = None) -> list[str]:
+    """The orgs `under_erasure` finds erasing, read once for a pass that leaves them out."""
+    ch = ch or _default_client()
+    rows = await ch.query_all(
+        f"SELECT DISTINCT org FROM ({ERASING_ORGS_SQL}) SETTINGS select_sequential_consistency = 1",
+        {},
+    )
+    return sorted(str(r["org"]) for r in rows)
 
 
 def _same_write(row: Mapping[str, Any], judged: Mapping[str, Any]) -> bool:
@@ -243,8 +269,9 @@ async def stamp_judged(
     mark: datetime = JUDGED_MARK,
     ch: _CHClient | None = None,
 ) -> int:
-    """Stamp the judged write's vector rows `mark` (`JUDGED_MARK`, or `RELEASED_MARK` for a
-    released event; `judged`: a queue row); with `keep_owed`, a row still owed its own
+    """Stamp the judged write's vector rows `mark` (`JUDGED_MARK`, `RELEASED_MARK` for a
+    released event, or `OWED_MARK` for a write checked after its search document went in;
+    `judged`: a queue row or the write's row); with `keep_owed`, a row still owed its own
     turn keeps its mark. Nothing under erasure."""
     ch = ch or _default_client()
     if await under_erasure(str(judged["org"]), ch=ch):
@@ -451,10 +478,16 @@ async def cluster_peers(
     if not found:
         return Cluster([], frozenset())
     rows = await ch.query_all(_PEER_ROWS_SQL, params={**params, "ids": list(found)})
+    # A verdict names each side by ID. Count before filtering or ranking:
+    # a restored copy could otherwise appear unique or take a flag's place.
+    counts = Counter(str(r["memory_id"]) for r in rows)
+    target = str(row.get("memory_id") or "")
     peers = [
         {**dict(r), "similarity": 1.0 - float(found[key_identity(r)]["dist"])}
         for r in rows
         if key_identity(r) in found
+        and str(r["memory_id"]) != target
+        and counts[str(r["memory_id"])] == 1
         and (
             str(r["memory_id"]) in prefer
             or (
@@ -573,12 +606,21 @@ async def protected_ids(
 # Each row's history, oldest first: (version, holds the asked hash, superseded).
 _HISTORY_SQL = """
         SELECT toString(memory_id) AS memory_id,
-               arraySort(x -> x.1, groupArray((version, held, superseded))) AS run
+               arraySort(x -> x.1, groupArray((version, held, superseded))) AS run,
+               maxIf(version,held AND active AND notEmpty(conflict_with)) AS kept_at,
+               arrayMap(x -> toString(x), arrayIntersect(
+                   argMaxIf(conflict_with, version, held AND active AND notEmpty(conflict_with)),
+                   {ids:Array(UUID)})) AS kept_ids,
+               groupArrayIf((version, arrayIntersect(conflict_with, {sessions:Array(UUID)})),
+                   held AND flagged AND notEmpty(conflict_with)) AS flags
         FROM (
             SELECT memory_id, version,
                    (toString(memory_id), toString(content_sha256))
                        IN {rows:Array(Tuple(String, String))} AS held,
-                   status = 'superseded' AS superseded
+                   status = 'superseded' AS superseded,
+                   status = 'conflicted' AND requires_review = 0
+                       AND memory_id IN {sessions:Array(UUID)} AS flagged,
+                   status = 'active' AND requires_review = 0 AS active, conflict_with
             FROM loom.memory_versions
             PREWHERE org = {org:String} AND namespace = {ns:String}
             WHERE memory_id IN {ids:Array(UUID)}
@@ -651,10 +693,12 @@ class Undo(NamedTuple):
 
 class Asserted(NamedTuple):
     """`asserted_versions`' answer: {memory_id: when its current value was asserted, in
-    ns} and the rows' Undos."""
+    ns}, the rows' Undos and the pairs for which both versions have
+    reciprocal links while active."""
 
     asserted: dict[str, int]
     undos: list[Undo]
+    kept: frozenset[tuple[str, str]] = frozenset()
 
 
 def _run_start(run: list[tuple[int, bool, bool]], undo_versions: set[int]) -> int | None:
@@ -674,7 +718,12 @@ def _run_start(run: list[tuple[int, bool, bool]], undo_versions: set[int]) -> in
 
 
 async def asserted_versions(
-    org: str, namespace: str, rows: list[tuple[str, str]], *, ch: _CHClient | None = None
+    org: str,
+    namespace: str,
+    rows: list[tuple[str, str]],
+    *,
+    sessions: Sequence[str] = (),
+    ch: _CHClient | None = None,
 ) -> Asserted:
     """`asserted`: {memory_id: the first version of the current run of history rows
     holding `sha`} for each (memory_id, sha) in `rows`: when the row's current value was
@@ -691,6 +740,7 @@ async def asserted_versions(
         "ns": namespace,
         "ids": ids,
         "rows": [(str(i), str(h)) for i, h in rows],
+        "sessions": list(sessions),
     }
     history, found = await asyncio.gather(
         ch.query_all(_HISTORY_SQL, params),
@@ -708,13 +758,78 @@ async def asserted_versions(
     undone: dict[str, set[int]] = {}
     for u in undos:
         undone.setdefault(u.memory_id, set()).add(u.version)
+    # Only compare links within both current assertions. A pair can be
+    # settled with active links or by removing both flags. Do not mix
+    # evidence of two different decisions.
+    active: dict[tuple[str, str], int] = {}
+    released: set[tuple[str, str]] = set()
     out: dict[str, int] = {}
     for h in history:
         run = [(int(v), bool(held), bool(sup)) for v, held, sup in h["run"]]
         start = _run_start(run, undone.get(str(h["memory_id"]), set()))
         if start is not None:
-            out[str(h["memory_id"])] = start
-    return Asserted(out, undos)
+            mid = str(h["memory_id"])
+            out[mid] = start
+            for peer in h["kept_ids"]:
+                active[mid, str(peer)] = int(h["kept_at"])
+            # A flag increments its row's version by one. It can be
+            # smaller than the other row's first version.
+            for version, peers in h["flags"]:
+                if int(version) >= start:
+                    released.update((mid, str(peer)) for peer in peers)
+    kept = frozenset(
+        (a, b)
+        for a, b in active
+        if (b, a) in active and min(active[a, b], active[b, a]) >= max(out[a], out[b])
+    )
+    kept |= frozenset((a, b) for a, b in released if (b, a) in released)
+    return Asserted(out, undos, kept)
+
+
+# A pair without two distinct, nonempty keys has no exception. One side can be too
+# young or pinned, or simply outside this preview. Read only its ID and hash.
+_SESSION_PEERS_SQL = """
+    SELECT toString(links.source_id) AS source_id, toString(m.memory_id) AS peer_id,
+           toString(m.content_sha256) AS peer_hash
+    FROM loom.memory AS m FINAL
+    INNER JOIN (
+        SELECT DISTINCT memory_id AS source_id, memory_key, arrayJoin(conflict_with) AS other_id
+        FROM loom.memory_versions
+        PREWHERE org = {org:String} AND namespace = {ns:String}
+        WHERE memory_id IN {ids:Array(UUID)}
+          AND status IN ('active','conflicted') AND requires_review = 0
+          AND notEmpty(conflict_with)
+    ) AS links ON links.other_id = m.memory_id
+    WHERE m.org = {org:String} AND m.namespace = {ns:String}
+      AND m.status IN ('active','conflicted') AND m.requires_review = 0
+      AND m.tombstoned_at IS NULL AND m.redacted_at IS NULL
+      AND links.source_id != m.memory_id
+      AND (links.memory_key = m.memory_key OR links.memory_key = '' OR m.memory_key = '')
+    """
+
+
+async def kept_session_ids(
+    org: str, namespace: str, hashes: Mapping[str, str], *, ch: _CHClient
+) -> set[str]:
+    """Candidates with a settled comparison that has no key exception.
+    As in the resolver, both statements must still stand."""
+    with sequential_reads(), decision_reads():
+        peers = await query_all_sliced(
+            ch, _SESSION_PEERS_SQL, {"org": org, "ns": namespace, "ids": list(hashes)}, "ids"
+        )
+        # Keep a pair in the same read, even across a parameter boundary.
+        pairs = [
+            ((row["source_id"], hashes[row["source_id"]]), (row["peer_id"], row["peer_hash"]))
+            for row in peers
+        ]
+        kept: set[str] = set()
+        for batch in chunks(pairs):
+            claims = dict(claim for pair in batch for claim in pair)
+            history = await asserted_versions(
+                org, namespace, list(claims.items()), sessions=list(claims), ch=ch
+            )
+            kept.update(a for (a, _), (b, _) in batch if (a, b) in history.kept)
+        return kept
 
 
 __all__ = [
@@ -727,7 +842,9 @@ __all__ = [
     "asserted_versions",
     "cluster_peers",
     "dead_flags",
+    "erasing_orgs",
     "event_flags",
+    "kept_session_ids",
     "key_identity",
     "owed_rows",
     "protected_ids",

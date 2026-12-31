@@ -81,8 +81,8 @@ async def _served(monkeypatch: pytest.MonkeyPatch, row: dict[str, Any]) -> tuple
     async def _no_guide(org: str, namespaces: list[str]) -> dict[str, Any]:
         return {}
 
-    async def _every_collection(org: str) -> tuple[str, dict[str, Any]]:
-        return "", {}
+    async def _every_collection(org: str) -> None:
+        return None
 
     async def _no_rules(org: str, namespace: str) -> DocumentRulesOut:
         return DocumentRulesOut(namespace=namespace)
@@ -90,11 +90,34 @@ async def _served(monkeypatch: pytest.MonkeyPatch, row: dict[str, Any]) -> tuple
     monkeypatch.setattr("server.memory.app.namespace_types.list_type_configs", _no_types)
     monkeypatch.setattr(h.document_rules, "served_of", _no_rules)
     monkeypatch.setattr(h.namespace_guides, "summaries", _no_guide)
-    monkeypatch.setattr("server.auth.context.collection_clause", _every_collection)
+    monkeypatch.setattr("server.auth.context.readable_collections", _every_collection)
     got = await h.handle_namespace_get(NamespaceGetInput(org="o", namespace="n"))
     listed = await h.handle_namespace_list(NamespaceListInput(org="o"))
     assert all("curator_mode" in sql for sql in reads.statements), reads.statements
     return str(got.curator_mode), listed.rows[0].curator_mode
+
+
+@pytest.mark.parametrize(
+    ("existing", "fields", "expected"),
+    [
+        (None, {}, "findings"),
+        (None, {"curator_mode": "off"}, "off"),
+        (None, {"curator_mode": "assist"}, "assist"),
+        (None, {"namespace": "personal-reader"}, ""),
+        (None, {"owner_email": "n"}, ""),
+        (None, {"kind": "code"}, ""),
+        (None, {"kind": "bench"}, ""),
+        ({"curator_mode": "off"}, {}, "off"),
+        ({"curator_mode": ""}, {}, ""),
+        ({"curator_mode": "assist"}, {}, "assist"),
+    ],
+)
+def test_only_registration_of_a_shared_name_starts_findings(
+    existing: dict[str, Any] | None, fields: dict[str, str], expected: str
+) -> None:
+    row = _row(existing, **fields)
+    h._registration_mode(row, fresh=existing is None, requested=fields.get("curator_mode"))
+    assert row["curator_mode"] == expected
 
 
 def test_none_keeps_the_stored_mode() -> None:
@@ -163,6 +186,10 @@ DELETED_CLAIM = {"kind": "memory", "owner_email": "n", "active": False}
         ({"kind": "memory"}, FINDINGS, None),
         ({"kind": "code"}, FINDINGS, "VALIDATION_FAILED"),
         (None, {**FINDINGS, "kind": "code"}, "VALIDATION_FAILED"),
+        # A bench namespace: a new name's kind, a new name's class, a stored bench row.
+        (None, {**FINDINGS, "kind": "bench"}, "VALIDATION_FAILED"),
+        (None, {**FINDINGS, "traffic_class": "bench"}, "VALIDATION_FAILED"),
+        ({"kind": "bench"}, FINDINGS, "VALIDATION_FAILED"),
         (None, {**FINDINGS, "namespace": "personal-alice"}, "PERSONAL_NAMESPACE"),
         ({"owner_email": "n"}, {**FINDINGS, "owner_email": "n"}, "PERSONAL_NAMESPACE"),
         # A first row that names the namespace its owner: no stored row says so yet.
@@ -174,7 +201,8 @@ DELETED_CLAIM = {"kind": "memory", "owner_email": "n", "active": False}
         (SHARED, {}, None),
         (SHARED, {"description": "changed"}, None),
         (SHARED, {"kind": "code"}, "VALIDATION_FAILED"),
-        (SHARED, {"traffic_class": "bench"}, "VALIDATION_FAILED"),
+        # A bench class leaves a registered namespace's kind, so its mode is taken.
+        (SHARED, {"traffic_class": "bench"}, None),
         (SHARED, {"owner_email": "n"}, "PERSONAL_NAMESPACE"),
         # A stored mode this build does not know is a mode other than `off`.
         ({**SHARED, "curator_mode": NEWER}, {}, None),
@@ -198,7 +226,6 @@ def test_off_is_taken_everywhere() -> None:
         assert _refusal(None, kind="code", **call) is None
     # The call that changes what the namespace is turns a stored mode off with it.
     assert _refusal(SHARED, kind="code", curator_mode="off") is None
-    assert _refusal(SHARED, traffic_class="bench", curator_mode="off") is None
     assert _refusal(SHARED, owner_email="n", curator_mode="off") is None
 
 

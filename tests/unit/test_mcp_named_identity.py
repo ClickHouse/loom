@@ -25,11 +25,12 @@ from server.operations.registry import OPERATIONS_BY_NAME
 from server.transport import mcp_call
 from server.transport.mcp_outcome import _span_identity
 from tests.unit.mcp_probe import FLAT_PATH, FLAT_TOOL, _Out, serve_probe
+from tests.unit.principals import principal
 
 READER = ("agent", "user_id", "session_id")
 NAMED = {"agent": "planner", "user_id": "dana", "session_id": "conv-1"}
 AS_NAMED = ("planner", "dana", "conv-1")
-TOKEN = SimpleNamespace(subject="svc-reader")
+TOKEN = principal("viewer", subject="svc-reader")
 
 
 def _document_read() -> tuple[Any, Any]:
@@ -117,8 +118,8 @@ def _stamps(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, ...]]:
 
 def _seen_by(handler_input: Any) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """What a handler sees published, and the reader its receipt names."""
-    published = genai.request_identity()
-    reader = read_receipts._request_reader(handler_input)
+    published = genai.admitted_identity()
+    reader = read_receipts.receipt_reader(handler_input)
     return (
         tuple(published.get(k, "") for k in READER),
         (reader.agent, reader.user_id, reader.session_id),
@@ -169,7 +170,7 @@ def test_a_pinned_tokens_call_is_published_as_its_user_whatever_the_call_names(
 
     async def handler(input: Any) -> Any:
         seen.append(_seen_by(input))
-        return base.output_model.model_construct()
+        return base.output_model(found=False, source_uri=input.source_uri)
 
     probe = serve_probe(monkeypatch)
     op = dataclasses.replace(base, handler=handler)

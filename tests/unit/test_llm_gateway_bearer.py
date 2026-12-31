@@ -275,11 +275,12 @@ def test_a_bearer_deployment_builds_real_providers_with_no_key(token_file, monke
     from server.llm.client import provider_key_missing
     from server.observability.problems import HealthState, collect_problems
 
+    monkeypatch.setattr(settings, "embedding_model", "gemini-embedding-2")
     monkeypatch.setattr(settings, "embedding_provider", "compatible")
     monkeypatch.setattr(settings, "embedding_base_url", "https://gateway.example/v1")
     monkeypatch.setattr(settings, "embedding_dim", 8)
     monkeypatch.setattr(settings, "llm_provider", "openai")
-    assert isinstance(embedder._served("gemini-embedding-2"), CompatibleEmbedder)
+    assert isinstance(embedder._served(), CompatibleEmbedder)
     assert not provider_key_missing("openai") and not provider_key_missing("anthropic")
     codes = {p.code for p in collect_problems(settings, HealthState(env={}))}
     assert "llm_key_missing" not in codes and "embedder_key_missing" not in codes
@@ -335,3 +336,23 @@ def test_the_bearer_mode_loads_and_requires_the_gateway(monkeypatch: pytest.Monk
         monkeypatch.setenv(name, value)
     s = Settings(_env_file=None)  # type: ignore[call-arg]
     assert s.inference_workload_token_mode == "bearer" and s.gateway_required()
+
+
+def test_a_suppressed_file_warning_retries_once_on_the_next_public_read(
+    token_file, monkeypatch
+) -> None:
+    from server.core.diagnostics import private_work
+
+    process_clock = ManualClock(t=0.0)
+    monkeypatch.setattr("time.monotonic", process_clock.monotonic)
+    assert asyncio.run(gateway.bearer("", "https://gateway.example/v1")) == "sa-token-1"
+    token_file.unlink()
+    process_clock.advance(gateway._REREAD_S)
+    with private_work():
+        assert asyncio.run(gateway.bearer("", "https://gateway.example/v1")) == "sa-token-1"
+    assert gateway._file_warn_hidden
+    assert asyncio.run(gateway.bearer("", "https://gateway.example/v1")) == "sa-token-1"
+    assert not gateway._file_warn_hidden
+    gateway._file_read_at = process_clock.monotonic()
+    token_file.write_text("sa-token-2")
+    assert asyncio.run(gateway.bearer("", "https://gateway.example/v1")) == "sa-token-1"

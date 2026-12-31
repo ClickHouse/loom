@@ -417,7 +417,7 @@ export function restrictedSections(sections: TrackerSection[]): string[] {
 
 // ---- The tracker graph.
 
-type TrackerRel = "caused_by" | "fixed_by" | "duplicate_of" | "related_to" | "fixes" | "caused";
+type TrackerRel = "caused_by" | "fixed_by" | "duplicate_of" | "references" | "fixes" | "caused";
 
 export interface TrackerNode {
   id: string;
@@ -429,8 +429,9 @@ export interface TrackerNode {
   /** seed | cause | fix | duplicate | related (a PR seed's issues) | linked
    *  (an issue the graph relates to the seed without calling it a duplicate). */
   role: "seed" | "cause" | "fix" | "duplicate" | "related" | "linked";
-  /** The graph named this PR as the culprit — an edge, not a scan. */
-  namedByGraph: boolean;
+  /** The tracker records a `caused_by` edge from the seed issue to this PR: what the
+   *  record says, not a verified culprit (a bisect reads such an edge as a lead). */
+  causedByEdge: boolean;
   known: boolean;
 }
 
@@ -478,7 +479,7 @@ function nodeOf(
   items: Map<number, TrackerItem>,
   role: TrackerNode["role"],
   kindHint: "issue" | "pr",
-  namedByGraph = false,
+  causedByEdge = false,
 ): TrackerNode {
   const it = items.get(n);
   const kind: "issue" | "pr" = it?.kind === "pr" || it?.kind === "issue" ? it.kind : kindHint;
@@ -490,7 +491,7 @@ function nodeOf(
     severity: it?.tracker.severity ?? "",
     url: it?.url ?? it?.tracker.url ?? "",
     role,
-    namedByGraph,
+    causedByEdge,
     known: Boolean(it),
   };
 }
@@ -499,11 +500,12 @@ function nodeOf(
  * The selected issue's neighbourhood as a graph. `items` holds the QA
  * records read so far (the seed, and its neighbours when a second read
  * fetched their titles); a neighbour without a record is still a node,
- * marked unknown. Roles: `caused_by` PRs are causes (the named culprits), `fixed_by` PRs
- * are fixes, duplicates come from the `duplicates` template — its `duplicate_of` rows as
- * duplicates and its `related_to` rows as linked issues, both below the seed and each
- * labelled for what the graph says (live, 119601 → 116490 is `related_to`, not a
- * duplicate, and the picture must not promote it). A PR seed reads its `fixes` and
+ * marked unknown. Roles: `caused_by` PRs are causes, as the tracker's edges record them
+ * (marked `causedByEdge`; no culprit a bisect named), `fixed_by` PRs are fixes,
+ * duplicates come from the `duplicates` template — its `duplicate_of` rows as
+ * duplicates and its `references` rows as linked issues, both below the seed and each
+ * labelled for what the graph says (a `references` row is not a duplicate, and the
+ * picture must not promote it). A PR seed reads its `fixes` and
  * `caused` the other way round.
  */
 export function trackerGraphFrom(
@@ -524,11 +526,11 @@ export function trackerGraphFrom(
     rel: TrackerRel,
     from: "n" | "seed",
     label: string,
-    named = false,
+    edge = false,
   ) => {
     if (!n || seen.has(n)) return;
     seen.add(n);
-    const node = nodeOf(n, items, role, kind, named);
+    const node = nodeOf(n, items, role, kind, edge);
     nodes.push(node);
     edges.push(
       from === "n"
@@ -538,8 +540,8 @@ export function trackerGraphFrom(
   };
   const q = seedItem.tracker;
   if (seed.kind === "issue") {
-    // A `caused_by` edge IS the graph naming the culprit; `named_by_graph`, when a bisect
-    // answer rode along, names the same PRs.
+    // The tracker graph's `caused_by` edges, drawn as recorded. A bisect reads such an edge
+    // as a lead: its `named_by_graph` holds only the PRs a strong `caused_by` link names.
     for (const n of q.caused_by ?? []) add(n, "cause", "pr", "caused_by", "n", "caused", true);
     for (const n of q.fixed_by ?? []) add(n, "fix", "pr", "fixed_by", "n", "fixes");
   } else {
@@ -552,9 +554,9 @@ export function trackerGraphFrom(
       // direction out: the seed is a duplicate of the other; in: the other duplicates the seed
       if (d.direction === "out") add(d.number, "duplicate", "issue", "duplicate_of", "seed", "duplicate of");
       else add(d.number, "duplicate", "issue", "duplicate_of", "n", "duplicate of");
-    } else if (d.rel_type === "related_to") {
-      if (d.direction === "out") add(d.number, "linked", "issue", "related_to", "seed", "related to");
-      else add(d.number, "linked", "issue", "related_to", "n", "related to");
+    } else if (d.rel_type === "references") {
+      if (d.direction === "out") add(d.number, "linked", "issue", "references", "seed", "references");
+      else add(d.number, "linked", "issue", "references", "n", "references");
     }
   }
   return { seed, nodes, edges };

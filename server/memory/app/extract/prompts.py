@@ -1,10 +1,14 @@
 """The first pass's prompts: the system prompt (a coding session's own, or the
-full or compact examples with their flag-gated blocks), and the user prompt that
-layers the date, existing memories, prior turns and the current messages.
+full or compact examples with their flag-gated blocks), the user prompt that
+layers the date, existing memories, prior turns and the current messages, and the
+namespace's entity-types block, in the system prompt or at the user prompt's end.
 """
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
+from server.identity.domain.ontology_offer import Offer, OfferedType
 from server.memory.app.extract.turns import _format_messages
 from server.memory.domain.extraction_prompts import (
     _AGENT_LEARNINGS_PROMPT_BLOCK,
@@ -14,9 +18,20 @@ from server.memory.domain.extraction_prompts import (
     _EXTRACTION_SYSTEM_PROMPT,
     _RETRY_PROMPT_ADDENDUM,
     _STRUCTURED_ANSWER_PROMPT_BLOCK,
+    ExtractProfile,
     compact_extraction_prompt,
 )
 from server.settings import settings
+
+
+def _resolve_extract_profile(profile: ExtractProfile | None) -> ExtractProfile:
+    """Use the caller's profile when set, else the deployment default."""
+    return settings.memory_extract_profile if profile is None else profile
+
+
+def _input_content_chars(messages: list[dict[str, object]]) -> int:
+    """Character count of the current messages' content."""
+    return sum(len(str(m.get("content", "") or "")) for m in messages)
 
 
 def _use_compact_prompt(messages: list[dict[str, object]]) -> bool:
@@ -26,7 +41,7 @@ def _use_compact_prompt(messages: list[dict[str, object]]) -> bool:
     limit = int(settings.memory_extract_compact_prompt_max_chars)
     if limit <= 0:
         return False
-    return sum(len(str(m.get("content", "") or "")) for m in messages) <= limit
+    return _input_content_chars(messages) <= limit
 
 
 def _extraction_base_prompt(
@@ -35,47 +50,71 @@ def _extraction_base_prompt(
     agent_learnings: bool = False,
     coding_session: bool = False,
     fix_record: bool = False,
+    profile_block: str = "",
 ) -> str:
     """The extraction system prompt before the preamble: a coding session's own
     prompt at every input size, which takes no flag-gated block (`agent_learnings`
     is not read for it) and asks for a `fix_record` only when the session made a
     change its tests passed on, else the full or the compact examples plus the
-    flag-gated blocks."""
+    flag-gated blocks. The optional profile block follows them."""
     if coding_session:
-        return _CODING_SESSION_FIX_PROMPT if fix_record else _CODING_SESSION_SYSTEM_PROMPT
-    base_prompt = (
-        compact_extraction_prompt(_EXTRACTION_SYSTEM_PROMPT)
-        if compact
-        else (_EXTRACTION_SYSTEM_PROMPT)
-    )
-    # Flag-gated: append the structured-answer block + Examples 8f/8g so a
-    # long/enumerated/positional assistant answer is captured whole. A compact
-    # input holds no long answer to capture.
-    if settings.memory_capture_structured_answers and not compact:
-        base_prompt = base_prompt + "\n\n" + _STRUCTURED_ANSWER_PROMPT_BLOCK
-    # A standing rule is one short sentence, so a compact input gets the block too.
-    if agent_learnings:
-        base_prompt = base_prompt + "\n\n" + _AGENT_LEARNINGS_PROMPT_BLOCK
+        base_prompt = _CODING_SESSION_FIX_PROMPT if fix_record else _CODING_SESSION_SYSTEM_PROMPT
+    else:
+        base_prompt = (
+            compact_extraction_prompt(_EXTRACTION_SYSTEM_PROMPT)
+            if compact
+            else (_EXTRACTION_SYSTEM_PROMPT)
+        )
+        # Flag-gated: append the structured-answer block + Examples 8f/8g so a
+        # long/enumerated/positional assistant answer is captured whole. A compact
+        # input holds no long answer to capture.
+        if settings.memory_capture_structured_answers and not compact:
+            base_prompt = base_prompt + "\n\n" + _STRUCTURED_ANSWER_PROMPT_BLOCK
+        # A standing rule is one short sentence, so a compact input gets the block too.
+        if agent_learnings:
+            base_prompt = base_prompt + "\n\n" + _AGENT_LEARNINGS_PROMPT_BLOCK
+    # `slim_sweep_system_prompt` slices only OUTPUT SCHEMA, so `_coverage_sweep`
+    # passes this block separately.
+    if profile_block:
+        base_prompt = base_prompt + "\n\n" + profile_block
     return base_prompt
 
 
 ENTITY_TYPES_HEADER = "ENTITY TYPES (THIS NAMESPACE'S TYPES)"
-OFFERED_ONTOLOGY_NAMES = 20  # types, and verbs, offered; not a setting: the prompt's size
+# What the system prompt holds of an offer that is the input's own (past the cap), whose
+# block ends the user prompt instead: one fixed line, so the system prompt, whose prefix the
+# provider caches, stays the same for every input of the namespace.
+_OFFERED_WITH_THE_INPUT = (
+    "\n\n=============================================="
+    f"\n{ENTITY_TYPES_HEADER}"
+    "\n=============================================="
+    "\nThe entity types and verbs for this input are listed with it.\n"
+)
 
 
-def entity_types_block(types: list[tuple[str, str]], verbs: list[str]) -> str:
-    """The block that offers the namespace's accepted entity types, `(name,
-    description)` in name order (`load_ontology` cuts a description to 160 characters),
-    and its accepted verbs as preferred relation words for a relation the text states, read
-    subject first. A relation the text denies, or says has ended without a date, keeps its
-    own words, as the extraction prompt's `relations` rule has every verb; one that ended
-    on a date keeps the listed word, and the date is the fact's `valid_to`, as that
-    prompt's state-change rule has it. Empty without a type: a
+def offer_blocks(offer: Offer) -> tuple[str, str]:
+    """An extraction call's entity-types block as (system prompt part, user prompt part):
+    an offer of every type and verb, in name order, sits in the system prompt; an input's
+    own offer (`Offer.per_input`) ends the user prompt, and the system prompt says so in one
+    fixed line. Both empty without a type."""
+    block = entity_types_block(offer.types, offer.verbs)
+    if not block or not offer.per_input:
+        return block, ""
+    return _OFFERED_WITH_THE_INPUT, block
+
+
+def entity_types_block(types: Sequence[OfferedType], verbs: Sequence[str]) -> str:
+    """The block that offers the namespace's accepted entity types (the snapshot cuts a
+    description to 160 characters), and its verbs as preferred relation words for a
+    relation the text states, read subject first. A relation the text denies, or says has
+    ended without a date, keeps its own words, as the extraction prompt's `relations` rule
+    has every verb; one that ended on a date keeps the listed word, and the date is the
+    fact's `valid_to`, as that prompt's state-change rule has it. Empty without a type: a
     namespace with no ontology, or with verbs alone, gets the extraction prompt with no
     entity-types block."""
     if not types:
         return ""
-    lines = "\n".join(_offered(*t) for t in types[:OFFERED_ONTOLOGY_NAMES])
+    lines = "\n".join(offered_type_line(t) for t in types)
     block = (
         "\n\n=============================================="
         f"\n{ENTITY_TYPES_HEADER}"
@@ -84,14 +123,13 @@ def entity_types_block(types: list[tuple[str, str]], verbs: list[str]) -> str:
         "`entity_types`: an object from an entity in this fact's `entities` to one "
         "listed type. Leave an entity out unless a listed type clearly applies, and "
         "never invent a type. Example: "
-        f'"entity_types": {{"<an entity of the fact>": "{types[0][0]}"}}\n'
+        f'"entity_types": {{"<an entity of the fact>": "{types[0].name}"}}\n'
         f"\n{lines}\n"
     )
     if verbs:
-        offered = ", ".join(verbs[:OFFERED_ONTOLOGY_NAMES])
         block += (
             "\nPrefer these relation words when one names the relation the text states: "
-            + offered
+            + ", ".join(verbs)
             + '\nEach reads subject first, as written ("a written_by b": b wrote a), so a '
             "wording that runs the other way swaps subject and object. A relation the text "
             'denies keeps words of its own ("does_not_use", not "uses"), and so does one it '
@@ -101,10 +139,16 @@ def entity_types_block(types: list[tuple[str, str]], verbs: list[str]) -> str:
     return block
 
 
-def _offered(name: str, description: str) -> str:
-    """One offered type's line: its name, and its description on one line if it has one."""
-    text = " ".join(description.split())
-    return f"  - {name}: {text}" if text else f"  - {name}"
+def offered_type_line(t: OfferedType) -> str:
+    """One offered type's line: its name, then its parent type and its first aliases in
+    brackets when it has either, then its description on one line if it has one:
+    `  - name (a kind of P; also: a1, a2, a3): description`."""
+    notes = [f"a kind of {t.parent}"] if t.parent else []
+    if t.aliases:
+        notes.append("also: " + ", ".join(t.aliases))
+    head = f"  - {t.name} ({'; '.join(notes)})" if notes else f"  - {t.name}"
+    text = " ".join(t.description.split())
+    return f"{head}: {text}" if text else head
 
 
 def _retry_addendum(coding_session: bool) -> str:
@@ -138,13 +182,14 @@ def _build_extraction_user_prompt(
     observation_date: str | None,
     existing_memories: list[dict[str, str]] | None,
     last_messages: list[dict[str, object]] | None = None,
+    types_input: str = "",
 ) -> str:
     """Assemble the user-prompt blob the extractor sees.
 
     Layered: observation_date → existing_memories → last_messages →
-    current messages. The LLM reads context first (what's already
-    known, what the prior conversation said) and applies dedup +
-    pronoun-resolution judgement when extracting from `messages`.
+    current messages → the input's own entity-types block (`offer_blocks`). The LLM
+    reads context first (what's already known, what the prior conversation said) and
+    applies dedup + pronoun-resolution judgement when extracting from `messages`.
     """
     parts: list[str] = []
     if observation_date:
@@ -171,4 +216,4 @@ def _build_extraction_user_prompt(
         parts.append("---")
     parts.append("current_messages (extract from these):")
     parts.append(_format_messages(messages, include_indices=True))
-    return "\n".join(parts)
+    return "\n".join(parts) + types_input

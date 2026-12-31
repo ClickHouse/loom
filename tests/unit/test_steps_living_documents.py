@@ -8,16 +8,23 @@ cursors stop naming an erased document."""
 from __future__ import annotations
 
 import json
+import uuid
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 import pytest
 
 from server.core import ch_params
 from server.erasure.app import saga_steps
+from server.erasure.domain.held_scope import DocFilter
+from server.erasure.store import mutations as erasure_mutations
 from server.erasure.store import steps_living_documents as living_steps
 from server.knowledge.app import anchor_reconcile
 from server.knowledge.domain import marks
+from server.knowledge.store import documents as documents_repo
+from server.knowledge.store.documents import DocumentRow
+from tests.unit import clickhouse_local
 from tests.unit.ch_fake import RecordingCH
 
 ANCHOR_KEY = ("acme-billing", "src/billing.py", "charge", "docs", "doc://b.md", "a1")
@@ -41,7 +48,7 @@ def deletes(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str, dict[str, A
     async def delete(table: str, *, where: str, params: dict[str, Any], ch: Any) -> None:
         ran.append((table, where, params))
 
-    monkeypatch.setattr(living_steps, "run_lightweight_delete", delete)
+    monkeypatch.setattr(erasure_mutations, "run_lightweight_delete", delete)
     return ran
 
 
@@ -343,10 +350,11 @@ async def test_count_before_reads_every_table_in_the_erasures_scope() -> None:
 async def test_another_writers_document_names_erased_in_place_of_the_user(
     monkeypatch: pytest.MonkeyPatch, before: datetime | None
 ) -> None:
-    """The documents step rewrites every version (no FINAL) of any writer's document that
-    names the user as its publisher from a draft, its protector or the reviewer of its
-    hidden passages, each column to ERASED only where it names them; a re-verified erasure
-    (`before`) only a publish, a protection or a review before its census."""
+    """A user saga's `document_people.scrub` rewrites every version (no FINAL) of any
+    writer's document that names the user as its publisher from a draft, its protector or
+    the reviewer of its hidden passages, each column to ERASED only where it names them;
+    a re-verified erasure (`before`) only a publish, a protection or a review before its
+    census."""
     ran: list[dict[str, Any]] = []
 
     async def mutate(table: str, **kw: Any) -> int:
@@ -373,12 +381,89 @@ async def test_another_writers_document_names_erased_in_place_of_the_user(
     assert call["params"]["spellings"] == ["ada"]
 
 
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_the_documents_naming_the_user_are_read_once_each_under_the_filter(
+    tmp_path: Path,
+) -> None:
+    """Fails when the read of the documents a user erasure rewrites lists an address
+    once per version, misses one that names the user only on an older version or in one
+    of the three columns, lists one that names another person or holds `<erased>`,
+    reads another org, or leaves the block's legal-hold filter out: under a release
+    leg's include filter it answers the filter's addresses alone."""
+    ch = clickhouse_local.KeptCH(
+        tmp_path,
+        clickhouse_local.ddl("documents"),
+        # A table setting, since `SYSTEM STOP MERGES` ends with its clickhouse-local
+        # process and each statement is one: a background merge in any of them would
+        # fold an address's versions into its newest.
+        "ALTER TABLE loom.documents MODIFY SETTING max_bytes_to_merge_at_max_space_in_pool = 1",
+    )
+    ana = "human:Ana@Example.com"
+
+    def version(namespace: str, uri: str, version: int, org: str = "acme", **named: str) -> Any:
+        row = DocumentRow(
+            org=org,
+            namespace=namespace,
+            source_uri=uri,
+            # A UUID column: ClickHouse refuses a text it cannot parse as one.
+            doc_id=str(uuid.uuid5(uuid.NAMESPACE_URL, f"{org}/{namespace}/{uri}#{version}")),
+            content="text",
+            version=version,
+            user_id="bo",
+            ingested_at=datetime(2026, 1, 1),
+            **named,
+        )
+        return documents_repo.build_document_row(row)
+
+    # One insert a version: versions of an address in one block are merged as it lands.
+    for rows in (
+        [
+            version("docs", "kb://a.md", 1, protected_by=ana),
+            # Named on an older version only: FINAL would not find it.
+            version("docs", "kb://old.md", 1, hidden_visible_by="process:ana@example.com"),
+            version("team", "kb://a.md", 1, published_by="human:user:ana@example.com"),
+            version("docs", "kb://erased.md", 1, protected_by="<erased>"),
+            version("docs", "kb://bo.md", 1, protected_by="human:bo@example.com"),
+            # An address `acme` has no document at: a read across orgs would list it.
+            version("docs", "kb://elsewhere.md", 1, org="other", protected_by=ana),
+        ],
+        [
+            version("docs", "kb://a.md", 2, protected_by=ana, published_by=ana),
+            version("docs", "kb://old.md", 2),
+        ],
+        [version("docs", "kb://a.md", 3, protected_by=ana)],
+    ):
+        await ch.insert("loom.documents", rows)
+    # An unforced merge: without the setting it folds the versions, and the count says so.
+    await ch.execute("OPTIMIZE TABLE loom.documents")
+    stored = await ch.query_one("SELECT count() AS n FROM loom.documents")
+    assert int(stored["n"]) == 9  # every version is a row of its own
+    spellings = ["ana@example.com"]
+    read = living_steps.documents_naming
+    found = await read("acme", spellings, ch=ch)  # type: ignore[arg-type]
+    assert sorted(found) == [("docs", "kb://a.md"), ("docs", "kb://old.md"), ("team", "kb://a.md")]
+
+    waiting = ("docs", "kb://a.md")
+    key = await ch.query_one(
+        "SELECT cityHash64({ns:String}, {uri:String}) AS k", {"ns": waiting[0], "uri": waiting[1]}
+    )
+    only = DocFilter(mode="include", doc_keys=((int(key["k"]),),), docs=(waiting,))
+    with erasure_mutations.doc_filter_scope(only):  # a release leg's filter
+        assert await read("acme", spellings, ch=ch) == [waiting]  # type: ignore[arg-type]
+    held = DocFilter(mode="exclude", doc_keys=((int(key["k"]),),), docs=(waiting,))
+    with erasure_mutations.doc_filter_scope(held):  # a saga's: the held document is skipped
+        kept = await read("acme", spellings, ch=ch)  # type: ignore[arg-type]
+    assert sorted(kept) == [("docs", "kb://old.md"), ("team", "kb://a.md")]
+
+
 def test_the_census_counts_a_document_naming_the_user_in_any_person_column() -> None:
     """A person names themself on another writer's document by publishing it from a
     draft, protecting it or showing its hidden passages: the census of a user erasure
-    reads each of those columns, as the documents step rewrites them."""
+    reads each of those columns, as `document_people.scrub` rewrites them."""
+    from server.erasure.domain.scopes import PERSON_COLUMNS
     from server.erasure.store import census
-    from server.erasure.store.predicates import DOCUMENT_PERSON, PERSON_COLUMNS, names_user
+    from server.erasure.store.predicates import DOCUMENT_PERSON
+    from server.memory.domain.trust import names_user
 
     assert set(PERSON_COLUMNS) == {"published_by", "protected_by", "hidden_visible_by"}
     assert all(names_user(column) in DOCUMENT_PERSON for column in PERSON_COLUMNS)
@@ -474,6 +559,158 @@ async def test_a_user_erasure_drops_a_purge_cursor_holding_its_documents_target_
         )
         is None
     )
+
+
+def _stored(*cursors: dict[str, Any]) -> RecordingCH:
+    """A store whose cursor read answers the `cursors` its own parameters reach: a key it
+    names, one under a prefix it binds, or the links cursor of its org."""
+
+    def reached(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        named = {params["rec"], *params["purge"]}
+        prefixes = (params["seen"], params["retry"], params["focus"])
+        return [
+            c
+            for c in cursors
+            if c["state_key"] in named
+            or c["state_key"].startswith(prefixes)
+            or c["state_key"] == params["links"]
+            and json.loads(c["state_value"]).get("org") == params["org"]
+        ]
+
+    return RecordingCH().on("FROM loom.code_index_state", reached)
+
+
+def _rewritten(ch: RecordingCH) -> dict[str, Any]:
+    """key -> value of each cursor the scrub wrote."""
+    return {
+        r["state_key"]: json.loads(r["state_value"]) for r in ch.inserted("loom.code_index_state")
+    }
+
+
+def _older_dropped(ch: RecordingCH) -> list[tuple[str, int]]:
+    """(key, version) of each cursor whose versions below that one the scrub deleted, in
+    key order."""
+    deletes = ch.statements("DELETE FROM loom.code_index_state")
+    return sorted((s.params["key"], s.params["v"]) for s in deletes)
+
+
+@pytest.mark.parametrize(
+    ("org", "written"), [("a/b", "a%2Fb"), ("50%", "50%25"), ("a%2Fb", "a%252Fb")]
+)
+async def test_the_cursors_under_either_spelling_of_the_org_stop_naming_an_erased_document(
+    org: str, written: str
+) -> None:
+    """Fails when the scrub reads the `seen/` and `retry/` cursors under one spelling of
+    the org alone: a build that writes names as they are keeps them under the org's name,
+    and `state_keys.scope_key` writes them under the name's written form."""
+    erased = ("docs", "doc://gone.md")
+    seen = [f"seen/{org}/repo", f"seen/{written}/repo"]
+    retry = [f"retry/{org}/repo", f"retry/{written}/repo"]
+    ch = _stored(
+        *[_cursor(k, {"after": ["src/a.py", "f", *erased, "k"]}) for k in seen],
+        *[_cursor(k, {"docs": [list(erased), ["docs", "doc://b.md"]]}) for k in retry],
+    )
+    await living_steps.scrub_anchor_cursors(org, set(), {erased}, ch=ch)
+    assert _rewritten(ch) == {
+        **{k: {"after": ["src/a.py", "f", "docs", "", ""]} for k in seen},
+        **{k: {"docs": [["docs", "doc://b.md"]]} for k in retry},
+    }
+    assert _older_dropped(ch) == sorted((k, 4) for k in seen + retry)
+
+
+async def test_an_erasure_leaves_the_focus_items_of_an_org_whose_name_continues_its_own() -> None:
+    """`focus/a/b/n/2` is an item of org `a/b` and starts with `focus/a/`, under which
+    org `a` keeps its own: an erasure in `a` takes the items of `a` alone, and one in
+    `a/b` the items of `a/b`."""
+    items = [
+        _cursor("focus/a/n/1", {"namespace": "docs"}),
+        _cursor("focus/a/b/n/2", {"namespace": "docs"}),
+        _cursor("focus/a/b/d/3", {"docs": [["docs", "doc://gone.md"]]}),
+    ]
+    ch = _stored(*items)
+    await living_steps.scrub_anchor_cursors("a", {"docs"}, set(), ch=ch)
+    assert _rewritten(ch) == {}
+    assert _older_dropped(ch) == [("focus/a/n/1", 4)]
+    ch = _stored(*items)
+    await living_steps.scrub_anchor_cursors("a/b", {"docs"}, set(), ch=ch)
+    assert _rewritten(ch) == {}
+    assert _older_dropped(ch) == [("focus/a/b/d/3", 4), ("focus/a/b/n/2", 4)]
+
+
+async def test_an_org_named_as_anothers_written_form_reaches_the_other_orgs_cursors() -> None:
+    """`retry/a%2Fb/repo` is the cursor of (`a/b`, `repo`) and starts with the name of
+    org `a%2Fb`, whose own is `retry/a%252Fb/repo`. A cursor holds namespaces and
+    addresses and no org, so an erasure in `a%2Fb` takes the erased namespace's documents
+    from both, and one in `a/b` does not read the cursor of `a%2Fb`."""
+    kept = ["kb", "doc://b.md"]
+    cursors = [
+        _cursor(key, value)
+        for part in ("a%2Fb", "a%252Fb")
+        for key, value in (
+            (f"seen/{part}/repo", {"after": ["src/a.py", "f", "docs", "doc://gone.md", "k"]}),
+            (f"retry/{part}/repo", {"docs": [["docs", "doc://gone.md"], kept]}),
+        )
+    ]
+    ch = _stored(*cursors)
+    await living_steps.scrub_anchor_cursors("a%2Fb", {"docs"}, set(), ch=ch)
+    assert _rewritten(ch) == {
+        "seen/a%2Fb/repo": {"after": ["src/a.py", "f", "docs", "", ""]},
+        "seen/a%252Fb/repo": {"after": ["src/a.py", "f", "docs", "", ""]},
+        "retry/a%2Fb/repo": {"docs": [kept]},
+        "retry/a%252Fb/repo": {"docs": [kept]},
+    }
+    ch = _stored(*cursors)
+    await living_steps.scrub_anchor_cursors("a/b", {"docs"}, set(), ch=ch)
+    assert _rewritten(ch) == {
+        "seen/a%2Fb/repo": {"after": ["src/a.py", "f", "docs", "", ""]},
+        "retry/a%2Fb/repo": {"docs": [kept]},
+    }
+    assert _older_dropped(ch) == [("retry/a%2Fb/repo", 4), ("seen/a%2Fb/repo", 4)]
+
+
+@pytest.mark.parametrize("newer_first", [True, False])
+async def test_a_cursor_both_reads_return_is_judged_by_its_newer_version(
+    newer_first: bool,
+) -> None:
+    """Fails when the scrub judges the version the last read returned. The read is sent
+    once for each spelling of the org and each returns `reconcile/{org}`; one of them
+    can be answered from an older version, which here names another document while the
+    newer one names the erased namespace."""
+    newer = _cursor("reconcile/a/b", {"after": ["docs", "doc://gone.md"]}, version=6)
+    older = _cursor("reconcile/a/b", {"after": ["kb", "doc://b.md"]}, version=5)
+    ch = RecordingCH()
+    for answer in (newer, older) if newer_first else (older, newer):
+        ch.on("FROM loom.code_index_state", [answer], times=1)
+    await living_steps.scrub_anchor_cursors("a/b", {"docs"}, set(), ch=ch)
+    assert ch.unused_routes() == []  # one read for each spelling
+    assert _rewritten(ch) == {"reconcile/a/b": {"after": ["docs", ""]}}
+    assert [r["version"] for r in ch.inserted("loom.code_index_state")] == [7]
+    assert _older_dropped(ch) == [("reconcile/a/b", 7)]
+
+
+async def test_a_plain_orgs_cursor_read_binds_its_name_once() -> None:
+    """An org whose name holds neither `/` nor `%` has one spelling: the scrub sends one
+    read, with the org's name as it is in every key and prefix."""
+    ch = _stored()
+    await living_steps.scrub_anchor_cursors("acme", {"docs"}, set(), ch=ch)
+    (read,) = ch.calls
+    assert read.kind == "query_all"
+    assert read.params == {
+        "ns": "code_doc_anchors",
+        "rec": "reconcile/acme",
+        "seen": "seen/acme/",
+        "retry": "retry/acme/",
+        "focus": "focus/acme/",
+        "purge": [
+            "purge/loom.document_parses/acme",
+            "purge/loom.document_anchors/acme",
+            "purge/loom.document_open_marks/acme",
+            "purge/loom.document_links/acme",
+            "purge/loom.document_link_targets/acme",
+        ],
+        "links": "links",
+        "org": "acme",
+    }
 
 
 async def test_a_namespaces_rows_and_the_edges_naming_its_documents_go(

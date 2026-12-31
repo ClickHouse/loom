@@ -5,7 +5,7 @@ seo:
 
 # Issue duplicate checks and regression candidates for agents
 
-With `LOOM_TRACKER_ORG` set and a registered source, Loom lets agents check whether a bug is already reported and rank changes that may
+With a registered source, Loom lets agents check whether a bug is already reported and rank changes that may
 have introduced a regression, using tracker records and indexed PR history.
 For a repository
 with indexed PR history and no tracker, use
@@ -47,7 +47,7 @@ so the source's own tables and columns do not need those names.
 Optional structured records enable more operations: incidents, support cases, chat
 threads, component-risk snapshots, releases and release health, version history, CI
 checks, cloud instances and their relationships. These are typed table records, not file
-attachments. PDFs, Office files and arbitrary documents belong in the Library plane;
+attachments. PDFs, Office files and arbitrary documents belong in the knowledge plane;
 link their URLs from tracker rows when an issue needs to cite them.
 
 A repository may link several tracker namespaces in order. Number lookups use the first
@@ -61,10 +61,10 @@ A tracker is read through **tracker namespaces** (directory rows of `kind = trac
 Each names its source and the `repos` (`Org/repo` prefixes of `source_id`) it may read; a
 repository not listed is never read.
 
-| Kind       | Reads                                                                                                         | Join policy                    |
-| ---------- | ------------------------------------------------------------------------------------------------------------- | ------------------------------ |
-| standard   | adds `is_private = 0` to every statement; refuses `core_incidents`, `support_cases`, `slack_threads` outright | `open` (default) or `approval` |
-| restricted | private rows too; every read needs a token that names the namespace plus a live direct grant                  | `approval`                     |
+| Kind       | Reads                                                                                                                                               | Join policy                    |
+| ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------ |
+| standard   | the public rows of its `repos`; refuses the [restricted-only tables](record-contract.md#public-and-private)                                         | `open` (default) or `approval` |
+| restricted | the private rows its declared audience reaches, and nothing without one; every read needs a token that names the namespace plus a live direct grant | `approval`                     |
 
 Readers join with `namespace.join` (`role: "viewer"`): an open namespace admits at once,
 service accounts included. A restricted one takes no join from a reader with no grant or
@@ -76,8 +76,9 @@ access model is in
 
 ## The operations
 
-All tracker ops take `org` (default `LOOM_TRACKER_ORG`) and a required `namespace`: a
-tracker namespace, or a code namespace bound to one. Over MCP each op is a `loom_<op>` tool
+All tracker ops take `org` (default: the caller's) and a required `namespace`: a
+tracker namespace, or a code namespace bound to one. Each org has its own tracker
+sources and namespaces, and a call reads only its own org's. Over MCP each op is a `loom_<op>` tool
 (`loom_tracker_duplicate_check`). The `tracker` toolset lists the question ops;
 `tracker.contract` and `tracker.source.*` are callable by name.
 
@@ -137,7 +138,9 @@ stored logistic fit:
    `LOOM_TRACKER_DUPCHECK_DUPLICATE_THRESHOLD_MIN` / `_MAX`.
 3. **Judge and rerank.** On a `related` answer one LLM call may promote a same-defect
    candidate to `duplicate` (never demote); a rerank call orders the `nearest` leads but
-   never changes the verdict. Both need a real LLM provider and fail open.
+   never changes the verdict. Both need a real LLM provider and fail open: when the call
+   failed or its reply could not be read, `judge.ran` or `rerank.ran` is false with an
+   `error`, and `degraded` names `dupcheck_judge_skipped` or `dupcheck_rerank_skipped`.
 4. **Links.** Issue rows carry their linked PRs, the release a fix ships in and its
    backports; on `none` or `related`, `related_prs` lists PRs that may already address the
    draft ([`code.pr_check`](../code-index/history-and-prs.md#pre-pr-duplicate-check-codepr_check)).
@@ -300,9 +303,11 @@ reads no tracker until an admin of the tracker links it with `code.repo.set_sour
 Links are never guessed from names, and a link belongs to one org: two orgs can hold the
 same code namespace name, and a link set in one never applies in the other. The gate runs
 again for the caller on the bound namespace, so a restricted tracker bound to a public
-repository stays closed to anyone the gate refuses. `tracker.binding` reports what a
-namespace resolves to; unbound, refused and "no tracker" are the same answer
-(`kind: "none"`), so a refusal reveals nothing.
+repository stays closed to anyone the gate refuses, and a search or an answer that read
+it is kept out of the caches the repository's readers share
+([restricted namespaces](../../architecture/security.md#restricted-namespaces)).
+`tracker.binding` reports what a namespace resolves to; unbound, refused and "no tracker"
+are the same answer (`kind: "none"`), so a refusal reveals nothing.
 
 ## What fills a tracker
 
@@ -312,6 +317,9 @@ and pull requests:
 - the tracker feed, `loom tracker-feed sync`, run on a schedule on a host, for
   [GitHub](github-feed.md) or [Linear](linear-feed.md);
 - or a job of the team's own, which writes rows of the [record contract](record-contract.md).
+
+A binding over [Loom's store](loom-store.md) needs none of them: it reads the documents,
+facets and links a Loom source already syncs into a set of namespaces.
 
 After each `sync` the feed records how the run ended, and `tracker.source.list` answers
 it as `feed` on the source's row:
@@ -365,7 +373,6 @@ operator's form are in [adding a tracker source](record-contract.md#adding-a-tra
 
 | Setting                                                      | Default  | Effect                                                                                                                                                                           |
 | ------------------------------------------------------------ | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `LOOM_TRACKER_ORG`                                           | `""`     | the org tracker namespaces belong to; empty = no tracker namespace serves                                                                                                        |
 | `LOOM_TRACKER_LIVE_SERVE`                                    | on       | kill switch: off = every tracker read answers `tracker_unavailable`                                                                                                              |
 | `LOOM_TRACKER_LIVE_BUDGET_MS`, `LOOM_TRACKER_LIVE_TIMEOUT_S` | 300, 1.5 | caller-side budget of a read that names none, and its remote `max_execution_time` ([across a WAN](../../guides/performance-tuning.md#tracker-and-enrichment-reads-across-a-wan)) |
 | `LOOM_TRACKER_CIRCUIT_FAILURE_THRESHOLD`, `_COOLDOWN_S`      | 3, 120   | consecutive failures that open a source's breaker, and how long it stays open                                                                                                    |
@@ -389,15 +396,35 @@ Thresholds, legs, judge, rerank, bisect scope and test-signal settings are in th
   namespace borrows the org's standard fit.
 - **The vector leg lags by at most one pass**, and a query-time catch-up embeds items
   changed since the pass within `LOOM_TRACKER_SIMILAR_CATCH_UP_BUDGET_MS`.
-- **Some reads answer `not_provided` for what a source lacks.** The `tracker.answer`
-  templates `prs_touching`, `test_gaps`, `component_risk` and `incident_context`
-  answer `not_provided`, never `empty`, when the source lacks their table or fills a
-  column they decide on with a default, such as the file list `prs_touching` reads. On
-  a source without `github_issues.has_test` the bug board's `untested` is null in every
-  cell, never a count. The release health row, the component risk row, the instance
-  mentions and the incident lifecycle row are left out when their table is absent, and
-  other reads of an absent optional table answer `tracker_unavailable`
-  ([optional tables](record-contract.md#optional-tables)).
+- **A vector leg held for its endpoint is left out.** When the embedding endpoint may
+  not receive the query text the leg embeds ([model endpoint
+  posture](../../architecture/security.md#model-endpoint-posture)), nothing is sent: the
+  leg reads `tracker_unavailable`, `degraded` names `vector_leg_dropped`, and the other
+  legs answer. A duplicate check's `leg_status` gives the reason
+  `model_endpoint_insecure` and its `epistemic` is `degraded`. A held catch-up sends
+  nothing either: the leg keeps the table's answer and `degraded` names
+  `vector_fresh_dropped`. The weekly refit stops at the first held replay and stores
+  nothing, so the stored fit keeps serving.
+- **A duplicate check retries a leg once, and only for a transient failure.** A leg whose
+  read timed out, lost its connection or met an upstream 5xx runs once more inside the
+  op's latency budget; with too little left, `leg_status` says `retry_skipped_budget`. A
+  failure only an operator's change ends is not retried: a Loom error of category
+  `configuration` in the [errors reference](../../reference/errors.md#error-codes), such
+  as `GATEWAY_REQUIRED` or `EGRESS_REFUSED` on the vector leg's embedding, or the
+  embedding provider's refusal of the deployment's key (401) or model (404), which is
+  `PROVIDER_REFUSED`. The leg's row in `leg_status` gives the reason `configuration` (the
+  endpoint hold above keeps `model_endpoint_insecure`) with the error code in its
+  message, and the weekly refit stops at the first such replay with the status `held`
+  and stores nothing. A provider's 403 reads `unavailable`: it is not retried and the
+  refit replays on, since a proxy in front of the provider can answer one text's content
+  with a 403.
+- **A template answers `not_provided` for what a source lacks.** A `tracker.answer`
+  template answers `not_provided`, never `empty`, naming each input it decides on that
+  the source lacks or fills with a default, such as the file list `prs_touching` reads. A
+  part of an answer is left out and named under `parts_not_provided`: on a source without
+  `github_issues.has_test` the bug board's `untested` is null in every cell, never a
+  count. `tracker.source.check` and `tracker.contract` with `source` report each
+  template's readiness ([optional tables](record-contract.md#optional-tables)).
 
 ## Related
 
@@ -406,6 +433,8 @@ Thresholds, legs, judge, rerank, bisect scope and test-signal settings are in th
 - [Post task results to GitHub or Linear](../../guides/post-task-results.md): results go
   back through the team's own receiver; Loom reads trackers only
 - [Record contract](record-contract.md): tables, columns, aliases, mapping mode, sources
+- [Tracker binding over Loom's store](loom-store.md): the contract from Loom's own
+  documents, facets and links
 - [History and PRs](../code-index/history-and-prs.md): the code-plane ops that read a tracker
 - [Adding repositories](../code-index/repositories.md)
 - [The dashboard](../dashboard.md)

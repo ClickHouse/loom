@@ -43,8 +43,8 @@ from loom import cli as sdk_cli
 from pydantic_core import PydanticUndefined
 
 from server import cli
-from server.cli import app
-from server.cli.login import SDK_COMMANDS
+from server.cli import _entrypoint
+from server.cli.login import SDK_COMMANDS, SHARED_FAMILIES
 from server.settings import settings
 
 _SNAPSHOTS = Path(__file__).parent / "snapshots"
@@ -62,8 +62,8 @@ class _Captured(Exception):
 
 def _build_parser(monkeypatch: pytest.MonkeyPatch, home: Path) -> argparse.ArgumentParser:
     # Defaults read from the environment (`serve --host`, `--base-url`,
-    # `--token`, ...) or from settings (`--org` = tracker_org) at build time
-    # are pinned at their declared fallbacks, whatever the shell or CI sets.
+    # `--token`, ...) or from settings at build time are pinned at their
+    # declared fallbacks, whatever the shell or CI sets.
     for var in [k for k in os.environ if k.startswith("LOOM_")]:
         monkeypatch.delenv(var, raising=False)
     # `--server-url` defaults read ~/.loom/config.json: an empty home.
@@ -74,7 +74,7 @@ def _build_parser(monkeypatch: pytest.MonkeyPatch, home: Path) -> argparse.Argum
     monkeypatch.setenv("COLUMNS", "100")
     monkeypatch.setenv("LINES", "50")
     monkeypatch.setenv("NO_COLOR", "1")  # 3.14 argparse colours help on a tty
-    monkeypatch.setattr(app, "_load_dotenv_like_the_container", lambda: None)
+    monkeypatch.setattr(_entrypoint, "_load_dotenv_like_the_container", lambda _path: None)
 
     def _capture(self: argparse.ArgumentParser, *_a: Any, **_k: Any) -> Any:
         raise _Captured(self)
@@ -97,7 +97,9 @@ def _subcommands(parser: argparse.ArgumentParser) -> Any:
 def _graft_sdk(parser: argparse.ArgumentParser) -> None:
     """Put the SDK's parser of each SDK command in place of its stub. The stub's key
     keeps its place and the root's help rows stay, so `loom --help` reads as `main`
-    prints it. The program name is `loom`, the command as it is typed."""
+    prints it. The program name is `loom`, the command as it is typed. A family both
+    packages hold (`SHARED_FAMILIES`) keeps the server's subcommands after the SDK's, as
+    `main` routes them to the server's."""
     sdk = _subcommands(sdk_cli.build_parser("loom")).choices
     only_stubs = sorted(set(SDK_COMMANDS) - set(sdk))
     only_sdk = sorted(set(sdk) - set(SDK_COMMANDS))
@@ -107,6 +109,10 @@ def _graft_sdk(parser: argparse.ArgumentParser) -> None:
     )
     choices = _subcommands(parser).choices
     for name in SDK_COMMANDS:
+        if name in SHARED_FAMILIES:
+            words = _subcommands(sdk[name]).choices
+            for word, sub in _subcommands(choices[name]).choices.items():
+                words.setdefault(word, sub)
         choices[name] = sdk[name]
 
 
@@ -289,3 +295,11 @@ def test_a_positional_that_may_take_no_value_pins_no_required() -> None:
     }
     required = {dest: _action(action)["required"] for dest, action in pinned.items()}
     assert required == {"fields": None, "command": None, "tag": True, "name": True}
+
+
+def test_loom_help_lists_each_command_once(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Fails when `loom --help` prints the brace list of every command name, in its usage
+    line and again above the commands, beside the one list of commands with their help."""
+    text = _build_parser(monkeypatch, tmp_path).format_help()
+    assert text.startswith("usage: loom [-h] [--version] COMMAND ...")
+    assert "{login," not in text

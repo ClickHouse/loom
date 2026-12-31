@@ -14,7 +14,9 @@ import pytest
 
 import server.memory.app.context_pack as ctx
 import server.memory.app.working_memory as wm
+from server.core import request_work
 from server.core.naming import SENTINEL
+from server.memory.api.models_context import ContextPackInput
 
 
 def _pack_input(**kw: Any) -> SimpleNamespace:
@@ -57,9 +59,10 @@ def _store(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
 
 
 def test_a_session_pack_reaches_the_agents_blocks_narrowest_first(_store) -> None:
-    blocks, rendered = asyncio.run(
+    blocks, lines = asyncio.run(
         ctx._working_memory_layers(_pack_input(session_id="s1", run_id="cc-s1"))
     )
+    rendered = "\n".join(lines)
     assert _store == [("s1", "cc-s1"), ("s1", SENTINEL), (SENTINEL, SENTINEL)]
     assert [b.block_key for b in blocks] == ["scratchpad", "plan", "session:loom", "loomcheck"]
     assert "run note" in rendered and "stale session copy" not in rendered
@@ -82,8 +85,8 @@ def test_block_content_is_escaped(monkeypatch: pytest.MonkeyPatch) -> None:
         )
 
     monkeypatch.setattr(wm, "handle_working_memory_render", _render)
-    _, rendered = asyncio.run(ctx._working_memory_layers(_pack_input()))
-    assert rendered == '<working-memory block="a&quot;b">&lt;x&gt; & y</working-memory>'
+    _, lines = asyncio.run(ctx._working_memory_layers(_pack_input()))
+    assert lines == ['<working-memory block="a&quot;b">&lt;x&gt; & y</working-memory>']
 
 
 def test_a_named_bookmark_keeps_other_projects_bookmarks_out(_store, monkeypatch) -> None:
@@ -114,3 +117,49 @@ def test_a_named_bookmark_keeps_other_projects_bookmarks_out(_store, monkeypatch
         "session:example-private",
         "loomcheck",
     ]
+
+
+def test_the_pack_notes_only_the_blocks_its_section_carries(monkeypatch) -> None:
+    """Fails when a block the section leaves out is noted for the run's record: a session
+    block whose key the run layer holds, another project's bookmark, or one past the
+    section's trim. Its label would then narrow the run's later writes."""
+    layers = {
+        ("s1", "cc-s1"): [("scratchpad", "run note", 1)],
+        ("s1", SENTINEL): [("scratchpad", "older copy", 2), ("plan", "p" * 400, 3)],
+        (SENTINEL, SENTINEL): [("session:other", "other repo", 4), ("loomcheck", "done", 5)],
+    }
+
+    async def _render(inp: Any) -> Any:
+        blocks = []
+        for key, content, set_id in layers.get((inp.session_id, inp.run_id), []):
+            block = SimpleNamespace(block_key=key, content=content)
+            block._row = {"namespace": "n~derived", "label_set_id": set_id, "reach_removed": []}
+            blocks.append(block)
+        return SimpleNamespace(blocks=blocks)
+
+    noted: list[int] = []
+    monkeypatch.setattr(wm, "handle_working_memory_render", _render)
+    monkeypatch.setattr(
+        request_work,
+        "note_served_row",
+        lambda ns, *, label_set_id, reach_removed: noted.append(label_set_id),
+    )
+    st = ctx._PackState(
+        ContextPackInput(
+            org="o",
+            namespace="n",
+            agent="claude-code",
+            session_id="s1",
+            run_id="cc-s1",
+            session_block="session:loom",
+            section_token_budgets={"working_memory": 80},
+        ),
+        {},
+    )
+
+    asyncio.run(ctx._pack_working_memory(st))
+
+    # The trim cuts inside `plan`, which the section carries in part; `loomcheck` is past it.
+    assert st.section_meta["working_memory"]["truncated"]
+    assert "loomcheck" not in st.sections["working_memory"]
+    assert noted == [1, 3]

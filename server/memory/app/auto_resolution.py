@@ -3,8 +3,10 @@
 Each automatic path that retires rows (`status='superseded'`) records them once,
 after the retirement: one hash-only `memory.auto_supersede` audit row per
 `MAX_ENTRIES` rows, naming each row, the row it retired behind and the reason.
-`memory.restore` undoes one. A row whose standing is above the row that would retire it
-is left live instead: the pair is flagged for review and the refusal recorded
+`memory.restore` undoes one. The automatic clean-up (`clean_up_pass`) expires its rows
+instead, records them before it does, and is undone by `memory.touch` with `clear_expiry`
+until the expiry sweep, then by `memory.restore`. A row whose standing is above the row that
+would retire it is left live instead: the pair is flagged for review and the refusal recorded
 (`refuse_outranked`). See "Automatic retirements" in
 docs/features/memory/conflicts-and-refusal.md."""
 
@@ -12,7 +14,7 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -25,6 +27,8 @@ from server.memory.api.models_crud import (
 from server.memory.app.projection_errors import ProjectionScope
 from server.memory.domain import standing
 from server.memory.domain.temporal_sql import LIVE_STATUSES
+from server.memory.store import protection_gate
+from server.operations.reply_shape import ReplyResume
 
 if TYPE_CHECKING:
     from server.memory.store import MemoryRow
@@ -43,6 +47,9 @@ VALUE_UPDATE = "value_update"
 KEPT_IN_REVIEW = "kept_in_review"
 # Not automatic: decision.record `supersedes` retires the decisions its caller names.
 DECISION_SUPERSEDES = "decision_supersedes"
+# The automatic clean-up expired it (`clean_up_pass`): no row stands in front of it.
+CLEAN_UP_MISLEADING = "clean_up_misleading"
+CLEAN_UP_UNUSED = "clean_up_unused"
 
 # A retirement a path refused: the rows it left live, each flagged for review beside the
 # row that would have retired it.
@@ -73,6 +80,8 @@ _ENTRY_FIELDS = (
     "applied_policy",
     "winner_capture_origin",
     "retired_capture_origin",
+    # Why the clean-up report listed the row, in its words and counts.
+    "detail",
 )
 
 
@@ -82,9 +91,9 @@ _KEPT_FIELDS = ("memory_id", "memory_key", "agent", "user_id", "session_id")
 
 def retired_entry(row: Mapping[str, Any] | Any, **extra: Any) -> dict[str, str]:
     """The audit entry for one retired row (a dict or a `MemoryRow`): ids, keys,
-    identity, the label (the conflict resolver's `update`) and the resolver's judge_*
-    fields. Any other field, the value and the row's own `confidence` first, is
-    dropped."""
+    identity, the label (the conflict resolver's `update`), the resolver's judge_*
+    fields and the clean-up's `detail`. Any other field, the value and the row's own
+    `confidence` first, is dropped."""
     src = dict(row) if isinstance(row, Mapping) else {f: getattr(row, f, "") for f in _ENTRY_FIELDS}
     src.update(extra)
     out: dict[str, str] = {}
@@ -99,13 +108,14 @@ def retired_entry(row: Mapping[str, Any] | Any, **extra: Any) -> dict[str, str]:
 class RetirementTracker:
     """Which rows a supersession actually retired, for the record.
 
-    Pass `skip`, `written` and `unconfirmed` to `supersede_duplicates` /
-    `write_versions_by_ids`. `skip` refuses a row `base` refuses
+    `retire` runs `supersede_duplicates` / `write_versions_by_ids` with its `skip`,
+    `written` and `unconfirmed`. `skip` refuses a row `base` refuses
     (`server.memory.domain.lock`), a pinned row, a row that is no longer live
-    (`LIVE_STATUSES`) and a row whose standing is above the row it would retire behind
+    (`LIVE_STATUSES`), a row whose standing is above the row it would retire behind
     (`behind`: victim id -> that row's standing, from `app.standing.behind`; a victim
-    it does not name is judged against the lowest). `written` hears the rows whose
-    retirement the re-read confirmed, `unconfirmed` those it could not tell about.
+    it does not name is judged against the lowest) and a row only a person may retire
+    (`protected` keeps their ids). `written` hears the rows whose retirement the re-read
+    confirmed, `unconfirmed` those it could not tell about.
     `retired(victims)` keeps the victims among both, the second marked `unconfirmed`,
     so a refused, vanished, overtaken or never-written row is never recorded. `rows`
     holds the written rows themselves, for a caller with no victim list of its own;
@@ -119,10 +129,34 @@ class RetirementTracker:
     ) -> None:
         self._base = base
         self._behind = behind or {}
+        self._persons: Callable[[MemoryRow], bool] = lambda _row: False
         self.ids: set[str] = set()
         self.unconfirmed_ids: set[str] = set()
         self.rows: list[Mapping[str, Any]] = []
         self.outranked: list[MemoryRow] = []
+        self.protected: set[str] = set()
+
+    async def retire[T](
+        self, write: Callable[..., Awaitable[T]], *, org: str, namespace: str, ch: Any
+    ) -> T:
+        """Run `write`, one batch of retirements in the namespace, with the rows only a
+        person may retire left live: a commit refused for a row protected since the read
+        judges the batch again (`protection_gate.rejudged`)."""
+
+        async def once() -> T:
+            self._persons = await protection_gate.skipper(org, namespace, "retire", ch=ch)
+            self.outranked.clear()  # `skip` finds again what a refused pass added
+            return await write(
+                namespace=namespace,
+                ch=ch,
+                skip=self.skip,
+                # Read-your-writes: a lagging replica's row would be rebuilt over a revision.
+                strong=True,
+                on_written=self.written,
+                on_unconfirmed=self.unconfirmed,
+            )
+
+        return await protection_gate.rejudged(once)
 
     def skip(self, row: MemoryRow) -> bool:
         # Only a live row moves to `superseded`; any other is already retired (or
@@ -138,6 +172,9 @@ class RetirementTracker:
         successor = self._behind.get(str(row.memory_id), standing.LOWEST)
         if standing.outranks(standing.of_row(row), successor):
             self.outranked.append(row)
+            return True
+        if self._persons(row):
+            self.protected.add(str(row.memory_id))
             return True
         return False
 
@@ -199,25 +236,32 @@ def kept_entry(
 
 async def refuse_outranked(
     *, org: str, namespace: str, kept: Sequence[Mapping[str, str]], path: str
-) -> None:
+) -> set[str]:
     """What a refused retirement leaves (`kept`: `kept_entries`): each row and the row
     that would have retired it are flagged `conflicted` for review, then recorded
-    (`record_refusals`). Nothing kept writes nothing. Never raises: both rows stay live
-    either way."""
+    (`record_refusals`). Nothing kept writes nothing. Returns the successors the flag
+    landed on: not one whose flag raised, that was replaced or retired first, or that is
+    stored in a derived shadow, whose rows are recorded but never flagged
+    (`mark_peers_conflicted`). Never raises: both rows stay live either way."""
     from server.memory.app.conflicts import mark_peers_conflicted
 
     by_successor: dict[str, list[str]] = {}
     for entry in kept:
         if entry.get("successor"):
             by_successor.setdefault(entry["successor"], []).append(entry["memory_id"])
+    flagged: set[str] = set()
     for successor, peer_ids in by_successor.items():
         try:
-            await mark_peers_conflicted(
+            landed = await mark_peers_conflicted(
                 org=org, new_memory_id=successor, peer_ids=peer_ids, namespace=namespace
             )
         except Exception as e:  # noqa: BLE001 — the rows stay live; the record still names them
             log.warning("auto_resolution: flagging a refused retirement failed: %s", e)
+            continue
+        if landed == "conflict":
+            flagged.add(successor)
     await record_refusals(org=org, namespace=namespace, kept=kept, path=path)
+    return flagged
 
 
 async def record_refusals(
@@ -266,9 +310,9 @@ async def record_auto_supersessions(
     reason: str,
     request_id: str | None = None,
 ) -> bool:
-    """`memory.auto_supersede` audit rows for the rows one path just retired, one per
-    `MAX_ENTRIES` of them. `retired`: dicts with `memory_id`, `memory_key`, `agent`,
-    `user_id`, `session_id`, `superseded_by` and optionally `label` /
+    """`memory.auto_supersede` audit rows for the rows one path just retired, or is about to
+    expire, one per `MAX_ENTRIES` of them. `retired`: dicts with `memory_id`, `memory_key`,
+    `agent`, `user_id`, `session_id`, `superseded_by` and optionally `label` /
     `superseded_by_key`. Nothing to record writes nothing. Never raises; False when a
     row was not written."""
     left = await unrecorded(
@@ -497,36 +541,83 @@ def retirements_in(ts: datetime, subject: str) -> list[MemoryAutoRetirement]:
     return out
 
 
+# The input fields of `memory.auto_retirements` that decide no row, which its cursor is not
+# bound to: the page's size and position and the reply's shape (`ReplyResume`).
+_PAGE_ARGUMENTS = frozenset({"org", "limit", "cursor", *ReplyResume.model_fields})
+
+
+def retirements_scope(input: MemoryAutoRetirementsInput) -> list[str]:
+    """What the cursor of a `memory.auto_retirements` page is bound to
+    (`audit_pages.scope`): the caller, its read scope and every argument that decides the
+    rows, so it pages no other listing."""
+    from server.identity.app.request_scope import request_scope
+    from server.insights.app import audit_pages
+
+    scope = request_scope()
+    sent = input.model_dump(mode="json", exclude=set(_PAGE_ARGUMENTS))
+    filters = [sent, scope.scope, scope.user_id, scope.session_id]
+    return audit_pages.scope("memory.auto_retirements", input.org, filters)
+
+
 async def handle_memory_auto_retirements(
     input: MemoryAutoRetirementsInput,
 ) -> MemoryAutoRetirementsOutput:
     """memory.auto_retirements: the `memory.auto_supersede` records of the namespace,
-    one row per retired memory inside the request's read scope. A call reads at most
-    `limit` records and stops after the record that brings the page to `limit` rows, so a
-    page can hold more than `limit` rows (a record is never split) or, when the scope
-    leaves records out, fewer with `next_cursor` set."""
+    one row per retired memory inside the request's read scope. A page ends after the
+    record that brings it to `limit` rows, and after the other records of that record's
+    write, so it can hold more than `limit` rows: a record is never split. A record whose
+    labels the caller's label scope does not admit, or whose every entry the read scope
+    leaves out, takes no place: the page reads on past it until it holds `limit` rows and
+    another record follows, or the records end (`audit_pages.filled`), and its cursor is
+    sealed, so neither tells of such a record."""
     from server.identity.app.request_scope import request_scope
-    from server.insights.app.audit import namespace_events, record_cursor
+    from server.insights.app import audit_pages
+    from server.insights.app.audit import served_events
 
     scope = request_scope()
     # The Auto-resolved tab's window (AUTO_RESOLVED_WINDOW_MS in frontend/src/api/audit.ts).
     since = input.since or datetime.now(UTC) - timedelta(days=30)
-    records = await namespace_events(
+    listing = retirements_scope(input)
+    after = audit_pages.opened(listing, input.cursor) if input.cursor else None
+
+    # The rows of each record `keep` serves, in the order it serves them: `cut` is given those
+    # records, so each record is parsed once.
+    kept_rows: list[list[MemoryAutoRetirement]] = []
+
+    async def keep(records: list[Any]) -> list[Any]:
+        served = []
+        for record in records:
+            rows = [
+                r
+                for r in retirements_in(record.ts, record.subject)
+                if row_in_read_scope(scope, r.user_id, r.session_id)
+            ]
+            if rows:
+                served.append(record)
+                kept_rows.append(rows)
+        return served
+
+    def cut(records: list[Any]) -> tuple[list[Any], bool]:
+        held = 0
+        for i, record in enumerate(records):
+            held += len(kept_rows[i])
+            if held >= input.limit:
+                end = i + 1
+                while end < len(records) and audit_pages.same_write(records[end], record):
+                    end += 1
+                return records[:end], end < len(records)
+        return records, False
+
+    records, nxt = await served_events(
         input.org,
         input.namespace,
         EVENT_TYPE,
         since=since,
-        cursor=input.cursor,
-        limit=input.limit + 1,  # +1 to tell whether an older page exists
+        after=after,
+        size=input.limit,
+        keep=keep,
+        cut=cut,
     )
-    rows: list[MemoryAutoRetirement] = []
-    read = 0
-    for record in records[: input.limit]:
-        if len(rows) >= input.limit:
-            break
-        read += 1
-        for r in retirements_in(record.ts, record.subject):
-            if row_in_read_scope(scope, r.user_id, r.session_id):
-                rows.append(r)
-    next_cursor = record_cursor(records[read - 1]) if read < len(records) else None
+    rows = [r for record_rows in kept_rows[: len(records)] for r in record_rows]
+    next_cursor = audit_pages.seal(listing, nxt) if nxt is not None else None
     return MemoryAutoRetirementsOutput(rows=rows, next_cursor=next_cursor)

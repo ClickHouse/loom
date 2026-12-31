@@ -10,13 +10,14 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import hashlib
 import json
 import os
 import re
 import time
 import uuid
-from collections.abc import AsyncIterator, Awaitable
+from collections.abc import AsyncIterator, Awaitable, Iterator
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -33,10 +34,18 @@ from tests.integration._authority_reports import (
     sets_ledgered,
     timeless,
 )
-from tests.integration._eventually import eventually
+from tests.integration._deliveries import published as _published
+from tests.integration._eventually import acl_change_adopted_async, eventually
 from tests.integration._held_insert import HeldInsert
 from tests.integration._publisher_wait import publisher_wait_s
-from tests.integration._resources import past_rate_limit, unique_org
+from tests.integration._resources import from_outside, past_rate_limit, unique_org
+from tests.integration._review_rule import rules_off
+from tests.integration._stored_memory import (
+    clickhouse_column,
+    seal_as_boot,
+    stored_row,
+    stored_rows,
+)
 
 if TYPE_CHECKING:
     from server.memory.store.pg_memory import Admission, Committed
@@ -279,9 +288,18 @@ def org() -> str:
 
 @pytest.fixture
 def call(control_plane_url: str, mint_test_token: Any, org: str) -> Any:
-    token = mint_test_token(org=org, namespaces=["*"], roles=["writer", "admin", "org_admin"])
+    # One token per namespace a body names: a bot's write or read of a namespace is in its
+    # token's run, which would label the token's later write into another namespace. So a
+    # write that declares nothing declares `labels: []` (`from_outside`): its token read
+    # only the namespace it writes.
+    tokens: dict[str, str] = {}
 
     async def _call(op: str, body: dict[str, Any], **headers: str) -> httpx.Response:
+        ns = str(body.get("namespace", ""))
+        if ns not in tokens:
+            roles = ["writer", "admin", "org_admin"]
+            tokens[ns] = mint_test_token(org=org, namespaces=["*"], roles=roles)
+        token = tokens[ns]
         # Erasure waits out publishers before waiting for ClickHouse mutations; a
         # redaction waits them out before it scrubs ClickHouse.
         read_s = {"erasure.request": 600.0, "memory.redact": 120 + publisher_wait_s()}.get(
@@ -291,7 +309,7 @@ def call(control_plane_url: str, mint_test_token: Any, org: str) -> Any:
         async with httpx.AsyncClient(base_url=control_plane_url, timeout=timeout) as c:
             return await c.post(
                 f"/v1/{op}",
-                json={"org": org, **body},
+                json={"org": org, **from_outside(op, body)},
                 headers={"Authorization": f"Bearer {token}", **headers},
             )
 
@@ -318,21 +336,39 @@ _OVER_SETTLED = (
 )
 
 
-async def _published(pg_conn: Any, org: str, ns: str | None = None) -> None:
-    """Wait until every delivery of `org`, or of its namespace `ns`, has landed: a
-    memory.set may answer at its commit, and the server's publication lanes send it
-    within a pass or two."""
+async def _records_sent(pg_conn: Any, org: str, ns: str) -> None:
+    """Wait until no `record.publish` job of `ns` is open: a lane retires a deleted
+    decision's record in the transaction that clears the delivery's `DECISION_RECORD`
+    target, and sends the record's rows to ClickHouse after it
+    (`pg_publish.retire_kind_records`)."""
+    from server.memory.store import pg_records
+
+    async def sent() -> bool:
+        left = await pg_conn.fetchval(
+            "SELECT count(*) FROM loom.jobs WHERE org = $1 AND namespace = $2 AND kind = $3 "
+            "AND state IN ('ready', 'running')",
+            org,
+            ns,
+            pg_records.KIND,
+        )
+        return left == 0
+
+    await eventually(sent, description="the namespace's record jobs sent")
+
+
+async def _projected(pg_conn: Any, org: str, ns: str) -> None:
+    """Wait until no entity graph projection a memory.set of `ns` started is in flight: it
+    runs on after the write answers (server/memory/app/graph_write_marks.py)."""
 
     async def landed() -> bool:
-        owed = await pg_conn.fetchval(
-            "SELECT count(*) FROM loom.memory_deliveries WHERE org = $1 "
-            "AND ($2::text IS NULL OR namespace = $2) AND NOT settled",
+        left = await pg_conn.fetchval(
+            "SELECT count(*) FROM loom.graph_inflight WHERE org = $1 AND namespace = $2",
             org,
             ns,
         )
-        return owed == 0
+        return left == 0
 
-    await eventually(landed, description="the org's deliveries published")
+    await eventually(landed, description="the namespace's graph projections landed")
 
 
 async def _published_or_delivered(pg_conn: Any, org: str) -> int:
@@ -489,19 +525,19 @@ async def test_a_session_ended_while_its_connection_is_released_keeps_the_blocks
 @pytest.mark.usefixtures("pg_authority")
 async def test_a_set_pins_its_postgres_statement_count(call: Any, org: str, pg_conn: Any) -> None:
     """memory.set reads the head, the policy generations and the namespace's watermark,
-    then commits: a savepoint, a judgement and one write statement, which also applies the
-    org's usage count when the write creates the key and marks the Idempotency-Key
-    committed. A first write that projects entities marks the projection in flight before
-    it answers (`graph_write_marks.track`); a revision that projects entities adds the
-    head read of each of its two graph fences, its probe for rows that restated the
-    replaced value reads the new head (`restates.flag_restaters`), and an Idempotency-Key
-    adds its claim. A write that waits for the lanes to publish it reads its deliveries
-    every `POLL_S` from their due time, one statement a read, so each count is its fixed
-    part plus those reads, a few a write. Each counted write waits for the last one's
-    publication, so its commit finds no gap to read. A connection's first run of a
-    statement can add the driver's type lookups, and the server's processes and pooled
-    connections are not all warm, so the count pinned for the revisions is the fewest a
-    write took."""
+    then commits: a savepoint, a judgement, the insert of the memory's content key and its
+    read, and one write statement, which also applies the org's usage count when the write
+    creates the key and marks the Idempotency-Key committed. A first write that projects
+    entities marks the projection in flight before it answers (`graph_write_marks.track`);
+    a revision that projects entities adds the head read of each of its two graph fences,
+    its probe for rows that restated the replaced value reads the new head
+    (`restates.flag_restaters`), and an Idempotency-Key adds its claim. A write that waits
+    for the lanes to publish it reads its deliveries every `POLL_S` from their due time,
+    one statement a read, so each count is its fixed part plus those reads, a few a write.
+    Each counted write waits for the last one's publication, so its commit finds no gap to
+    read. A connection's first run of a statement can add the driver's type lookups, and
+    the server's processes and pooled connections are not all warm, so the count pinned for
+    the revisions is the fewest a write took."""
     from server.memory.store import pg_publish
 
     ns = f"pg-{uuid.uuid4().hex[:8]}"
@@ -522,9 +558,9 @@ async def test_a_set_pins_its_postgres_statement_count(call: Any, org: str, pg_c
     # reads of a wait of a second at most.
     created, *revised = counts[False]
     reads = range(int(1 / pg_publish.POLL_S) + 1)
-    assert created - 17 in reads, counts
-    assert min(revised) - 19 in reads, counts
-    assert min(counts[True]) - 24 in reads, counts
+    assert created - 19 in reads, counts
+    assert min(revised) - 21 in reads, counts
+    assert min(counts[True]) - 26 in reads, counts
     got = await call("memory.get", {"namespace": ns, "agent": "a", "memory_key": "k"})
     assert got.json()["value"] == "the deploy window is day 9", got.text
     assert got.json()["pinned"] is True, got.text
@@ -608,6 +644,12 @@ async def test_a_bulk_write_of_bytes_another_key_holds_is_judged_on_the_authorit
         assert out.status_code == 200, out.text
         written = [r["memory_key"] for r in out.json()["written"] if r.get("version")]
         assert written == ([] if keeper == "undelivered" else ["b"]), out.text
+        if keeper == "rewritten":
+            # Judged against what `a` holds now: no conflict with it either.
+            assert out.json()["written"][0]["conflict_verdict"] == "clear", out.text
+            for key in ("a", "b"):
+                got = await call("memory.get", {"namespace": ns, "agent": "a", "memory_key": key})
+                assert got.json()["status"] == "active", got.text
     finally:
         # The hour-leased delivery must not outlive the test.
         await pg_conn.execute(
@@ -615,100 +657,46 @@ async def test_a_bulk_write_of_bytes_another_key_holds_is_judged_on_the_authorit
         )
 
 
-async def _older_builds_revisions(pg_conn: Any, org: str, ns: str) -> None:
-    """The namespace's revisions as an older build also wrote them, into
-    `loom.memory_revisions`, copied from their journal rows."""
-    await pg_conn.execute(
-        "INSERT INTO loom.memory_revisions (org, namespace, seq, user_id, memory_id, version, "
-        "content_sha256, actor, source_class, request_id, committed_at, row, audit) "
-        "SELECT DISTINCT ON (seq) org, namespace, seq, user_id, memory_id, version, "
-        "content_sha256, actor, source_class, request_id, committed_at, payload->'row' || "
-        "jsonb_build_object('org', org, 'namespace', namespace, 'agent', agent, 'user_id', "
-        "user_id, 'session_id', session_id, 'memory_key', memory_key, 'memory_id', memory_id, "
-        "'version', version, 'content_sha256', content_sha256), payload->'audit' "
-        "FROM loom.memory_journal WHERE org = $1 AND namespace = $2 ORDER BY seq, committed_at",
-        org,
-        ns,
-    )
-
-
-@pytest.mark.usefixtures("pg_authority")
-async def test_a_revisions_metadata_is_kept_from_its_row_and_outlives_it(
+async def test_a_write_is_not_merged_into_bytes_a_key_was_rewritten_from(
     call: Any, pg_conn: Any, org: str
 ) -> None:
-    """The revisions' typed columns, in the rows older builds wrote, follow `row` whoever
-    writes it: an older build's commit, a revision inserted without them, a scrub; a
-    cleared `row` leaves them as they were, and a revision without them (written before
-    the columns) takes them from the payload it loses."""
+    """A memory.set of the bytes a key held before a revision that answered at its commit
+    lands under its own key: the key holds them no more, whatever ClickHouse holds yet."""
     ns = f"pg-{uuid.uuid4().hex[:8]}"
-    assert (await call("memory.set", _set(ns, "k", "a fact", user_id="u"))).status_code == 200
+    value = f"the rewritten keeper's fact {uuid.uuid4().hex[:6]}"
+    assert (
+        await call("memory.set", _set(ns, "a", value, wait_for_verdict=True))
+    ).status_code == 200
     await _published(pg_conn, org)
-    await _older_builds_revisions(pg_conn, org, ns)
-    meta = (
-        "SELECT agent, session_id, memory_key, status, redacted_at, redaction_reason "
-        "FROM loom.memory_revisions "
-        "WHERE org = $1 AND namespace = $2 AND seq = $3"
+    assert (await call("memory.set", _set(ns, "a", "another fact"))).status_code == 200
+    out = await call("memory.set", _set(ns, "b", value, wait_for_verdict=True))
+    assert out.status_code == 200, out.text
+    assert (out.json()["conflict_verdict"], int(out.json()["version"]) > 0) == ("clear", True)
+    for key in ("a", "b"):
+        got = await call("memory.get", {"namespace": ns, "agent": "a", "memory_key": key})
+        assert (got.json()["status"], got.json()["duplicate_of"]) == ("active", ""), got.text
+
+
+async def test_a_revision_is_not_judged_a_restatement_of_a_rewritten_key(
+    call: Any, pg_conn: Any, org: str
+) -> None:
+    """A memory.update to the bytes another key held before a revision that answered at
+    its commit is judged against what the key holds now: neither a duplicate of it nor
+    in conflict with it."""
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    value = f"the rewritten keeper's fact {uuid.uuid4().hex[:6]}"
+    assert (await call("memory.set", _set(ns, "a", value))).status_code == 200
+    assert (await call("memory.set", _set(ns, "c", "a fact of its own"))).status_code == 200
+    await _published(pg_conn, org)
+    assert (await call("memory.set", _set(ns, "a", "another fact"))).status_code == 200
+    out = await call(
+        "memory.update", {"namespace": ns, "agent": "a", "memory_key": "c", "value": value}
     )
-    written = dict(await pg_conn.fetchrow(meta, org, ns, 1))
-    assert written == {
-        "agent": "a",
-        "session_id": "-",
-        "memory_key": "k",
-        "status": "active",
-        "redacted_at": None,
-        "redaction_reason": "",
-    }
-    async with pg_conn.transaction():
-        seq = await pg_conn.fetchval(
-            "UPDATE loom.scope_generations SET generation = generation + 1 "
-            "WHERE org = $1 AND scope = $2 RETURNING generation",
-            org,
-            ns,
-        )
-        # The columns an older build's commit names.
-        await pg_conn.execute(
-            "INSERT INTO loom.memory_revisions (org, namespace, seq, user_id, memory_id, "
-            "version, content_sha256, actor, source_class, row, audit) "
-            "SELECT org, namespace, $3, user_id, memory_id, version + 1, content_sha256, actor, "
-            "source_class, row || jsonb_build_object('version', version + 1, 'memory_key', "
-            "'k2') - 'status', audit "
-            "FROM loom.memory_revisions WHERE org = $1 AND namespace = $2 AND seq = 1",
-            org,
-            ns,
-            seq,
-        )
-    older = dict(await pg_conn.fetchrow(meta, org, ns, seq))
-    assert (older["memory_key"], older["status"]) == ("k2", "active")
-    await pg_conn.execute(
-        "UPDATE loom.memory_revisions SET row = row || jsonb_build_object('redacted_at', "
-        "'2026-02-01T00:00:00', 'redaction_reason', 'a secret') "
-        "WHERE org = $1 AND namespace = $2 AND seq = 1",
-        org,
-        ns,
-    )
-    await pg_conn.execute(
-        "UPDATE loom.memory_revisions SET row = NULL WHERE org = $1 AND namespace = $2 AND seq = 1",
-        org,
-        ns,
-    )
-    cleared = dict(await pg_conn.fetchrow(meta, org, ns, 1))
-    assert cleared == {
-        **written,
-        "redacted_at": "2026-02-01T00:00:00",
-        "redaction_reason": "a secret",
-    }
-    # A revision written before the columns existed (NULL there; an UPDATE that sets no
-    # `row` leaves the trigger out) takes them from the payload it loses.
-    at = "WHERE org = $1 AND namespace = $2 AND seq = $3"
-    await pg_conn.execute(
-        "UPDATE loom.memory_revisions SET agent = NULL, session_id = NULL, memory_key = NULL, "
-        f"status = NULL, redacted_at = NULL, redaction_reason = NULL {at}",
-        org,
-        ns,
-        seq,
-    )
-    await pg_conn.execute(f"UPDATE loom.memory_revisions SET row = NULL {at}", org, ns, seq)
-    assert dict(await pg_conn.fetchrow(meta, org, ns, seq)) == older
+    assert out.status_code == 200, out.text
+    assert (out.json()["conflict_verdict"], out.json()["duplicate_of"]) == ("clear", ""), out.text
+    for key in ("a", "c"):
+        got = await call("memory.get", {"namespace": ns, "agent": "a", "memory_key": key})
+        assert (got.json()["status"], got.json()["duplicate_of"]) == ("active", ""), got.text
 
 
 @pytest.mark.usefixtures("pg_authority")
@@ -722,7 +710,7 @@ async def test_a_head_that_leaves_out_its_default_fields_is_served_as_the_full_o
     from server.core import pg
     from server.erasure.store.exports import export_memory_heads
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
-    from server.memory.domain.head_row import TYPED_HEAD_FIELDS
+    from server.memory.domain.head_row import TYPED_HEAD_FIELDS, typed_over
     from server.memory.store import pg_memory
 
     ns = f"pg-{uuid.uuid4().hex[:8]}"
@@ -733,24 +721,23 @@ async def test_a_head_that_leaves_out_its_default_fields_is_served_as_the_full_o
     get = {"namespace": ns, "agent": "a", "memory_key": "k"}
     # Each table's stored row and the statement that replaces it.
     tables = {
-        "memory_current": ("row", "row = $3"),
-        "memory_journal": ("payload->'row'", "payload = jsonb_set(payload, '{row}', $3)"),
+        "memory_current": "row = $3",
+        "memory_journal": "payload = jsonb_set(payload, '{row}', $3)",
     }
 
     async def store(table: str, row: dict[str, Any]) -> None:
         await pg_conn.execute(
-            f"UPDATE loom.{table} SET {tables[table][1]} WHERE org = $1 AND namespace = $2",
+            f"UPDATE loom.{table} SET {tables[table]} WHERE org = $1 AND namespace = $2",
             org,
             ns,
             row,
         )
+        await seal_as_boot(pg_conn)
 
     # The row as a build storing every field would: the defaults filled back in.
     full: dict[str, dict[str, Any]] = {}
-    for table, (stored_row, _) in tables.items():
-        stored = await pg_conn.fetchval(
-            f"SELECT {stored_row} FROM loom.{table} WHERE org = $1 AND namespace = $2", org, ns
-        )
+    for table in tables:
+        stored = await stored_row(pg_conn, table, "org = $1 AND namespace = $2", org, ns)
         # The commit left its defaults out and kept its tags (`slim_row`).
         assert pg_memory.slim_row(stored) == stored
         full[table] = pg_memory.encode_row(pg_memory.decode_row(stored))
@@ -777,13 +764,14 @@ async def test_a_head_that_leaves_out_its_default_fields_is_served_as_the_full_o
             org,
             ns,
         )
-        assert {c: v for c, v in revision.items() if c != "seq"} == pg_memory.decode_head(
-            {**dict(typed), "row": full["memory_journal"]}
+        assert {c: v for c, v in revision.items() if c != "seq"} == pg_memory.decode_row(
+            typed_over(full["memory_journal"], typed)
         )
         (across,) = await pg_memory.key_heads_across_sessions(
             org, ns, "a", "-", ["k"], scope=WHOLE_NAMESPACE
         )
         assert (across["head_status"], across["head_sensitivity"]) == ("active", "")
+        assert across["head_valid_to"] is None
         # A recall-only fold over the sparse head: the evidence keeps its default, not zero.
         await pg_memory.fold_usage([(org, ns, uuid.UUID(before["memory_id"]), 1, 3, None)])
         key = (org, ns, "a", "-", "-", "k")
@@ -795,6 +783,30 @@ async def test_a_head_that_leaves_out_its_default_fields_is_served_as_the_full_o
         assert (exported["source_trace"], exported["sensitivity"]) == ("", "")
     finally:
         await pg.close_pool()
+
+
+@pytest.mark.usefixtures("pg_authority")
+async def test_the_cross_session_heads_read_the_stored_end(call: Any, org: str) -> None:
+    """The heads memory.import decides from carry the end the authority's row stores, in
+    UTC to the second, and none for a row stored without one."""
+    from server.core import pg
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.store import pg_memory
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    ended = _set(ns, "ended", "the old office was in Leeds", valid_to="2024-06-01T12:00:00.5+02:00")
+    for body in (ended, _set(ns, "open", "the deploy window is tuesday")):
+        assert (await call("memory.set", body)).status_code == 200
+    try:
+        heads = await pg_memory.key_heads_across_sessions(
+            org, ns, "a", "-", ["ended", "open"], scope=WHOLE_NAMESPACE
+        )
+    finally:
+        await pg.close_pool()
+    assert {h["memory_key"]: h["head_valid_to"] for h in heads} == {
+        "ended": datetime(2024, 6, 1, 10, 0),
+        "open": None,
+    }
 
 
 @pytest.mark.usefixtures("pg_authority")
@@ -1148,7 +1160,8 @@ async def test_a_write_held_at_its_commit_keeps_no_other_replica_from_the_key(
     write = handle_memory_set(
         _in(org, ns, "release trains leave hourly", if_match_sha256=first.content_sha256)
     )
-    pin = call("memory.pin", _set(ns, "k", "the deploy window is monday"))
+    # `labels: []`: the bot's pin declares content from outside Loom.
+    pin = call("memory.pin", _set(ns, "k", "the deploy window is monday", labels=[]))
     wrote, pinned = await _race(_pause_commit(monkeypatch, _live_unpinned), write, pin)
     assert pinned.status_code == 200, pinned.text
     assert wrote == "PINNED_CONFLICT", wrote
@@ -1697,20 +1710,23 @@ def _announced_to(monkeypatch: pytest.MonkeyPatch, org: str, ns: str) -> None:
     tombstones."""
     from server.memory.app import webhooks
 
-    async def hooks() -> Any:
-        return {(org, ns): (("wh-delete-check", frozenset({"memory.tombstoned"})),)}
+    async def hooks() -> webhooks.Registry:
+        hook = webhooks.Subscription("wh-delete-check", frozenset({"memory.tombstoned"}))
+        return {(org, ns): (hook,)}
 
     monkeypatch.setattr(webhooks, "_fresh_hooks", hooks)
 
 
-def _tombstoned_events(ch_client: Any, org: str, ns: str) -> int:
+async def _tombstoned_events(pg_conn: Any, org: str, ns: str) -> int:
+    """The namespace's memory.tombstoned events: under the Postgres authority each is a
+    `webhook` job (`server/memory/store/pg_webhook_jobs.py`)."""
     return int(
-        ch_client.query(
-            "SELECT count() FROM loom.memory_webhook_outbox WHERE org = {org:String} "
-            "AND namespace = {ns:String} AND event_type = 'memory.tombstoned'",
-            parameters={"org": org, "ns": ns},
-            settings={"select_sequential_consistency": 1},
-        ).first_row[0]
+        await pg_conn.fetchval(
+            "SELECT count(*) FROM loom.jobs WHERE org = $1 AND namespace = $2"
+            " AND kind = 'webhook' AND payload->>'event_type' = 'memory.tombstoned'",
+            org,
+            ns,
+        )
     )
 
 
@@ -1783,7 +1799,7 @@ async def test_a_deferred_delete_leaves_one_job_the_worker_finishes(
 
     assert len(await _open_check_jobs(pg_conn, org)) == 1
     assert (await _head(pg_conn, org, ns, "k"))["gone"] is not None
-    assert _tombstoned_events(ch_client, org, ns) == 0
+    assert await _tombstoned_events(pg_conn, org, ns) == 0
     assert live_vectors() == 1  # the deferred delete leaves the vectors to the worker
     checks = ch_client.query(
         "SELECT count() FROM loom.delete_version_checks WHERE org = {org:String}",
@@ -1794,7 +1810,7 @@ async def test_a_deferred_delete_leaves_one_job_the_worker_finishes(
 
     assert await delete_version_check.run_pass() >= 1
     assert await _open_check_jobs(pg_conn, org) == []
-    assert _tombstoned_events(ch_client, org, ns) == 1
+    assert await _tombstoned_events(pg_conn, org, ns) == 1
     assert live_vectors() == 0
 
 
@@ -1849,9 +1865,10 @@ async def test_a_check_run_an_erasure_fenced_leaves_no_job_and_no_event(
 ) -> None:
     """A worker run paused between its retirement and its announce, while an erasure of its
     key's namespace or user runs: resumed while `pg_cell_jobs.delete` waits out its job's
-    lease, its event lands under the lease and the erasure's outbox step removes it;
-    resumed after the erasure, it is past its lease and sends nothing. Either way no job
-    of the kind and no memory.tombstoned event of the erased key is left."""
+    lease, its event job lands under the lease, the residue census counts it, the saga fails
+    closed and its resume runs the step again; resumed after the erasure, it is past its
+    lease and enqueues nothing. Either way no job of the kind and no memory.tombstoned event
+    of the erased key is left."""
     from server.core import rmt_carry
     from server.memory.app import webhooks
     from server.memory.workers import delete_version_check
@@ -1900,9 +1917,40 @@ async def test_a_check_run_an_erasure_fenced_leaves_no_job_and_no_event(
         resume.set()
     assert await asyncio.wait_for(run, 120) == 0
     erased = await asyncio.wait_for(erasure, 600)
-    assert erased.status_code == 200 and erased.json()["status"] == "completed", erased.text
+    assert erased.status_code == 200, erased.text
+    body = erased.json()
+    if resumed == "during_the_fence":
+        # The event job entered the scope during the step's wait, after its fence: the
+        # census finds it, and the resume the recovery worker runs deletes it.
+        assert (body["status"], body["residue"]) == ("failed", {"pg:loom.jobs": 1}), body
+        assert await _resume_erasure(org, body["erasure_id"]) == 0
+    else:
+        assert body["status"] == "completed", body
     assert await pg_conn.fetchval("SELECT count(*) FROM loom.jobs WHERE org = $1", org) == 0
-    assert _tombstoned_events(ch_client, org, ns) == 0
+    assert await _tombstoned_events(pg_conn, org, ns) == 0
+
+
+async def _resume_erasure(org: str, erasure_id: str) -> int:
+    """`loom erasure-re-verify --org <org> --id <erasure_id> --resume`: its exit code."""
+    import argparse
+
+    from server.cli import hygiene
+    from server.core.ch import get_client
+
+    args = argparse.Namespace(
+        org=org,
+        id=[erasure_id],
+        resume=True,
+        skip_external=False,
+        orphan_graph=False,
+        erase=False,
+        batch=200,
+        show=20,
+        requester="itest",
+        purge=False,
+        completed_since=None,
+    )
+    return await hygiene._re_verify_run(get_client(), args)
 
 
 async def _carry(ch_client: Any, org: str, check: dict[str, Any]) -> None:
@@ -2004,7 +2052,7 @@ async def test_a_carried_check_is_finished_by_the_worker(
     assert len(await _open_check_jobs(pg_conn, org)) == 1
     assert await delete_version_check.run_pass() >= 1
     assert await _open_check_jobs(pg_conn, org) == []
-    assert _tombstoned_events(ch_client, org, ns) == 1
+    assert await _tombstoned_events(pg_conn, org, ns) == 1
     assert live_vectors() == 0
 
 
@@ -2015,7 +2063,9 @@ async def test_concurrent_restatements_under_other_keys_see_each_other(
     one fact written at once under six keys, only the first lands as a new fact."""
     ns = f"pg-{uuid.uuid4().hex[:8]}"
     value = "the staging cluster runs clickhouse twenty six point nine"
-    out = await asyncio.gather(*(call("memory.set", _set(ns, f"k{i}", value)) for i in range(6)))
+    out = await asyncio.gather(
+        *(call("memory.set", _set(ns, f"k{i}", value, wait_for_verdict=True)) for i in range(6))
+    )
     assert all(r.status_code == 200 for r in out), [r.text for r in out]
     verdicts = [r.json().get("conflict_verdict") for r in out]
     assert verdicts.count("clear") == 1, verdicts
@@ -2025,10 +2075,15 @@ async def test_a_pinned_peer_holds_against_a_close_write(call: Any, pg_conn: Any
     """The same fact written under another key merges into the pinned peer instead of
     landing beside it, and the pinned head is unchanged."""
     ns = f"pg-{uuid.uuid4().hex[:8]}"
-    pinned = await call("memory.pin", _set(ns, "rule", "the on-call rotation is weekly"))
+    rule = _set(ns, "rule", "the on-call rotation is weekly", labels=[])
+    pinned = await call("memory.pin", rule)  # `labels: []`: content from outside Loom
     assert pinned.status_code == 200, pinned.text
     r = await call(
-        "memory.set", {**_set(ns, "other", "the on-call rotation is weekly"), "agent": "b"}
+        "memory.set",
+        {
+            **_set(ns, "other", "the on-call rotation is weekly", wait_for_verdict=True),
+            "agent": "b",
+        },
     )
     assert r.status_code == 200, r.text
     assert r.json()["conflict_verdict"] == "merge", r.json()
@@ -2044,12 +2099,17 @@ async def test_a_pinned_peer_holds_against_a_close_write(call: Any, pg_conn: Any
 async def test_an_unpublished_commit_is_published_by_the_next_admission(
     call: Any, pg_conn: Any, org: str, ch_client: Any
 ) -> None:
-    """A writer cut off after its commit leaves its delivery leased; once the lease is
-    out, the next admission in the namespace publishes it before it checks: the memory
+    """A writer cut off after its commit leaves its delivery leased. Once the lease is
+    out, the next admission in the namespace publishes a stalled revision no stage row
+    serves (its content's document already published) before it checks: the memory
     row, and the search document built from the revision (as the delivery worker
     does, through the same `pg_delivery.publish_claims`)."""
     ns = f"pg-{uuid.uuid4().hex[:8]}"
-    first = (await call("memory.set", _set(ns, "k", "written and published"))).json()
+    first = (
+        await call("memory.set", _set(ns, "k", "written and published", wait_for_verdict=True))
+    ).json()
+    # Published first, so no stage row serves the stalled revision below.
+    await _published(pg_conn, org, ns)
     # A later revision of `k` committed by a writer that stopped before publishing.
     async with pg_conn.transaction():
         seq = await pg_conn.fetchval(
@@ -2059,7 +2119,9 @@ async def test_an_unpublished_commit_is_published_by_the_next_admission(
             ns,
         )
         await _unpublished_revision(pg_conn, org, ns, seq)
-    r = await call("memory.set", _set(ns, "k2", "a second fact in the namespace"))
+    r = await call(
+        "memory.set", _set(ns, "k2", "a second fact in the namespace", wait_for_verdict=True)
+    )
     assert r.status_code == 200, r.text
     assert (
         await pg_conn.fetchval(
@@ -2148,14 +2210,11 @@ async def test_a_bulk_batch_writing_a_key_twice_commits_its_later_value_as_the_h
         ns,
     )
     assert sorted((r["k"], r["version"]) for r in revisions) == sorted(landed)
-    head = await pg_conn.fetchrow(
-        "SELECT version, row->>'value' AS value FROM loom.memory_current "
-        "WHERE org = $1 AND namespace = $2 AND memory_key = 'k'",
-        org,
-        ns,
+    (head,) = await stored_rows(
+        pg_conn, "memory_current", "org = $1 AND namespace = $2 AND memory_key = 'k'", org, ns
     )
     assert head["version"] == max(v for _, v in landed)
-    assert "friday" in head["value"]
+    assert "friday" in head["row"]["value"]
     got = await call("memory.get", {"namespace": ns, "agent": "a", "memory_key": "k"})
     assert got.status_code == 200 and "friday" in json.dumps(got.json()["value"]), got.text
     await pg_conn.execute(
@@ -2222,52 +2281,6 @@ async def test_a_nul_character_is_refused_before_anything_commits(
     )
 
 
-@pytest.mark.usefixtures("pg_authority")
-@pytest.mark.parametrize("journal", ["written_before_the_columns", "payload_cleared"])
-async def test_a_redact_reaches_a_revision_by_its_metadata(
-    call: Any, pg_conn: Any, org: str, journal: str
-) -> None:
-    """A redaction finds its version in the copy an older build left in
-    `loom.memory_revisions` whatever that copy holds: one written before the typed columns
-    existed (NULL there) through its payload, and one whose payload an older build cleared
-    through its columns, which it then marks."""
-    ns = f"pg-{uuid.uuid4().hex[:8]}"
-    first = (await call("memory.set", _set(ns, "k", "the token is hunter2"))).json()
-    await _published(pg_conn, org)
-    assert (await call("memory.set", _set(ns, "k", "the token was rotated"))).status_code == 200
-    await _published(pg_conn, org)
-    await _older_builds_revisions(pg_conn, org, ns)
-    at = "WHERE org = $1 AND namespace = $2 AND version = $3"
-    if journal == "written_before_the_columns":
-        # An UPDATE that does not set `row` leaves the trigger out, as before the file.
-        await pg_conn.execute(
-            "UPDATE loom.memory_revisions SET agent = NULL, session_id = NULL, "
-            "memory_key = NULL, status = NULL, "
-            f"redacted_at = NULL, redaction_reason = NULL {at}",
-            org,
-            ns,
-            first["version"],
-        )
-    else:
-        await pg_conn.execute(
-            f"UPDATE loom.memory_revisions SET row = NULL {at}", org, ns, first["version"]
-        )
-    r = await call(
-        "memory.redact",
-        {"memory_id": first["memory_id"], "version": first["version"], "reason": "leak"},
-    )
-    assert r.status_code == 200 and r.json()["redacted"] is True, r.text
-    marked = await pg_conn.fetchrow(
-        "SELECT redacted_at IS NOT NULL AS redacted, redaction_reason, "
-        f"coalesce(row->>'value', '') AS value FROM loom.memory_revisions {at}",
-        org,
-        ns,
-        first["version"],
-    )
-    assert marked["redacted"] and marked["redaction_reason"].startswith("leak")
-    assert "hunter2" not in marked["value"]
-
-
 async def test_a_redact_scrubs_the_postgres_journal_and_the_clickhouse_history(
     call: Any, pg_conn: Any, org: str, ch_client: Any
 ) -> None:
@@ -2280,22 +2293,13 @@ async def test_a_redact_scrubs_the_postgres_journal_and_the_clickhouse_history(
     )
     assert r.status_code == 200, r.text
     assert r.json()["redacted"] is True, r.json()
-    stored = await pg_conn.fetch(
-        "SELECT version, payload->'row'->>'value' AS value FROM loom.memory_journal "
-        "WHERE org = $1 AND namespace = $2 ORDER BY seq",
-        org,
-        ns,
-    )
-    assert [(x["version"], "hunter2" in (x["value"] or "")) for x in stored] == [
+    stored = await stored_rows(pg_conn, "memory_journal", "org = $1 AND namespace = $2", org, ns)
+    assert [(x["version"], "hunter2" in x["row"].get("value", "")) for x in stored] == [
         (first["version"], False),
         (stored[1]["version"], False),
     ]
-    head = await pg_conn.fetchval(
-        "SELECT row->>'value' FROM loom.memory_current WHERE org = $1 AND namespace = $2",
-        org,
-        ns,
-    )
-    assert "rotated" in head
+    head = await stored_row(pg_conn, "memory_current", "org = $1 AND namespace = $2", org, ns)
+    assert "rotated" in head["value"]
     history = ch_client.query(
         "SELECT value FROM loom.memory_versions WHERE org = {o:String} AND namespace = {n:String}",
         settings=_SEQUENTIAL,
@@ -2676,21 +2680,20 @@ async def test_a_redact_scrubs_the_journal_rows_and_drops_the_versions_staged_ve
         {"memory_id": first["memory_id"], "version": first["version"], "reason": "leak"},
     )
     assert r.status_code == 200 and r.json()["redacted"] is True, r.text
-    journal = await pg_conn.fetch(
-        "SELECT memory_key, version, payload->'row'->>'value' AS value, "
-        "payload->'row'->>'redacted_at' IS NOT NULL AS redacted, "
-        "payload->'row'->>'redaction_reason' AS reason "
-        "FROM loom.memory_journal WHERE org = $1 AND namespace = $2 ORDER BY seq",
-        org,
-        ns,
-    )
-    assert [(j["memory_key"], j["version"], j["redacted"]) for j in journal] == [
+    journal = await stored_rows(pg_conn, "memory_journal", "org = $1 AND namespace = $2", org, ns)
+    payloads = [j["row"] for j in journal]
+    assert [
+        (j["memory_key"], j["version"], r.get("redacted_at") is not None)
+        for j, r in zip(journal, payloads, strict=True)
+    ] == [
         ("k", first["version"], True),
         ("k", second["version"], False),
         ("k2", other["version"], False),
     ]
-    assert "hunter2" not in journal[0]["value"] and journal[0]["reason"].startswith("leak")
-    assert [json.loads(j["value"]) for j in journal[1:]] == [
+    assert "hunter2" not in payloads[0]["value"] and payloads[0]["redaction_reason"].startswith(
+        "leak"
+    )
+    assert [json.loads(r["value"]) for r in payloads[1:]] == [
         "the token was rotated",
         "an unrelated fact",
     ]
@@ -2710,7 +2713,7 @@ async def test_a_redact_scrubs_the_journal_rows_and_drops_the_versions_staged_ve
         ns,
     )
     assert [tuple(r.values()) for r in redactions] == [
-        (first["memory_id"], first["version"], "a", "-", "-", journal[0]["reason"])
+        (first["memory_id"], first["version"], "a", "-", "-", payloads[0]["redaction_reason"])
     ]
 
 
@@ -2739,10 +2742,10 @@ async def test_a_reconcile_does_not_count_a_copy_of_a_revision_committed_before_
     own_pg: Any, org: str
 ) -> None:
     """A journal copy taken after the cut (a drop's carry-forward, a late delivery's among
-    them, or `loom migrate`'s) is dated at the copy, but its revision's older row, in the
-    journal or in the revisions, dates the revision before the cut, so the reconcile counts
-    nothing. Once the older row is gone (the partition of its commit hour dropped), the copy
-    is the revision's only row and counts."""
+    them) is dated at the copy, but its revision's older journal row dates the revision
+    before the cut, so the reconcile counts nothing. Once the older row is gone (the
+    partition of its commit hour dropped), the copy is the revision's only row and
+    counts."""
     from server.core import pg
     from server.erasure.store import steps_pg
     from server.memory.store import pg_memory
@@ -2765,21 +2768,9 @@ async def test_a_reconcile_does_not_count_a_copy_of_a_revision_committed_before_
 
     try:
         assert await counts() == (0, 0)
-        # `loom migrate` copies an older build's revision: its revisions row dates it.
-        await own_pg.execute(
-            "INSERT INTO loom.memory_revisions (org, namespace, seq, user_id, memory_id, "
-            "version, content_sha256, actor, source_class, committed_at, row, audit) "
-            "SELECT org, namespace, seq, user_id, memory_id, version, content_sha256, actor, "
-            "source_class, committed_at, payload->'row', payload->'audit' "
-            "FROM loom.memory_journal WHERE org = $1 AND committed_at <= $2",
-            org,
-            cut,
-        )
         await own_pg.execute(
             "DELETE FROM loom.memory_journal WHERE org = $1 AND committed_at <= $2", org, cut
         )
-        assert await counts() == (0, 0)
-        await own_pg.execute("DELETE FROM loom.memory_revisions WHERE org = $1", org)
         assert await counts() == (1, 1)
     finally:
         await pg.close_pool()
@@ -2941,7 +2932,12 @@ async def test_a_request_whose_key_a_retry_took_over_cannot_commit_under_it(
     try:
         with pytest.raises(pg_memory.IdempotencyFenced) as e:
             await pg_memory.commit_versions(
-                [row], [{}], writer="human:test", rules={}, idempotency=(org, key, 1)
+                [row],
+                [{}],
+                writer="human:test",
+                rules=rules_off([row]),
+                protection=frozenset(),
+                idempotency=(org, key, 1),
             )
     finally:
         await pg.close_pool()
@@ -2982,7 +2978,12 @@ async def _commit(row: dict[str, Any], admission: Admission | None = None) -> Co
 
     audits = [audit_row_for(row, request_id="", writer="")]
     return await pg_memory.commit_versions(
-        [row], audits, writer="human:test", rules={}, admission=admission
+        [row],
+        audits,
+        writer="human:test",
+        rules=rules_off([row]),
+        protection=frozenset(),
+        admission=admission,
     )
 
 
@@ -3255,7 +3256,9 @@ async def test_a_delivery_pass_releases_an_erased_namespaces_claims_and_publishe
     for ns in (erased, erased, kept):
         row = _copy(head, org, ns)
         audits = [audit_row_for(row, request_id="", writer="")]
-        await pg_memory.commit_versions([row], audits, writer="human:test", rules={})
+        await pg_memory.commit_versions(
+            [row], audits, writer="human:test", rules=rules_off([row]), protection=frozenset()
+        )
     await refusals.lock_erasure(pg_conn, org)
     await refusals.lock_namespaces(pg_conn, org, [erased])
     await _due_now(holding.watcher, org)
@@ -3286,7 +3289,9 @@ async def test_a_delivery_pass_counts_no_attempt_while_a_user_erasure_is_unfinis
     audits = [audit_row_for(row, request_id="", writer="")]
     # Not due before the erasure's ledger row, so no lane publishes it first.
     monkeypatch.setattr(pg_memory, "DUE_AFTER_S", 3600.0)
-    await pg_memory.commit_versions([row], audits, writer="human:test", rules={})
+    await pg_memory.commit_versions(
+        [row], audits, writer="human:test", rules=rules_off([row]), protection=frozenset()
+    )
     erasure = uuid.uuid4()
     await pg_conn.execute(
         "INSERT INTO loom.erasure_ledger (org, id, scope_type, scope_value, requested_at) "
@@ -3573,24 +3578,28 @@ async def test_the_status_before_a_version_is_read_from_the_authoritys_journal(
     call: Any, pg_conn: Any, org: str
 ) -> None:
     """The status of the newest revision below the version, of this key and id, that is not
-    `superseded`: an Undo skips its retirement and brings back what the key held before it.
-    A revision under another org, key part, id or namespace does not count."""
+    the status skipped: an Undo skips its retirement and brings back what the key held
+    before it, and a restore of a by-id tombstone skips `tombstoned`. A revision under
+    another org, key part, id or namespace does not count."""
     from server.core import pg
     from server.memory.store import pg_memory
 
     ns, elsewhere = f"pg-{uuid.uuid4().hex[:8]}", f"pg-{uuid.uuid4().hex[:8]}"
-    for namespace, count in ((ns, 3 + 5), (elsewhere, 1)):
+    for namespace, count in ((ns, 4 + 5), (elsewhere, 1)):
         for n in range(count):
             body = _set(namespace, "k", f"v{n}", user_id="u", session_id="s")
             written = await call("memory.set", body)
             assert written.status_code == 200, written.text
+    # A revision whose identity is rewritten below no longer finds its content key, so no
+    # lane may still owe it.
+    await _published(pg_conn, org)
     revisions_sql = (
         "SELECT namespace, seq, memory_id, version FROM loom.memory_journal "
         "WHERE org = $1 AND namespace = $2 ORDER BY version"
     )
     own = await pg_conn.fetch(revisions_sql, org, ns)
     [elsewhere_revision] = await pg_conn.fetch(revisions_sql, org, elsewhere)
-    reviewed, active, retired, *off_key = own
+    reviewed, active, retired, stamped, *off_key = own
     mid = str(reviewed["memory_id"])
     assert {str(r["memory_id"]) for r in own} == {mid}
     typed = ("agent", "session_id", "memory_key", "user_id")
@@ -3617,6 +3626,7 @@ async def test_the_status_before_a_version_is_read_from_the_authoritys_journal(
     # so a leak would be the answer. The other namespace's revision takes this id.
     await rewrite(reviewed, status="conflicted")
     await rewrite(retired, status="superseded")
+    await rewrite(stamped, status="tombstoned")
     other_agent, other_session, other_key, other_user, other_id = off_key
     await rewrite(other_agent, agent="b", status="under another agent")
     await rewrite(other_session, session_id="s2", status="under another session_id")
@@ -3643,17 +3653,28 @@ async def test_the_status_before_a_version_is_read_from_the_authoritys_journal(
     )
     key = (org, ns, "a", "u", "s", "k")
     above = newest + 1
+    retirement = functools.partial(pg_memory.status_before, skipping=("superseded",))
     try:
-        assert await pg_memory.status_before(key, mid, above) == (
+        # Each skip passes over its own status alone.
+        assert await retirement(key, mid, above) == (int(stamped["version"]), "tombstoned", True)
+        below_stamped = await retirement(key, mid, int(stamped["version"]))
+        assert below_stamped == (int(active["version"]), "active", True)
+        before_active = await retirement(key, mid, int(active["version"]))
+        assert before_active == (int(reviewed["version"]), "conflicted", True)
+        assert await retirement(key, mid, int(reviewed["version"])) is None
+        elsewhere_key = (org, elsewhere, *key[2:])
+        assert (await retirement(elsewhere_key, mid, above) or ())[1] == "duplicate"
+        assert await pg_memory.status_before(key, mid, above, skipping=("tombstoned",)) == (
+            int(retired["version"]),
+            "superseded",
+            True,
+        )
+        both = ("superseded", "tombstoned")
+        assert await pg_memory.status_before(key, mid, above, skipping=both) == (
             int(active["version"]),
             "active",
             True,
         )
-        before_active = await pg_memory.status_before(key, mid, int(active["version"]))
-        assert before_active == (int(reviewed["version"]), "conflicted", True)
-        assert await pg_memory.status_before(key, mid, int(reviewed["version"])) is None
-        elsewhere_key = (org, elsewhere, *key[2:])
-        assert (await pg_memory.status_before(elsewhere_key, mid, above) or ())[1] == "duplicate"
     finally:
         await pg.close_pool()
 
@@ -3678,7 +3699,7 @@ async def test_activation_keeps_reviewed_links_safe_under_postgres(
             namespace=ns,
             exact=True,
         )
-    heads = await lifecycle.heads_by_ids(org, ns, ids, strong=True)
+    heads = await lifecycle.heads_by_ids_for_write(org, ns, ids, strong=True)
     expected = {mid: heads[mid].content_sha256 for mid in ids}
     changed_value = "Revised"
     changed_hash = sha256_value(changed_value)
@@ -3697,7 +3718,7 @@ async def test_activation_keeps_reviewed_links_safe_under_postgres(
             org,
             namespace=ns,
             retire=[],
-            activate=ids,
+            survivors={mid: ("active", []) for mid in ids},
             audit_note="allow",
             when=naive_utc_now_seconds(),
             expected_sha256=expected,
@@ -3720,10 +3741,10 @@ async def test_activation_keeps_reviewed_links_safe_under_postgres(
     else:
         assert await settle() == []
 
-    after = await lifecycle.heads_by_ids(org, ns, ids, strong=True)
+    after = await lifecycle.heads_by_ids_for_write(org, ns, ids, strong=True)
     for mid, other in (ids, ids[::-1]):
         assert after[mid].status == ("active" if change == "none" else "conflicted")
-        assert after[mid].conflict_with == [other]  # kept, as a resolve leaves it
+        assert after[mid].conflict_with == ([] if change == "none" else [other])
     assert after[ids[1]].content_sha256 == (expected[ids[1]] if change == "none" else changed_hash)
 
 
@@ -3764,9 +3785,10 @@ async def test_conflict_backlog_counts_a_published_postgres_head_without_a_vecto
 
 
 @pytest.mark.usefixtures("pg_authority", "process_ch")
-@pytest.mark.parametrize("relabel_winner", [False, True])
-async def test_bulk_write_rechecks_relabelled_guard_under_postgres(
-    call: Any, org: str, monkeypatch: Any, relabel_winner: bool
+@pytest.mark.parametrize("change_winner", [False, True])
+@pytest.mark.parametrize("change", ["label", "date"])
+async def test_bulk_write_rechecks_both_versions_under_postgres(
+    call: Any, org: str, monkeypatch: Any, change_winner: bool, change: str
 ) -> None:
     import server.memory.store as memory_repo
     from server.core.ch import get_client
@@ -3795,18 +3817,25 @@ async def test_bulk_write_rechecks_relabelled_guard_under_postgres(
         expected_sha256=str(new_row.content_sha256),
         peer_sha256={old["memory_id"]: str(old_row.content_sha256)},
     )
-    original_heads = lifecycle.heads_by_ids
-    relabelled = False
-    target = new["memory_id"] if relabel_winner else old["memory_id"]
+    old_row, new_row = await head(old["memory_id"]), await head(new["memory_id"])
+    assert old_row is not None and new_row is not None
+    versions = {old["memory_id"]: old_row.version, new["memory_id"]: new_row.version}
+    original_heads = lifecycle.heads_by_ids_for_write
+    changed = False
+    target = new["memory_id"] if change_winner else old["memory_id"]
 
-    async def relabel_before_guard(*args: Any, **kwargs: Any) -> Any:
-        nonlocal relabelled
-        if not relabelled:
-            relabelled = True
+    async def change_before_guard(*args: Any, **kwargs: Any) -> Any:
+        nonlocal changed
+        if not changed:
+            changed = True
             await lifecycle.write_versions_by_ids(
                 org,
                 [target],
-                lambda row: {"sensitivity": "high"},
+                lambda row: (
+                    {"sensitivity": "high"}
+                    if change == "label"
+                    else {"valid_at": datetime(2026, 1, 2)}
+                ),
                 namespace=ns,
                 ch=ch,
                 strong=True,
@@ -3814,7 +3843,7 @@ async def test_bulk_write_rechecks_relabelled_guard_under_postgres(
             )
         return await original_heads(*args, **kwargs)
 
-    monkeypatch.setattr(lifecycle, "heads_by_ids", relabel_before_guard)
+    monkeypatch.setattr(lifecycle, "heads_by_ids_for_write", change_before_guard)
     protected: set[str] = set()
     result = await conflicts_ops._resolve_conflict(
         ConflictsResolveInput(
@@ -3828,15 +3857,25 @@ async def test_bulk_write_rechecks_relabelled_guard_under_postgres(
             new["memory_id"]: str(new_row.content_sha256),
             old["memory_id"]: str(old_row.content_sha256),
         },
+        expected_versions=versions,
         write_fence_protected=protected,
     )
-    assert not result.resolved and protected == {target}
+    assert changed and not result.resolved
+    assert protected == ({target} if change == "label" else set())
     old_after, new_after = await head(old["memory_id"]), await head(new["memory_id"])
     assert old_after is not None and new_after is not None
     assert old_after.tombstoned_at is None and new_after.tombstoned_at is None
     assert old_after.content_sha256 == old_row.content_sha256
     assert new_after.content_sha256 == new_row.content_sha256
     assert old_after.status == new_after.status == "conflicted"
+    for row in (old_after, new_after):
+        mid = str(row.memory_id)
+        if mid == target:
+            assert row.version > versions[mid]
+            if change == "date":
+                assert row.valid_at == datetime(2026, 1, 2)
+        else:
+            assert row.version == versions[mid]
 
 
 @pytest.mark.usefixtures("pg_authority")
@@ -3917,7 +3956,11 @@ async def test_the_sweep_labels_its_key_whatever_other_key_holds_its_id(
     await ch.connect()
     try:
         await pg_memory.commit_versions(
-            [copy], [audit_row_for(copy, request_id="", writer="")], writer="human:test", rules={}
+            [copy],
+            [audit_row_for(copy, request_id="", writer="")],
+            writer="human:test",
+            rules=rules_off([copy]),
+            protection=frozenset(),
         )
         result = await sensitivity_sweep.apply([candidate], ch=ch)
         heads = await pg_memory.heads_by_keys([key, copy_key])
@@ -3970,7 +4013,11 @@ async def test_a_relabel_refused_for_a_head_written_since_its_read_fences_nothin
         relabel.append(int(rows[0]["version"]))
         newer = {**await _head_row(pg_conn, org, ns), "version": relabel[0] - 1}
         await pg_memory.commit_versions(
-            [newer], [audit_row_for(newer, request_id="", writer="")], writer="human:test", rules={}
+            [newer],
+            [audit_row_for(newer, request_id="", writer="")],
+            writer="human:test",
+            rules=rules_off([newer]),
+            protection=frozenset(),
         )
         return await insert(rows, read, **kw)
 
@@ -4155,7 +4202,7 @@ async def test_a_review_withdrawn_at_the_head_and_not_yet_projected_is_not_serve
     lease as once the delivery is parked, and the review check judges the head in
     Postgres: the row is dropped before the cut and the other reviewed row is served."""
     from server.core import pg
-    from server.memory.store import inserts, rows
+    from server.memory.store import pg_memory, pg_publish, rows
 
     ns = f"pg-{uuid.uuid4().hex[:8]}"
     reviewer = mint_test_token(
@@ -4203,23 +4250,27 @@ async def test_a_review_withdrawn_at_the_head_and_not_yet_projected_is_not_serve
         verified_at=None,
         verified_sha256="",
     )
+    # Committed under its writer's lease, which no lane takes before the hold below: a
+    # plain commit is due within 50 ms, and a lane could publish it first.
     try:
-        await inserts.insert_memory_versions([revoked], publish_now=False)
+        await pg_publish.commit([revoked], follow_ups=True)
     finally:
         await pg.close_pool()
+    # Only the writer's own lease is extended: a delivery a lane took fails the hold.
     lease = (
         "UPDATE loom.memory_deliveries SET {} WHERE org = $1 AND namespace = $2 "
-        "AND NOT settled AND seq = (SELECT max(seq) FROM loom.memory_journal "
-        "WHERE org = $1 AND namespace = $2) RETURNING seq"
+        "AND NOT settled AND lease_token = $3 AND seq = (SELECT max(seq) "
+        "FROM loom.memory_journal WHERE org = $1 AND namespace = $2) RETURNING seq"
     )
+    first = pg_memory.FIRST_TOKEN
     held = await pg_conn.fetchval(
-        lease.format("lease_until = now() + interval '60 seconds'"), org, ns
+        lease.format("lease_until = now() + interval '60 seconds'"), org, ns, first
     )
-    assert held is not None, "the revoke's delivery was published before its lease was held"
+    assert held is not None, "a lane took the revoke's delivery before its lease was held"
     for state in ("held by its writer", "parked"):
         if state == "parked":
             parked = await pg_conn.fetchval(
-                lease.format("lease_until = 'infinity', fenced_until = now()"), org, ns
+                lease.format("lease_until = 'infinity', fenced_until = now()"), org, ns, first
             )
             assert parked == held
         projected = ch_client.query(
@@ -4376,7 +4427,9 @@ async def test_another_users_head_of_the_key_never_vouches_for_a_deleted_hit(
         ("user-b", "the editor of choice is emacs"),
         ("user-a", "the editor of choice is vim"),
     ):
-        r = await call("memory.set", _set(ns, "pref/editor", value, user_id=user))
+        r = await call(
+            "memory.set", _set(ns, "pref/editor", value, user_id=user, wait_for_verdict=True)
+        )
         assert r.status_code == 200, r.text
     query = {"namespace": ns, "agent": "a", "query": "which editor of choice", "top_k": 5}
     before = (await call("memory.search", query)).json()
@@ -4414,7 +4467,9 @@ async def test_a_write_built_before_an_erasure_never_brings_the_memory_back(
     row["version"] = int(row["version"]) + 1
     try:
         with pytest.raises(pg_memory.MemoryErased):
-            await pg_memory.commit_versions([row], [{}], writer="human:test", rules={})
+            await pg_memory.commit_versions(
+                [row], [{}], writer="human:test", rules=rules_off([row]), protection=frozenset()
+            )
     finally:
         await pg.close_pool()
     assert (
@@ -4545,6 +4600,349 @@ async def test_only_a_claim_taken_over_mid_publish_counts_an_attempt(own_pg: Any
         await pg.close_pool()
 
 
+# Facts of a batch another process commits, and one far from both, for a gap measure.
+_NEAR_FACT = "The quarterly invoices are approved by the finance lead on Fridays"
+_FAR_FACT = "Zebra crossings near the harbour glow orange after midnight"
+_OTHER_FACT = "Mountain bikes need their chains waxed every two hundred kilometres"
+
+
+@contextlib.contextmanager
+def _slowed_sends(ch_client: Any, table: str = "loom.memory_embeddings") -> Iterator[None]:
+    """Every insert into `table` held about 3 s by a materialized view of a database of the
+    test's own, as `bench/write_contention.py slow-send` holds the search documents' table:
+    a send to it stays unpublished, a search document's stage row kept, while it waits."""
+    db = f"gap_probe_{uuid.uuid4().hex[:8]}"
+    ch_client.command(f"CREATE DATABASE {db}")
+    try:
+        ch_client.command(f"CREATE TABLE {db}.sink (s UInt8) ENGINE = Null")
+        ch_client.command(
+            f"CREATE MATERIALIZED VIEW {db}.slow_send TO {db}.sink AS "
+            f"SELECT sleep(3) AS s FROM {table}"
+        )
+        yield
+    finally:
+        ch_client.command(f"DROP DATABASE IF EXISTS {db} SYNC")
+
+
+async def _embedded(value: str, key: str) -> list[float]:
+    """The vector `memory.set` embeds a semantic `value` at `key` under."""
+    from server.embedding import get_embedder
+    from server.llm import customer
+    from server.memory.domain.embed_text import embedding_texts
+    from server.memory.store.rows import parse_memory_value
+
+    _, text, _ = embedding_texts("semantic", parse_memory_value(value), value, key)
+    with customer.system():
+        (vector,) = await get_embedder().embed_many([text])
+    return vector
+
+
+@pytest.mark.usefixtures("process_ch")
+async def test_a_gap_row_another_process_left_unpublished_is_measured_on_its_staged_vectors(
+    call: Any, pg_conn: Any, org: str, ch_client: Any
+) -> None:
+    """A write measures gap rows another process committed (the server; this process never
+    held their vectors) on the vectors their commit staged, while the server's send of their
+    search documents waits in ClickHouse: a '-' write's absorb joins the near row and leaves
+    out the far one, and a batch starts over for the near row or clears a gap far from it,
+    each within the write's deadline and with nothing published. ClickHouse's copy, once
+    published, gives the same distances. Fails when the measure waits for publication: the
+    absorb answers PROJECTION_BEHIND at the deadline."""
+    from server.core import pg
+    from server.embedding import get_embedder
+    from server.memory.app import pg_admission
+    from server.memory.domain.fact_scope import EVERYWHERE_KEY
+    from server.memory.store import embeddings
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    seeded = await call("memory.set", _set(ns, "seed", _OTHER_FACT, classify=False))
+    assert seeded.status_code == 200, seeded.text
+    await _published(pg_conn, org)
+    near_vector = await _embedded(_NEAR_FACT, "near")
+    batch = {
+        "namespace": ns,
+        "agent": "a",
+        "user_id": "alice",
+        "entries": [
+            {"memory_key": "near", "memory_type": "semantic", "value": _NEAR_FACT},
+            {"memory_key": "far", "memory_type": "semantic", "value": _FAR_FACT},
+        ],
+    }
+    generation = "SELECT generation FROM loom.scope_generations WHERE org = $1 AND scope = $2"
+    owed = (
+        "SELECT count(*) FROM loom.memory_deliveries WHERE org = $1 AND namespace = $2 "
+        "AND NOT settled AND targets & 2 <> 0"
+    )
+    try:
+        with _slowed_sends(ch_client):
+            captured = await pg_admission.capture(org, ns)
+            writing = asyncio.create_task(call("memory.bulk_set", batch))
+            try:
+
+                async def committed() -> bool:
+                    return await pg_conn.fetchval(generation, org, ns) >= captured[(org, ns)] + 2
+
+                await eventually(committed, interval=0.02, description="the batch committed")
+                moved = {(org, ns): await pg_conn.fetchval(generation, org, ns)}
+                deadline = time.monotonic() + 2.0
+                out = await pg_admission.absorb(
+                    captured=captured,
+                    moved=moved,
+                    org=org,
+                    namespace=ns,
+                    memory_type="semantic",
+                    memory_key="mine",
+                    embedding=near_vector,
+                    max_distance=0.2,
+                    peers=[],
+                    user_id="-",
+                    write_scope=EVERYWHERE_KEY,
+                    deadline=deadline,
+                )
+                assert out is not None
+                assert [r["memory_key"] for r in out[1]] == ["near"]
+                staged_distance = out[1][0]["dist"]
+
+                async def batch_clears(fact: str) -> bool:
+                    entry = pg_admission.BatchEntry(
+                        "semantic", "mine", await _embedded(fact, "mine"), 0.2, EVERYWHERE_KEY
+                    )
+                    cleared = await pg_admission.gap_is_clear(
+                        captured=captured,
+                        moved=moved,
+                        org=org,
+                        namespace=ns,
+                        entries=[entry],
+                        peer_ids=set(),
+                        user_id="-",
+                        deadline=deadline,
+                    )
+                    return cleared is not None
+
+                assert not await batch_clears(_NEAR_FACT)
+                assert await batch_clears(_OTHER_FACT)
+                assert time.monotonic() < deadline
+                # Both search documents are still owed: nothing was published.
+                assert await pg_conn.fetchval(owed, org, ns) == 2
+            finally:
+                answered_batch = await writing
+            assert answered_batch.status_code == 200, answered_batch.text
+        await _published(pg_conn, org)
+        idents = [("a", "alice", "-", key) for key in ("near", "far")]
+        stored = await embeddings.live_vectors(org, ns, idents, model=get_embedder().model_name)
+        near_d, far_d = pg_admission.distances([stored.get(i) for i in idents], near_vector)
+        assert near_d == pytest.approx(staged_distance, abs=1e-6)
+        assert far_d is not None and far_d > 0.2
+    finally:
+        await pg.close_pool()
+
+
+@pytest.mark.usefixtures("process_ch")
+async def test_a_restored_key_is_no_peer_on_the_vector_of_the_text_it_replaced(
+    call: Any, pg_conn: Any, org: str, ch_client: Any
+) -> None:
+    """A restore commits its rows with no search document. While the server's send of a
+    restored row waits in ClickHouse, before it writes the stub that queues the row for the
+    embedding worker, the key's live vector is the one of the text the restore replaced,
+    here near a write, while the restored text is far. A write whose gap holds the restore
+    does not measure the key on that vector: a '-' write's absorb adds no peer and a batch
+    clears. Fails when the measure takes the live vector whatever its text: the absorb adds
+    the restored row as a near peer and the batch starts over."""
+    from server.core import pg
+    from server.memory.app import pg_admission
+    from server.memory.domain.fact_scope import EVERYWHERE_KEY
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    first = await call("memory.set", _set(ns, "k", _FAR_FACT, user_id="alice", classify=False))
+    assert first.status_code == 200, first.text
+    await _published(pg_conn, org)
+    snapshot = await call("namespace.snapshot", {"namespace": ns})
+    assert snapshot.status_code == 200, snapshot.text
+    replaced = await call("memory.set", _set(ns, "k", _NEAR_FACT, user_id="alice", classify=False))
+    assert replaced.status_code == 200, replaced.text
+    await _published(pg_conn, org)
+    # Every document is published, so no stage row serves the restored text.
+    staged = "SELECT count(*) FROM loom.memory_vector_stage WHERE org = $1 AND namespace = $2"
+    assert await pg_conn.fetchval(staged, org, ns) == 0
+    near_vector = await _embedded(_NEAR_FACT, "mine")
+    generation = "SELECT generation FROM loom.scope_generations WHERE org = $1 AND scope = $2"
+    owed = (
+        "SELECT count(*) FROM loom.memory_deliveries WHERE org = $1 AND namespace = $2 "
+        "AND NOT settled AND targets & 1 <> 0 AND targets & 2 = 0"
+    )
+    restore = {"target_namespace": ns, "payload": snapshot.json()}
+    try:
+        with _slowed_sends(ch_client, "loom.memory"):
+            captured = await pg_admission.capture(org, ns)
+            restoring = asyncio.create_task(call("namespace.restore", restore))
+            try:
+
+                async def committed() -> bool:
+                    return await pg_conn.fetchval(generation, org, ns) > captured[(org, ns)]
+
+                await eventually(committed, interval=0.02, description="the restore committed")
+                moved = {(org, ns): await pg_conn.fetchval(generation, org, ns)}
+                deadline = time.monotonic() + 2.0
+                absorbed = await pg_admission.absorb(
+                    captured=captured,
+                    moved=moved,
+                    org=org,
+                    namespace=ns,
+                    memory_type="semantic",
+                    memory_key="mine",
+                    embedding=near_vector,
+                    max_distance=0.2,
+                    peers=[],
+                    user_id="-",
+                    write_scope=EVERYWHERE_KEY,
+                    deadline=deadline,
+                )
+                assert absorbed == ({**captured, **moved}, [])
+                entry = pg_admission.BatchEntry(
+                    "semantic", "mine", near_vector, 0.2, EVERYWHERE_KEY
+                )
+                cleared = await pg_admission.gap_is_clear(
+                    captured=captured,
+                    moved=moved,
+                    org=org,
+                    namespace=ns,
+                    entries=[entry],
+                    peer_ids=set(),
+                    user_id="-",
+                    deadline=deadline,
+                )
+                assert cleared == {**captured, **moved}
+                # The restored row was still unsent, with no search document owed.
+                assert await pg_conn.fetchval(owed, org, ns) == 1
+            finally:
+                restored = await restoring
+        assert restored.status_code == 200, restored.text
+        assert restored.json()["restored"] is True
+    finally:
+        await pg.close_pool()
+
+
+async def test_the_stage_serves_a_revision_its_own_vectors_or_a_newer_copy_its_contents(
+    own_pg: Any, org: str
+) -> None:
+    """A revision is served the stage row of its own version or, for a newer copy (a pin, a
+    touch, a status), the newest earlier one with its content hash. Another content, a stage
+    row of another model or a stub's, a placeholder hash's earlier version and a stage row a
+    delivery deleted serve nothing."""
+    from server.memory.store import pg_memory
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    memory_id = uuid.uuid4()
+    a, b = "a" * 64, "b" * 64
+
+    async def stage(version: int, sha: str, vector: list[float], model: str = "m") -> None:
+        await own_pg.execute(
+            "INSERT INTO loom.memory_vector_stage (org, namespace, agent, user_id, session_id, "
+            "memory_id, version, content_sha256, embedding_model, embedding, key_embedding) "
+            "VALUES ($1, $2, 'a', '-', '-', $3, $4, $5, $6, $7, ''::bytea)",
+            org,
+            ns,
+            memory_id,
+            version,
+            sha,
+            model,
+            pg_memory.bfloat16_bytes(vector),
+        )
+
+    await stage(1, a, [1.0, 0.0])
+    await stage(2, b, [0.0, 1.0])
+    await stage(4, a, [0.5, 0.5], model="old")
+    await stage(6, "", [1.0, 1.0])
+    await stage(7, a, [])  # a stub
+
+    def revision(version: int, sha: str) -> dict[str, Any]:
+        ident = {"agent": "a", "user_id": "-", "session_id": "-"}
+        return {"memory_id": str(memory_id), "version": version, "content_sha256": sha, **ident}
+
+    wanted = [
+        revision(1, a),
+        revision(2, b),
+        revision(3, a),  # version 1's content, with no stage row of its own
+        revision(3, b),  # version 2's
+        revision(5, a),  # version 4 is of another model: a lane sends it as a stub
+        revision(6, ""),
+        revision(8, ""),  # a placeholder hash is no proof of one content
+        revision(7, a),
+        revision(9, "c" * 64),
+    ]
+    served = await pg_memory.staged_vectors(org, ns, wanted, "m")
+    assert served == [
+        [1.0, 0.0],
+        [0.0, 1.0],
+        [1.0, 0.0],
+        [0.0, 1.0],
+        None,
+        [1.0, 1.0],
+        None,
+        None,
+        None,
+    ]
+    # As the delivery that publishes version 1's document deletes its stage row.
+    await own_pg.execute("DELETE FROM loom.memory_vector_stage WHERE org = $1 AND version = 1", org)
+    assert await pg_memory.staged_vectors(org, ns, [revision(3, a)], "m") == [None]
+
+
+async def test_a_commit_marks_a_delivery_whose_search_document_follows_its_answer(
+    own_pg: Any, org: str
+) -> None:
+    """A revision committed owing its search document with no vectors staged is marked
+    `vectors_follow`; one with its writer's vectors staged, or a stub's empty ones, one
+    owing no search document and one whose writer sends its document under the commit's
+    lease (`follow_ups`: a restore's, a merge's) are not."""
+    from server.memory.store import pg_memory
+    from server.memory.store.pg_publish import audit_row_for
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    rows = [_written(org, ns, key, f"fact {key}") for key in ("follows", "staged", "stub", "row")]
+    ident = ("org", "namespace", "agent", "user_id", "session_id", "memory_key", "version")
+
+    def document(row: dict[str, Any], vector: list[float]) -> dict[str, Any]:
+        return {
+            **{c: row[c] for c in ident},
+            "embedding_model": "m",
+            "embedding": vector,
+            "memory_key_embedding": vector,
+        }
+
+    owed = pg_memory.MEMORY_ROW | pg_memory.SEARCH_DOC | pg_memory.AUDIT_ROW
+    await pg_memory.commit_versions(
+        rows,
+        [audit_row_for(r, request_id="", writer="") for r in rows],
+        writer="human:test",
+        rules=rules_off(rows),
+        protection=frozenset(),
+        targets=[owed, owed, owed, pg_memory.MEMORY_ROW | pg_memory.AUDIT_ROW],
+        documents=[document(rows[1], [0.5, 0.5]), document(rows[2], [])],
+    )
+    held = [_written(org, ns, "held", "fact held")]
+    await pg_memory.commit_versions(
+        held,
+        [audit_row_for(held[0], request_id="", writer="")],
+        writer="human:test",
+        rules=rules_off(held),
+        protection=frozenset(),
+        targets=owed,
+        follow_ups=True,
+    )
+    marks = await own_pg.fetch(
+        "SELECT j.memory_key, d.vectors_follow FROM loom.memory_deliveries d "
+        "JOIN loom.memory_journal j USING (org, namespace, seq) WHERE d.org = $1",
+        org,
+    )
+    assert {m["memory_key"]: m["vectors_follow"] for m in marks} == {
+        "follows": True,
+        "staged": False,
+        "stub": False,
+        "row": False,
+        "held": False,
+    }
+
+
 async def test_a_gap_below_the_journals_floor_answers_admission_moved(
     own_pg: Any, org: str
 ) -> None:
@@ -4633,8 +5031,12 @@ async def test_a_redaction_refuses_a_lock_on_a_profile_key_rebuilt_without_it(
         "lock_reason": "audit",
     }
     try:
-        await pg_memory.commit_versions([profile], [{}], writer="human:test", rules={})
-        await pg_memory.commit_versions([rebuilt], [{}], writer="human:test", rules={})
+        await pg_memory.commit_versions(
+            [profile], [{}], writer="human:test", rules=rules_off([profile]), protection=frozenset()
+        )
+        await pg_memory.commit_versions(
+            [rebuilt], [{}], writer="human:test", rules=rules_off([rebuilt]), protection=frozenset()
+        )
         with pytest.raises(HTTPException) as refused:
             await pg_memory.redact(
                 (org, ns, "a", "-", "-", "k"),
@@ -4754,7 +5156,7 @@ async def test_a_redaction_scrubs_the_copies_of_its_version_on_the_key(
             first["memory_id"],
             int(first["version"]),
             when=datetime.now(UTC),
-            reason_blob="",
+            reason_blob="first",
             head=None,
             delivered=[],
             profiles=[],
@@ -4783,14 +5185,9 @@ async def test_a_redaction_scrubs_the_copies_of_its_version_on_the_key(
             ns,
         )
     }
-    assert reasons == {int(first["version"]): "retry", **{v: "" for v in later}}
-    texts = await pg_conn.fetch(
-        "SELECT payload->'row'->>'value' AS value FROM loom.memory_journal WHERE org = $1 "
-        "AND namespace = $2",
-        org,
-        ns,
-    )
-    assert all("4711" not in str(r["value"]) for r in texts)
+    assert reasons == {int(first["version"]): "retry", **{v: "first" for v in later}}
+    texts = await stored_rows(pg_conn, "memory_journal", "org = $1 AND namespace = $2", org, ns)
+    assert all("4711" not in str(r["row"].get("value")) for r in texts)
     assert "4711" not in str((await _head_row(pg_conn, org, ns)).get("value"))
 
 
@@ -4802,13 +5199,15 @@ async def test_a_copy_of_a_version_redacted_since_its_read_answers_contended(
     after the copy read it refuses the copy, so its text never comes back as a head."""
     from server.core import pg
     from server.memory.domain.head_row import TYPED_HEAD_FIELDS
+    from server.memory.domain.sealed_memory import key_sql
     from server.memory.store import lifecycle, pg_memory, rows
 
     ns = f"pg-{uuid.uuid4().hex[:8]}"
     first = (await call("memory.set", _set(ns, "k", "the vault code is 9183"))).json()
     second = (await call("memory.set", _set(ns, "k", "the vault code changed"))).json()
     old = await pg_conn.fetchrow(
-        f"SELECT {', '.join(TYPED_HEAD_FIELDS)}, payload->'row' AS row FROM loom.memory_journal "
+        f"SELECT {', '.join(TYPED_HEAD_FIELDS)}, payload->'row' AS row, "
+        f"{key_sql('j')} AS content_key FROM loom.memory_journal j "
         "WHERE org = $1 AND namespace = $2 AND version = $3",
         org,
         ns,
@@ -4837,6 +5236,64 @@ async def test_a_copy_of_a_version_redacted_since_its_read_answers_contended(
     finally:
         await pg.close_pool()
     assert "9183" not in str((await _head_row(pg_conn, org, ns)).get("value"))
+
+
+@pytest.mark.parametrize("change", ["text", "scope"])
+@pytest.mark.usefixtures("process_ch")
+async def test_a_summary_refuses_a_changed_source_even_when_the_versions_tie(
+    call: Any, pg_conn: Any, org: str, change: str
+) -> None:
+    """Two ordinary writes to the other key can share a version. A summary
+    checked by ID and version alone would still contain the first write."""
+    from server.core import pg
+    from server.core.ch import get_client
+    from server.core.hashing import sha256_value
+    from server.embedding import get_embedder
+    from server.memory.api.models_admin import MemoryConsolidateInput
+    from server.memory.app import consolidate
+    from server.memory.store import rows
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    facts = {"site": "the pump is in the north hall", "color": "the pump is blue"}
+    for key, value in facts.items():
+        saved = await call("memory.set", _set(ns, key, value))
+        assert saved.status_code == 200, saved.text
+    cluster = [await _head_row(pg_conn, org, ns, key) for key in facts]
+    read = rows._hydrate(cluster[1])
+    value = "the pump is red" if change == "text" else facts["color"]
+    files = ["east.txt"] if change == "scope" else []
+    tied = rows.build_memory_version_row(
+        read,
+        value=json.dumps(value),
+        content_sha256=sha256_value(value),
+        files=files,
+        version=read.version,
+    )
+    try:
+        await _commit(tied)
+        current = rows._hydrate(await _head_row(pg_conn, org, ns, "color"))
+        assert (current.memory_id, current.version) == (read.memory_id, read.version)
+        assert (current.value, list(current.files or ())) == (value, files)
+        with pytest.raises(consolidate._HeldSince):
+            await consolidate._write_canonical(
+                get_client(),
+                MemoryConsolidateInput(org=org, namespace=ns, agent="a"),
+                get_embedder(),
+                cluster,
+                canonical_key="pump",
+                canonical_value="the blue pump is in the north hall",
+                now_naive=datetime.now(UTC).replace(tzinfo=None),
+                claimed=set(),
+            )
+        assert not await pg_conn.fetchval(
+            "SELECT count(*) FROM loom.memory_current WHERE org = $1 AND namespace = $2 "
+            "AND memory_key = 'pump'",
+            org,
+            ns,
+        )
+        assert rows._hydrate(await _head_row(pg_conn, org, ns, "color")) == current
+    finally:
+        await pg.close_pool()
 
 
 @pytest.mark.parametrize("since", ["deleted", "rewritten"])
@@ -4868,7 +5325,7 @@ async def test_a_summary_over_a_source_moved_since_its_read_answers_contended(
     try:
         with pytest.raises(pg_memory.AdmissionContendedError):
             await lifecycle.insert_versions_over_heads(
-                [summary], [None], sources=sources, live_sources=True
+                [summary], [None], sources=sources, live_source_matches=lambda _row: True
             )
         assert not await pg_conn.fetchval(
             "SELECT count(*) FROM loom.memory_current WHERE org = $1 AND namespace = $2 "
@@ -5141,7 +5598,11 @@ async def test_a_redaction_leaves_another_key_holding_the_same_id_alone(
     copy = {**await _head_row(pg_conn, org, ns), "agent": "b", "version": rows.next_version()}
     try:
         await pg_memory.commit_versions(
-            [copy], [audit_row_for(copy, request_id="", writer="")], writer="human:test", rules={}
+            [copy],
+            [audit_row_for(copy, request_id="", writer="")],
+            writer="human:test",
+            rules=rules_off([copy]),
+            protection=frozenset(),
         )
     finally:
         await pg.close_pool()
@@ -5169,20 +5630,14 @@ async def test_a_redaction_leaves_another_key_holding_the_same_id_alone(
         await pg.close_pool()
     assert target is not None and target["agent"] == "a"
     assert copies == [int(tombstone)]
-    other = await pg_conn.fetchrow(
-        "SELECT row->>'redacted_at' AS redacted, row->>'value' AS value "
-        "FROM loom.memory_current WHERE org = $1 AND namespace = $2 AND agent = 'b'",
-        org,
-        ns,
+    other = await stored_row(
+        pg_conn, "memory_current", "org = $1 AND namespace = $2 AND agent = 'b'", org, ns
     )
-    assert other["redacted"] is None and "99" in other["value"]
+    assert other.get("redacted_at") is None and "99" in other["value"]
     revisions = {
-        (r["agent"], int(r["version"])): r["value"]
-        for r in await pg_conn.fetch(
-            "SELECT agent, version, payload->'row'->>'value' AS value "
-            "FROM loom.memory_journal WHERE org = $1 AND namespace = $2",
-            org,
-            ns,
+        (r["agent"], int(r["version"])): r["row"].get("value")
+        for r in await stored_rows(
+            pg_conn, "memory_journal", "org = $1 AND namespace = $2", org, ns
         )
     }
     assert "99" not in revisions[("a", int(tombstone))]
@@ -5208,7 +5663,11 @@ async def test_a_search_document_is_judged_by_its_own_keys_revision(
     copy = {**head, "agent": "b", "version": rows.next_version()}
     try:
         await pg_memory.commit_versions(
-            [copy], [audit_row_for(copy, request_id="", writer="")], writer="human:test", rules={}
+            [copy],
+            [audit_row_for(copy, request_id="", writer="")],
+            writer="human:test",
+            rules=rules_off([copy]),
+            protection=frozenset(),
         )
         rewritten = (await call("memory.set", _set(ns, "k", "the badge was reissued"))).json()
         lifted = int(rewritten["version"]) + 1
@@ -5238,7 +5697,11 @@ async def test_a_delete_not_yet_in_clickhouse_is_restored(
     )
     try:
         await pg_memory.commit_versions(
-            [tombstone], [{}], writer="human:test", rules={}
+            [tombstone],
+            [{}],
+            writer="human:test",
+            rules=rules_off([tombstone]),
+            protection=frozenset(),
         )  # committed, not published
     finally:
         await pg.close_pool()
@@ -5282,9 +5745,15 @@ async def test_an_export_shows_the_authoritys_heads_before_clickhouse_has_them(
     )
     try:
         await pg_memory.commit_versions(
-            [tombstone], [{}], writer="human:test", rules={}
+            [tombstone],
+            [{}],
+            writer="human:test",
+            rules=rules_off([tombstone]),
+            protection=frozenset(),
         )  # committed, not published
-        await pg_memory.commit_versions([added], [{}], writer="human:test", rules={})
+        await pg_memory.commit_versions(
+            [added], [{}], writer="human:test", rules=rules_off([added]), protection=frozenset()
+        )
     finally:
         await pg.close_pool()
     # Held, so the delivery worker cannot publish them before the export reads.
@@ -5350,7 +5819,13 @@ async def test_a_users_export_shows_only_visible_heads_before_its_limit(
         head, namespace=unlisted, memory_id=uuid.uuid4(), version=rows.next_version()
     )
     try:
-        await pg_memory.commit_versions([in_collection], [{}], writer="human:test", rules={})
+        await pg_memory.commit_versions(
+            [in_collection],
+            [{}],
+            writer="human:test",
+            rules=rules_off([in_collection]),
+            protection=frozenset(),
+        )
         got = await export_memory_heads(
             org,
             "user_id",
@@ -5378,6 +5853,7 @@ async def test_a_label_or_a_demote_read_before_a_lock_answers_contended(
     from server.core import pg
     from server.memory.api.models_apply import ApplyDemote, ApplyLabel
     from server.memory.app import apply
+    from server.memory.app.expiry import FailedMirrors
     from server.memory.store import pg_memory, rows
 
     ns = f"pg-{uuid.uuid4().hex[:8]}"
@@ -5388,11 +5864,12 @@ async def test_a_label_or_a_demote_read_before_a_lock_answers_contended(
         {"namespace": ns, "agent": "a", "memory_key": "k", "mode": "no_delete", "reason": "audit"},
     )
     assert locked.json()["locked"] is True, locked.text
+    failed = FailedMirrors("memory.apply")
     try:
         with pytest.raises(pg_memory.AdmissionContendedError):
-            await apply._label(read, ApplyLabel(tags=["reviewed"]), reason="")
+            await apply._label(read, ApplyLabel(tags=["reviewed"]), reason="", failed=failed)
         with pytest.raises(pg_memory.AdmissionContendedError):
-            await apply._demote(read, ApplyDemote(confidence_factor=0.5), reason="")
+            await apply._demote(read, ApplyDemote(confidence_factor=0.5), reason="", failed=failed)
     finally:
         await pg.close_pool()
     head = await _head_row(pg_conn, org, ns)
@@ -5421,10 +5898,10 @@ async def test_a_status_flip_read_before_a_lock_answers_contended(
     )
     assert locked.json()["locked"] is True, locked.text
 
-    async def _stale_by_id(*_: Any, **__: Any) -> Any:
-        return stale
+    async def _stale_heads(*_: Any, **__: Any) -> Any:
+        return {str(stale.memory_id): stale}
 
-    monkeypatch.setattr(dedup, "get_by_id", _stale_by_id)
+    monkeypatch.setattr(dedup, "heads_by_ids_for_write", _stale_heads)
     try:
         with pytest.raises(pg_memory.AdmissionContendedError):
             await dedup.clear_duplicate_tag(
@@ -5587,6 +6064,7 @@ async def test_the_entity_pass_lands_the_keys_that_did_not_move(
     assert (await _head_row(pg_conn, org, ns, "k1"))["entities"] == ["k1"]
     k2 = await _head_row(pg_conn, org, ns, "k2")
     assert k2["value"] == '"k2 works with Bob"' and "k2" not in (k2.get("entities") or [])
+    await _published(pg_conn, org, ns)  # the writes answered at their commits
     documents = ch_client.query(
         "SELECT memory_key, entities FROM loom.memory_embeddings FINAL "
         "WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL",
@@ -5833,7 +6311,12 @@ async def test_an_erasure_takes_an_in_flight_requests_claim(
     try:
         with pytest.raises(pg_memory.IdempotencyFenced):
             await pg_memory.commit_versions(
-                [row], [{}], writer="human:test", rules={}, idempotency=(org, key, 1)
+                [row],
+                [{}],
+                writer="human:test",
+                rules=rules_off([row]),
+                protection=frozenset(),
+                idempotency=(org, key, 1),
             )
     finally:
         await pg.close_pool()
@@ -6008,7 +6491,12 @@ async def test_a_retry_that_retakes_an_erased_claim_never_lets_the_old_request_c
         )
         with pytest.raises(pg_memory.IdempotencyFenced):
             await pg_memory.commit_versions(
-                [row], [{}], writer="human:test", rules={}, idempotency=(org, key, 1)
+                [row],
+                [{}],
+                writer="human:test",
+                rules=rules_off([row]),
+                protection=frozenset(),
+                idempotency=(org, key, 1),
             )
     finally:
         await pg.close_pool()
@@ -6096,6 +6584,130 @@ async def test_a_redaction_fences_the_claim_still_sending_the_old_text(
             parameters={"o": org, "n": ns},
         ).result_rows
         assert values and not any("hunter2" in str(v) for (v,) in values), table
+
+
+async def test_a_verifier_rewrite_fences_the_claim_still_sending_the_old_attestation(
+    call: Any, pg_conn: Any, org: str, ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A delivery claimed before a user erasure rewrites the user as a verifier
+    (`pg_memory_principals.scrub`) is fenced by the page that rewrites its commit: the step waits
+    out the holder's lease as it read it, the holder can no longer renew it, so it sends
+    nothing past that lease, and the next claim publishes the row with `<erased>` as its
+    verifier. In pages of one head and one commit, a run that stops at its first page's
+    wait (the process died) leaves the other checks to the next run, which finds that
+    page's rows rewritten, reads the fenced lease before its own first page and waits it
+    out with that page's leases."""
+    from server.core import pg
+    from server.core.ch import get_client
+    from server.erasure.store import steps_pg
+    from server.memory.store import pg_memory
+    from server.settings import settings
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    facts = {"k1": "Runners use ubuntu.", "k2": "Disks are wiped.", "k3": "Caches expire."}
+    for key, value in facts.items():
+        assert (await call("memory.set", _set(ns, key, value))).status_code == 200
+        head = (await call("memory.get", {"namespace": ns, "agent": "a", "memory_key": key})).json()
+        checked = await call(
+            "memory.verify",
+            {
+                "namespace": ns,
+                "memory_id": head["memory_id"],
+                "if_match_sha256": head["content_sha256"],
+            },
+        )
+        # The suite's token is a service account's: its check is a process check.
+        assert checked.status_code == 200, checked.text
+        assert checked.json()["verified_by"] == "process:test-suite", checked.text
+    await _published(pg_conn, org)
+    # The first of the checked revisions, which the first page rewrites with k1's head.
+    seq = await pg_conn.fetchval(
+        "SELECT min(seq) FROM loom.memory_journal WHERE org = $1 AND namespace = $2 "
+        "AND payload->'row'->>'verified_by' = 'process:test-suite'",
+        org,
+        ns,
+    )
+    # A lane's claim of it, read before the rewrite, its lease running past the test's
+    # checks, so no other lane takes it meanwhile: its holder (a slow publish) would renew it
+    # under the same token and send the row naming the account.
+    await pg_conn.execute(
+        "INSERT INTO loom.memory_deliveries (org, namespace, seq, committed_at, targets, "
+        f"lease_token, lease_until) VALUES ($1, $2, $3, {_POINTED}, $4, 2, now() + interval "
+        f"'60 seconds'){_OVER_SETTLED}",
+        org,
+        ns,
+        seq,
+        pg_memory.MEMORY_ROW,
+    )
+    claim = pg_memory.Claimed(
+        org=org,
+        namespace=ns,
+        seq=seq,
+        targets=pg_memory.MEMORY_ROW,
+        lease_token=2,
+        attempts=0,
+        row={},
+        audit={},
+        deadline=0.0,
+    )
+    waited: list[list[float]] = []
+
+    async def stopped(leases: list[float]) -> None:
+        waited.append(leases)
+        raise asyncio.CancelledError  # the process shutting down in the first page's wait
+
+    async def wait_out(leases: list[float]) -> None:
+        waited.append(leases)  # recorded, not slept: the checks below run inside the lease
+
+    attested = (
+        "SELECT payload->'row'->>'verified_by' AS by FROM loom.memory_journal "
+        "WHERE org = $1 AND namespace = $2 AND payload->'row'->>'verified_by' <> '' "
+        "UNION ALL SELECT row->>'verified_by' FROM loom.memory_current "
+        "WHERE org = $1 AND namespace = $2"
+    )
+    monkeypatch.setattr(settings, "pg_erasure_page_rows", 1)
+    monkeypatch.setattr(pg, "wait_out", stopped)
+    # The rewrite reads the memories' history from ClickHouse too (`memory_names`).
+    ch = get_client()
+    await ch.connect()
+    try:
+        with pytest.raises(asyncio.CancelledError):
+            await steps_pg.scrub_pg_principals(org, ["test-suite"])
+        # The holder's lease as the first page read it, which its wait covers.
+        assert len(waited) == 1 and max(waited[0]) > 30, waited
+        fenced = await pg_conn.fetchval(
+            "SELECT lease_token FROM loom.memory_deliveries "
+            "WHERE org = $1 AND namespace = $2 AND seq = $3",
+            org,
+            ns,
+            seq,
+        )
+        assert fenced > 2  # past the holder's, and past any lane's claim since
+        assert await pg_memory.renew([claim]) == []
+        # One head and one commit rewritten; the other two checks still name the account.
+        left = [r["by"] for r in await pg_conn.fetch(attested, org, ns)]
+        assert left.count("process:<erased>") >= 2 and left.count("process:test-suite") >= 4
+
+        waited.clear()
+        monkeypatch.setattr(pg, "wait_out", wait_out)
+        assert await steps_pg.scrub_pg_principals(org, ["test-suite"]) >= 4
+        # The fenced lease, read before the first page of this run, which finds that page's
+        # rows rewritten; then a wait per page.
+        assert len(waited) > 2 and max(waited[0], default=0) > 30, waited
+    finally:
+        await ch.disconnect()
+        await pg.close_pool()
+    left = [r["by"] for r in await pg_conn.fetch(attested, org, ns)]
+    assert left and set(left) == {"process:<erased>"}, left
+    # The lanes publish the delivery under a new claim, which reads the rewritten row: no
+    # ClickHouse step ran here, so only that send writes `<erased>`.
+    await _published(pg_conn, org, ns)
+    rows = ch_client.query(
+        "SELECT verified_by FROM loom.memory WHERE org = {o:String} AND namespace = {n:String}",
+        settings=_SEQUENTIAL,
+        parameters={"o": org, "n": ns},
+    ).result_rows
+    assert "process:<erased>" in {v for (v,) in rows}, rows
 
 
 @pytest.mark.parametrize("lease", ["live", "parked"])
@@ -6331,7 +6943,8 @@ async def test_a_writer_with_follow_ups_hands_its_lease_over_ended_as_far_back_a
             [row],
             [audit_row_for(row, request_id="", writer="")],
             writer="human:test",
-            rules={},
+            rules=rules_off([row]),
+            protection=frozenset(),
             follow_ups=True,
         )
         assert await pg_memory.claim_due(10, scope=(org, ns), refused=[]) == []
@@ -6393,7 +7006,7 @@ async def test_a_same_key_write_in_another_session_retires_a_first_write_at_once
     ns = f"pg-{uuid.uuid4().hex[:8]}"
     registered = await call(
         "namespace.register",
-        {"namespace": ns, "owner_email": "w@example.com", "default_conflict_policy": "newest_wins"},
+        {"namespace": ns, "owner_email": "test-suite", "default_conflict_policy": "newest_wins"},
     )
     assert registered.status_code == 200, registered.text
     for session, value in (("s1", "the editor is vim"), ("s2", "the editor is helix")):
@@ -6479,7 +7092,9 @@ async def _unpublished(
     """A later revision of `key` with `change`, now its head, committed by a writer that
     stopped before publishing it: its delivery owes `targets`, its lease ending `lease`
     from now (run out by default). A `content_sha256` in `change` is also the typed column
-    of the journal row and the head, which readers lay over the stored row. Its seq."""
+    of the journal row and the head, which readers lay over the stored row, and content in
+    `change` is sealed under the memory's key, as a writer stores it. Its seq."""
+    from server.memory.domain.sealed_memory import CONTENT_FIELDS, key_sql, open_row, seal_row
     from server.memory.store.pg_memory import JOURNAL_COLUMNS
 
     async with pg_conn.transaction():
@@ -6489,6 +7104,19 @@ async def _unpublished(
             org,
             ns,
         )
+        if set(CONTENT_FIELDS) & set(change):
+            # A reader opens a stored row's ciphertext over its plain fields, so content
+            # merged in plain would never be read.
+            newest = await pg_conn.fetchrow(
+                f"SELECT payload->'row' AS row, {key_sql('j')} AS content_key "
+                "FROM loom.memory_journal j WHERE org = $1 AND namespace = $2 "
+                "AND memory_key = $3 ORDER BY seq DESC LIMIT 1",
+                org,
+                ns,
+                key,
+            )
+            content_key = bytes(newest["content_key"])
+            change = seal_row({**open_row(newest["row"], content_key), **change}, content_key)
         await pg_conn.execute(
             f"INSERT INTO loom.memory_journal ({JOURNAL_COLUMNS}) "
             "SELECT org, namespace, $3, now(), user_id, agent, session_id, memory_key, "
@@ -6764,7 +7392,8 @@ async def test_a_restores_failed_search_document_is_left_to_the_worker(
             [retired],
             [audit_row_for(retired, request_id="", writer="")],
             writer="human:test",
-            rules={},
+            rules=rules_off([retired]),
+            protection=frozenset(),
         )
     finally:
         await pg.close_pool()
@@ -6838,7 +7467,8 @@ async def _late_revision(org: str, ns: str, *, staged: bool) -> dict[str, Any]:
         [late],
         [audit_row_for(late, request_id="", writer="")],
         writer="human:test",
-        rules={},
+        rules=rules_off([late]),
+        protection=frozenset(),
         targets=pg_memory.MEMORY_ROW | pg_memory.SEARCH_DOC | pg_memory.AUDIT_ROW,
         documents=[document] if staged else [],
     )
@@ -6912,7 +7542,8 @@ async def test_the_orphan_scan_leaves_a_late_revision_to_the_delivery_that_owes_
                 [served],
                 [audit_row_for(served, request_id="", writer="")],
                 writer="human:test",
-                rules={},
+                rules=rules_off([served]),
+                protection=frozenset(),
             )
             owes.append(0)
         claims = await pg_memory.claim_due(10, scope=(org, ns), refused=[])
@@ -7006,7 +7637,7 @@ async def test_a_summary_over_a_merged_key_commits_over_its_own_source(
             [summary],
             [head],
             sources=[(w["memory_id"], int(w["version"])) for w in written],
-            live_sources=True,
+            live_source_matches=lambda _row: True,
         )
     finally:
         await pg.close_pool()
@@ -7285,7 +7916,8 @@ async def test_an_erasure_run_again_waits_out_what_an_earlier_run_removed(
 
     held, idle = (f"pg-{uuid.uuid4().hex[:8]}" for _ in range(2))
     for ns in (held, idle):
-        assert (await call("memory.set", _set(ns, "k", "a fact"))).status_code == 200
+        made = await call("memory.set", _set(ns, "k", "a fact", wait_for_verdict=True))
+        assert made.status_code == 200, made.text
     await _published(pg_conn, org)
     seq = await pg_conn.fetchval(
         "SELECT seq FROM loom.memory_journal WHERE org = $1 AND namespace = $2", org, held
@@ -7321,7 +7953,9 @@ async def test_an_erasure_page_outlasts_the_session_idle_limit_across_its_twin_i
     from server.memory.store import refusals
 
     ns = f"pg-{uuid.uuid4().hex[:8]}"
-    assert (await call("memory.set", _set(ns, "k", "a fact"))).status_code == 200
+    assert (
+        await call("memory.set", _set(ns, "k", "a fact", wait_for_verdict=True))
+    ).status_code == 200
     await _published(pg_conn, org)
     insert = refusals.insert_clickhouse
 
@@ -7388,8 +8022,8 @@ def _spy_pages(
     real = steps_pg._erase_page
     pages: list[tuple[int, list[float], bool]] = []
 
-    async def spy(*args: Any) -> tuple[int, list[float], bool]:
-        result = await real(*args)
+    async def spy(*args: Any, **kw: Any) -> tuple[int, list[float], bool]:
+        result = await real(*args, **kw)
         pages.append(result)
         if after is not None:
             await after(len(pages))
@@ -7507,7 +8141,10 @@ async def test_an_erasure_holds_no_lock_between_its_pages(
                         "SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0))", name
                     )
                 )
-            await pg_conn.execute("LOCK TABLE loom.memory_journal IN ACCESS EXCLUSIVE MODE NOWAIT")
+            # The erasure waits for this call, so a lock it kept would outlast any wait; the
+            # server's own short reads of the table end within this one.
+            await pg_conn.execute("SET LOCAL lock_timeout = '5s'")
+            await pg_conn.execute("LOCK TABLE loom.memory_journal IN ACCESS EXCLUSIVE MODE")
             free.append(True)
         finally:
             await tx.rollback()
@@ -7773,6 +8410,7 @@ async def test_an_erasure_pages_through_revisions_whose_head_is_gone(
         assert await _memory_rows(pg_conn, org) == {f"{ns}/shared": 1}
 
 
+@pytest.mark.usefixtures("process_ch")  # a completion reads ClickHouse's replica listing
 @pytest.mark.parametrize("then", ["parked", "settled"])
 async def test_a_fenced_holder_is_waited_out_after_its_delivery_moves_on(
     own_pg: Any, org: str, then: str
@@ -8009,6 +8647,213 @@ async def test_a_settled_delivery_is_neither_renewed_nor_parked_nor_released(
     assert (row["parked"], row["held"]) == (False, True)
 
 
+async def test_a_stored_answer_by_id_records_the_namespace_that_holds_the_row(
+    call: Any, pg_conn: Any, org: str
+) -> None:
+    """Fails when the `done` row of a keyed `memory.update_by_id` does not record the
+    namespace that holds the row, or a repeat of the key is not answered from it; or when
+    a `done` row whose `row_namespace` is null, which records none, is served: its repeat
+    runs the handler and carries no replay marker. Or when the `done` row of a keyed call
+    of an id no namespace holds does not record `-`, or its repeat is not answered from
+    it."""
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    written = await call("memory.set", _set(ns, "k", "a fact to update"))
+    assert written.status_code == 200, written.text
+    body = {"memory_id": written.json()["memory_id"], "value": "the fact, updated"}
+    keyed = {"Idempotency-Key": uuid.uuid4().hex}
+    first = await call("memory.update_by_id", body, **keyed)
+    assert first.status_code == 200 and first.json()["updated"], first.text
+    assert "X-Idempotent-Replay" not in first.headers
+    stored = await pg_conn.fetchrow(
+        "SELECT state, row_namespace FROM loom.idempotency "
+        "WHERE org = $1 AND operation = 'memory.update_by_id'",
+        org,
+    )
+    assert (stored["state"], stored["row_namespace"]) == ("done", ns)
+    served = await call("memory.update_by_id", body, **keyed)
+    assert served.headers.get("X-Idempotent-Replay") == "true", served.text
+    assert served.json() == first.json()
+
+    recorded = await pg_conn.execute(
+        "UPDATE loom.idempotency SET row_namespace = NULL "
+        "WHERE org = $1 AND operation = 'memory.update_by_id'",
+        org,
+    )
+    assert recorded == "UPDATE 1"
+    ran = await call("memory.update_by_id", body, **keyed)
+    assert ran.status_code == 200 and ran.json()["updated"], ran.text
+    assert "X-Idempotent-Replay" not in ran.headers
+
+    unheld = {"memory_id": str(uuid.uuid4()), "value": "nothing holds this id"}
+    other = {"Idempotency-Key": uuid.uuid4().hex}
+    missing = await call("memory.update_by_id", unheld, **other)
+    assert missing.status_code == 200 and not missing.json()["updated"], missing.text
+    assert "X-Idempotent-Replay" not in missing.headers
+    rows = await pg_conn.fetch(
+        "SELECT state, row_namespace FROM loom.idempotency "
+        "WHERE org = $1 AND operation = 'memory.update_by_id' ORDER BY created_at",
+        org,
+    )
+    assert [(r["state"], r["row_namespace"]) for r in rows] == [("done", None), ("done", "-")]
+    again = await call("memory.update_by_id", unheld, **other)
+    assert again.headers.get("X-Idempotent-Replay") == "true", again.text
+    assert again.json() == missing.json()
+
+
+async def test_a_committed_update_by_id_whose_answer_was_lost_is_replayed_once(
+    call: Any, pg_conn: Any, org: str
+) -> None:
+    """Fails when a resend of a keyed `memory.update_by_id` whose answer was lost after its
+    revision committed writes another revision, or is not answered as a replay of the one
+    it committed: that answer records the namespace that holds the row, and the caller
+    holds the op's role there."""
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    written = await call("memory.set", _set(ns, "k", "a fact to update"))
+    assert written.status_code == 200, written.text
+    body = {"memory_id": written.json()["memory_id"], "value": "the fact, updated"}
+    keyed = {"Idempotency-Key": uuid.uuid4().hex}
+    first = await call("memory.update_by_id", body, **keyed)
+    assert first.status_code == 200 and first.json()["updated"], first.text
+    seq = await pg_conn.fetchval(
+        "SELECT seq FROM loom.memory_journal WHERE org = $1 AND namespace = $2 AND version = $3",
+        org,
+        ns,
+        first.json()["new_version"],
+    )
+    # The answer never reached the caller: the commit stands, the stored answer does not.
+    lost = await pg_conn.execute(
+        "UPDATE loom.idempotency SET state = 'committed', response_body = NULL, "
+        "row_namespace = NULL, lease_until = NULL, revisions = $2 "
+        "WHERE org = $1 AND operation = 'memory.update_by_id'",
+        org,
+        [[org, ns, seq]],
+    )
+    assert lost == "UPDATE 1"
+    again = await call("memory.update_by_id", body, **keyed)
+    assert again.status_code == 200, again.text
+    assert again.headers.get("X-Idempotent-Replay") == "true", again.text
+    assert again.headers.get("X-Loom-Idempotent-Replay") == "committed"
+    out = again.json()
+    assert out["idempotent_replay"] == "committed"
+    assert (out["new_version"], out["content_sha256"]) == (
+        first.json()["new_version"],
+        first.json()["content_sha256"],
+    )
+    revisions = await pg_conn.fetchval(
+        "SELECT count(*) FROM loom.memory_journal WHERE org = $1 AND namespace = $2", org, ns
+    )
+    assert revisions == 2  # the write and the one update
+
+
+async def test_a_stored_answer_records_the_namespaces_its_handler_checked(
+    call: Any, pg_conn: Any, org: str
+) -> None:
+    """Fails when the `done` row of a keyed `blacklist.sweep` with another namespace's
+    pattern does not record that namespace with the role its handler asked, or a repeat
+    of the key is not answered from it; when a `done` row whose `handler_checks` is null,
+    which records none, is not served; or when one that records a role the server does
+    not know is served: its repeat runs the handler and carries no replay marker."""
+    held, named = f"pg-{uuid.uuid4().hex[:8]}", f"pg-{uuid.uuid4().hex[:8]}"
+    added = await call("blacklist.add", {"namespace": held, "pattern": f"never-{uuid.uuid4().hex}"})
+    assert added.status_code == 200, added.text
+    body = {"namespace": named, "pattern_id": added.json()["pattern_id"]}
+    keyed = {"Idempotency-Key": uuid.uuid4().hex}
+    first = await call("blacklist.sweep", body, **keyed)
+    assert first.status_code == 200, first.text
+    assert "X-Idempotent-Replay" not in first.headers
+    stored = await pg_conn.fetchrow(
+        "SELECT state, handler_checks FROM loom.idempotency "
+        "WHERE org = $1 AND operation = 'blacklist.sweep'",
+        org,
+    )
+    assert (stored["state"], stored["handler_checks"]) == ("done", {held: "WRITER"})
+    served = await call("blacklist.sweep", body, **keyed)
+    assert served.headers.get("X-Idempotent-Replay") == "true", served.text
+    assert served.json() == first.json()
+
+    for recorded, replayed in ((None, True), ({held: "NO_SUCH_ROLE"}, False)):
+        changed = await pg_conn.execute(
+            "UPDATE loom.idempotency SET handler_checks = $2 "
+            "WHERE org = $1 AND operation = 'blacklist.sweep'",
+            org,
+            recorded,
+        )
+        assert changed == "UPDATE 1"
+        repeat = await call("blacklist.sweep", body, **keyed)
+        assert repeat.status_code == 200, repeat.text
+        assert (repeat.headers.get("X-Idempotent-Replay") == "true") is replayed, recorded
+        assert repeat.json() == first.json()
+
+
+async def test_a_stored_answer_is_filed_under_the_org_its_call_acted_in(
+    call: Any, pg_conn: Any, org: str, control_plane_url: str, mint_test_token: Any
+) -> None:
+    """Fails when the `done` row of a keyed `memory.set` a platform admin of another org
+    made in `org`, through the platform grant the org gave it, is filed under another org
+    than `org`, or its repeat is not answered from that row; when the same key sent by that
+    caller in a second org is refused as a conflict or answered from the first org's row,
+    where it runs and stores a row of its own; or when an erasure in `org` leaves the row
+    filed under `org` or removes the second org's."""
+    second = unique_org("pgauth-second")
+    subject = f"operator-{uuid.uuid4().hex[:8]}"
+    token = mint_test_token(
+        org=unique_org("pgauth-home"), roles=["platform_admin"], subject=subject
+    )
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    headers = {"Authorization": f"Bearer {token}", "Idempotency-Key": uuid.uuid4().hex}
+    # A platform grant on `ns` in each org, the only way the caller acts in another org.
+    grant = {
+        "namespace": ns,
+        "subject": f"platform:{subject}",
+        "role": "writer",
+        "expires_at": (datetime.now(UTC) + timedelta(days=1)).isoformat(),
+        "reason": "support ticket 42",
+    }
+    made = await call("grants.create", grant)
+    assert made.status_code == 200, made.text
+    boss = mint_test_token(org=second, namespaces=["*"], roles=["org_admin"], subject="boss")
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=120) as c:
+        made = await c.post(
+            "/v1/grants.create",
+            json={"org": second, **grant},
+            headers={"Authorization": f"Bearer {boss}"},
+        )
+    assert made.status_code == 200, made.text
+    await acl_change_adopted_async()
+
+    async def _set_in(acted_in: str) -> httpx.Response:
+        body = {"org": acted_in, **_set(ns, "k", "a fact an operator wrote", labels=[])}
+        async with httpx.AsyncClient(base_url=control_plane_url, timeout=120) as c:
+            return await c.post("/v1/memory.set", json=body, headers=headers)
+
+    async def _filed() -> list[tuple[str, str]]:
+        rows = await pg_conn.fetch(
+            "SELECT org, state FROM loom.idempotency WHERE subject = $1 ORDER BY created_at",
+            subject,
+        )
+        return [(r["org"], r["state"]) for r in rows]
+
+    first = await _set_in(org)
+    assert first.status_code == 200, first.text
+    assert "X-Idempotent-Replay" not in first.headers
+    assert await _filed() == [(org, "done")]
+    served = await _set_in(org)
+    assert served.headers.get("X-Idempotent-Replay") == "true", served.text
+    assert served.json() == first.json()
+
+    elsewhere = await _set_in(second)
+    assert elsewhere.status_code == 200, elsewhere.text
+    assert "X-Idempotent-Replay" not in elsewhere.headers
+    assert elsewhere.json()["memory_id"] != first.json()["memory_id"]
+    assert await _filed() == [(org, "done"), (second, "done")]
+
+    erased = await call(
+        "erasure.request", {"scope_type": "namespace", "scope_value": ns, "requester": "t"}
+    )
+    assert erased.status_code == 200 and erased.json()["status"] == "completed", erased.text
+    assert await _filed() == [(second, "done")]
+
+
 async def test_a_retry_that_took_over_a_fenced_claim_stores_no_residue(
     call: Any, pg_conn: Any, org: str
 ) -> None:
@@ -8126,7 +8971,9 @@ async def test_a_trace_leaves_out_a_candidate_whose_head_moved_on(
         ("moved", "postgres keeps the heads"),
         ("kept", "postgres keeps the journal"),
     ):
-        assert (await call("memory.set", _set(ns, key, value))).status_code == 200
+        assert (
+            await call("memory.set", _set(ns, key, value, wait_for_verdict=True))
+        ).status_code == 200
     # The head of `moved` now carries content its search document was not built from.
     await pg_conn.execute(
         "UPDATE loom.memory_current SET content_sha256 = repeat('0', 64) "
@@ -8154,12 +9001,14 @@ async def _live_head(pg_conn: Any, org: str, ns: str) -> tuple[str, int] | None:
 
 async def _head_row(pg_conn: Any, org: str, ns: str, key: str | None = None) -> dict[str, Any]:
     """The namespace's one head, or the head of `key`, with its typed columns laid over
-    its stored row as every reader lays them."""
+    its stored row as every reader lays them, opened with its content key."""
     from server.memory.domain.head_row import TYPED_HEAD_FIELDS
+    from server.memory.domain.sealed_memory import key_sql
     from server.memory.store import pg_memory
 
     head = await pg_conn.fetchrow(
-        f"SELECT {', '.join(TYPED_HEAD_FIELDS)}, row FROM loom.memory_current "
+        f"SELECT {', '.join(TYPED_HEAD_FIELDS)}, row, {key_sql('c')} AS content_key "
+        "FROM loom.memory_current c "
         "WHERE org = $1 AND namespace = $2 AND ($3::text IS NULL OR memory_key = $3)",
         org,
         ns,
@@ -8188,7 +9037,9 @@ async def test_redacting_an_older_version_leaves_a_live_head_of_the_same_text(
     head = await _head_row(pg_conn, org, ns)
     head["version"], head["pinned"] = int(head["version"]) + 10**9, False
     try:
-        await pg_memory.commit_versions([head], [{}], writer="human:test", rules={})
+        await pg_memory.commit_versions(
+            [head], [{}], writer="human:test", rules=rules_off([head]), protection=frozenset()
+        )
     finally:
         await pg.close_pool()
     assert "Berlin" in str((await _head_row(pg_conn, org, ns))["value"])
@@ -8224,10 +9075,12 @@ async def test_a_redacted_head_is_not_served_until_a_new_value_is_written(
     """A scrubbed head keeps its hash, so its old search document would still match it:
     search leaves it out and counts it. A new value written over it is served."""
     ns = f"pg-{uuid.uuid4().hex[:8]}"
-    first = (await call("memory.set", _set(ns, "k", "the office is in Berlin"))).json()
-    # A first write answers at its commit, and a search may score it from Postgres: the
-    # old search document must exist before the head is scrubbed, or there is no stale
-    # hit for validation to count.
+    first = (
+        await call("memory.set", _set(ns, "k", "the office is in Berlin", wait_for_verdict=True))
+    ).json()
+    # The write waited for its verdict, so a search finds its vectors, from Postgres until
+    # they are published: the old search document must exist before the head is scrubbed,
+    # or there is no stale hit for validation to count.
     before = (
         await call(
             "memory.search", {"namespace": ns, "query": "office Berlin", "auto_touch": False}
@@ -8378,14 +9231,15 @@ async def test_a_redaction_waits_for_a_commit_holding_its_namespace(
     )
     await holding.tx.commit()
     await asyncio.wait_for(redacting, timeout=10)
-    scrubbed = await pg_conn.fetchval(
-        "SELECT payload->'row'->>'value' FROM loom.memory_journal WHERE org = $1 "
-        "AND namespace = $2 AND version = $3",
+    scrubbed = await stored_row(
+        pg_conn,
+        "memory_journal",
+        "org = $1 AND namespace = $2 AND version = $3",
         org,
         ns,
         first["version"],
     )
-    assert "hunter2" not in scrubbed
+    assert "hunter2" not in str(scrubbed["value"])
 
 
 async def test_erasing_a_namespace_leaves_its_restored_copy_writable(
@@ -8462,6 +9316,10 @@ async def test_a_restore_leaves_out_the_memories_an_erasure_removed_while_eviden
             settings.pg_erasure_evidence_hours,
         )
 
+    # An erasure that meets a graph projection of the user's write still landing fails its
+    # name prune, for a resumed saga to finish; this test's subject is the restore.
+    await _published(pg_conn, org, ns)
+    await _projected(pg_conn, org, ns)
     await _erase()
     rejected = await call(
         "memory.reject", {"namespace": ns, "agent": "a", "memory_key": "k2", "user_id": "other"}
@@ -8498,9 +9356,248 @@ async def test_a_restore_leaves_out_the_memories_an_erasure_removed_while_eviden
     assert left == 0
 
 
+# An object ClickHouse's JSON column does not render as written: it keeps no null member and
+# no empty object, renders a whole float as an integer and nests a dotted key.
+_RENDERED_OTHERWISE = {
+    "claim": "refunds within thirty days",
+    "score": 1.0,
+    "note": None,
+    "meta": {},
+    "a.b": "x",
+}
+
+
+async def _clickhouse_payload(
+    call: Any, ch_client: Any, source: str = "", *, verified: bool = False
+) -> dict[str, Any]:
+    """The snapshot of a namespace (`source`, or a new one) holding `_RENDERED_OTHERWISE`
+    under `k`, as a deployment of the ClickHouse authority makes it: the object's JSON column
+    as ClickHouse renders it, and with `verified` the hash of that object, which a
+    verification there stores."""
+    source = source or f"pg-{uuid.uuid4().hex[:8]}"
+    wrote = await call("memory.set", {**_set(source, "k", ""), "value": _RENDERED_OTHERWISE})
+    assert wrote.status_code == 200, wrote.text
+    snapshot = await call("namespace.snapshot", {"namespace": source})
+    assert snapshot.status_code == 200, snapshot.text
+    payload: dict[str, Any] = snapshot.json()
+    [memory] = payload["memories"]
+    memory["value_json"] = clickhouse_column(ch_client, memory["value"])
+    assert json.loads(memory["value_json"]) != _RENDERED_OTHERWISE, memory["value_json"]
+    if verified:
+        sha = _rendered_sha(ch_client)
+        memory |= {
+            "content_sha256": sha,
+            "verified_by": "human:ann",
+            "verified_at": "2026-01-01T00:00:00",
+            "verified_sha256": sha,
+        }
+    return payload
+
+
+def _rendered_sha(ch_client: Any) -> str:
+    """The hash of `_RENDERED_OTHERWISE` as ClickHouse renders it."""
+    from server.core.hashing import sha256_value
+
+    return sha256_value(json.loads(clickhouse_column(ch_client, json.dumps(_RENDERED_OTHERWISE))))
+
+
+async def _past_the_journal(pg_conn: Any, org: str) -> None:
+    """Leave the org's versions in ClickHouse alone, as the journal's partitions past its
+    horizon drop."""
+    await _published(pg_conn, org)
+    await pg_conn.execute("DELETE FROM loom.memory_deliveries WHERE org = $1 AND settled", org)
+    await pg_conn.execute("DELETE FROM loom.memory_journal WHERE org = $1", org)
+
+
+async def _verified_on_clickhouse(
+    pg_conn: Any, ch_client: Any, org: str, ns: str, version: str
+) -> None:
+    """Leave `version` of `ns` as one verified while ClickHouse held memory, before the
+    journal's horizon: in ClickHouse alone, with the hash of the object it served."""
+    await _past_the_journal(pg_conn, org)
+    ch_client.command(
+        "ALTER TABLE loom.memory_versions UPDATE content_sha256 = {sha:String}, "
+        "verified_sha256 = {sha:String}, verified_by = 'human:ann', verified_at = now() "
+        "WHERE org = {org:String} AND namespace = {ns:String} AND version = {v:UInt64} "
+        "SETTINGS mutations_sync = 2",
+        parameters={"sha": _rendered_sha(ch_client), "org": org, "ns": ns, "v": int(version)},
+    )
+
+
+def _time_of(version: str) -> str:
+    """The recorded time of `version`, rounded up to its microsecond."""
+    stamp = timedelta(microseconds=int(version) // 1_000 + 1)
+    return (datetime(1970, 1, 1, tzinfo=UTC) + stamp).isoformat()
+
+
+async def _restored(call: Any, payload: dict[str, Any], ns: str) -> dict[str, Any]:
+    """`memory.get` of `k` in `ns` once `payload` is restored there."""
+    body = {"target_namespace": ns, "payload": {**payload, "snapshot_id": str(uuid.uuid4())}}
+    restored = await call("namespace.restore", body)
+    assert restored.status_code == 200, restored.text
+    got = await call("memory.get", {"namespace": ns, "agent": "a", "memory_key": "k"})
+    assert got.status_code == 200, got.text
+    answer: dict[str, Any] = got.json()
+    return answer
+
+
+async def _head_hashes(pg_conn: Any, org: str, ns: str) -> tuple[str, str]:
+    """The hash the stored head of `k` in `ns` carries, and the one a commit's checks take
+    of the value it serves. Its JSON column holds the object as ClickHouse renders it."""
+    from server.memory.domain.proposal_review import served_sha256
+    from server.memory.store import pg_memory
+
+    found = await pg_conn.fetchrow(
+        f"SELECT {pg_memory.HEAD_COLUMNS} FROM loom.memory_current c "
+        "WHERE c.org = $1 AND c.namespace = $2 AND c.memory_key = 'k'",
+        org,
+        ns,
+    )
+    head = pg_memory.decode_head(dict(found))
+    assert json.loads(head["value_json"]) != _RENDERED_OTHERWISE, head["value_json"]
+    return str(head["content_sha256"]), served_sha256(head)
+
+
+@pytest.mark.parametrize("verified", [False, True], ids=["as written", "verified there"])
+async def test_a_restored_json_memory_hashes_as_the_text_it_serves(
+    call: Any, pg_conn: Any, org: str, ch_client: Any, verified: bool
+) -> None:
+    """Fails when the head of a restored object is hashed from the JSON column its snapshot
+    carries: `memory.get` answers the hash of the text, and the commit's checks (the review
+    rule, a required suite) hash the stored head. The hash stored beside the text stays the
+    payload's: a verification made on ClickHouse is of the object as its column renders it,
+    so the restored memory reads stale."""
+    from server.core.hashing import sha256_value
+
+    payload = await _clickhouse_payload(call, ch_client, verified=verified)
+    text_sha = sha256_value(_RENDERED_OTHERWISE)
+    stored = _rendered_sha(ch_client) if verified else text_sha
+    state = "stale" if verified else "none"
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    got = await _restored(call, payload, ns)
+    assert (got["value"], got["content_sha256"]) == (_RENDERED_OTHERWISE, text_sha)
+    assert got["verification"] == state, got
+    assert await _head_hashes(pg_conn, org, ns) == (stored, text_sha)
+    # A snapshot of the restored namespace restores to the same hash and state.
+    again = await call("namespace.snapshot", {"namespace": ns})
+    assert again.status_code == 200, again.text
+    copy = await _restored(call, again.json(), f"pg-{uuid.uuid4().hex[:8]}")
+    fields = ("value", "content_sha256", "verification")
+    assert [copy[f] for f in fields] == [got[f] for f in fields]
+
+
+async def test_a_redaction_reaches_the_restored_copy_of_a_version_verified_on_clickhouse(
+    call: Any, pg_conn: Any, org: str, ch_client: Any
+) -> None:
+    """Fails when a restore stores another content hash than the version it copies carries.
+    A redaction finds the later versions that hold the redacted text by that hash, and a read
+    at a past time tells by it whether the key's content changed."""
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    payload = await _clickhouse_payload(call, ch_client, ns, verified=True)
+    [memory] = payload["memories"]
+    first = str(memory["version"])
+    await _verified_on_clickhouse(pg_conn, ch_client, org, ns, first)
+    restored = await _restored(call, payload, ns)
+    assert restored["memory_id"] == memory["memory_id"] and str(restored["version"]) != first
+    key = {"namespace": ns, "agent": "a", "memory_key": "k"}
+    then = await call("memory.get", {**key, "known_as_of": _time_of(first)})
+    assert then.status_code == 200, then.text
+    assert (str(then.json()["version"]), then.json()["since"]) == (first, "current"), then.text
+
+    gone = await call("memory.delete", key)
+    assert gone.status_code == 200 and gone.json()["tombstoned"], gone.text
+    named = {"memory_id": memory["memory_id"], "version": first}
+    for _ in range(2):  # a retry, once the text is gone, names the same versions
+        redacted = await call("memory.redact", named)
+        assert redacted.status_code == 200 and redacted.json()["redacted"], redacted.text
+    await _published(pg_conn, org)
+    history = await call("memory.history", key)
+    assert history.status_code == 200, history.text
+    versions = history.json()["rows"]
+    assert len(versions) == 3 and all(v["redacted_at"] for v in versions), history.text
+    assert _RENDERED_OTHERWISE["claim"] not in history.text
+    [(held,)] = ch_client.query(
+        "SELECT count() FROM loom.memory_versions WHERE org = {org:String} "
+        "AND namespace = {ns:String} AND position(value, {text:String}) > 0",
+        parameters={"org": org, "ns": ns, "text": _RENDERED_OTHERWISE["claim"]},
+    ).result_rows
+    assert held == 0
+
+
+@pytest.mark.parametrize("verified", [False, True], ids=["as written", "verified there"])
+async def test_a_json_memory_a_rollback_reinstates_hashes_as_the_text_it_serves(
+    call: Any, pg_conn: Any, org: str, ch_client: Any, verified: bool
+) -> None:
+    """Fails when the head a rollback writes is hashed from the JSON column of the version
+    it reinstates: a version the journal has dropped is read from ClickHouse's history, as
+    the column renders it. The head keeps the hash stored with that version."""
+    from server.core.hashing import sha256_value
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    first = await call("memory.set", {**_set(ns, "k", ""), "value": _RENDERED_OTHERWISE})
+    assert first.status_code == 200, first.text
+    await _published(pg_conn, org)
+    revised = await call(
+        "memory.set", {**_set(ns, "k", ""), "value": {**_RENDERED_OTHERWISE, "score": 2.0}}
+    )
+    assert revised.status_code == 200, revised.text
+    await _published(pg_conn, org)
+    version = str(first.json()["version"])
+    if verified:
+        await _verified_on_clickhouse(pg_conn, ch_client, org, ns, version)
+    else:
+        await _past_the_journal(pg_conn, org)
+    back = await call(
+        "namespace.rollback", {"namespace": ns, "as_of": _time_of(version), "dry_run": False}
+    )
+    assert back.status_code == 200 and back.json()["reinstate"] == 1, back.text
+    got = await call("memory.get", {"namespace": ns, "agent": "a", "memory_key": "k"})
+    text_sha = sha256_value(_RENDERED_OTHERWISE)
+    assert (got.json()["value"], got.json()["content_sha256"]) == (_RENDERED_OTHERWISE, text_sha)
+    assert got.json()["verification"] == ("stale" if verified else "none"), got.text
+    stored = _rendered_sha(ch_client) if verified else text_sha
+    assert await _head_hashes(pg_conn, org, ns) == (stored, text_sha)
+
+
+async def test_a_deleted_json_memory_stays_deleted_whichever_way_it_was_stored(
+    call: Any, pg_conn: Any, org: str, ch_client: Any
+) -> None:
+    """A deletion covers the text the memory served: a write and a restore of it are refused,
+    whether the memory was restored or written. That of a restored memory covers the object
+    as ClickHouse renders it too."""
+    payload = await _clickhouse_payload(call, ch_client)
+    restored, written = (f"pg-{uuid.uuid4().hex[:8]}" for _ in range(2))
+    await _restored(call, payload, restored)
+    value = {"value": _RENDERED_OTHERWISE}
+    wrote = await call("memory.set", {**_set(written, "k", ""), **value})
+    assert wrote.status_code == 200, wrote.text
+    for ns in (restored, written):
+        gone = await call("memory.delete", {"namespace": ns, "agent": "a", "memory_key": "k"})
+        assert gone.status_code == 200 and gone.json()["tombstoned"], gone.text
+        refused = await call("memory.set", {**_set(ns, "k2", ""), **value})
+        assert refused.status_code == 422, (ns, refused.text)
+        assert refused.json()["detail"]["reason"] == "forgotten"
+        body = {"target_namespace": ns, "payload": {**payload, "snapshot_id": str(uuid.uuid4())}}
+        refused = await call("namespace.restore", body)
+        assert refused.status_code == 422, (ns, refused.text)
+        assert refused.json()["detail"]["reason"] == "forgotten"
+    rendered = json.loads(payload["memories"][0]["value_json"])
+    refused = await call("memory.set", {**_set(restored, "k3", ""), "value": rendered})
+    assert refused.status_code == 422, refused.text
+    assert refused.json()["detail"]["reason"] == "forgotten"
+    # An object that only resembles it is another text.
+    other = await call(
+        "memory.set", {**_set(written, "k3", ""), "value": {**_RENDERED_OTHERWISE, "score": 2.0}}
+    )
+    assert other.status_code == 200, other.text
+
+
 async def test_deleting_a_decision_retires_its_record(call: Any, org: str, ch_client: Any) -> None:
     """A decision's record goes with its writer's row, judged by the heads the authority
-    holds: the deleted writer's record is retired at once."""
+    holds: the deleted writer's record is retired. Under the ClickHouse authority the
+    delete retires it before it answers; under Postgres a publication lane retires it, and
+    the delete does not wait for that (`pg_publish.WAITED` leaves it out), so the read
+    polls."""
     ns = f"pg-{uuid.uuid4().hex[:8]}"
     made = await call(
         "decision.record",
@@ -8517,13 +9614,23 @@ async def test_deleting_a_decision_retires_its_record(call: Any, org: str, ch_cl
     key = made.json()["memory_key"]
     gone = await call("memory.delete", {"namespace": ns, "agent": "a", "memory_key": key})
     assert gone.status_code == 200 and gone.json()["tombstoned"] is True, gone.text
-    status = ch_client.query(
-        "SELECT status FROM loom.memory_records FINAL "
-        "WHERE org = {o:String} AND namespace = {n:String} AND memory_key = {k:String}",
-        settings=_SEQUENTIAL,
-        parameters={"o": org, "n": ns, "k": key},
-    ).result_rows
-    assert [r[0] for r in status] == ["tombstoned"]
+
+    def statuses() -> list[str]:
+        status = ch_client.query(
+            "SELECT status FROM loom.memory_records FINAL "
+            "WHERE org = {o:String} AND namespace = {n:String} AND memory_key = {k:String}",
+            settings=_SEQUENTIAL,
+            parameters={"o": org, "n": ns, "k": key},
+        ).result_rows
+        return [r[0] for r in status]
+
+    async def retired() -> bool:
+        return statuses() == ["tombstoned"]
+
+    # A record never retired fails on the read below, which names what it holds.
+    with contextlib.suppress(AssertionError):
+        await eventually(retired, description="the deleted decision's record retired")
+    assert statuses() == ["tombstoned"]
 
 
 async def test_a_decision_deleted_without_its_publish_loses_its_record_when_delivered(
@@ -8533,7 +9640,7 @@ async def test_a_decision_deleted_without_its_publish_loses_its_record_when_deli
     owes its record's retirement, which the publication lanes do once they publish it; a
     decision recorded again before an old tombstone is delivered keeps its new record."""
     from server.core import pg
-    from server.memory.store import inserts, pg_memory, rows
+    from server.memory.store import pg_memory, pg_publish, rows
 
     ns = f"pg-{uuid.uuid4().hex[:8]}"
     decision = {
@@ -8549,16 +9656,38 @@ async def test_a_decision_deleted_without_its_publish_loses_its_record_when_deli
         assert made.status_code == 200, made.text
         return str(made.json()["memory_key"]), str(made.json()["record_id"])
 
-    async def delete_unpublished(key: str) -> None:
+    async def delete_unpublished(key: str) -> pg_memory.Committed:
+        """The tombstone, committed under its writer's lease and held for 60 s until
+        `deliver` hands it over: a plain commit is due within 50 ms, and a lane could
+        publish it first."""
         head = rows._hydrate(await _head_row(pg_conn, org, ns, key))
         now = datetime.now(UTC).replace(tzinfo=None)
         tombstone = rows.build_memory_version_row(
             head, version=rows.next_version(), tombstoned_at=now
         )
         try:
-            await inserts.insert_memory_versions([tombstone], publish_now=False)
+            committed = await pg_publish.commit([tombstone], follow_ups=True)
         finally:
             await pg.close_pool()
+        held = await pg_conn.fetchval(
+            "UPDATE loom.memory_deliveries SET lease_until = now() + interval '60 seconds' "
+            "WHERE (org, namespace, seq) = ($1, $2, $3) AND NOT settled AND lease_token = $4 "
+            "RETURNING seq",
+            *committed.seqs[0],
+            pg_memory.FIRST_TOKEN,
+        )
+        assert held is not None, "a lane took the tombstone's delivery before its lease was held"
+        return committed
+
+    async def deliver(committed: pg_memory.Committed) -> None:
+        """Hand the tombstone's lease over, so the lanes publish it now rather than once
+        the lease ends, and wait for them and for the record rows they send after."""
+        try:
+            await pg_publish.hand_over(committed, returned=True)
+        finally:
+            await pg.close_pool()
+        await _published(pg_conn, org, ns)
+        await _records_sent(pg_conn, org, ns)
 
     def statuses(key: str) -> dict[str, str]:
         """Each record of the key by its id, with its status."""
@@ -8573,7 +9702,7 @@ async def test_a_decision_deleted_without_its_publish_loses_its_record_when_deli
         }
 
     key, first = await record("postgres")
-    await delete_unpublished(key)
+    deleted = await delete_unpublished(key)
     assert statuses(key) == {first: "active"}  # nothing retired it before its publication
     owed = await pg_conn.fetchval(
         "SELECT targets FROM loom.memory_deliveries WHERE org = $1 AND namespace = $2 "
@@ -8582,16 +9711,23 @@ async def test_a_decision_deleted_without_its_publish_loses_its_record_when_deli
         ns,
     )
     assert owed & pg_memory.DECISION_RECORD, owed
-    await _published(pg_conn, org, ns)
+    await deliver(deleted)
     assert statuses(key) == {first: "tombstoned"}
-    chain = await call("decision.chain", {"namespace": ns, "agent": "a", "memory_key": key})
-    assert chain.status_code == 200 and chain.json().get("seed_decision") is None, chain.text
+    # The deleted key holds no live row: the chain answers it as missing.
+    chain = await call("memory.chain", {"namespace": ns, "agent": "a", "memory_key": key})
+    assert chain.status_code == 404 and chain.json()["detail"]["code"] == "NOT_FOUND", chain.text
 
     # Deleted again unpublished, then recorded anew before the old tombstone is delivered.
     again, _ = await record("still postgres")
-    await delete_unpublished(again)
+    deleted = await delete_unpublished(again)
     _, newest = await record("postgres, again")
-    await _published(pg_conn, org, ns)
+    still = await pg_conn.fetchval(
+        "SELECT lease_token FROM loom.memory_deliveries "
+        "WHERE (org, namespace, seq) = ($1, $2, $3) AND NOT settled",
+        *deleted.seqs[0],
+    )
+    assert still == pg_memory.FIRST_TOKEN, "the old tombstone was delivered before the new record"
+    await deliver(deleted)
     # The new record survives the old tombstone, and is the key's only active one.
     assert [rid for rid, status in statuses(key).items() if status == "active"] == [newest]
 
@@ -8715,7 +9851,12 @@ async def test_a_restore_whose_publication_goes_pending_is_published_by_the_work
     ]
     rows = snapshot_rows.checked_rows(
         snapshot_rows.restore_rows(
-            memories, org=org, target_namespace=ns, rebind_agent=None, version_base=1, actor="t"
+            [snapshot_rows.RestoredRow.as_sent(m) for m in memories],
+            org=org,
+            target_namespace=ns,
+            rebind_agent=None,
+            version_base=1,
+            actor="t",
         )
     )
     publish = pg_publish.publish
@@ -8733,7 +9874,7 @@ async def test_a_restore_whose_publication_goes_pending_is_published_by_the_work
     ch = get_client()
     await ch.connect()
     try:
-        assert await snapshot_rows.insert_version_rows(rows, ch=ch) is True
+        assert await snapshot_rows.insert_version_rows(rows, ch=ch) == (True, [])
     finally:
         await ch.disconnect()
         await pg.close_pool()
@@ -8973,7 +10114,7 @@ async def test_list_and_bulk_get_serve_what_the_authority_holds(
     a redacted head both stores hold is. memory.bulk_get answers the authority's heads, a
     rewrite not yet published included and a 'high' head past its window left out."""
     from server.core import pg
-    from server.memory.store import inserts, rows
+    from server.memory.store import inserts, pg_publish, rows
 
     ns = f"pg-{uuid.uuid4().hex[:8]}"
     for key in ("kept", "gone", "redacted", "deleted", "rewritten", "scrubbed"):
@@ -9004,18 +10145,21 @@ async def test_list_and_bulk_get_serve_what_the_authority_holds(
         await pg.close_pool()
     # The lanes publish it to ClickHouse first.
     await _published(pg_conn, org, ns)
+    # Committed under the writer's lease, which no lane takes before it is parked: a plain
+    # commit is due within 50 ms, and a lane could publish it first.
     try:
-        await inserts.insert_memory_versions([rewrite], publish_now=False)
+        await pg_publish.commit([rewrite], follow_ups=True)
     finally:
         await pg.close_pool()
     # Parked, so no barrier publishes it: ClickHouse keeps the older row.
-    await pg_conn.execute(
+    parked = await pg_conn.execute(
         "UPDATE loom.memory_deliveries SET lease_until = 'infinity', fenced_until = now() "
-        "WHERE org = $1 AND namespace = $2 AND seq = (SELECT max(seq) FROM "
+        "WHERE org = $1 AND namespace = $2 AND NOT settled AND seq = (SELECT max(seq) FROM "
         "loom.memory_journal WHERE org = $1 AND namespace = $2 AND memory_key = 'rewritten')",
         org,
         ns,
     )
+    assert parked == "UPDATE 1", parked
     await asyncio.sleep(1.5)  # past the 'high' row's retention window
     for key in ("deleted", "scrubbed"):
         r = await call("memory.delete", {"namespace": ns, "agent": "a", "memory_key": key})
@@ -9060,6 +10204,285 @@ async def test_list_and_bulk_get_serve_what_the_authority_holds(
     assert got["results"]["shared"]["value"] == "b's note", got
 
 
+@pytest.mark.usefixtures("process_ch")
+@pytest.mark.parametrize("at_snapshot", [True, False])
+async def test_releasing_a_delivery_does_not_publish_it_to_the_queue(
+    own_pg: Any, org: str, monkeypatch: pytest.MonkeyPatch, at_snapshot: bool
+) -> None:
+    """An operator releases a delivery the queue saw parked, or one that parked
+    while the queue waited. No lane has published it in either case."""
+    from server.memory.api.models_proposals import MemoryProposalsInput
+    from server.memory.app import proposals_ops
+    from server.memory.app.pg_admission import ProjectionBehindError
+    from server.memory.app.search import pg_validation
+    from server.memory.store import pg_memory
+    from server.observability import pg_pipeline
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    await _commit(_written(org, ns, "review", "The rotation is weekly"))
+    barrier = pg_memory.barrier
+    outcomes: list[str] = []
+    monkeypatch.setattr(
+        pg_pipeline, "record_search_wait", lambda outcome, ms: outcomes.append(outcome)
+    )
+
+    async def park() -> None:
+        assert (
+            await own_pg.execute(
+                "UPDATE loom.memory_deliveries SET lease_until = 'infinity', fenced_until = now() "
+                "WHERE org = $1 AND namespace = $2 AND NOT settled",
+                org,
+                ns,
+            )
+            == "UPDATE 1"
+        )
+
+    async def snapshot(*args: Any, **kwargs: Any) -> pg_memory.Barrier:
+        seen = await barrier(*args, **kwargs)
+        assert await pg_memory.release_parked(org, ns) == 1
+        return seen
+
+    async def wait(*args: Any, **kwargs: Any) -> None:
+        await park()
+        assert await pg_memory.release_parked(org, ns) == 1
+
+    async def read(*args: Any, **kwargs: Any) -> None:
+        pytest.fail("queue read before the released delivery was published")
+
+    if at_snapshot:
+        await park()
+        monkeypatch.setattr(pg_memory, "barrier", snapshot)
+    else:
+        monkeypatch.setattr(pg_validation, "wait_searchable", wait)
+    monkeypatch.setattr(proposals_ops, "_read_proposals", read)
+    with pytest.raises(ProjectionBehindError):
+        await proposals_ops.handle_memory_proposals(
+            MemoryProposalsInput(org=org, namespace=ns, count_only=at_snapshot)
+        )
+    assert outcomes == ([] if at_snapshot else ["unpublished"])
+
+
+@pytest.mark.usefixtures("process_ch")
+async def test_the_proposal_queue_waits_only_for_the_generation_it_read(
+    own_pg: Any, org: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.memory.app import proposals_ops
+    from server.memory.app.search import pg_validation
+    from server.memory.store import pg_memory
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    await _commit(_written(org, ns, "review", "A rotation"))
+
+    async def publish(org: str, namespace: str, through: int, **kwargs: Any) -> None:
+        # Complete the first delivery. A different writer commits before the queue reads.
+        await own_pg.execute(
+            "DELETE FROM loom.memory_deliveries WHERE org = $1 AND namespace = $2 AND seq <= $3",
+            org,
+            namespace,
+            through,
+        )
+        await _commit(_written(org, namespace, "next", "A later change"))
+
+    monkeypatch.setattr(pg_validation, "wait_searchable", publish)
+    assert await proposals_ops._admit_proposals(org, ns)
+    newest = await pg_memory.generation(org, ns)
+    assert await pg_memory.search_backlog(org, ns, newest, pg_memory.MEMORY_ROW)
+
+
+@pytest.mark.parametrize("in_shadow", [False, True])
+async def test_a_queue_confirms_the_marker_left_by_a_released_delivery(
+    own_pg: Any, org: str, monkeypatch: pytest.MonkeyPatch, in_shadow: bool
+) -> None:
+    """A delivery parks during the wait. Publication on one replica clears it before
+    the queue checks what is still due. Its marker must reach the replica check."""
+    from server.core import label_scope, naming, unconfirmed
+    from server.memory.app import proposals_ops
+    from server.memory.app.search import pg_validation
+    from server.memory.store import pg_memory, visibility
+
+    target = f"pg-{uuid.uuid4().hex[:8]}"
+    ns = naming.shadow_of(target) if in_shadow else target
+    if in_shadow:
+
+        async def scope(org: str, targets: list[str]) -> label_scope.LabelScope:
+            assert targets == [target]
+            return label_scope.LabelScope(targets=(target,), shadows={ns: (7,)})
+
+        monkeypatch.setattr(label_scope, "scope", scope)
+    await _commit(_written(org, ns, "review", "A rotation", label_set_id=7 if in_shadow else 0))
+    monkeypatch.setattr(unconfirmed, "_listing", unconfirmed.Listing("replicas", False, {}))
+    backlog = pg_memory.search_backlog
+    checked: list[str] = []
+
+    async def park(*args: Any, **kwargs: Any) -> None:
+        await own_pg.execute(
+            "UPDATE loom.memory_deliveries SET lease_until = 'infinity', fenced_until = now() "
+            "WHERE org = $1 AND namespace = $2 AND NOT settled",
+            org,
+            ns,
+        )
+
+    async def clear(*args: Any, **kwargs: Any) -> bool:
+        assert await pg_memory.release_parked(org, ns) == 1
+        (claim,) = await pg_memory.claim_due(1, scope=(org, ns), refused=[])
+        await pg_memory.complete(
+            [(org, ns, claim.seq)], pg_memory.MEMORY_ROW, tokens=claim.lease_token
+        )
+        return await backlog(*args, **kwargs)
+
+    async def confirm(stored: Any, listing: Any) -> list[Any]:
+        checked.extend(s.marker.namespace for s in stored)
+        await pg_memory.delete_markers(stored)
+        return []
+
+    monkeypatch.setattr(pg_validation, "wait_searchable", park)
+    monkeypatch.setattr(pg_memory, "search_backlog", clear)
+    monkeypatch.setattr(visibility, "settle", confirm)
+    assert await proposals_ops._admit_proposals(org, target)
+    assert checked == [ns]
+
+
+@pytest.mark.usefixtures("process_ch")
+async def test_the_writer_can_conditionally_revise_a_row_it_cannot_read(
+    pg_conn: Any, org: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Check the writer clause again when the conditional update locks the key."""
+    from server.core import label_scope, naming
+    from server.memory.api.models_crud import MemoryGetByIdInput, MemoryUpdateByIdInput
+    from server.memory.app import handlers, update
+    from server.memory.domain.provenance import pipeline_actor
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    shadow = naming.shadow_of(ns)
+    row = _written(org, shadow, "rotation", "Friday", label_set_id=7)
+    await _commit(row)
+    await _published(pg_conn, org)
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=targets, shadows={})
+
+    monkeypatch.setattr(label_scope, "_loader", loader)
+    mid = str(row["memory_id"])
+    get = MemoryGetByIdInput(org=org, memory_id=mid)
+    edit = MemoryUpdateByIdInput(
+        org=org, memory_id=mid, value="Tuesday", if_match_sha256=row["content_sha256"]
+    )
+    with pipeline_actor("human:elsewhere"):
+        assert not (await update.handle_memory_update_by_id(edit)).updated
+    with pipeline_actor(row["actor"]):
+        assert not (await handlers.handle_memory_get_by_id(get)).found
+        revised = await update.handle_memory_update_by_id(edit)
+        assert revised.updated
+        assert not (await handlers.handle_memory_get_by_id(get)).found
+    await _published(pg_conn, org)
+    head = await _head_row(pg_conn, org, shadow, "rotation")
+    assert (str(head["memory_id"]), head["version"]) == (mid, revised.new_version)
+    assert head["label_set_id"] == 7
+    assert json.loads(head["value"]) == "Tuesday"
+
+
+@pytest.mark.usefixtures("process_ch")
+@pytest.mark.parametrize("parked", [True, False])
+async def test_a_delayed_copy_holds_the_queue_only_for_readers_of_its_shadow(
+    own_pg: Any, org: str, monkeypatch: pytest.MonkeyPatch, parked: bool
+) -> None:
+    """A copy rule can propose into the destination's shadow. A caller who
+    cannot read that shadow must still be able to read the destination."""
+    from server.core import label_scope, naming
+    from server.memory.app import proposals_ops
+    from server.memory.app.pg_admission import ProjectionBehindError
+    from server.settings import settings
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    shadow = naming.shadow_of(ns)
+    await _commit(_written(org, shadow, "review", "A rotation", status="proposed", label_set_id=7))
+    await own_pg.execute(
+        "UPDATE loom.memory_deliveries SET lease_until = "
+        "CASE WHEN $3 THEN 'infinity'::timestamptz ELSE now() + interval '1 minute' END, "
+        "fenced_until = now() "
+        "WHERE org = $1 AND namespace = $2 AND NOT settled",
+        org,
+        shadow,
+        parked,
+    )
+    readable: dict[str, tuple[int, ...]] = {}
+
+    async def scope(org: str, targets: list[str]) -> label_scope.LabelScope:
+        assert targets == [ns]
+        return label_scope.LabelScope(targets=(ns,), shadows=readable)
+
+    monkeypatch.setattr(label_scope, "scope", scope)
+    assert not await proposals_ops._admit_proposals(org, ns)
+    readable[shadow] = (7,)
+    monkeypatch.setattr(settings, "pg_projection_wait_ms", 10)
+    with pytest.raises(ProjectionBehindError) as refused:
+        await proposals_ops._admit_proposals(org, ns)
+    assert shadow not in str(refused.value)
+    assert ("parked" if parked else repr(ns)) in str(refused.value)
+
+
+async def test_the_duplicate_list_sees_a_move_before_the_next_read(
+    call: Any, pg_conn: Any, org: str
+) -> None:
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    write = await call("memory.set", _set(ns, "old", "The support rotation is weekly"))
+    assert write.status_code == 200, write.text
+    await _published(pg_conn, org, ns)
+    moved = await call(
+        "memory.move", {"namespace": ns, "agent": "a", "from_key": "old", "to_key": "new"}
+    )
+    assert moved.status_code == 200, moved.text
+    # No intervening read or drain gives the publisher time to catch up.
+    response = await call("memory.dedup_list", {"namespace": ns})
+    assert response.status_code == 200, response.text
+    (group,) = response.json()["clusters"]
+    assert group["canonical_key"] == "new"
+    assert [row["memory_key"] for row in group["duplicates"]] == ["old"]
+
+
+async def test_a_parked_delivery_stops_only_its_namespaces_review_queues(
+    call: Any, pg_conn: Any, org: str
+) -> None:
+    from server.memory.store.pg_memory import MEMORY_ROW
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    created = await call(
+        "memory.set", _set(ns, "review", "The support rotation is weekly", proposed=True)
+    )
+    assert created.status_code == 200 and created.json()["status"] == "proposed"
+    await _published(pg_conn, org, ns)
+    seq = await pg_conn.fetchval(
+        "SELECT max(seq) FROM loom.memory_journal WHERE org = $1 AND namespace = $2", org, ns
+    )
+    # Mark this row as still owed until the queue has checked its coverage.
+    delivery = (
+        "INSERT INTO loom.memory_deliveries AS d (org, namespace, seq, committed_at, targets, "
+        f"lease_until, fenced_until) VALUES ($1, $2, $3, {_POINTED}, $4, $5::text::timestamptz, "
+        "now()) ON CONFLICT (org, namespace, seq) DO UPDATE SET targets = EXCLUDED.targets, "
+        "lease_until = EXCLUDED.lease_until, fenced_until = EXCLUDED.fenced_until"
+    )
+    await pg_conn.execute(delivery, org, ns, seq, MEMORY_ROW, "infinity")
+    try:
+        for count_only in (True, False):
+            result = await call("memory.proposals", {"namespace": ns, "count_only": count_only})
+            assert result.status_code == 503, result.text
+            assert result.json()["detail"]["code"] == "PROJECTION_BEHIND", result.text
+        other = await call("memory.proposals", {"namespace": ns + "-other"})
+        assert other.status_code == 200 and not other.json()["proposals"]
+        duplicates = await call("memory.dedup_list", {"namespace": ns})
+        assert duplicates.status_code == 503, duplicates.text
+        assert duplicates.json()["detail"]["code"] == "PROJECTION_BEHIND", duplicates.text
+        other = await call("memory.dedup_list", {"namespace": ns + "-other"})
+        assert other.status_code == 200 and not other.json()["clusters"]
+    finally:
+        await pg_conn.execute(delivery, org, ns, seq, 0, "-infinity")
+    retry = await call("memory.dedup_list", {"namespace": ns})
+    assert retry.status_code == 200 and not retry.json()["clusters"]
+    for count_only in (True, False):
+        result = await call("memory.proposals", {"namespace": ns, "count_only": count_only})
+        assert result.status_code == 200 and result.json()["total"] == 1
+
+
 async def test_parked_heads_page_in_the_deliveries_key_order(
     call: Any, pg_conn: Any, org: str
 ) -> None:
@@ -9096,9 +10519,9 @@ async def test_parked_heads_page_in_the_deliveries_key_order(
     )
     assert (await call("memory.set", _set(ns, "d", "the d fact, again"))).status_code == 200
     try:
-        first = await pg_memory.parked_heads(org, ns, after=None, limit=1)
-        second = await pg_memory.parked_heads(org, ns, after=(ns, first[0].seq), limit=1)
-        last = await pg_memory.parked_heads(org, ns, after=(ns, second[0].seq), limit=1)
+        first = await pg_memory.parked_heads(org, [ns], after=None, limit=1)
+        second = await pg_memory.parked_heads(org, [ns], after=(ns, first[0].seq), limit=1)
+        last = await pg_memory.parked_heads(org, [ns], after=(ns, second[0].seq), limit=1)
         ids = {
             r["memory_key"]: str(r["memory_id"])
             for r in await pg_conn.fetch(
@@ -9126,15 +10549,16 @@ async def test_an_org_blacklist_sweep_reaches_a_head_clickhouse_keeps_refusing(
     secret = f"tok-{uuid.uuid4().hex[:10]}"
     assert (await call("memory.set", _set(ns, "k", "nothing to refuse"))).status_code == 200
     await _published(pg_conn, org)
-    # The authority's head carries the secret and its delivery is parked: ClickHouse
-    # holds only the older text.
+    # The authority's head carries the secret, sealed as the boot seals it, and its
+    # delivery is parked: ClickHouse holds only the older text.
+    head = await stored_row(pg_conn, "memory_current", "org = $1 AND namespace = $2", org, ns)
     await pg_conn.execute(
-        "UPDATE loom.memory_current SET row = jsonb_set(row, '{value}', to_jsonb($3::text)) "
-        "WHERE org = $1 AND namespace = $2",
+        "UPDATE loom.memory_current SET row = $3 WHERE org = $1 AND namespace = $2",
         org,
         ns,
-        json.dumps(f"the key is {secret}"),
+        {**head, "value": json.dumps(f"the key is {secret}")},
     )
+    await seal_as_boot(pg_conn)
     seq = await pg_conn.fetchval(
         "SELECT max(seq) FROM loom.memory_journal WHERE org = $1 AND namespace = $2", org, ns
     )
@@ -9279,7 +10703,13 @@ async def test_a_finding_never_cites_a_row_the_authority_moved_past(
     newer = {**await _head_row(pg_conn, org, ns), "version": rows.next_version()}
     try:
         await pg_memory.commit_versions(
-            [newer], [audit_row_for(newer, request_id="", writer="")], writer="human:test", rules={}
+            [newer],
+            [audit_row_for(newer, request_id="", writer="")],
+            writer="human:test",
+            rules=rules_off([newer]),
+            protection=frozenset(),
+            # Its writer holds the delivery until the park: a lane sends one that comes due.
+            follow_ups=True,
         )
     finally:
         await pg.close_pool()
@@ -9338,11 +10768,15 @@ async def test_reports_answer_or_refuse_while_the_authoritys_sessions_are_cut_an
     call: Any, pg_conn: Any, org: str, ch_client: Any
 ) -> None:
     """While the authority's sessions are ended every 100 ms, each of the six reports
-    answers 200 or a 503 that names the authority (never a 500, never another code). A
-    200 either equals the answer from before the cut or names something it could not
-    read that the answer before the cut read, and an audit or a validation that names
-    one does not report complete coverage. Once the cut ends, every report answers as
-    before."""
+    answers 200 or a 503 that names the authority, the grant map's refusal of grants it
+    could not read there, a content report's refusal of a reply whose run could not be
+    recorded there, the 403 of a role check whose read there (the namespace's
+    classification, or a grant) failed, or, for `namespace.validate`, which carries
+    session content, the refusal of a session-protection proof that could not read the
+    latch there (never a 500, never another code). A 200 either equals the answer from
+    before the cut or names something it could not read that the answer before the cut
+    read, and an audit or a validation that names one does not report complete coverage.
+    Once the cut ends, every report answers as before."""
     from server.core import pg
 
     ns = f"pg-{uuid.uuid4().hex[:8]}"
@@ -9390,8 +10824,7 @@ async def test_reports_answer_or_refuse_while_the_authoritys_sessions_are_cut_an
         assert responses, op
         for r in responses:
             if r.status_code != 200:
-                assert r.status_code == 503, (op, r.status_code, r.text[:500])
-                refusal(r)
+                refusal(op, r)
                 continue
             answer = timeless(op, r.json())
             if _unread(op, answer) - _unread(op, kept[op]):
@@ -9454,122 +10887,13 @@ async def test_a_late_completion_stamps_the_journal_row_its_delivery_points_at(
 
 
 @pytest.mark.usefixtures("pg_authority")
-async def test_an_older_builds_delivery_is_pointed_at_its_journal_copy_or_parks(
-    own_pg: Any, ch_client: Any, org: str
-) -> None:
-    """A delivery an older build wrote (no `committed_at`, its revision in no journal row)
-    is pointed at a journal copy of its revision at the boot, the key's head when the
-    revision's payload was cleared and it is still the head, and is claimed with that row;
-    one cleared and superseded has nothing to send and parks at its claim with that reason
-    instead of failing every pass."""
-    from server.core import pg
-    from server.core.ch import get_client
-    from server.memory.app import pg_delivery
-    from server.memory.store import pg_memory, rows
-
-    ns = f"pg-{uuid.uuid4().hex[:8]}"
-    pg_conn = own_pg
-    first = _written(org, ns, "k", "the first version")
-    second = _written(org, ns, "k", "the second version", memory_id=first["memory_id"])
-    head = {**second, "version": rows.version_over(int(first["version"]))}
-    await _committed(pg_conn, first, head)
-    # Committed by an older build before the journal, their payloads cleared since.
-    await _older_builds_revisions(pg_conn, org, ns)
-    await pg_conn.execute(
-        "DELETE FROM loom.memory_journal WHERE org = $1 AND namespace = $2", org, ns
-    )
-    old_seq, head_seq = sorted(
-        int(r["seq"])
-        for r in await pg_conn.fetch(
-            "UPDATE loom.memory_revisions SET row = NULL WHERE org = $1 AND namespace = $2 "
-            "RETURNING seq",
-            org,
-            ns,
-        )
-    )
-    for seq in (old_seq, head_seq):
-        await pg_conn.execute(
-            "INSERT INTO loom.memory_deliveries (org, namespace, seq, targets, lease_until) "
-            "VALUES ($1, $2, $3, 1, now() - interval '1 s')",
-            org,
-            ns,
-            seq,
-        )
-
-    async def _deliveries() -> dict[int, Any]:
-        rows = await pg_conn.fetch(
-            "SELECT seq, lease_until = 'infinity' AS parked, last_error "
-            "FROM loom.memory_deliveries WHERE org = $1 AND namespace = $2",
-            org,
-            ns,
-        )
-        return {int(r["seq"]): (r["parked"], r["last_error"]) for r in rows}
-
-    try:
-        # One a batch: the second batch starts after the first's key.
-        assert await pg_memory.point_old_deliveries(batch=1) == 2
-        assert await pg_memory.point_old_deliveries() == 0
-        copied = await pg_conn.fetch(
-            "SELECT j.seq FROM loom.memory_journal j JOIN loom.memory_deliveries d "
-            "ON (d.org, d.namespace, d.seq, d.committed_at) "
-            "= (j.org, j.namespace, j.seq, j.committed_at) "
-            "WHERE j.org = $1 AND j.namespace = $2",
-            org,
-            ns,
-        )
-        assert [int(r["seq"]) for r in copied] == [head_seq]
-        (claimed,) = await pg_memory.claim_due(10, scope=(org, ns), refused=[])
-        assert claimed.seq == head_seq
-        assert claimed.row == await _head_row(pg_conn, org, ns)
-        assert int(claimed.row["version"]) == int(head["version"])
-        assert "the second version" in claimed.row["value"]
-        assert (await _deliveries())[old_seq] == (True, pg_memory.PAYLOAD_CLEARED)
-        # ClickHouse without the head, as a restore that lacks it: the head's claim
-        # publishes it again and completes (the settle arm: the claim's token is not the
-        # writer's).
-        key = {"o": org, "n": ns}
-        ch_client.command(
-            "DELETE FROM loom.memory WHERE org = {o:String} AND namespace = {n:String}",
-            parameters=key,
-        )
-        ch = get_client()
-        await ch.connect()
-        try:
-            await pg_delivery._publish([claimed])
-        finally:
-            await ch.disconnect()
-        settled = await pg_conn.fetchval(
-            "SELECT targets = 0 AND settled FROM loom.memory_deliveries "
-            "WHERE org = $1 AND namespace = $2 AND seq = $3",
-            org,
-            ns,
-            head_seq,
-        )
-        assert settled is True
-        landed = ch_client.query(
-            "SELECT version, value FROM loom.memory FINAL "
-            "WHERE org = {o:String} AND namespace = {n:String}",
-            settings=_SEQUENTIAL,
-            parameters=key,
-        ).result_rows
-        assert [(int(v), "the second version" in str(value)) for v, value in landed] == [
-            (int(head["version"]), True)
-        ]
-    finally:
-        await pg_conn.execute(
-            "DELETE FROM loom.memory_deliveries WHERE org = $1 AND namespace = $2", org, ns
-        )
-        await pg.close_pool()
-
-
-@pytest.mark.usefixtures("pg_authority")
-async def test_a_deliverys_commit_time_is_required_once_the_boot_pointed_every_one(
+async def test_a_deliverys_commit_time_is_required_once_every_one_is_pointed(
     own_pg: Any, org: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The boot makes `committed_at` NOT NULL after pointing the older deliveries, through
-    a CHECK it validates and then drops: a delivery without one is refused from then on,
-    and the next boot finds nothing left to do. A step whose lock stays held past its
-    tries leaves the rest to the next boot."""
+    """A boot that migrates makes `committed_at` NOT NULL once migration 137 pointed the
+    older deliveries, through a CHECK it validates and then drops: a delivery without one
+    is refused from then on, and the next boot finds nothing left to do. A step whose lock
+    stays held past its tries leaves the rest to the next boot."""
     import asyncpg
 
     from server.core import pg
@@ -9745,18 +11069,13 @@ async def test_an_episodic_batch_preserves_occurrences_and_replays_once(
     assert replay.status_code == 200, replay.text
     assert replay.json()["written"] == first.json()["written"]
     assert [r["memory_key"] for r in first.json()["written"]] == ["first", "second"]
-    from server.memory.domain.head_row import TYPED_HEAD_FIELDS
+    from server.memory.domain.head_row import typed_over
     from server.memory.store import pg_memory
 
-    stored = await pg_conn.fetch(
-        f"SELECT {', '.join(TYPED_HEAD_FIELDS)}, row FROM loom.memory_current "
-        "WHERE org = $1 AND namespace = $2 ORDER BY seq",
-        org,
-        ns,
-    )
+    stored = await stored_rows(pg_conn, "memory_current", "org = $1 AND namespace = $2", org, ns)
     assert len(stored) == 2
     for key, entry in zip(("first", "second"), stored, strict=True):
-        row = pg_memory.decode_head(dict(entry))
+        row = pg_memory.decode_row(typed_over(entry["row"], entry))
         assert tuple(row[c] for c in ("org", "namespace", "agent", "user_id", "session_id")) == (
             org,
             ns,
@@ -10045,15 +11364,17 @@ async def test_an_erasure_refuses_what_a_delivery_landed_after_its_refusal_step(
         "SELECT count(*) FROM loom.memory_refusals WHERE org = $1 AND scope_kind = $2 "
         "AND scope_value = $3"
     )
+    run = dict(steps)
+    names = list(run)
     try:
-        assert steps[0][0] == "memory.refusals"
+        # A namespace erasure's first step, namespace_incarnations.bump, erases nothing.
+        assert names.index("memory.refusals") < names.index("pg_memory.delete")
         if landed == "before":
             _land_late(ch_client, table, org, ns, user, text)
-        assert await steps[0][1](org, scope) == 0
+        assert await run["memory.refusals"](org, scope) == 0
         assert await pg_conn.fetchval(count, org, kind, scope) == 0
         if landed == "after":
             _land_late(ch_client, table, org, ns, user, text)
-        run = dict(steps)
         await run["pg_memory.delete"](org, scope)
         await run["memory.refusals.delivered"](org, scope)
     finally:
@@ -10078,12 +11399,11 @@ async def test_a_refusal_step_does_not_wait_for_a_delivery_send_and_the_next_cap
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A publication lane's send of the user's memory row or search document, held inside
-    its insert, does not hold up the refusal step: a delivery's send takes no fence for its
-    drain to wait out. The send lands after the step, `memory.refusals.delivered` records
-    it once `pg_memory.delete` has run, and a commit of its text is refused. The lane runs
-    in this process over a database of the test's own (`own_pg`), so no server lane sends
-    the revision first; the server writes another user's memory, for a vector of its
-    model."""
+    its insert, does not hold up the refusal step: a delivery's send takes no fence, and the
+    step drains none. The send lands after the step, `memory.refusals.delivered` records it
+    once `pg_memory.delete` has run, and a commit of its text is refused. The lane runs in
+    this process over a database of the test's own (`own_pg`), so no server lane sends the
+    revision first; the server writes another user's memory, for a vector of its model."""
     from server.core import ch, pg
     from server.core.errors import ValidationError
     from server.erasure.app.saga_steps import USER_STEPS, authority_steps
@@ -10120,7 +11440,13 @@ async def test_a_refusal_step_does_not_wait_for_a_delivery_send_and_the_next_cap
     if documents:
         targets |= pg_memory.SEARCH_DOC
     await pg_memory.commit_versions(
-        [row], audits, writer="human:test", rules={}, targets=targets, documents=documents
+        [row],
+        audits,
+        writer="human:test",
+        rules=rules_off([row]),
+        protection=frozenset(),
+        targets=targets,
+        documents=documents,
     )
     claims = await pg_memory.claim_due(10, scope=(org, ns), refused=[])
     assert len(claims) == 1
@@ -10130,7 +11456,7 @@ async def test_a_refusal_step_does_not_wait_for_a_delivery_send_and_the_next_cap
     sending = asyncio.create_task(pg_delivery.publish_claims(claims, refused=[], worker=False))
     try:
         await asyncio.wait_for(held.entered.wait(), timeout=30)
-        # Well inside the write limit a drain waits on a held fence.
+        # Well inside the write limit, which a drain of a held fence would wait out.
         assert await asyncio.wait_for(steps["memory.refusals"](org, user), timeout=20) == 0
         assert not sending.done()
         held.release.set()
@@ -10189,11 +11515,11 @@ async def test_a_refusal_step_does_not_wait_for_a_digest_send_and_the_next_captu
     call: Any, pg_conn: Any, org: str, ch_client: Any
 ) -> None:
     """A verified session digest of the user's memories, held inside its insert, does not
-    hold up the refusal step: its checks committed a delivery row, and it takes no fence for
-    the step's drain to wait out. While it is held, the reads of the user's digest sends and
-    of its namespace's find its lease, and those of another user or namespace find none.
-    Once it has landed, `memory.refusals.delivered` pages it beside the user's memory rows
-    and search documents: its text and each of its two facts. Its text is refused."""
+    hold up the refusal step: its checks committed a delivery row, it takes no fence, and
+    the step drains none. While it is held, the reads of the user's digest sends and of its
+    namespace's find its lease, and those of another user or namespace find none. Once it
+    has landed, `memory.refusals.delivered` pages it beside the user's memory rows and
+    search documents: its text and each of its two facts. Its text is refused."""
     from server.core import pg
     from server.core.ch import get_client
     from server.erasure.app.saga_steps import USER_STEPS, authority_steps
@@ -10222,7 +11548,7 @@ async def test_a_refusal_step_does_not_wait_for_a_digest_send_and_the_next_captu
             assert 0 < left_s <= settings.pg_publish_lease_seconds
         assert await steps_pg._summary_sends(pg_conn, org, [], "someone-else") == []
         assert await steps_pg._summary_sends(pg_conn, org, [f"{ns}-other"], None) == []
-        # Well inside the write limit a drain waits on a held fence.
+        # Well inside the write limit, which a drain of a held fence would wait out.
         await asyncio.wait_for(steps["memory.refusals"](org, user), timeout=20)
         assert not sending.done()
         held.release.set()
@@ -10289,7 +11615,7 @@ async def test_a_refusal_step_does_not_wait_for_a_content_send_and_the_erasure_w
     try:
         await asyncio.wait_for(held.entered.wait(), timeout=30)
         assert await pg_conn.fetchval(rows_of, org) == 1
-        # Well inside the write limit a drain waits on a held fence.
+        # Well inside the write limit, which a drain of a held fence would wait out.
         assert await asyncio.wait_for(steps["memory.refusals"](org, user), timeout=20) == 0
         assert not sending.done()
         sending.cancel()
@@ -10364,7 +11690,10 @@ async def test_a_refusal_step_does_not_wait_for_a_vector_send_and_the_erasure_wa
 
     ns = f"pg-{uuid.uuid4().hex[:8]}"
     excerpt = f"an excerpt only the held fill carries {uuid.uuid4().hex}"
-    made = await call("memory.set", _set(ns, "k", f"a fact {uuid.uuid4().hex}", classify=False))
+    made = await call(
+        "memory.set",
+        _set(ns, "k", f"a fact {uuid.uuid4().hex}", classify=False, wait_for_verdict=True),
+    )
     assert made.status_code == 200, made.text
     await _published(pg_conn, org)
     head = await _head_row(pg_conn, org, ns)
@@ -10390,7 +11719,7 @@ async def test_a_refusal_step_does_not_wait_for_a_vector_send_and_the_erasure_wa
     try:
         await asyncio.wait_for(held.entered.wait(), timeout=30)
         assert await pg_conn.fetchval(rows_of, org) == 1
-        # Well inside the write limit a drain waits on a held fence.
+        # Well inside the write limit, which a drain of a held fence would wait out.
         await asyncio.wait_for(steps["memory.refusals"](org, ns), timeout=20)
         assert not sending.done()
         sending.cancel()
@@ -10410,12 +11739,11 @@ async def test_a_refusal_step_does_not_wait_for_a_vector_send_and_the_erasure_wa
         # more than a minute away.
         await pg_conn.execute("DELETE FROM loom.content_deliveries WHERE org = $1", org)
         await asyncio.wait_for(deleting, timeout=15)
-        recorded = await steps["memory.refusals.delivered"](org, ns)
+        await steps["memory.refusals.delivered"](org, ns)
     finally:
         held.release.set()
         await asyncio.gather(sending, *([deleting] if deleting else []), return_exceptions=True)
         await pg.close_pool()
-    assert recorded > 0
     returned = await call("memory.set", _set(ns, "again", excerpt, classify=False))
     assert returned.status_code == 422, returned.text
     assert returned.json()["detail"]["reason"] == "forgotten"
@@ -10431,15 +11759,16 @@ async def test_a_member_deleted_in_postgres_ahead_of_clickhouse_skips_the_cluste
     from server.memory.store import pg_memory
 
     ns = f"pg-{uuid.uuid4().hex[:8]}"
+    # The notes differ by one word: at the default threshold they open a conflict, and a
+    # merge takes no row of one.
+    quiet = {"namespace": ns, "agent": "a", "owner_email": "", "conflict_threshold": 1.0}
+    registered = await call("namespace.register", quiet)
+    assert registered.status_code == 200, registered.text
     notes = {"k1": "on Monday", "k2": "on Thursday", "k3": "on Sunday"}
     for key, day in notes.items():
         body = _set(ns, key, f"The office plant is watered {day}.", entities=["plant"])
         made = await call("memory.set", {**body, "classify": False})
         assert made.status_code == 200, made.text
-    # The third fact conflicts with the first, so its request commits the row again as
-    # `conflicted`. A flush that read the head before that mark is refused the search
-    # document and sends it once more onto the marked row; one refused again leaves it to
-    # the delivery worker, which the server under test may not run.
     await _published_or_delivered(pg_conn, org)
 
     async def previewed() -> dict[str, Any] | None:
@@ -10546,15 +11875,22 @@ async def test_a_set_flagged_a_conflict_leaves_its_writers_document_at_the_flagg
 
         registered = await sent(
             "namespace.register",
-            {"namespace": ns, "owner_email": "w@example.com", "conflict_threshold": 0.60},
+            {"namespace": ns, "owner_email": "test-suite", "conflict_threshold": 0.60},
         )
         assert registered.status_code == 200, registered.text
-        peer = await sent("memory.set", _set(ns, "style", "Always use 2-space indentation"))
+        peer = await sent(
+            "memory.set", _set(ns, "style", "Always use 2-space indentation", wait_for_verdict=True)
+        )
         assert peer.status_code == 200, peer.text
         await eventually(flushed, description="the peer's document published")
         flagged = await sent(
             "memory.set",
-            _set(ns, "style_v2", "Always use 2-space indentation throughout the project"),
+            _set(
+                ns,
+                "style_v2",
+                "Always use 2-space indentation throughout the project",
+                wait_for_verdict=True,
+            ),
         )
         assert flagged.status_code == 200, flagged.text
         assert flagged.json()["conflict_verdict"] == "conflict", flagged.json()

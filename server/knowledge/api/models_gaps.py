@@ -3,11 +3,16 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Annotated
 
 from pydantic import BaseModel, Field
 
+from server.core.content_tag import CONTENT
+from server.core.read_envelope import AudienceEcho, AudienceInput
+from server.operations.arguments import PerItemInput
 
-class KnowledgeGapsListInput(BaseModel):
+
+class KnowledgeGapsListInput(PerItemInput, AudienceInput):
     """The questions people keep asking in a namespace that nothing answers.
 
     No memory or document answered them; the daily knowledge_gaps worker groups them.
@@ -24,9 +29,9 @@ class _KnowledgeGap(BaseModel):
     # Stable id of the gap: the same question in the same namespace keeps it.
     gap_id: str
     # The most asked form of the question, normalised (folded, punctuation made spaces).
-    head: str
+    head: Annotated[str, CONTENT]
     # Up to five other normalised queries merged into this gap.
-    samples: list[str] = Field(default_factory=list)
+    samples: Annotated[list[str], CONTENT] = Field(default_factory=list)
     # Distinct askers: the people the tokens stand for.
     askers: int
     # Times it was asked in the window.
@@ -35,7 +40,7 @@ class _KnowledgeGap(BaseModel):
     last_at: datetime
 
 
-class KnowledgeGapsListOutput(BaseModel):
+class KnowledgeGapsListOutput(AudienceEcho):
     # Most askers first, then most asks.
     gaps: list[_KnowledgeGap] = Field(default_factory=list)
     # When the worker built this list; null before its first build, and while capturing is false.

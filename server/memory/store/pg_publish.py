@@ -18,12 +18,12 @@ import contextlib
 import contextvars
 import logging
 import time
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any, NamedTuple
 
-from server.core import jobs, pg, pg_lease, rmt_carry
+from server.core import audit_label, jobs, pg, pg_lease, request_work, rmt_carry
 from server.core.ch_writes import (
     Partition,
     batched_insert_settings,
@@ -32,10 +32,12 @@ from server.core.ch_writes import (
 )
 from server.core.error_summary import error_summary
 from server.core.hashing import hash_text
+from server.core.naming import target_of
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.insights.domain.audit_verify import REQUEUE_EVENT
 from server.memory.domain.record_kinds import KINDS
-from server.memory.store import pg_memory, review_gate
+from server.memory.domain.sensitivity import receipt_hash
+from server.memory.store import pg_memory, pg_records, protection_gate, review_gate
 from server.memory.store.inserts import insert_memory_versions
 from server.memory.store.pg_memory import (
     AUDIT_ROW,
@@ -45,9 +47,7 @@ from server.memory.store.pg_memory import (
     AdmissionMoved,
     Committed,
 )
-from server.memory.store.records import tombstone_kind_records
-from server.memory.store.rows import identity_key, next_version
-from server.memory.store.sql import _SEQUENTIAL
+from server.memory.store.rows import identity_key
 from server.observability import pg_pipeline
 from server.settings import settings
 
@@ -86,8 +86,10 @@ def use_writer(writer: Callable[[], str]) -> None:
 
 
 def audit_row_for(row: Mapping[str, Any], *, request_id: str, writer: str) -> dict[str, Any]:
-    """The hash-only audit row of one committed revision, naming `writer` (else `-` in a
-    request and `process:loom` outside one, Loom's own jobs), never the value."""
+    """The audit row of one committed revision, naming `writer` (else `-` in a request and
+    `process:loom` outside one, Loom's own jobs), never the value, and of a `high` one no
+    hash (`sensitivity.receipt_hash`), with the revision's label when it is labelled
+    (`audit_label.subject_field`)."""
     from server.observability.audit import audit_row
 
     return audit_row(
@@ -99,11 +101,12 @@ def audit_row_for(row: Mapping[str, Any], *, request_id: str, writer: str) -> di
             "memory_key": str(row["memory_key"]),
             "memory_id": str(row["memory_id"]),
             "version": int(row["version"]),
-            "content_sha256": str(row.get("content_sha256") or ""),
+            **receipt_hash(row),
             "source_class": str(row.get("source_class") or ""),
             "status": str(row.get("status") or "active"),
             "pinned": bool(row.get("pinned")),
             "tombstoned": row.get("tombstoned_at") is not None,
+            **audit_label.subject_field(row),
         },
         request_id=request_id,
         ts=datetime.now(UTC),
@@ -135,21 +138,22 @@ async def commit(
     and then hands the deliveries over (`hand_over`). `caused`: the jobs the rows cause,
     enqueued in the commit.
 
-    A batch the namespace review rule judges holds its organisation's policy generations
-    from before the read of the rule to the commit. A rule turned on in between moves
-    them: generations this function took answer 503 `ADMISSION_CONTENDED`, and ones the
-    caller captured go to the caller as `AdmissionMoved`."""
+    A batch the namespace's review rule or memory protection judges holds its
+    organisation's policy generations from before the read of the rules to the commit. A
+    rule turned on in between moves them: generations this function took answer 503
+    `ADMISSION_CONTENDED`, and ones the caller captured go to the caller as
+    `AdmissionMoved`."""
     from server.core import idempotency
 
     if _writer is None:
         raise WriterNotWired("no audit writer is wired into this process")
     rid, writer = _request_id(), _writer()
-    # Before the read of the rule, so a change of it after the read moves a generation
+    # Before the read of the rules, so a change of one after the read moves a generation
     # the commit holds. An admission that captured the organisation's policy scopes
     # already holds them from before this point, so nothing is read for it.
     held = admission.generations if admission is not None else {}
     added: dict[tuple[str, str], int] = {}
-    for org in review_gate.orgs_asked(rows, writer=writer):
+    for org in review_gate.orgs_asked(rows):
         if all(scope in held for scope in pg_memory.policy_scopes(org)):
             continue
         for scope, generation in (await pg_memory.policy_generations(org)).items():
@@ -158,29 +162,40 @@ async def commit(
     if added:
         admission = replace(admission or Admission(), generations={**held, **added})
     rules = await review_gate.rules_for(rows, writer=writer, ch=None)
+    key = idempotency.bound_key() if idempotent else None
     try:
-        return await pg_memory.commit_versions(
-            rows,
-            # the caller, never the earlier writer a copy carries
-            [audit_row_for(r, request_id=rid, writer=writer) for r in rows],
-            writer=writer,
-            rules=rules,
-            targets=targets,
-            admission=admission,
-            request_id=rid,
-            idempotency=idempotency.bound_key() if idempotent else None,
-            documents=documents,
-            follow_ups=follow_ups,
-            refuse_values=refuse_values,
-            caused=caused,
-        )
+        async with protection_gate.refusals():
+            committed = await pg_memory.commit_versions(
+                rows,
+                # the caller, never the earlier writer a copy carries
+                [audit_row_for(r, request_id=rid, writer=writer) for r in rows],
+                writer=writer,
+                rules=rules.review,
+                protection=rules.protection,
+                targets=targets,
+                admission=admission,
+                request_id=rid,
+                idempotency=key,
+                documents=documents,
+                follow_ups=follow_ups,
+                refuse_values=refuse_values,
+                caused=caused,
+            )
     except AdmissionMoved as moved:
         # Generations the caller captured are the caller's to capture again.
         if moved.generations and all(scope in added for scope in moved.generations):
             raise AdmissionContendedError(
-                "the review policy changed while the write was checked"
+                "the namespace's rules changed while the write was checked"
             ) from None
         raise
+    except pg.PostgresUnavailableError as e:
+        if key is not None and pg.may_have_committed(e):
+            idempotency.note_committed(rows, lost=e)
+        raise
+    request_work.note_accepted()
+    if key is not None:
+        idempotency.note_committed(committed.rows)
+    return committed
 
 
 # What a read of ClickHouse sees of a commit, which its writer waits for: all it owes
@@ -192,16 +207,21 @@ WAITED = pg_memory.MEMORY_ROW | AUDIT_ROW | pg_memory.SEARCH_DOC | pg_memory.OLD
 # not a setting: a fraction of the lane pass that `LOOM_PG_PUBLISH_INTERVAL_MS` sets
 POLL_S = 0.025
 
-# The commit this request answered before its publication, and its lease's end.
-_own_write: contextvars.ContextVar[tuple[list[tuple[str, str, int]], float] | None] = (
+# The commit this request answered before its publication, its lease's end and the time
+# its deliveries come due (`Committed.due`).
+_own_write: contextvars.ContextVar[tuple[list[tuple[str, str, int]], float, float] | None] = (
     contextvars.ContextVar("pg_publish_own_write", default=None)
 )
 
 
 async def _published(
-    seqs: list[tuple[str, str, int]], deadline: float, *, after_s: float = 0.0
+    seqs: list[tuple[str, str, int]],
+    deadline: float,
+    *,
+    after_s: float = 0.0,
+    targets: int = WAITED,
 ) -> bool:
-    """Wait until these deliveries owe nothing `WAITED`, read from `after_s` on, `POLL_S`
+    """Wait until these deliveries owe none of `targets`, read from `after_s` on, `POLL_S`
     apart for two lane passes and then twice as long after each read, up to a pass; False
     when they still do at `deadline` (monotonic), and at once with
     LOOM_PG_DELIVERY_ENABLED off, when no lane sends them."""
@@ -211,7 +231,7 @@ async def _published(
     interval = max(POLL_S, settings.pg_publish_interval_ms / 1000)
     slow_from = time.monotonic() + 2 * interval
     pause = POLL_S
-    while await pg_memory.owing(seqs, WAITED):
+    while await pg_memory.owing(seqs, targets):
         now = time.monotonic()
         if now >= deadline:
             return False
@@ -230,25 +250,33 @@ async def publish(committed: Committed, *, wait: bool = True) -> None:
     False: return at once, at the commit; the request's graph fences that read
     `loom.memory`, and its entity projection, wait for it (`own_write_published`)."""
     if not wait:
-        _own_write.set((list(committed.seqs), committed.deadline))
+        _own_write.set((list(committed.seqs), committed.deadline, committed.due))
         return
-    # No lane claims a delivery before it is due: the first read waits until then.
-    due_s = pg_memory.DUE_AFTER_S
-    if not await _published(list(committed.seqs), committed.deadline, after_s=due_s):
+    # A lane claims a delivery once it is due, DUE_AFTER_S after its transaction began,
+    # and only then sends it, so a read at the due time finds it still owed: the first
+    # read comes one POLL_S after the due time, or after the return of a slower commit.
+    after_s = max(committed.due - time.monotonic(), 0.0) + POLL_S
+    if not await _published(list(committed.seqs), committed.deadline, after_s=after_s):
         raise pg_lease.PublicationPending()
 
 
-async def own_write_published() -> None:
+async def own_write_published(targets: int = WAITED) -> None:
     """Wait until the write this request answered at its commit is published, or its lease
     runs out: what a read of ClickHouse that must see that write (a graph fence), or an
-    insert that must follow it (its edges), waits for. With none pending, returns at once;
-    never raises."""
+    insert that must follow it (its edges), waits for. `targets`: wait for these alone, such
+    as the memory row a writer that inserts the row's search document itself waits for. With
+    none pending, returns at once; never raises. The first read comes `POLL_S` after the
+    deliveries come due, as a writer's at its commit does (`publish`), or at once when that
+    time has passed: a read before it finds them owed."""
     own = _own_write.get()
     if own is None:
         return
-    seqs, deadline = own
+    seqs, deadline, due = own
     try:
-        if await _published(seqs, deadline):
+        after_s = max(due + POLL_S - time.monotonic(), 0.0)
+        published = await _published(seqs, deadline, after_s=after_s, targets=targets)
+        # A wait for some targets leaves the write pending for a full wait.
+        if published and targets == WAITED:
             _own_write.set(None)
     except Exception as e:  # noqa: BLE001 — the caller reads or writes on regardless
         log.warning("own write's publication not confirmed: %s", error_summary(e))
@@ -346,47 +374,39 @@ class OwedRecord(NamedTuple):
 
 
 async def retire_kind_records(
-    owing: Sequence[OwedRecord], *, deadline: float, ch: _CHClient
+    owing: Sequence[OwedRecord], *, send: Callable[[jobs.Job], Awaitable[None]]
 ) -> BaseException | None:
     """Retire the records of the deleted kind rows these deliveries owe, a namespace and
-    kind at a time (a kind's records are its type's schema), and clear each group's target
-    as it lands. Here the delete is committed, whatever its writer's answer was; the
-    retirement keeps a record whose writer the authority holds live, or written since. A
-    group that fails stays owed and the rest go on, but a Postgres outage stops the rest
-    (they stay owed); the first error is returned: the lane counts a refusal, and
-    releases its claims on an outage."""
+    kind at a time (a kind's records are its type's schema): in one transaction each, under
+    the keys' record locks, the heads whose writer has no live row of the kind deleted, their
+    retired versions in a held `record.publish` job, and the group's targets cleared
+    (`pg_records.retire`); then the job's `send`, whose failure leaves it to the publish
+    loop. Here the delete is committed, whatever its writer's answer was; the retirement
+    keeps a record whose writer the authority holds live, or written since. A group that
+    fails stays owed and the rest go on, but a Postgres outage stops the rest (they stay
+    owed); the first error is returned: the lane counts a refusal, and releases its claims
+    on an outage. A kind's records are its key's, written under the key's target, so a
+    row deleted in a derived shadow retires them there."""
     groups: dict[tuple[str, str, str], list[OwedRecord]] = {}
     for owed in owing:
         org, namespace, _ = owed.delivery
-        groups.setdefault((org, namespace, str(owed.row["memory_type"])), []).append(owed)
+        key = (org, target_of(namespace), str(owed.row["memory_type"]))
+        groups.setdefault(key, []).append(owed)
     first: BaseException | None = None
     for (org, namespace, kind), group in groups.items():
         keys = sorted({str(o.row["memory_key"]) for o in group})
-        try:
-            # Drawn before the live read: a record written after it is above it, within
-            # the hosts' clock skew, as every `next_version` is.
-            version = next_version()
-            # Read durably: a writer's absence retires its record. A lease spent before the
-            # read counts as the send's; one the standby wait ended is an outage.
-            pg_lease.check_lease(deadline)
-            live = await pg_memory.live_kind_writers(
-                org, namespace, keys, memory_type=kind, durable=True
-            )
-            pg_lease.check_lease_after_durable_read(deadline)
-            with pg_lease.leased(deadline):
-                await tombstone_kind_records(
-                    org,
-                    namespace,
-                    keys,
-                    schema=KINDS[kind].schema,
-                    version=version,
-                    ch=ch,
-                    live=live,
-                )
-            await pg_memory.complete(
+
+        async def clear(conn: Any, group: list[OwedRecord] = group) -> None:
+            await pg_memory.complete_in(
+                conn,
                 [o.delivery for o in group],
                 pg_memory.DECISION_RECORD,
                 tokens=[o.token for o in group],
+            )
+
+        try:
+            job = await pg_records.retire(
+                org, namespace, kind=kind, schema_name=KINDS[kind].schema, keys=keys, then=clear
             )
         except Exception as e:  # noqa: BLE001 — the rows stand; the record stays owed
             log.warning(
@@ -398,7 +418,12 @@ async def retire_kind_records(
             )
             first = first or e
             if isinstance(e, pg.PostgresUnavailableError):
-                break  # each namespace's durable read would wait out the same outage
+                break  # each namespace's transaction would wait out the same outage
+            continue
+        if job is not None:
+            # Committed with the cleared target: a send that fails is the loop's to make.
+            with contextlib.suppress(pg_lease.PublicationPending):
+                await send(job)
     return first
 
 
@@ -419,22 +444,25 @@ async def insert_audit_rows(
     if start_by is not None and time.monotonic() > start_by:
         raise ClaimExpired
     if retried and rows:
+        from server.core.ch import sequential_reads
+
         # Bounded by the rows' own namespaces and times, so the read stays a few granules;
         # what another publisher landed, read from a replica that has it.
-        have = await ch.query_all(
-            "SELECT row_hash FROM loom.audit_log "
-            "WHERE org IN {orgs:Array(String)} AND namespace IN {nss:Array(String)} "
-            "AND event_type = 'memory.revision' "
-            "AND ts BETWEEN {first:DateTime64(3)} AND {last:DateTime64(3)} "
-            "AND row_hash IN {hashes:Array(String)} " + _SEQUENTIAL,
-            params={
-                "orgs": sorted({str(r["org"]) for r in rows}),
-                "nss": sorted({str(r["namespace"]) for r in rows}),
-                "first": min(r["ts"] for r in rows),
-                "last": max(r["ts"] for r in rows),
-                "hashes": [r["row_hash"] for r in rows],
-            },
-        )
+        with sequential_reads():
+            have = await ch.query_all(
+                "SELECT row_hash FROM loom.audit_log "
+                "WHERE org IN {orgs:Array(String)} AND namespace IN {nss:Array(String)} "
+                "AND event_type = 'memory.revision' "
+                "AND ts BETWEEN {first:DateTime64(3)} AND {last:DateTime64(3)} "
+                "AND row_hash IN {hashes:Array(String)}",
+                params={
+                    "orgs": sorted({str(r["org"]) for r in rows}),
+                    "nss": sorted({str(r["namespace"]) for r in rows}),
+                    "first": min(r["ts"] for r in rows),
+                    "last": max(r["ts"] for r in rows),
+                    "hashes": [r["row_hash"] for r in rows],
+                },
+            )
         stored = {hash_text(h["row_hash"]) for h in have}
         rows = [r for r in rows if r["row_hash"] not in stored]
     if not rows:
@@ -503,21 +531,23 @@ async def held_document_keys(
     slice of keys at a time, from a replica that has them."""
     if not keys:
         return {}
-    rows = await query_all_sliced(
-        ch,
-        "SELECT org, namespace, agent, user_id, session_id, memory_key, version, "
-        "embedding_model FROM loom.memory_embeddings "
-        "WHERE org IN {orgs:Array(String)} AND namespace IN {nss:Array(String)} "
-        "AND (org, namespace, agent, user_id, session_id, memory_key, version) IN "
-        "{keys:Array(Tuple(String, String, String, String, String, String, UInt64))} "
-        + _SEQUENTIAL,
-        {
-            "orgs": sorted({str(k[0]) for k in keys}),
-            "nss": sorted({str(k[1]) for k in keys}),
-            "keys": list(keys),
-        },
-        "keys",
-    )
+    from server.core.ch import sequential_reads
+
+    with sequential_reads():
+        rows = await query_all_sliced(
+            ch,
+            "SELECT org, namespace, agent, user_id, session_id, memory_key, version, "
+            "embedding_model FROM loom.memory_embeddings "
+            "WHERE org IN {orgs:Array(String)} AND namespace IN {nss:Array(String)} "
+            "AND (org, namespace, agent, user_id, session_id, memory_key, version) IN "
+            "{keys:Array(Tuple(String, String, String, String, String, String, UInt64))}",
+            {
+                "orgs": sorted({str(k[0]) for k in keys}),
+                "nss": sorted({str(k[1]) for k in keys}),
+                "keys": list(keys),
+            },
+            "keys",
+        )
     return {document_key(r): str(r["embedding_model"]) for r in rows}
 
 

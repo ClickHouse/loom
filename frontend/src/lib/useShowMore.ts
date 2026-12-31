@@ -25,6 +25,14 @@ export interface ShowMoreRows<T, E extends HTMLElement = HTMLUListElement> {
   rows: (list: E | null) => Array<[string, HTMLElement]>;
 }
 
+/** The rows drawn in `root` as `li[<attr>]`, each keyed by that attribute, with the control
+ *  that takes the focus: its first button, else the row. */
+export const drawnRows = (root: HTMLElement | null, attr: string): Array<[string, HTMLElement]> =>
+  [...(root?.querySelectorAll<HTMLElement>(`li[${attr}]`) ?? [])].map((li) => [
+    li.getAttribute(attr) ?? "",
+    li.querySelector<HTMLElement>("button") ?? li,
+  ]);
+
 /** The first `first` items, each Show more adding MORE_SHOWN; `extra` (one of `items`) is drawn
  *  past them wherever it sits. `moreLabel` is the button's label, null once all are shown. The
  *  last press removes its button: the focus goes to the first row it added, else the last row

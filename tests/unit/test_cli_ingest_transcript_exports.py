@@ -21,6 +21,7 @@ from server.cli._transcript_exports import (
     sanitize_display_title,
 )
 from tests.unit.cli_notes import NOTED, run_notes_of
+from tests.unit.conversation_fakes import home_of
 from tests.unit.transcript_fakes import Server as _Server
 
 
@@ -308,6 +309,9 @@ async def test_conversation_import_honors_ts_source_class_and_retention(
 
     monkeypatch.setattr(conversation_repo, "namespace_logging_enabled", enabled)
     monkeypatch.setattr(conversation_repo, "message_exists", fake_exists)
+    monkeypatch.setattr(
+        conversation_repo, "message_home", home_of(conversation_repo.message_exists)
+    )
     monkeypatch.setattr(conversation_repo, "append", fake_append)
     monkeypatch.setattr(conversation_repo, "saved_message_write_lock", fake_lock)
     monkeypatch.setattr(h, "_conversation_retention_days", fake_retention)
@@ -505,6 +509,9 @@ def _import_server(monkeypatch: pytest.MonkeyPatch, written_rows: list[Any]) -> 
 
     monkeypatch.setattr(conversation_repo, "namespace_logging_enabled", enabled)
     monkeypatch.setattr(conversation_repo, "message_exists", not_exists)
+    monkeypatch.setattr(
+        conversation_repo, "message_home", home_of(conversation_repo.message_exists)
+    )
     monkeypatch.setattr(conversation_repo, "append", fake_append)
     monkeypatch.setattr(conversation_repo, "saved_message_write_lock", fake_lock)
     monkeypatch.setattr(h, "_conversation_retention_days", fake_retention)
@@ -935,10 +942,17 @@ async def test_conversation_import_replay_finishes_missing_embedding_after_cance
             unsaved=0,
             foreign=0,
             version_ts=entry[2] if entry is not None else None,
+            key_version_ts=entry[2] if entry is not None else None,
         )
 
     async def fake_embed(
-        content: str, *, org: str, namespace: str, thread_id: str, msg_id: str
+        content: str,
+        *,
+        org: str,
+        namespace: str,
+        thread_id: str,
+        msg_id: str,
+        hold: bool = False,
     ) -> h.EmbeddedTurn:
         if cancel_next_embed:
             raise asyncio.CancelledError
@@ -959,6 +973,9 @@ async def test_conversation_import_replay_finishes_missing_embedding_after_cance
     monkeypatch.setattr(conversation_repo, "saved_message_write_lock", fake_lock)
     monkeypatch.setattr(conversation_repo, "namespace_logging_enabled", enabled)
     monkeypatch.setattr(conversation_repo, "message_exists", fake_exists)
+    monkeypatch.setattr(
+        conversation_repo, "message_home", home_of(conversation_repo.message_exists)
+    )
     monkeypatch.setattr(conversation_repo, "append", fake_append)
     monkeypatch.setattr(conversation_repo, "message_state", fake_state)
     monkeypatch.setattr(conversation_repo, "embedding_state", fake_emb_state)
@@ -1014,15 +1031,11 @@ async def test_conversation_import_replay_finishes_missing_embedding_after_cance
             run_id="-",
             ts=recent.replace(tzinfo=None),
         ),
-        req,
-        "m-cancel",
-        recent.replace(tzinfo=None),
         h.EmbeddedTurn("stored historical prose", [], 0, "fake-model", "timeout"),
-        guard_existing_vector=True,
     )
     assert stored_embs["m-cancel"][1].dim == 2
 
-    # Replay repairing a dim=0 failure placeholder keeps ts >= version_ts
+    # Replay repairing a dim=0 failure placeholder keeps ts >= key_version_ts
     # without crossing a toYYYYMM(ts) partition boundary at month-end.
     month_end_ts = datetime.now(UTC).replace(
         day=1, hour=0, minute=0, second=0, microsecond=0, tzinfo=None
@@ -1054,7 +1067,8 @@ async def test_conversation_import_replay_finishes_missing_embedding_after_cance
     )
 
     # A concurrent dim=0 placeholder written while _embed_turn is in flight still loses
-    # to the subsequent _store_turn_embedding write because version_ts is checked inside the lock.
+    # to the subsequent _store_turn_embedding write because key_version_ts is checked inside the
+    # lock.
     late_ts = recent.replace(tzinfo=None, microsecond=456000)
     stored_msgs["m-race"] = {
         "role": "user",
@@ -1083,11 +1097,7 @@ async def test_conversation_import_replay_finishes_missing_embedding_after_cance
             run_id="-",
             ts=late_ts,
         ),
-        req,
-        "m-race",
-        late_ts,
         h.EmbeddedTurn("raced turn", [0.3, 0.4], 2, "fake-model", ""),
-        guard_existing_vector=True,
     )
     assert stored_embs["m-race"][1].dim == 2
     assert stored_embs["m-race"][2] >= late_ts
@@ -1387,6 +1397,9 @@ async def test_cross_agent_import_does_not_overwrite_foreign_saved_embedding(
     monkeypatch.setattr(conversation_repo, "saved_message_write_lock", noop_lock)
     monkeypatch.setattr(conversation_repo, "namespace_logging_enabled", fake_enabled)
     monkeypatch.setattr(conversation_repo, "message_exists", fake_exists)
+    monkeypatch.setattr(
+        conversation_repo, "message_home", home_of(conversation_repo.message_exists)
+    )
     monkeypatch.setattr(conversation_repo, "embedding_state", fake_emb_state)
     monkeypatch.setattr(conversation_repo, "append", fake_append)
     monkeypatch.setattr(conversation_repo, "saved_message_owner", fake_saved_owner)
@@ -1639,6 +1652,9 @@ async def test_replay_does_not_resurrect_unsaved_and_save_refuses_before_writing
     monkeypatch.setattr(conversation_repo, "saved_message_write_lock", noop_lock)
     monkeypatch.setattr(conversation_repo, "namespace_logging_enabled", fake_enabled)
     monkeypatch.setattr(conversation_repo, "message_exists", fake_exists)
+    monkeypatch.setattr(
+        conversation_repo, "message_home", home_of(conversation_repo.message_exists)
+    )
     monkeypatch.setattr(conversation_repo, "message_state", fake_state)
     monkeypatch.setattr(conversation_repo, "embedding_state", fake_emb_state)
     monkeypatch.setattr(conversation_repo, "saved_message_owner", no_owner)
@@ -1664,7 +1680,8 @@ async def test_replay_does_not_resurrect_unsaved_and_save_refuses_before_writing
     assert written_embs[0].is_saved is False
     assert written_embs[0].saved_at is None
 
-    # Now verify _save_message refuses on emb.key_foreign before writing loom.conversations.
+    # Now verify _save_message refuses on emb.key_foreign before writing loom.conversations
+    # a turn not stored yet.
     async def no_stored(*_a: Any, **_kw: Any) -> None:
         return None
 
@@ -1674,6 +1691,7 @@ async def test_replay_does_not_resurrect_unsaved_and_save_refuses_before_writing
     async def track_write(*_a: Any, **_kw: Any) -> None:
         conv_writes.append("write")
 
+    monkeypatch.setattr(conversation_repo, "message_home", no_stored)
     monkeypatch.setattr(h, "_stored_turn", no_stored)
     monkeypatch.setattr(conversation_repo, "embedding_state", foreign_emb)
     monkeypatch.setattr(h, "_write_saved_turn", track_write)
@@ -1740,3 +1758,19 @@ def test_an_export_import_ends_with_the_notes_of_its_answers(
         printed.append(capsys.readouterr())
     assert printed[0].err == "" and printed[1].out == printed[0].out
     assert printed[1].err == run_notes_of(answer for _op, answer in server.answered)
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["[" * 100_000 + "]" * 100_000, "[" + "9" * 5000 + "]"],
+    ids=["too deep", "too many digits"],
+)
+def test_an_export_the_parser_refuses_is_an_invalid_export(tmp_path: Path, text: str) -> None:
+    """Fails when a `conversations.json` nested past the JSON parser's depth, or holding
+    an integer past its digit limit, raises an error the CLI's invalid-export handler
+    does not name the member for."""
+    src = tmp_path / "refused.zip"
+    with zipfile.ZipFile(src, "w") as zf:
+        zf.writestr("conversations.json", text)
+    with pytest.raises(ValueError, match="invalid JSON in conversations.json"):
+        read_export_zip(src)

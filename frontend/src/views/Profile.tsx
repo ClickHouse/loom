@@ -40,6 +40,7 @@ import {
   Unavailable,
 } from "../components/ui";
 import { deleteAdds, editAlert, restingNow } from "../lib/upstream";
+import { deleteRefuses, EDIT_INSTEAD } from "../lib/deletedMemories";
 import { useRestingOn } from "../lib/useRestingOn";
 import { GatedIconButton } from "../components/ui/GatedIconButton";
 import { useOpReason } from "../lib/useOpReason";
@@ -123,7 +124,7 @@ export function Profile() {
     if (selected.size === 0 || bulkBusy || deleteReason) return;
     const ok = await confirmAction({
       title: `Delete ${selected.size} profile section${selected.size === 1 ? "" : "s"}?`,
-      message: "Soft-deleted with a 14-day grace window — restorable from the Memories view.",
+      message: `${deleteRefuses(selected.size)} ${EDIT_INSTEAD}`,
       confirmLabel: "Delete",
       danger: true,
     });
@@ -972,9 +973,7 @@ async function onDelete(identity: Identity, label: string, refresh: () => void) 
   const resting = restingNow(identity, [label]);
   const ok = await confirmAction({
     title: `Delete section "${label}"?`,
-    message: `Soft-deleted with a 14-day grace window — restorable from the Memories view.${
-      resting ? ` ${deleteAdds(resting.n)}` : ""
-    }`,
+    message: `${deleteRefuses()} ${EDIT_INSTEAD}${resting ? ` ${deleteAdds(resting.n)}` : ""}`,
     confirmLabel: "Delete",
     danger: true,
   });

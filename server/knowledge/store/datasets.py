@@ -11,7 +11,8 @@ has the version it was published with (`serving`).
 Snapshots nothing serves any more go by lightweight DELETE: a later publish
 deletes the source's older ones, an approval the snapshot it replaced, a
 knowledge.delete those of the versions it retired. A request does not wait for
-them.
+them. A delete by document version (`forget`, `forget_published`) first reads
+the sources' dataset ids from the catalog with sequential consistency.
 
 Under the Postgres authority the catalog's authority is loom.knowledge_datasets
 (`pg_datasets`): a catalog row commits there first and is then inserted here, best
@@ -28,7 +29,8 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
-from server.core import pg
+from server.core import governance_journal, pg
+from server.core.ch import mutate_org, own_write_reads
 from server.core.datetimes import naive_utc_now
 from server.core.repo_base import _CHClient, _default_client
 from server.core.rmt_carry import register
@@ -179,15 +181,16 @@ async def insert_rows(rows: list[dict[str, Any]], *, ch: _CHClient | None = None
     await ch.insert(ROWS, rows, settings={"async_insert": 0})
 
 
-_SELECT = (
-    "SELECT org, namespace, source_uri, dataset_id, doc_version, snapshot_id, revision,"
+# A catalog row as a read answers it: every column, the LowCardinality ones as text.
+PROJECTION = (
+    "org, namespace, source_uri, dataset_id, doc_version, snapshot_id, revision,"
     " table_id, position, name, sheet, row_start, row_end, schema,"
     " toString(schema_state) AS schema_state,"
     " clarifications, row_count, rejected_rows, rejected, complete, artifact_sha256,"
     " approved_by, approved_at, agent, user_id, session_id, actor,"
     " toString(source_class) AS source_class, created_at, updated_at, version"
-    f" FROM {DATASETS} FINAL"
 )
+_SELECT = f"SELECT {PROJECTION} FROM {DATASETS} FINAL"
 
 
 async def at_version(
@@ -274,6 +277,45 @@ async def sample(
     )
 
 
+async def lookup(
+    catalog: dict[str, Any],
+    key_slot: str,
+    value_slot: str,
+    keys: Sequence[str],
+    *,
+    ch: _CHClient | None = None,
+) -> dict[str, str]:
+    """The value in `value_slot` of the first row (by row id) of the catalog's snapshot
+    whose `key_slot` holds each of `keys` and whose `value_slot` holds a value, as text,
+    so a key two rows hold names one value at every read; a key no such row holds is
+    absent. One read of the snapshot's key range, in its sort order. Both slots are names
+    `SLOT_COLUMNS` holds, sent as identifiers: ValueError, before any statement, for one
+    it does not."""
+    if key_slot not in SLOT_COLUMNS or value_slot not in SLOT_COLUMNS:
+        raise ValueError("a dataset slot names no slot column")
+    if not keys:
+        return {}
+    rows = await (ch or _default_client()).query_all(
+        "SELECT toString({key:Identifier}) AS k, toString({value:Identifier}) AS v"
+        f" FROM {ROWS} WHERE org = {{org:String}} AND namespace = {{ns:String}}"
+        " AND dataset_id = {ds:String} AND snapshot_id = {snap:UInt64}"
+        " AND toString({key:Identifier}) IN {keys:Array(String)}"
+        # an empty cell is NULL: a row with no value names nothing
+        " AND {value:Identifier} IS NOT NULL"
+        " ORDER BY row_id LIMIT 1 BY k",
+        params={
+            "key": key_slot,
+            "value": value_slot,
+            "org": catalog["org"],
+            "ns": catalog["namespace"],
+            "ds": catalog["dataset_id"],
+            "snap": int(catalog["snapshot_id"]),
+            "keys": list(keys),
+        },
+    )
+    return {str(r["k"]): str(r["v"]) for r in rows}
+
+
 def _first_ids(catalog: dict[str, Any], limit: int) -> int:
     """The row ids under which the snapshot's first `limit` stored rows lie: a
     rejected row leaves a gap in them. The catalog row names the first
@@ -294,11 +336,15 @@ def _first_ids(catalog: dict[str, Any], limit: int) -> int:
 
 
 async def _ids(org: str, namespace: str, source_uris: Sequence[str], ch: _CHClient) -> list[str]:
-    rows = await ch.query_all(
-        f"SELECT DISTINCT dataset_id FROM {DATASETS} WHERE org = {{org:String}}"
-        " AND namespace = {ns:String} AND source_uri IN {uris:Array(String)} LIMIT 100000",
-        params={"org": org, "ns": namespace, "uris": list(source_uris)},
-    )
+    """The ids of the sources' datasets, read with sequential consistency: a delete of
+    snapshots is sent for the ids this read answers, and a catalog row its caller
+    wrote a statement earlier is among them on a replica that lags."""
+    with own_write_reads():
+        rows = await ch.query_all(
+            f"SELECT DISTINCT dataset_id FROM {DATASETS} WHERE org = {{org:String}}"
+            " AND namespace = {ns:String} AND source_uri IN {uris:Array(String)} LIMIT 100000",
+            params={"org": org, "ns": namespace, "uris": list(source_uris)},
+        )
     return [str(r["dataset_id"]) for r in rows]
 
 
@@ -316,32 +362,44 @@ async def forget(
     dataset costs one catalog read."""
     if bool(before) == bool(only):
         raise ValueError("forget: give before or only")
-    # Under the Postgres authority its catalog first, so the datasets it named are deleted
-    # even where no projection landed.
-    named = (
-        await pg_datasets.forget(org, namespace, source_uris, before=before, only=only)
-        if pg.enabled()
-        else set()
-    )
-    ch = ch or _default_client()
-    ids = sorted(set(await _ids(org, namespace, source_uris, ch)) | named)
-    if not ids:
-        return
-    params: dict[str, Any] = {"org": org, "ns": namespace, "ids": ids, "uris": list(source_uris)}
-    which = " AND doc_version < {v:UInt64}" if before else " AND doc_version = {v:UInt64}"
-    params["v"] = before or only
-    scope = "org = {org:String} AND namespace = {ns:String}"
-    await ch.execute(
-        f"DELETE FROM {ROWS} WHERE {scope} AND dataset_id IN {{ids:Array(String)}}"
-        f" AND source_uri IN {{uris:Array(String)}}{which}",
-        params=params,
-        settings=_NO_WAIT,
-    )
-    await ch.execute(
-        f"DELETE FROM {DATASETS} WHERE {scope} AND source_uri IN {{uris:Array(String)}}{which}",
-        params=params,
-        settings=_NO_WAIT,
-    )
+    # A replace for every caller: a newer version serves in place of those before it, or
+    # a writer takes back the version it wrote.
+    with governance_journal.not_journalled("knowledge.reingest"):
+        # Under the Postgres authority its catalog first, so the datasets it named are
+        # deleted even where no projection landed.
+        named = (
+            await pg_datasets.forget(org, namespace, source_uris, before=before, only=only)
+            if pg.enabled()
+            else set()
+        )
+        ch = ch or _default_client()
+        ids = sorted(set(await _ids(org, namespace, source_uris, ch)) | named)
+        if not ids:
+            return
+        params: dict[str, Any] = {
+            "org": org,
+            "ns": namespace,
+            "ids": ids,
+            "uris": list(source_uris),
+        }
+        which = " AND doc_version < {v:UInt64}" if before else " AND doc_version = {v:UInt64}"
+        params["v"] = before or only
+        scope = "org = {org:String} AND namespace = {ns:String}"
+        await mutate_org(
+            [params["org"]],
+            f"DELETE FROM {ROWS} WHERE {scope} AND dataset_id IN {{ids:Array(String)}}"
+            f" AND source_uri IN {{uris:Array(String)}}{which}",
+            params=params,
+            settings=_NO_WAIT,
+            client=ch,
+        )
+        await mutate_org(
+            [params["org"]],
+            f"DELETE FROM {DATASETS} WHERE {scope} AND source_uri IN {{uris:Array(String)}}{which}",
+            params=params,
+            settings=_NO_WAIT,
+            client=ch,
+        )
 
 
 async def forget_published(
@@ -388,14 +446,20 @@ async def forget_published(
         params=params,
     )
     params["keep"] = sorted({int(r["snapshot_id"]) for r in kept} | set(held))
-    await ch.execute(
+    await mutate_org(
+        [params["org"]],
         f"DELETE FROM {ROWS} WHERE {scope} AND dataset_id IN {{ids:Array(String)}} AND {upto}"
         " AND snapshot_id NOT IN {keep:Array(UInt64)}",
         params=params,
         settings=_NO_WAIT,
+        client=ch,
     )
-    await ch.execute(
-        f"DELETE FROM {DATASETS} WHERE {scope} AND {upto}", params=params, settings=_NO_WAIT
+    await mutate_org(
+        [params["org"]],
+        f"DELETE FROM {DATASETS} WHERE {scope} AND {upto}",
+        params=params,
+        settings=_NO_WAIT,
+        client=ch,
     )
 
 
@@ -449,7 +513,8 @@ async def forget_snapshot(catalog: dict[str, Any], *, ch: _CHClient | None = Non
     """Delete the rows of `catalog`'s snapshot: one an approval replaced, or
     wrote and then did not switch to."""
     ch = ch or _default_client()
-    await ch.execute(
+    await mutate_org(
+        [catalog["org"]],
         f"DELETE FROM {ROWS} WHERE org = {{org:String}} AND namespace = {{ns:String}}"
         " AND dataset_id = {ds:String} AND snapshot_id = {snap:UInt64}",
         params={
@@ -459,4 +524,5 @@ async def forget_snapshot(catalog: dict[str, Any], *, ch: _CHClient | None = Non
             "snap": catalog["snapshot_id"],
         },
         settings=_NO_WAIT,
+        client=ch,
     )

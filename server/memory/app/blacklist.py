@@ -67,14 +67,16 @@ def required_role_for_scope(scope: str) -> Role:
 
 def _require_scope_authority(scope: str, verb: str, row_org: str | None = None) -> None:
     """Raise AUTH_INSUFFICIENT unless the current principal holds the role
-    `scope` demands. For an org-scoped row the principal's org must also be
-    the row's org (or `*`): an ORG_ADMIN of one org is nothing in another.
+    `scope` demands. For an org-scoped row the principal must also be an org admin of the
+    row's org (`authz.org_admin_of`): an ORG_ADMIN of one org, or of `*`, is nothing in
+    another.
     No-op when auth is off (auth is None: nothing is enforced anywhere)."""
     if scope == "namespace":
         return
     from server.auth import authz
     from server.auth.context import current_auth
     from server.core.errors import AuthInsufficientError
+    from server.operations.base import Role
 
     auth = current_auth()
     if auth is None:
@@ -86,11 +88,11 @@ def _require_scope_authority(scope: str, verb: str, row_org: str | None = None) 
                 f"blacklist.{verb} scope={scope!r} requires role {needed.name}; "
                 f"principal has {[r.name for r in auth.wielded_roles]} "
                 "(namespace-scoped patterns need only the op's own role)",
-                authz.wielding_admits(auth),
+                needed is Role.PLATFORM_ADMIN and authz.holds_unwielded(auth),
                 auth,
             )
         )
-    if scope == "org" and row_org is not None and not authz.may_act_in_org(auth, row_org):
+    if scope == "org" and row_org is not None and not authz.org_admin_of(auth, row_org):
         raise AuthInsufficientError(
             f"blacklist.{verb}: principal {auth.subject!r} (org {auth.org!r}) "
             f"cannot act on an org-scoped pattern of org {row_org!r}"
@@ -164,7 +166,7 @@ async def add(input: BlacklistAddInput, pattern_id: str) -> BlacklistAddOutput:
             "tombstoned_at": None,
         }
     )
-    invalidate_cache()
+    invalidate_cache(stored_org)
     await _bump_version(updated_by=f"add:{created_by or 'unknown'}", org=stored_org)
     if not input.sweep:
         return BlacklistAddOutput(pattern_id=pattern_id, created_at=now)
@@ -181,7 +183,7 @@ async def add(input: BlacklistAddInput, pattern_id: str) -> BlacklistAddOutput:
             scope=input.scope,
         )
     except Exception as e:  # noqa: BLE001 — the pattern is stored: the add answers its id
-        # Raised before the sweep wrote anything; the caller reruns it with blacklist.sweep.
+        # Raised with nothing the caller reads tombstoned; blacklist.sweep runs it again.
         log.warning(
             "blacklist.add %s: sweep not finished: %s", log_value(pattern_id), error_summary(e)
         )
@@ -192,6 +194,7 @@ async def add(input: BlacklistAddInput, pattern_id: str) -> BlacklistAddOutput:
         swept=res.tombstoned,
         swept_truncated=res.truncated,
         sweep_error=res.error,
+        skipped_protected=res.protected,
     )
 
 
@@ -202,7 +205,10 @@ async def handle_blacklist_sweep(input: BlacklistSweepInput) -> BlacklistSweepOu
     by the reach of the sweep. A namespace pattern tombstones rows in ITS
     namespace, so the caller needs WRITER there (what adding it with sweep=true
     needs) — the transport only checked the body's namespace; anyone else gets
-    the same 404 as an unknown id. An org pattern sweeps the whole org, so it
+    the same 404 as an unknown id. That namespace's history rules judge the
+    sweep once the caller is admitted there, before a row is tombstoned; the
+    call's ledger row stays in the namespace the call names, which the role
+    gate checked. An org pattern sweeps the whole org, so it
     needs ORG_ADMIN of that org, as its add did. A global pattern sweeps this
     org only — one tenant's Refuse never reaches another's rows from here — so
     its reach, and its gate, is ORG_ADMIN of this org."""
@@ -224,11 +230,15 @@ async def handle_blacklist_sweep(input: BlacklistSweepInput) -> BlacklistSweepOu
     scope = str(existing.get("scope") or "namespace")
     if scope == "namespace":
         # Hidden, not refused: a 403 would confirm the id names a pattern.
-        if not await row_in_scope(input.org, str(existing.get("namespace") or ""), Role.WRITER):
+        held = str(existing.get("namespace") or "")
+        if not await row_in_scope(input.org, held, Role.WRITER, files_row=True):
             raise not_found
     else:
         # Both wider scopes sweep one org (this one): ORG_ADMIN of it.
         _require_scope_authority("org", "sweep", row_org=input.org)
+    # The pattern's namespace, where the check above noted one: an org or a global
+    # pattern admits its caller on no namespace, so only the transports' gate judged it.
+    await gate_row("blacklist.sweep")
     from server.memory.app.blacklist_sweep import sweep_pattern
 
     res = await sweep_pattern(
@@ -245,6 +255,7 @@ async def handle_blacklist_sweep(input: BlacklistSweepInput) -> BlacklistSweepOu
         tombstoned=res.tombstoned,
         truncated=res.truncated,
         error=res.error,
+        skipped_protected=res.protected,
     )
 
 
@@ -312,7 +323,7 @@ async def handle_blacklist_remove(
             return BlacklistRemoveOutput(removed=False)
         _require_scope_authority(scope, "remove", row_org=row_org)
     await gate_row("blacklist.remove")
-    await blacklist_repo.tombstone_pattern(input.pattern_id, now)
-    invalidate_cache()
+    await blacklist_repo.tombstone_pattern(existing, now)
+    invalidate_cache(row_org)
     await _bump_version(updated_by=f"remove:{input.removed_by or 'unknown'}", org=row_org)
     return BlacklistRemoveOutput(removed=True, removed_at=now)

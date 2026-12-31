@@ -13,6 +13,7 @@ import pytest
 
 from server.core import ch_writes, diagnostics
 from server.core.diagnostics import private_work
+from server.core.event_source import STORE_PARTS_WITHHELD
 from server.observability import events
 
 
@@ -140,6 +141,35 @@ async def test_writer_drops_untrusted_projections_even_without_the_transport(wri
     assert row["memory_key"] == ""
     assert "private-" not in str(row)
     assert event.memory_key == "private-key-canary"
+
+
+@pytest.mark.asyncio
+async def test_a_marked_row_keeps_the_note_that_its_request_held_its_store_parts_back(writer):
+    """The marked row of a request that held its store parts back keeps the note, which
+    `cost.summary` reads to leave the request's compute out, and drops what else it does
+    not keep. A writer that keeps only numeric work drops the note and fails this."""
+    event = captured_event(
+        args={STORE_PARTS_WITHHELD: "true", "out_tags": "private-tag-canary"},
+    )
+    with private_work():
+        await events.write_marked_request_event(event)
+    row = writer.rows[0][1][0]
+    assert row["args"] == {STORE_PARTS_WITHHELD: "true"}
+    assert row["mirror_marked"] == 1
+
+
+@pytest.mark.asyncio
+async def test_writer_keeps_the_listing_label_and_drops_an_unknown_one(writer):
+    """The MCP listing a request came from is a closed label, so a marked row keeps it
+    beside its numeric work; a value that names no listing is dropped."""
+    with private_work():
+        for toolset in ("coding+context", "vault-acme"):
+            args = {"toolset": toolset, "out_ch_statements": "3", "out_tags": "tag-canary"}
+            await events.write_marked_request_event(captured_event(args=args))
+    assert [rows[0]["args"] for _, rows, _ in writer.rows] == [
+        {"toolset": "coding+context", "out_ch_statements": "3"},
+        {"out_ch_statements": "3"},
+    ]
 
 
 @pytest.mark.asyncio

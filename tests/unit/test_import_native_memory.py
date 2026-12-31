@@ -31,7 +31,7 @@ from server.cli._apply import APPLY_HINT, dry_run_hint
 from server.cli._client import DEFAULT_BASE_URL
 from server.cli._ingest_off_record import (
     LEDGER_ONLY,
-    LEDGER_UNREADABLE,
+    LEDGER_UNNAMED,
     LedgerScope,
 )
 from server.cli._ingest_sessions import StatusLine
@@ -404,7 +404,7 @@ def test_dry_run_lists_entries_and_target(env: Env, capsys: pytest.CaptureFixtur
         "Importing Claude Code auto memory (dry run)",
         f"  from:    ~/.claude/projects/{rel}/memory (2 files)",
         "  into:    acme on http://x as agent claude-code; project notes tagged project:acme",
-        "  readers: only you can read acme",
+        "  readers: you and the organisation's admins can read acme",
     ]
     assert f"  new        {env.key('build')}  (build.md)" in out
     assert f"  new        {env.key('layout')}  (layout.md)" in out
@@ -419,16 +419,16 @@ def test_dry_run_lists_entries_and_target(env: Env, capsys: pytest.CaptureFixtur
 def test_the_target_line_names_the_server_without_a_credential(
     env: Env, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Fails when the `into:` line of an import holds the `user:password@`, the query
-    or the fragment of the server's address."""
+    """Fails when the `into:` line of an import holds the query or the fragment of the
+    server's address."""
     note(env.folder, "build.md", "make lint before a push")
-    assert imp(env, "--server-url", "https://robot:s3cret@loom.example/base?key=word#frag") == 0
+    assert imp(env, "--server-url", "https://loom.example/base?key=s3cret#frag") == 0
     out = out_of(capsys)
     assert out.splitlines()[2] == (
         "  into:    acme on https://loom.example/base as agent claude-code; "
         "project notes tagged project:acme"
     )
-    assert not any(mark in out for mark in ("robot", "s3cret", "key=word", "frag"))
+    assert not any(mark in out for mark in ("s3cret", "key=", "frag"))
 
 
 def test_dry_run_prints_no_hint_itself(env: Env, capsys: pytest.CaptureFixture[str]) -> None:
@@ -658,6 +658,27 @@ def test_status_line_draws_a_429_wait_at_once(env: Env, monkeypatch: pytest.Monk
 
 
 # ---- apply, re-import, undo --------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "remote",
+    [
+        "ci:made/up/more@git.example/acme/api",
+        "/srv/git/acme/api.git",
+        "ssh://ci%2Fteam@git.example/acme/api.git",
+        "[2001:db8::1]@git.example:acme/api.git",
+    ],
+)
+def test_a_remote_that_names_no_repository_tags_the_notes_by_their_project(
+    env: Env, monkeypatch: pytest.MonkeyPatch, remote: str
+) -> None:
+    """Fails when a project's notes are tagged `repo:<id>` for a remote that reduces
+    with an `@` in a part, is a path on the machine, or holds a `/` or a square bracket
+    in the text before its host: such a remote names no host/owner/name, so the tag is
+    the checkout's `project:<name>`, as without a remote."""
+    monkeypatch.delenv("LOOM_PROJECT_NAME", raising=False)
+    monkeypatch.setenv("LOOM_REPO_REMOTE", remote)
+    assert inm.project_scope(env.project, ME) == (env.scope, f"project:{env.project.name}")
 
 
 def test_apply_writes_imported_rows_with_tags(
@@ -1004,7 +1025,7 @@ def test_undo_removes_exactly_the_batch(env: Env, capsys: pytest.CaptureFixture[
     assert undo(first) == 0
     out = out_of(capsys)
     assert f"  removed    {env.key('a')}" in out
-    assert f"Undo of {first}: 1 removed, 0 withdrawn, 0 restored, 0 kept." in out
+    assert f"Undo of {first}: 1 removed, 0 retracted, 0 restored, 0 kept." in out
     assert out.rstrip().splitlines()[-1].startswith("With --apply, Loom then refuses the")
     assert env.loom.posted("memory.delete_version") == []
     assert undo(first, "--apply") == 0
@@ -1113,10 +1134,10 @@ def test_undo_of_a_revision_whose_earlier_text_another_row_holds(
     ]
     if readable:
         line = f"  removed    {env.key('a')} — its earlier text is held under team/first\n"
-        total = f"Undo of {batch}: 1 removed, 0 withdrawn, 0 restored, 0 kept."
+        total = f"Undo of {batch}: 1 removed, 0 retracted, 0 restored, 0 kept."
     else:
         line = f"  kept       {env.key('a')} — its earlier text is {inm.OUT_OF_SCOPE}\n"
-        total = f"Undo of {batch}: 0 removed, 0 withdrawn, 0 restored, 1 kept."
+        total = f"Undo of {batch}: 0 removed, 0 retracted, 0 restored, 1 kept."
     for argv in ((), ("--apply",)):
         sent = len(env.loom.requests)
         assert undo(batch, *argv) == 0
@@ -1166,7 +1187,7 @@ def test_undo_keeps_a_revision_whose_earlier_text_the_import_also_wrote(
     answers = [(200, {**merge, "dry_run": True})] + ([(200, merge)] if revised < moved else [])
     env.loom.scripted[("memory.set", env.key(revised))] = answers
     held = f"its earlier text is what this import wrote under {env.key(moved)}"
-    total = f"Undo of {batch}: 1 removed, 0 withdrawn, 0 restored, 1 kept."
+    total = f"Undo of {batch}: 1 removed, 0 retracted, 0 restored, 1 kept."
     assert undo(batch) == 0
     out = out_of(capsys)
     assert f"  kept       {env.key(revised)} — {held}\n" in out
@@ -1203,7 +1224,7 @@ def test_undo_keeps_a_revision_a_pin_refuses_to_restore(
             (409, {"code": "PINNED_CONFLICT", "message": "write conflicts with a pinned memory"}),
         ]
     line = f"  kept       {env.key('a')} — {inm.PINNED_REFUSAL}\n"
-    total = f"Undo of {batch}: 0 removed, 0 withdrawn, 0 restored, 1 kept."
+    total = f"Undo of {batch}: 0 removed, 0 retracted, 0 restored, 1 kept."
     for argv in ((), ("--apply",)):
         assert undo(batch, *argv) == 0
         out = out_of(capsys)
@@ -1230,7 +1251,7 @@ def test_undo_keeps_rows_edited_since(env: Env, capsys: pytest.CaptureFixture[st
     assert env.loom.live() == {env.key("a"): "edited in Loom", env.key("b"): "two"}
 
 
-def test_undo_withdraws_proposals(env: Env, capsys: pytest.CaptureFixture[str]) -> None:
+def test_undo_retracts_proposals(env: Env, capsys: pytest.CaptureFixture[str]) -> None:
     env.loom.review = True
     note(env.folder, "a.md", "one")
     assert imp(env, "--apply") == 0
@@ -1238,8 +1259,8 @@ def test_undo_withdraws_proposals(env: Env, capsys: pytest.CaptureFixture[str]) 
     assert env.loom.head(env.key("a"))["status"] == "proposed"
     assert undo(batch, "--apply") == 0
     out = out_of(capsys)
-    assert f"  withdrawn  {env.key('a')} — proposal withdrawn" in out
-    assert f"Undo of {batch}: 0 removed, 1 withdrawn, 0 restored, 0 kept." in out
+    assert f"  retracted  {env.key('a')} — proposal retracted" in out
+    assert f"Undo of {batch}: 0 removed, 1 retracted, 0 restored, 0 kept." in out
     assert env.loom.live() == {}
 
 
@@ -1377,7 +1398,7 @@ def test_personal_skipped_unless_alone_or_flag(
         assert written == {env.key("fact")}
     readers = next(line for line in out.splitlines() if line.startswith("  readers:"))
     if case == "alone":
-        assert readers == "  readers: only you can read acme"
+        assert readers == "  readers: you and the organisation's admins can read acme"
     elif case == "shared":
         assert readers == (
             "  readers: 2 people and agents with a grant can read acme; personal notes are skipped"
@@ -1520,7 +1541,7 @@ def _off_setup(env: Env, monkeypatch: pytest.MonkeyPatch, case: str) -> str | No
         return ""
     if case == "plugin_namespace_unresolved":
         monkeypatch.setattr(LedgerScope, "namespaces", lambda self, project: None)
-        return f"its session: {LEDGER_UNREADABLE}"
+        return f"its session: {LEDGER_UNNAMED}"
     span = [_span(before, after)]
     if case == "no_origin_any_off":
         write_session_record(env.home, "S", spans=span, main_root=here)

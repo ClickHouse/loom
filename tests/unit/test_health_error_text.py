@@ -6,11 +6,12 @@ from __future__ import annotations
 
 import asyncio
 import re
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-from server import health
+from server import boot, health
 from server.settings import settings
 
 _DRIVER_TEXT = "Code: 210. Connection refused (ch-internal-7:9440) SELECT 1 AS one"
@@ -29,6 +30,133 @@ def test_an_unanswered_ping_names_the_kind(monkeypatch: pytest.MonkeyPatch) -> N
 
     monkeypatch.setattr(ch_mod, "get_client", lambda: _DownCH())
     assert asyncio.run(health._ping_clickhouse()) == (False, "RuntimeError")
+
+
+def test_the_ping_runs_under_a_readiness_checks_bound(monkeypatch: pytest.MonkeyPatch) -> None:
+    import server.core.ch as ch_mod
+
+    bounds: list[float] = []
+
+    class _Answers:
+        async def query_one(self, *a: Any, **k: Any) -> Any:
+            bounds.append(ch_mod.statement_timeout_var.get())
+            return {"one": 1}
+
+    monkeypatch.setattr(settings, "readiness_check_timeout_s", 1.5)
+    monkeypatch.setattr(ch_mod, "get_client", lambda: _Answers())
+    assert asyncio.run(health._ping_clickhouse()) == (True, None)
+    assert bounds == [1.5]
+
+
+def test_the_pings_wait_covers_what_the_statement_deadline_does_not(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A reconnect runs under the driver's own timeouts, outside the statement's deadline:
+    the ping stops waiting for the whole call at the bound, and names it as a statement
+    cut at its deadline is named."""
+    import server.core.ch as ch_mod
+
+    class _Unbounded:
+        async def query_one(self, *a: Any, **k: Any) -> Any:
+            await asyncio.sleep(5)
+
+    monkeypatch.setattr(settings, "readiness_check_timeout_s", 0.05)
+    monkeypatch.setattr(ch_mod, "get_client", lambda: _Unbounded())
+    assert asyncio.run(health._ping_clickhouse()) == (False, "BACKEND_TIMEOUT")
+
+
+class _SlowDriver:
+    """A driver whose statements answer after `seconds`."""
+
+    def __init__(self, seconds: float) -> None:
+        self.seconds = seconds
+
+    async def query(self, sql: str, parameters: Any = None, settings: Any = None) -> Any:
+        await asyncio.sleep(self.seconds)
+        return SimpleNamespace(column_names=("one",), result_rows=[(1,)])
+
+    async def close(self) -> None:
+        return None
+
+
+def _store(monkeypatch: pytest.MonkeyPatch, driver: Any, bound: float) -> Any:
+    """The ClickHouse client over `driver`, with `bound` as a readiness check's bound and
+    no readiness check registered."""
+    import server.core.ch as ch_mod
+    from server.core import readiness
+
+    ch = ch_mod.CHClient()
+    ch._client = driver
+    monkeypatch.setattr(ch_mod, "get_client", lambda: ch)
+    monkeypatch.setattr(settings, "readiness_check_timeout_s", bound)
+    monkeypatch.setattr(readiness, "_CHECKS", {})
+    return ch
+
+
+def _get_health() -> Any:
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    app = FastAPI()
+    health.attach(app)
+    return TestClient(app).get("/v1/health")
+
+
+def test_a_ping_slower_than_the_bound_answers_503(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A store that stops answering fails the ping at a readiness check's bound, long
+    before the read deadline, so a monitor sees the outage while it lasts."""
+    _store(monkeypatch, _SlowDriver(seconds=1.25), bound=0.05)
+
+    answer = _get_health()
+
+    assert answer.status_code == 503
+    body = answer.json()
+    assert (body["ch_ok"], body["ch_error"]) == (False, "BACKEND_TIMEOUT")
+
+
+class _AnswersTogether:
+    """A driver whose statements answer once two are in flight. Statements sent in turn
+    never reach two: the first waits out its bound."""
+
+    def __init__(self) -> None:
+        self.in_flight = 0
+        self.most_in_flight = 0
+        self.both = asyncio.Event()
+
+    async def query(self, sql: str, parameters: Any = None, settings: Any = None) -> Any:
+        self.in_flight += 1
+        self.most_in_flight = max(self.most_in_flight, self.in_flight)
+        if self.in_flight == 2:
+            self.both.set()
+        try:
+            await self.both.wait()
+        finally:
+            self.in_flight -= 1
+        return SimpleNamespace(column_names=("one",), result_rows=[(1,)])
+
+    async def close(self) -> None:
+        return None
+
+
+def test_the_ping_and_a_check_that_reads_the_store_wait_side_by_side(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The route sends the ping and the checks' reads together, so under a store that
+    stops answering the 503 comes after one bound, not after the ping's and then the
+    `keeper` check's. Fails when the route waits for one before it starts the other: the
+    first statement then never answers and is cut at the bound."""
+    from server.core import readiness
+
+    driver = _AnswersTogether()
+    ch = _store(monkeypatch, driver, bound=5.0)  # only statements sent in turn wait it out
+    readiness.register("keeper", boot._keeper_check(ch), required=False, ttl_s=5.0)
+
+    answer = _get_health()
+
+    assert driver.most_in_flight == 2
+    body = answer.json()
+    assert (answer.status_code, body["ch_ok"]) == (200, True)
+    assert body["readiness"]["checks"]["keeper"] == {"ok": True, "required": False}
 
 
 def test_the_rate_limiter_and_the_workers_blocks_name_the_kind(
@@ -157,6 +285,31 @@ def test_an_unreached_analysis_probe_shows_no_driver_text(monkeypatch: pytest.Mo
         settings, problems.HealthState(analysis_ok=ok, analysis_error=error)
     )
     assert shown == [] and "ch-internal-7" not in error
+
+
+def test_a_replica_that_reads_no_document_set_shows_no_driver_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # ClickHouse refuses both forms: health shows the finding's own words, and the
+    # driver's text goes to the log only.
+    from server.insights.app import analysis
+    from server.insights.domain import analysis as boundary
+    from server.observability import problems
+
+    async def refused(*_: Any, **__: Any) -> Any:
+        raise RuntimeError("Code: 164. DB::Exception: (ch-internal-7:9440) READONLY")
+
+    monkeypatch.setattr(analysis, "_loaded", (bytes(range(32)), "pw"))
+    monkeypatch.setattr(analysis, "_setting_names", boundary.SettingNames("SQL_"))
+    monkeypatch.setattr(analysis, "_doc_set_form", None)
+    monkeypatch.setattr(analysis.store, "count_doc_set_probe", refused)
+    asyncio.run(analysis._probe_doc_set_form())
+    assert analysis.doc_set_form() == "none"
+    (shown,) = problems._analysis_problems(
+        settings, problems.HealthState(analysis_ok=True, analysis_doc_set_form="none")
+    )
+    assert shown.code == "analysis_doc_sets_unavailable"
+    assert "ch-internal-7" not in f"{shown.message} {shown.fix}"
 
 
 @pytest.mark.parametrize("manages", [False, True])

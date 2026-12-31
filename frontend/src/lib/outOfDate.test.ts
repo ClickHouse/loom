@@ -3,12 +3,14 @@ import type { EventRef, MemoryDetail } from "../api";
 import type { EventCoverage, MemoryHealth } from "../api/maintenance";
 import { eventPhrase } from "./eventPhrase";
 import {
+  clearedMarks,
   coverageLine,
   coverageTip,
   NO_EVENT_REFS,
   OUT_OF_DATE_UNREAD,
   outOfDateChip,
   outOfDateLines,
+  type StandingMarks,
   stillTrueMessage,
 } from "./outOfDate";
 
@@ -118,18 +120,45 @@ describe("outOfDateLines", () => {
 
 describe("stillTrueMessage", () => {
   const signs = "This signs the memory as checked by you after the event.";
+  const event = { event: true, code: false, replaced: false };
 
   it("says it will count as verified by another person when the writer is someone else", () => {
-    expect(stillTrueMessage("human:ana", "human:bob")).toBe(
+    expect(stillTrueMessage("human:ana", "human:bob", event)).toBe(
       `${signs} Because ana wrote it, it will count as verified by another person.`,
     );
-    expect(stillTrueMessage("", "human:bob")).toBe(
+    expect(stillTrueMessage("", "human:bob", event)).toBe(
       `${signs} Because no writer is recorded on it, it will count as verified by another person.`,
     );
   });
 
   it("says nothing more on the signer's own memory", () => {
-    expect(stillTrueMessage("human:bob", "human:bob")).toBe(signs);
+    expect(stillTrueMessage("human:bob", "human:bob", event)).toBe(signs);
+  });
+
+  it("says what it is checked against for each mark that stands", () => {
+    const message = (marks: Partial<StandingMarks>) =>
+      stillTrueMessage("human:bob", "human:bob", { ...event, event: false, ...marks });
+    expect(message({ code: true })).toBe("This signs the memory as checked by you against the code as it is now.");
+    expect(message({ replaced: true })).toBe(
+      "This signs the memory as checked by you after the decision it names something from was replaced or set aside.",
+    );
+    expect(message({ event: true, code: true, replaced: true })).toBe(
+      "This signs the memory as checked by you after the event, against the code as it is now and after the decision it names something from was replaced or set aside.",
+    );
+  });
+});
+
+describe("clearedMarks", () => {
+  it("names each mark that stood", () => {
+    const cleared = (marks: Partial<StandingMarks>) =>
+      clearedMarks({ event: false, code: false, replaced: false, ...marks });
+    expect(cleared({ event: true })).toBe("the out-of-date label is cleared");
+    expect(cleared({ code: true })).toBe("the code mark is cleared");
+    expect(cleared({ replaced: true })).toBe("the note about a replaced decision is cleared");
+    expect(cleared({ code: true, replaced: true })).toBe(
+      "the code mark and the note about a replaced decision are cleared",
+    );
+    expect(cleared({})).toBe("");
   });
 });
 

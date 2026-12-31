@@ -14,30 +14,89 @@ import uuid
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
-from typing import Any, NamedTuple
+from typing import Any, Final, NamedTuple, TypeGuard
 
-from server.core.errors import BadConfigError
+from server.core.datetimes import as_aware_utc, iso_utc_ms
+from server.core.errors import BadConfigError, ValidationError
+from server.knowledge.domain import recording_scope
+from server.knowledge.domain.screen import ALLOW_PATTERN_CHARS_MAX, ALLOW_PATTERNS_MAX, POLICIES
+from server.knowledge.domain.slack import (
+    ANSWER_APP_AUTHOR,
+    BOT_THREAD_KEEPS_MAX,
+    EXCLUDE_AUTHOR_RE,
+    EXCLUDE_AUTHORS_MAX,
+    excluding_entries,
+)
+from server.knowledge.domain.sources import (
+    PRIVATE_CHANNEL_ID_RE,
+    WORKER_KIND,
+    KnowledgeSource,
+    recording_mirrored,
+)
 from server.memory.domain.lineage import ITEM_TYPES
 
 # The migration that creates the controls tables; tests/unit/test_source_controls.py ties
 # it to the file.
 SOURCE_CONTROLS_MIGRATION = 254
+# The migration that adds the document screen's table and the controls' secret policy:
+# the screen's hidden reasons, held rows and a source's policy are written only once every
+# live replica runs it (schemas/migrations/309_document_screening.sql).
+SCREEN_MIGRATION = 306
+# The first build whose purge of a document's older versions keeps a held value's
+# released or purged row: `knowledge.source.held` stores a decision only once every live
+# replica runs it, since an older build's purge deletes it
+# (schemas/migrations/312_held_decisions_gate.sql).
+HELD_DECISIONS_MIGRATION = 312
+# The first build whose `github` turn feeds each listed issue to the gate: retention above 0
+# on a `github` source is written only once every live replica runs it, since an older
+# build reads such a controls row as unreadable and blocks the source's turns
+# (schemas/migrations/376_github_retention_gate.sql).
+GITHUB_RETENTION_MIGRATION = 376
+# The migration that adds a chat source's bot thread rule (`Controls.bot_threads`): the
+# rule is written only once every live replica runs it, since an older build's controls
+# write leaves its columns to their defaults (schemas/migrations/415_bot_thread_controls.sql).
+BOT_THREADS_MIGRATION = 415
+# The migration that adds the first-run backfill window: retention and a window on a source
+# assigned to a worker subject are written only once every live replica runs it, since an
+# older build applies neither (schemas/migrations/421_source_controls_backfill.sql).
+SOURCE_BACKFILL_MIGRATION = 421
+# The migration that adds a source's disclosure option: `off` is stored only once every live
+# replica runs it, since an older build rewrites a controls row without the column, which
+# would turn disclosure back on (schemas/migrations/483_source_disclosure.sql).
+DISCLOSURE_MIGRATION = 483
+# A source's disclosure option: whether a person who holds the declassify role on its
+# collection, and whom an item's list admits, may publish a row drawn from its items to
+# readers the list does not admit. '' stores the default, `declassify_role`.
+DISCLOSURE_OPTIONS = ("declassify_role", "off")
 MAX_RETENTION_DAYS = 36500  # not a setting: the wire contract, as namespace and org retention
 PENDING_DELAY = timedelta(hours=1)  # not a setting: the wire contract (a person may cancel)
 PREVIEW_TTL = timedelta(hours=1)  # not a setting: the wire contract
 PREVIEW_BUCKET = timedelta(minutes=5)  # not a setting: how finely a preview's as_of is kept
 SCOPES = ("discussions", "all")
+# The kinds whose sync leaves the authors of `Controls.exclude_authors` out of its copies,
+# and applies `Controls.bot_threads`: the chat kind. Another kind neither takes nor shows
+# either.
+AUTHORED_KINDS = frozenset({"slack"})
 DISCUSSION_TYPES = frozenset({"meeting_transcript", "slack_thread", "slack_channel_day"})
 ALL_DISCUSSIONS = frozenset({"recording", "slack"})  # every item of these is a discussion
-NO_TRANSCRIPTS = frozenset({"notion", "linear"})  # retention there names `all` explicitly
-FOLLOWS_ALWAYS = frozenset({"gdrive", "notion", "linear", "slack"})  # retire on evidence anyway
-# The kinds whose turn feeds every listed item to the gate before its fetch.
-RETENTION_KINDS = frozenset({"recording", "gdrive", "notion", "linear", "slack"})
+NO_TRANSCRIPTS = frozenset({"notion", "linear", "github"})  # retention names `all` there
+# The kinds that retire on evidence anyway.
+FOLLOWS_ALWAYS = frozenset({"gdrive", "notion", "linear", "slack", "github"})
+# The kinds whose turn feeds every listed item to the gate before its fetch; the uploads
+# of a source assigned to a worker subject (`sources.is_assigned`), of kind WORKER_KIND,
+# pass the gate at the put.
+RETENTION_KINDS = frozenset(
+    {"recording", "gdrive", "notion", "linear", "slack", "github", WORKER_KIND}
+)
+# The kinds whose retention above 0 waits for the fleet, and the migration it waits for.
+RETENTION_GATES: Final[Mapping[str, int]] = {"github": GITHUB_RETENTION_MIGRATION}
 # The kinds whose turn applies `optout_reaction`.
 REACTION_KINDS = frozenset({"slack"})
 # What a change's `next` sets; any other key (a later build's) is not a control.
 APPLIED_FIELDS = ("retention_days", "retention_scope", "follow_store")
-CHANGE_CAUSES = ("retention", "rule", "store_check")
+# `source_removed`: a source removed with its documents, written applied; it deletes
+# nothing itself and records who asked (`reason`, `requester`).
+CHANGE_CAUSES = ("retention", "rule", "store_check", "source_removed")
 CHANGE_STATES = ("pending", "cancelled", "applied")
 RETENTION_CAUSES = frozenset({"retention", "store_check"})  # "the" retention entry of a source
 ACTING_STATES = ("pending", "applied")  # the change rows a sync turn or a pass acts on
@@ -50,20 +109,40 @@ KIND_NAMES = {
     "notion": "Notion",
     "linear": "Linear",
     "recording": "Zoom",
+    "github": "GitHub",
 }
 
 RETENTION_UNREADABLE = "retention_unreadable"
 RULES_UNREADABLE = "exclusion_rules_unreadable"
 HOLDS_UNREADABLE = "holds_unreadable"
 SUPPRESSION_UNREADABLE = "suppression_unreadable"
+OPTOUT_UNREADABLE = "optout_unreadable"  # the namespace's attribution opt-out list
+# The source's environment tier differs from the deployment's with no override for the
+# pair (`server.core.environment_tier`): no turn of it runs until an admin resolves it.
+TIER_MISMATCH = "tier_mismatch"
 # Display priority: the first present is the one shown.
-BLOCK_REASONS = (RETENTION_UNREADABLE, RULES_UNREADABLE, HOLDS_UNREADABLE, SUPPRESSION_UNREADABLE)
+BLOCK_REASONS = (
+    TIER_MISMATCH,
+    RETENTION_UNREADABLE,
+    RULES_UNREADABLE,
+    HOLDS_UNREADABLE,
+    SUPPRESSION_UNREADABLE,
+    OPTOUT_UNREADABLE,
+)
 
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
 
 class ControlsUnreadable(ValueError):
-    """A stored controls or change row this build does not read."""
+    """A stored controls or change row this build does not read. `row` is the controls row
+    as stored, set by the read that found it does not decode; None for any other cause."""
+
+    row: Mapping[str, Any] | None = None
+
+
+class ControlsReadFailed(ControlsUnreadable):
+    """The read of a controls row failed, so what it stores is not known: the same read
+    can succeed later."""
 
 
 def utc_instant(at: datetime) -> datetime:
@@ -82,6 +161,16 @@ def not_governable(name: str) -> BadConfigError:
     )
 
 
+def retention_not_governable(src: KnowledgeSource) -> BadConfigError:
+    """The refusal of retention, the store check or recording links on a source whose
+    copies do not live in the namespace. A recording source kept for each meeting's
+    attendees answers with the sentence its add form shows, since exclusion rules and
+    legal holds do apply to it."""
+    if recording_mirrored(src):
+        return BadConfigError(recording_scope.ATTENDEES_ONLY_TEXT, reason="not_governable")
+    return not_governable(src.name)
+
+
 def kind_not_ready(kind: str) -> BadConfigError:
     """Retention or a rule on a kind whose turn does not feed the gate yet."""
     return BadConfigError(
@@ -89,6 +178,40 @@ def kind_not_ready(kind: str) -> BadConfigError:
         f"{KIND_NAMES.get(kind, kind)} sources yet.",
         reason="kind_not_ready",
     )
+
+
+def window_anchor(created_at: datetime | None, now: datetime) -> datetime:
+    """Where a source's first-run window counts back from: when the source was added, or
+    `now` for one whose creation time is not known."""
+    return as_aware_utc(created_at) or now
+
+
+def retention_cutoff(retention_days: int, now: datetime) -> datetime | None:
+    """Item times strictly before it are past a retention of `retention_days`; None
+    without retention (0)."""
+    return now - timedelta(days=retention_days) if retention_days > 0 else None
+
+
+@dataclass(frozen=True, slots=True)
+class BotThreads:
+    """A chat source's rule for threads no person wrote in. With `exclude`, a thread whose
+    every message a bot, app, integration or webhook wrote is not copied, unless its
+    channel is one of `keep_channels` or one of its messages is by an author of
+    `keep_authors` (the entry forms of `Controls.exclude_authors`)."""
+
+    exclude: bool = False
+    keep_channels: tuple[str, ...] = ()
+    keep_authors: tuple[str, ...] = ()
+
+    def keeps(self, channel_id: str, messages: Iterable[Mapping[str, Any]]) -> bool:
+        """Whether the rule keeps a thread of `channel_id` whoever wrote it: it is off, the
+        channel is one it keeps such threads in, or one of `messages` is by an author it
+        keeps (`slack.excluding_entries`)."""
+        return (
+            not self.exclude
+            or channel_id in self.keep_channels
+            or any(excluding_entries(m, self.keep_authors) for m in messages)
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -99,16 +222,73 @@ class Controls:
     follow_store: bool = False
     recording_links: bool = False
     optout_reaction: str = ""
+    # What a document write does with a credential-shaped value: '' the deployment's
+    # default, else one of `screen.POLICIES`.
+    secret_policy: str = ""
+    # RE2 patterns of identifiers that look like credentials and are not.
+    secret_allow_patterns: tuple[str, ...] = ()
+    # The authors a chat source leaves out of its copies: member and bot ids, and the posts
+    # whose metadata event type is `loom_answer` (`slack.excluded_author`), which the
+    # default leaves out.
+    exclude_authors: tuple[str, ...] = (ANSWER_APP_AUTHOR,)
+    bot_threads: BotThreads = BotThreads()
+    # An assigned source's first-run backfill window: how many days before the source was
+    # added an item with no stored copy is still read; None reads every item.
+    backfill_days: int | None = None
+    # The source's unfurl option as stored (`server.knowledge.domain.unfurl.StoredUnfurl`),
+    # '' for off: carried as it is, never decoded here, so a value this build cannot read
+    # unfurls nothing and blocks nothing else.
+    unfurl_json: str = ""
+    # Whether rows drawn from the source's items may be disclosed: `declassify_role`
+    # (the default) or `off`.
+    disclosure: str = "declassify_role"
+    # The source's mining options as stored (`mining_options`), '' for none: carried as it
+    # is, so a write of another control keeps them.
+    mining_json: str = ""
+
+    @property
+    def discloses(self) -> bool:
+        """Whether a row drawn from the source's items may be disclosed."""
+        return self.disclosure != "off"
 
     def cutoff(self, now: datetime) -> datetime | None:
         """Item times strictly before it are past retention; None without retention."""
-        return now - timedelta(days=self.retention_days) if self.retention_days > 0 else None
+        return retention_cutoff(self.retention_days, now)
+
+    def item_floor(self, anchor: datetime) -> datetime | None:
+        """Item times strictly before it are outside the first-run window that counts back
+        from `anchor`, the source's creation; None without a window."""
+        return None if self.backfill_days is None else anchor - timedelta(days=self.backfill_days)
+
+    def upload_floor(self, anchor: datetime, now: datetime) -> datetime | None:
+        """The earliest item time a new copy of the source is stored at: the later of the
+        retention cut-off and the first-run window's floor; None with neither."""
+        floors = [f for f in (self.cutoff(now), self.item_floor(anchor)) if f is not None]
+        return max(floors, default=None)
+
+    def past_retention(self, at: datetime, now: datetime) -> bool:
+        """Whether item time `at` is past retention: an upload of it stores nothing, and a
+        held copy of it is the governance pass's."""
+        cut = self.cutoff(now)
+        return cut is not None and at < cut
+
+    def before_window(self, at: datetime, anchor: datetime) -> bool:
+        """Whether item time `at` is before the first-run window that counts back from
+        `anchor`: an upload of it stores nothing unless a copy is stored, since backfill
+        never deletes a copy."""
+        floor = self.item_floor(anchor)
+        return floor is not None and at < floor
 
     def in_scope(self, kind: str, item_type: str) -> bool:
         """An empty item type (a Drive file not fetched yet) is in scope only under `all`."""
         if self.retention_scope == "all" or kind in ALL_DISCUSSIONS:
             return True
         return item_type in DISCUSSION_TYPES
+
+    def rewrites_threads(self, kind: str) -> bool:
+        """Whether retention removes the messages past it from a thread it keeps: Slack's
+        alone, whose threads (`slack_thread`) carry each message's time in their maps."""
+        return kind == "slack" and self.retention_days > 0
 
     def retention_values(self) -> dict[str, Any]:
         """A pending change's `previous` and `next`."""
@@ -128,9 +308,26 @@ def defaults(kind: str, source_id: str) -> Controls:
     return Controls(source_id=source_id, retention_scope=resolve_scope(kind, ""))
 
 
+def stored_disclosure(row: Mapping[str, Any] | None, source_id: str) -> str | None:
+    """The disclosure option a controls row stores for the source `source_id`: the default
+    with no row or a row of another source id, and None for a value this build does not
+    write."""
+    if row is None or str(row.get("source_id") or "") != source_id:
+        return "declassify_role"
+    value = str(row.get("disclosure") or "") or "declassify_role"
+    return value if value in DISCLOSURE_OPTIONS else None
+
+
+def disclosure_of(row: Mapping[str, Any] | None, source_id: str) -> str:
+    """The disclosure option in force for the source `source_id`: the one its controls row
+    stores (`stored_disclosure`), and `off` for a value this build does not write, so an
+    unreadable option discloses nothing."""
+    return stored_disclosure(row, source_id) or "off"
+
+
 class StoredControls(NamedTuple):
     controls: Controls
-    raw_scope: str  # '' when no call sent a scope: notion and linear need an explicit `all`
+    raw_scope: str  # '' when no call sent a scope: NO_TRANSCRIPTS kinds need an explicit `all`
     version: int = 0  # the row's version; 0 with no row of the live source id
 
 
@@ -146,6 +343,19 @@ def decode_controls(row: Mapping[str, Any], *, kind: str, source_id: str) -> Sto
         links = int(row["recording_links"])
         reaction = str(row["optout_reaction"] or "")
         version = int(row["version"])
+        policy = str(row["secret_policy"] or "")
+        patterns = row["secret_allow_patterns"]
+        disclosure = str(row["disclosure"] or "") or "declassify_role"
+        if not isinstance(patterns, list | tuple) or not all(isinstance(p, str) for p in patterns):
+            raise TypeError("secret_allow_patterns")
+        authors = _strings_of(row["exclude_authors"])
+        bot_threads = BotThreads(
+            _switch(row["bot_threads_exclude"]),
+            _strings_of(row["bot_threads_keep_channels"]),
+            _strings_of(row["bot_threads_keep_authors"]),
+        )
+        raw_backfill = row["backfill_days"]
+        backfill = None if raw_backfill is None else int(raw_backfill)
     except (KeyError, TypeError, ValueError):
         raise ControlsUnreadable("a column is missing or not its type") from None
     if not 0 <= days <= MAX_RETENTION_DAYS or raw not in ("", *SCOPES):
@@ -158,10 +368,196 @@ def decode_controls(row: Mapping[str, Any], *, kind: str, source_id: str) -> Sto
         raise ControlsUnreadable("a reaction name past its bound")
     if reaction and kind not in REACTION_KINDS:
         raise ControlsUnreadable("an opt-out reaction on a kind this build does not apply")
+    if policy not in ("", *POLICIES) or len(patterns) > ALLOW_PATTERNS_MAX:
+        raise ControlsUnreadable("a secret policy this build does not write")
+    if any(len(p) > ALLOW_PATTERN_CHARS_MAX for p in patterns):
+        raise ControlsUnreadable("an allow pattern past its bound")
+    if len(authors) > EXCLUDE_AUTHORS_MAX or not all(
+        EXCLUDE_AUTHOR_RE.fullmatch(a) for a in authors
+    ):
+        raise ControlsUnreadable("an excluded author this build does not write")
+    _check_bot_threads(bot_threads, kind)
+    if backfill is not None and (not 0 <= backfill <= MAX_RETENTION_DAYS or kind != WORKER_KIND):
+        raise ControlsUnreadable("a backfill window out of range")
+    if disclosure not in DISCLOSURE_OPTIONS:
+        raise ControlsUnreadable("a disclosure option this build does not write")
     controls = Controls(
-        source_id, days, resolve_scope(kind, raw), bool(follow), bool(links), reaction
+        source_id,
+        days,
+        resolve_scope(kind, raw),
+        bool(follow),
+        bool(links),
+        reaction,
+        policy,
+        tuple(patterns),
+        authors,
+        bot_threads,
+        backfill,
+        str(row.get("unfurl_json") or ""),
+        disclosure,
+        str(row.get("mining_json") or ""),
     )
     return StoredControls(controls, raw, version)
+
+
+def mining_options(raw: str) -> dict[str, Any]:
+    """A source's stored mining options (`Controls.mining_json`): {} for none, and for a
+    value this build cannot read, which mines nothing."""
+    if not raw:
+        return {}
+    try:
+        value = json.loads(raw)
+    except ValueError:
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def mining_switch(raw: str) -> bool:
+    """Whether the stored mining options `raw` turn mining on: off when absent or
+    unreadable."""
+    return mining_options(raw).get("mine_decisions") is True
+
+
+def mining_json_of(row: Mapping[str, Any] | None, *, kind: str, source_id: str) -> str:
+    """The mining options a source's stored controls `row` holds, as stored: '' with no
+    row, and for a row that does not decode, whose source reads as having none."""
+    if row is None:
+        return ""
+    try:
+        return decode_controls(row, kind=kind, source_id=source_id).controls.mining_json
+    except ControlsUnreadable:
+        return ""
+
+
+# The container fields a selection names (`mining.SELECT_FIELDS` says how each matches).
+MINING_SELECT_FIELDS: Final = frozenset({"channels", "projects", "labels"})
+
+
+@dataclass(frozen=True)
+class MiningOptions:
+    """A source's mining options as stored (`Controls.mining_json`): its daily budget and
+    quiet period (None takes the deployment's), the containers mined, by field (none
+    named mines every one), and the facet rules that keep a document out, each a facet
+    with the values that match it. A field a build cannot read reads as unset, a
+    selection's field outside MINING_SELECT_FIELDS included: only an update the wire
+    model checked writes one."""
+
+    daily_budget_usd: float | None = None
+    quiet_period_s: int | None = None
+    select: Mapping[str, frozenset[str]] = field(default_factory=dict)
+    exclude: tuple[tuple[str, frozenset[str]], ...] = ()
+
+    @classmethod
+    def parse(cls, raw: str) -> MiningOptions:
+        return cls.of(mining_options(raw))
+
+    @classmethod
+    def of(cls, stored: Mapping[str, Any]) -> MiningOptions:
+        """The options a source's decoded mining options (`mining_options`) hold."""
+        budget, quiet = stored.get("daily_budget_usd"), stored.get("quiet_period_s")
+        return cls(
+            float(budget) if _non_negative(budget) else None,
+            quiet if _non_negative(quiet) and isinstance(quiet, int) else None,
+            _selection(stored.get("select")),
+            _exclusions(stored.get("exclude")),
+        )
+
+    def budget_usd(self, default: float) -> float:
+        """What the source may spend mining in a UTC day: its own budget, else `default`
+        (the deployment's). 0 pauses its mining."""
+        return default if self.daily_budget_usd is None else self.daily_budget_usd
+
+    def quiet_s(self, default: int) -> int:
+        """The seconds a thread of the source waits after its last message before it is
+        mined: its own quiet period, else `default` (the deployment's)."""
+        return default if self.quiet_period_s is None else self.quiet_period_s
+
+
+def _non_negative(value: Any) -> TypeGuard[int | float]:
+    return isinstance(value, int | float) and not isinstance(value, bool) and value >= 0
+
+
+def _texts_of(value: Any) -> frozenset[str] | None:
+    """A stored list of texts as a set; None for anything else or an empty list."""
+    if not isinstance(value, list) or not value or not all(isinstance(v, str) for v in value):
+        return None
+    return frozenset(value)
+
+
+def _selection(value: Any) -> dict[str, frozenset[str]]:
+    if not isinstance(value, dict):
+        return {}
+    return {
+        f: texts
+        for f, v in value.items()
+        if f in MINING_SELECT_FIELDS and (texts := _texts_of(v)) is not None
+    }
+
+
+def _exclusions(value: Any) -> tuple[tuple[str, frozenset[str]], ...]:
+    if not isinstance(value, list):
+        return ()
+    return tuple(
+        (r["facet"], texts)
+        for r in value
+        if isinstance(r, dict)
+        and isinstance(r.get("facet"), str)
+        and (texts := _texts_of(r.get("values"))) is not None
+    )
+
+
+def merge_mining(
+    stored: Mapping[str, Any], sent: Mapping[str, Any], reset: Iterable[str]
+) -> dict[str, Any]:
+    """The mining options an update stores: `stored` with each field of `sent` replacing
+    its value (a selection and the exclusions whole) and each field named in `reset`
+    dropped, so it reads as the deployment's default (a budget, a quiet period) or as none
+    (a selection mines every container, and nothing is excluded). Every other stored key,
+    the switch and any a later build wrote included, is kept. A field both sent and reset
+    is refused (`require_unconflicted`)."""
+    require_unconflicted(sent, reset)
+    dropped = set(reset)
+    return {**{k: v for k, v in stored.items() if k not in dropped}, **sent}
+
+
+def require_unconflicted(sent: Mapping[str, Any], reset: Iterable[str]) -> None:
+    """Refuse mining options that name a field both in `sent` and in `reset` (422
+    `mining_reset_conflict`): whether to set it or go back to the default is unsaid."""
+    if both := sorted(set(reset) & set(sent)):
+        raise ValidationError(
+            f"mining: {', '.join(both)} is both sent and named in reset; send a value to "
+            "set it, or name it in reset to go back to the default",
+            reason="mining_reset_conflict",
+        )
+
+
+def _strings_of(raw: Any) -> tuple[str, ...]:
+    """A stored list of strings; TypeError for anything else."""
+    if not isinstance(raw, list | tuple) or not all(isinstance(v, str) for v in raw):
+        raise TypeError("not a list of strings")
+    return tuple(raw)
+
+
+def _switch(raw: Any) -> bool:
+    """A stored UInt8 switch; ValueError for any value but 0 and 1."""
+    value = int(raw)
+    if value not in (0, 1):
+        raise ValueError("a switch out of range")
+    return bool(value)
+
+
+def _check_bot_threads(rule: BotThreads, kind: str) -> None:
+    """ControlsUnreadable for a bot thread rule this build does not write: on a kind it
+    does not apply to, or a list past its bound or holding an id of another form."""
+    if rule != BotThreads() and kind not in AUTHORED_KINDS:
+        raise ControlsUnreadable("a bot thread rule on a kind this build does not apply")
+    channels, authors = rule.keep_channels, rule.keep_authors
+    if max(len(channels), len(authors)) > BOT_THREAD_KEEPS_MAX:
+        raise ControlsUnreadable("a bot thread list past its bound")
+    if not all(PRIVATE_CHANNEL_ID_RE.fullmatch(c) for c in channels) or not all(
+        EXCLUDE_AUTHOR_RE.fullmatch(a) for a in authors
+    ):
+        raise ControlsUnreadable("a bot thread entry this build does not write")
 
 
 def store_kind_refused(kind: str, field: str) -> BadConfigError:
@@ -182,10 +578,13 @@ class RetentionRequest:
     retention_days: int | None = None
     retention_scope: str | None = None
     follow_store: bool | None = None
+    backfill_days: int | None = None
+    backfill_all: bool = False  # clears the window: every item is read
 
 
 def merge(kind: str, stored: StoredControls, request: RetentionRequest) -> Controls:
-    """Partial update: an omitted field keeps its value. BadConfigError (`detail.reason`)."""
+    """Partial update: an omitted field keeps its value, `backfill_all` clears the window.
+    BadConfigError (`detail.reason`)."""
     before = stored.controls
     if request.follow_store is not None and kind != "recording":
         raise store_kind_refused(kind, "follow_store")
@@ -201,7 +600,19 @@ def merge(kind: str, stored: StoredControls, request: RetentionRequest) -> Contr
             reason="scope_required",
         )
     follow = before.follow_store if request.follow_store is None else request.follow_store
-    return replace(before, retention_days=days, retention_scope=scope, follow_store=follow)
+    if request.backfill_all:
+        backfill = None
+    elif request.backfill_days is not None:
+        backfill = request.backfill_days
+    else:
+        backfill = before.backfill_days
+    return replace(
+        before,
+        retention_days=days,
+        retention_scope=scope,
+        follow_store=follow,
+        backfill_days=backfill,
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -219,6 +630,8 @@ class Change:
     confirmed_by: str
     created_at: datetime
     changed_at: datetime
+    reason: str = ""  # a source removal's: REASONS
+    requester: str = ""  # a source removal's: an email address or a principal
 
     def wire_cause(self, *, admin: bool) -> str:
         """retention, store_check, or rule:<id> (`rule` alone for a non-admin)."""
@@ -266,6 +679,7 @@ def decode_change(row: Mapping[str, Any]) -> Change:
         times = (_time(row["deletes_at"]), _time(row["created_at"]), _time(row["changed_at"]))
         change_id, source_id = str(row["change_id"]), str(row["source_id"])
         rule_id, confirmed_by = str(row.get("rule_id") or ""), str(row.get("confirmed_by") or "")
+        reason, requester = str(row.get("reason") or ""), str(row.get("requester") or "")
     except (KeyError, TypeError, ValueError):
         raise ControlsUnreadable("a column is missing or not its type") from None
     if cause not in CHANGE_CAUSES or state not in CHANGE_STATES:
@@ -291,6 +705,40 @@ def decode_change(row: Mapping[str, Any]) -> Change:
         confirmed_by=confirmed_by,
         created_at=times[1],
         changed_at=times[2],
+        reason=reason,
+        requester=requester,
+    )
+
+
+def removal_change(
+    source_id: str,
+    change_id: str,
+    *,
+    documents: int,
+    reason: str,
+    requester: str,
+    confirmed_by: str,
+    now: datetime,
+) -> Change:
+    """The applied change a removal with its documents records: how many copies it found,
+    why, for whom and who confirmed it. It deletes nothing itself: the retirement reads it
+    to remove every copy for good."""
+    return Change(
+        change_id=change_id,
+        source_id=source_id,
+        cause="source_removed",
+        rule_id="",
+        state="applied",
+        deletes_at=now,
+        documents=documents,
+        by_type={},
+        previous={},
+        next={},
+        confirmed_by=confirmed_by,
+        created_at=now,
+        changed_at=now,
+        reason=reason,
+        requester=requester,
     )
 
 
@@ -359,15 +807,18 @@ def live_buckets(now: datetime) -> list[datetime]:
     return out
 
 
-def _as_of_text(as_of: datetime) -> str:
-    return utc_instant(as_of).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+def digest_head(values: Mapping[str, Any], as_of: datetime) -> bytes:
+    """What every preview hash starts with: the format tag, the change's values and the
+    preview's as_of, each line-ended. The addresses follow it, so a statement that sorts
+    them can compute the rest of the hash itself."""
+    body = json.dumps(values, sort_keys=True, separators=(",", ":")).encode()
+    return b"".join((b"loom-source-preview:v1\n", body, b"\n", iso_utc_ms(as_of).encode(), b"\n"))
 
 
 def digest_sorted(values: Mapping[str, Any], as_of: datetime, sorted_uris: Sequence[bytes]) -> str:
     """The preview hash over presorted, unique, encoded addresses: one join, one digest."""
-    body = json.dumps(values, sort_keys=True, separators=(",", ":")).encode()
-    parts = (b"loom-source-preview:v1\n", body, b"\n", _as_of_text(as_of).encode(), b"\n")
-    return hashlib.sha256(b"".join([*parts, b"\n".join(sorted_uris), b"\n"])).hexdigest()
+    head = digest_head(values, as_of)
+    return hashlib.sha256(head + b"\n".join(sorted_uris) + b"\n").hexdigest()
 
 
 def preview_sha256(values: Mapping[str, Any], as_of: datetime, uris: Sequence[str]) -> str:
@@ -397,6 +848,30 @@ def newly_eligible(item: Item, kind: str, before: Controls, after: Controls, at:
     )
 
 
+class Thread(NamedTuple):
+    """A stored chat thread: its first and last messages' times (its item time), and the
+    tags a hold's coverage tests when the read gives them."""
+
+    uri: str
+    first_at: datetime
+    item_time: datetime
+    tags: tuple[str, ...] = ()
+
+
+def shortened(
+    threads: Iterable[Thread], kind: str, before: Controls, after: Controls, at: datetime
+) -> list[Thread]:
+    """The threads the change from `before` to `after` removes messages from at `at`:
+    each whose first message is past `after`'s retention and whose last is within it;
+    none when `before` rewrote threads at a cut-off as late or later. In input order."""
+    after_cut, before_cut = after.cutoff(at), before.cutoff(at)
+    if after_cut is None or not after.rewrites_threads(kind):
+        return []
+    if before_cut is not None and before.rewrites_threads(kind) and after_cut <= before_cut:
+        return []
+    return [t for t in threads if t.first_at < after_cut <= t.item_time]
+
+
 def would_delete(
     items: Iterable[Item], kind: str, before: Controls, after: Controls, at: datetime
 ) -> list[Item]:
@@ -424,7 +899,14 @@ def new_pass_id() -> str:
 # ---------------------------------------------------------------------------------------
 
 GOVERNANCE_KEY_PREFIX = "knowledge_source_governance:"
-COUNT_KEYS = ("retention_pending", "retention_pending_held", "retention_unknown_time")
+# The governance row's counts: the retention counts every recount writes, and the follow
+# candidates the store leg holds, which only a governance pass writes.
+COUNT_KEYS = (
+    "retention_pending",
+    "retention_pending_held",
+    "retention_unknown_time",
+    "store_deleted_held",
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -433,7 +915,7 @@ class StateDelta:
 
     add_unsettled: tuple[str, ...] = ()
     drop_unsettled: tuple[str, ...] = ()
-    counts: Mapping[str, int] | None = None  # replaces `counts` when given
+    counts: Mapping[str, int] | None = None  # each given count replaces the stored one
     pass_at: datetime | None = None
     more: bool | None = None
     blocked: tuple[str, ...] | None = None  # governance's finding, replaced when given
@@ -443,6 +925,12 @@ class StateDelta:
     cursor_drop: tuple[str, ...] = ()
     rule_removed_add: Mapping[str, int] = field(default_factory=dict)  # added to stored counts
     retention_after: Mapping[str, Any] | None = None  # replaces when given; {} drops
+    thread_after: Mapping[str, Any] | None = None  # the same, for the thread leg
+    # Thread purges owed, address -> the revision below which its versions go: an address
+    # keeps the higher of the stored and the added one, and leaves once a purge at or
+    # above its stored one is dropped.
+    owed_add: Mapping[str, int] = field(default_factory=dict)
+    owed_drop: Mapping[str, int] = field(default_factory=dict)
     reset: bool = False  # a source's removal: every field but `unsettled` emptied
 
     def __post_init__(self) -> None:
@@ -459,6 +947,33 @@ def unsettled_of(detail: Mapping[str, Any]) -> list[str]:
     return _strings(detail.get("unsettled"))
 
 
+def swept_of(detail: Mapping[str, Any]) -> list[str]:
+    """The rules whose stored matches a sweep removed (`swept_rules`)."""
+    return _strings(detail.get("swept_rules"))
+
+
+def sweep_cursors_of(detail: Mapping[str, Any]) -> dict[str, str]:
+    """Where each rule's sweep goes on (`sweep_cursor`): rule id -> the address after
+    which it scans. An entry that does not read is left out, and the row's next cursor
+    write drops it."""
+    raw = detail.get("sweep_cursor")
+    return {r: c for r, c in raw.items() if isinstance(c, str)} if isinstance(raw, dict) else {}
+
+
+def purge_owed(detail: Mapping[str, Any]) -> dict[str, int]:
+    """The purges thread rewrites still owe (`purge_owed`): address -> the revision below
+    which its versions go. An entry that does not read is left out, and the row's next
+    write drops it."""
+    raw = detail.get("purge_owed")
+    if not isinstance(raw, dict):
+        return {}
+    return {
+        uri: rev
+        for uri, rev in raw.items()
+        if uri and isinstance(rev, int) and not isinstance(rev, bool) and rev > 0
+    }
+
+
 def apply_state_delta(
     stored: Mapping[str, Any] | None, stored_id: str, source_id: str, delta: StateDelta
 ) -> dict[str, Any]:
@@ -473,7 +988,9 @@ def apply_state_delta(
     )
     out = {k: v for k, v in own.items() if k not in ("v", "unsettled")}
     if delta.counts is not None:
-        out["counts"] = {k: int(v) for k, v in delta.counts.items()}
+        stored_counts = out.get("counts")
+        kept = stored_counts if isinstance(stored_counts, dict) else {}
+        out["counts"] = {**kept, **{k: int(v) for k, v in delta.counts.items()}}
     if delta.pass_at is not None:
         out["pass_at"] = utc_instant(delta.pass_at).isoformat()
     if delta.more is not None:
@@ -484,9 +1001,7 @@ def apply_state_delta(
         swept = [r for r in _strings(out.get("swept_rules")) if r not in delta.swept_drop]
         out["swept_rules"] = list(dict.fromkeys([*swept, *delta.swept_add]))
     if delta.cursor_set or delta.cursor_drop:
-        kept = out.get("sweep_cursor")
-        cursor: dict[str, Any] = kept if isinstance(kept, dict) else {}
-        cursor = {k: v for k, v in cursor.items() if k not in delta.cursor_drop}
+        cursor = {k: v for k, v in sweep_cursors_of(out).items() if k not in delta.cursor_drop}
         out["sweep_cursor"] = {**cursor, **delta.cursor_set}
     if delta.rule_removed_add:
         removed = out.get("rule_removed")
@@ -495,10 +1010,23 @@ def apply_state_delta(
         for rule, n in delta.rule_removed_add.items():
             counted[rule] = counted.get(rule, 0) + n
         out["rule_removed"] = counted
-    if delta.retention_after is not None:
-        out.pop("retention_after", None)
-        if delta.retention_after:
-            out["retention_after"] = dict(delta.retention_after)
+    for key, after in (
+        ("retention_after", delta.retention_after),
+        ("thread_after", delta.thread_after),
+    ):
+        if after is not None:
+            out.pop(key, None)
+            if after:
+                out[key] = dict(after)
+    owed = purge_owed(out)  # an entry that does not read leaves at any write
+    for uri, rev in delta.owed_add.items():
+        owed[uri] = max(rev, owed.get(uri, 0))
+    for uri, rev in delta.owed_drop.items():
+        if owed.get(uri, rev + 1) <= rev:
+            del owed[uri]
+    out.pop("purge_owed", None)
+    if owed:
+        out["purge_owed"] = owed
     return {"v": 1, **out, "unsettled": unsettled}
 
 
@@ -515,7 +1043,15 @@ def counts_of(detail: Mapping[str, Any]) -> dict[str, int]:
 def retention_after_of(detail: Mapping[str, Any], version: int) -> tuple[datetime, str] | None:
     """Where the retention leg stopped, when it read under the controls `version`; None
     when the row holds none, or one of other controls."""
-    raw = detail.get("retention_after")
+    return _after_of(detail.get("retention_after"), version)
+
+
+def thread_after_of(detail: Mapping[str, Any], version: int) -> tuple[datetime, str] | None:
+    """Where the thread leg stopped, as `retention_after_of` reads the retention leg's."""
+    return _after_of(detail.get("thread_after"), version)
+
+
+def _after_of(raw: Any, version: int) -> tuple[datetime, str] | None:
     if not isinstance(raw, dict) or raw.get("version") != version:
         return None
     try:
@@ -527,7 +1063,7 @@ def retention_after_of(detail: Mapping[str, Any], version: int) -> tuple[datetim
 
 
 def after_value(after: tuple[datetime, str], version: int) -> dict[str, Any]:
-    """`retention_after` as a governance row stores it."""
+    """A leg's keyset (`retention_after`, `thread_after`) as a governance row stores it."""
     return {"time": utc_instant(after[0]).isoformat(), "uri": after[1], "version": version}
 
 

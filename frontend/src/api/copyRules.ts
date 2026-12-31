@@ -36,10 +36,11 @@ export interface CopyRuleSchedule {
   live: boolean;
 }
 
-/** A rule's newest unattended run. */
+/** A rule's newest run of any kind. */
 export interface CopyRuleLastRun {
   revision: number;
-  /** What started it: `schedule`, or `request` for a run a service account asked for. */
+  /** What started it: `schedule`, `request` for a run a service account asked for, or
+   *  `manual` for the owner's own run. */
   trigger: string;
   started_at: string;
   finished_at: string;
@@ -48,16 +49,19 @@ export interface CopyRuleLastRun {
    *  the rule nor reads its source. */
   outcome: string;
   reason: string | null;
-  /** Proposals the run wrote, and memories whose write failed. */
+  /** Proposals the run wrote that every reader of the namespace reads, and memories whose
+   *  write failed. */
   applied: number;
   failed: number;
-  /** The rule's undecided proposals when the run ended. */
+  /** The rule's undecided proposals that every reader of the namespace reads, those the
+   *  run found and those it wrote. */
   pending: number;
 }
 
 export interface CopyRule {
   rule_id: string;
-  /** The namespace the rule reads; fixed for the rule's life. */
+  /** The namespace the rule reads; fixed for the rule's life. Blank when the caller does
+   *  not read it: the server names a source only to a reader of it. */
   from_namespace: string;
   /** The conditions as stored. A rule the server cannot read may hold keys that
    *  `CopyRuleConditions` does not name. */
@@ -76,7 +80,7 @@ export interface CopyRule {
   schedule?: CopyRuleSchedule | null;
   /** The trace every proposal of the rule at this revision carries. */
   executed_as?: string;
-  /** Null for a rule that never ran unattended. The list answers it and the due time; a
+  /** Null for a rule that never ran. The list answers it and the due time; a
    *  save's answer leaves both null. */
   last_run?: CopyRuleLastRun | null;
   /** When the rule is next due, a time in the past meaning it is due; null unless its
@@ -89,6 +93,7 @@ export interface CopyRuleList {
   /** False while the deployment makes no scheduled or requested run; a consent is stored
    *  either way. A server that leaves it out makes them. */
   unattended_runs_enabled?: boolean;
+  project_rule_id?: string;
 }
 
 /** POST /v1/memory.copy_rule.list: the namespace's live rules, ordered by id, or the one
@@ -192,7 +197,7 @@ export interface CopyRuleRun {
   applied?: number;
   /** Memories whose write failed; the next run tries them again. */
   failed?: number;
-  /** The rule's undecided proposals before the call wrote. */
+  /** The rule's undecided proposals the caller reads, before the call wrote. */
   pending?: number;
   /** What a service account's run was recorded as (`ran`, `waiting`, `refused`,
    *  `failed`) and the code that says why; null for a preview and for the owner's run,

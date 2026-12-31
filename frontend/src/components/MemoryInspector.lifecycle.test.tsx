@@ -8,7 +8,8 @@ import { useStore } from "../lib/state";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { axeViolations } from "../test/axe";
 import { REVIEWS_UNREAD_LINE } from "./DecisionTrust";
-import { MemoryInspector } from "./MemoryInspector";
+import { MemoryInspector, SelectedMemory } from "./MemoryInspector";
+import { confirmMemoryWrite } from "../flows/confirmMemoryWrite";
 
 // The drawer's lifecycle actions write through the row's own identity, and each is
 // offered only to a role the server lets call it.
@@ -46,6 +47,7 @@ vi.mock("../api", async (importOriginal) => {
   return {
     ...actual,
     getMemory: vi.fn(async () => LIVE),
+    getMemoryById: vi.fn(),
     setMemory: vi.fn(),
     deleteMemory: vi.fn(async () => ({ tombstoned: true, version: 4 })),
     verifyMemory: vi.fn(),
@@ -119,8 +121,10 @@ const row = { ...identity, agent: "claude-desktop", user_id: "alice", session_id
 async function open(role: MyNamespaceEntry["role"], detail: MemoryDetail = LIVE, memoryKey = "coffee_pref") {
   vi.mocked(api.getMemory).mockResolvedValue(detail);
   useStore.setState({ authed: true, whoami: person, myNamespaces: [grant(role)], identity });
-  render(<MemoryInspector identity={identity} memoryKey={memoryKey} onClose={() => {}} onChanged={() => {}} />);
+  const onClose = vi.fn();
+  render(<MemoryInspector identity={identity} memoryKey={memoryKey} onClose={onClose} onChanged={() => {}} />);
   await screen.findByText("oat milk, no sugar");
+  return onClose;
 }
 
 const W = "Needs writer on team. An admin of it can grant that.";
@@ -153,9 +157,28 @@ describe("MemoryInspector lifecycle actions", () => {
       expect(screen.queryByText("oat milk, no sugar")).toBeNull();
       expect(api.getMemory).toHaveBeenCalledWith(row, "coffee_pref", {
         include_recall_breakdown: true,
+        include_shared: true,
+        with_entity_types: true,
       });
     },
   );
+
+  it.each(["m-live", "m-reused"])("checks the selected memory ID when the same writer returns %s", async (memoryId) => {
+    vi.mocked(api.getMemory).mockResolvedValue({ ...LIVE, memory_id: memoryId });
+    useStore.getState().inspect("coffee_pref", {
+      namespace: row.namespace,
+      agent: row.agent,
+      userId: row.user_id,
+      sessionId: row.session_id,
+      memoryId: "m-live",
+      exact: true,
+    });
+    const { unmount } = render(<SelectedMemory identity={identity} memoryKey="coffee_pref" />);
+    expect(await screen.findByText(memoryId === "m-live" ? "oat milk, no sugar" : /Memory not found/)).toBeVisible();
+    expect(api.getMemory).toHaveBeenCalledWith(row, "coffee_pref", expect.anything());
+    unmount();
+    useStore.getState().inspect(null);
+  });
 
   it("shows the selected row when the lookup returns its writer", async () => {
     vi.mocked(api.getMemory).mockResolvedValue(LIVE);
@@ -172,7 +195,7 @@ describe("MemoryInspector lifecycle actions", () => {
       ["Pin", W],
       ["Lock…", W],
       ["Mark as wrong…", W],
-      ["Share with every agent", A],
+      ["Share with every agent here", A],
       ["Stop sharing", A],
       ["This helped", W],
       ["This misled", W],
@@ -184,7 +207,7 @@ describe("MemoryInspector lifecycle actions", () => {
     }
     // Each reason is said once, below the items.
     expect(within(list).getAllByText(W)).toHaveLength(1);
-    await userEvent.click(within(list).getByRole("menuitem", { name: "Share with every agent" }));
+    await userEvent.click(within(list).getByRole("menuitem", { name: "Share with every agent here" }));
     await userEvent.click(within(list).getByRole("menuitem", { name: "This helped" }));
     expect(confirmAction).not.toHaveBeenCalled();
     expect(lc.shareMemory).not.toHaveBeenCalled();
@@ -220,7 +243,7 @@ describe("MemoryInspector lifecycle actions", () => {
     await userEvent.click(verify);
     expect(api.verifyMemory).not.toHaveBeenCalled();
     // Copy to is checked against the token's flat claim: this one claims no writer.
-    const copy = within(list).getByRole("menuitem", { name: "Copy to…" });
+    const copy = within(list).getByRole("menuitem", { name: "Copy live to namespace…" });
     expect(copy).toHaveAttribute("aria-disabled", "true");
     expect(copy).toHaveAccessibleDescription("Copying needs a token with a writer claim or above.");
     await userEvent.click(copy);
@@ -240,7 +263,32 @@ describe("MemoryInspector lifecycle actions", () => {
     });
     render(<MemoryInspector identity={identity} memoryKey="coffee_pref" onClose={() => {}} onChanged={() => {}} />);
     await screen.findByText("oat milk, no sugar");
-    expect(within(await menu()).getByRole("menuitem", { name: "Copy to…" })).not.toHaveAttribute("aria-disabled");
+    expect(within(await menu()).getByRole("menuitem", { name: "Copy live to namespace…" })).not.toHaveAttribute(
+      "aria-disabled",
+    );
+  });
+
+  // Fails when the copy dialog of a memory no search returns promises that its copy is
+  // searchable (the server gives a 'high' copy, and an episodic one, no search document),
+  // or says no search returns a profile copy, which loom_search's profile leg finds.
+  const NONE = "This copy will stay out of search.";
+  it.each([
+    ["a 'high' memory", { sensitivity: "high" }, NONE],
+    ["an episodic memory", { memory_type: "episodic" }, NONE],
+    ["a profile memory", { memory_type: "profile" }, "Agents can search for the copy immediately."],
+  ])("says what search returns the copy of %s", async (_, over, said) => {
+    vi.mocked(api.getMemory).mockResolvedValue({ ...LIVE, ...over });
+    useStore.setState({
+      authed: true,
+      whoami: { ...person, roles: ["WRITER"] },
+      myNamespaces: [grant("writer")],
+      identity,
+    });
+    render(<MemoryInspector identity={identity} memoryKey="coffee_pref" onClose={() => {}} onChanged={() => {}} />);
+    await screen.findByText("oat milk, no sugar");
+    await userEvent.click(within(await menu()).getByRole("menuitem", { name: "Copy live to namespace…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Copy live to namespace" });
+    expect(dialog).toHaveTextContent(said);
   });
 
   it("closes an open expiry menu when the role falls short, and keeps it shut when it is back", async () => {
@@ -307,10 +355,18 @@ describe("MemoryInspector lifecycle actions", () => {
     expect(vi.mocked(api.setMemory).mock.calls[1][0]).toEqual(row);
   });
 
+  // Fails when the confirm promises a restore: memory.delete refuses the text it removes.
   it("deletes the row it shows, and says so when nothing was deleted", async () => {
     await open("writer");
     await userEvent.click(screen.getByRole("button", { name: "Delete" }));
     await waitFor(() => expect(api.deleteMemory).toHaveBeenCalledWith(row, "coffee_pref"));
+    expect(confirmAction).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: "Delete coffee_pref?",
+        message:
+          "Deleting it refuses its text for good: it cannot be restored, and a later memory for the same user in this namespace that contains this text is not saved. To correct a wrong value, edit it instead.",
+      }),
+    );
     cleanup();
 
     vi.mocked(api.deleteMemory).mockResolvedValueOnce({ tombstoned: false, version: 0 });
@@ -349,7 +405,7 @@ describe("MemoryInspector lifecycle actions", () => {
   it("lets an admin alone share, and offers no share of a profile or a high memory", async () => {
     await open("writer");
     const list = await menu();
-    for (const name of ["Share with every agent", "Stop sharing"])
+    for (const name of ["Share with every agent here", "Stop sharing"])
       expect(within(list).getByRole("menuitem", { name })).toHaveAccessibleDescription(A);
     expect(within(list).getByRole("menuitem", { name: "Lock…" })).not.toHaveAttribute("aria-disabled");
     cleanup();
@@ -358,7 +414,7 @@ describe("MemoryInspector lifecycle actions", () => {
     const items = within(await menu())
       .getAllByRole("menuitem")
       .map((i) => i.textContent);
-    expect(items).not.toContain("Share with every agent");
+    expect(items).not.toContain("Share with every agent here");
     expect(items).toContain("Stop sharing");
   });
 
@@ -411,6 +467,7 @@ describe("MemoryInspector lifecycle actions", () => {
     };
     vi.mocked(api.verifyMemory).mockResolvedValue(attested);
     await open("writer", { ...LIVE, content_sha256: "abc" });
+    vi.mocked(api.getMemory).mockResolvedValue({ ...LIVE, ...attested });
     await userEvent.click(within(await menu()).getByRole("menuitem", { name: "Verify" }));
     await waitFor(() =>
       expect(api.verifyMemory).toHaveBeenCalledWith(row, "coffee_pref", {
@@ -515,7 +572,7 @@ describe("MemoryInspector lifecycle actions", () => {
       expect(within(await menu()).getByRole("menuitem", { name: "Mark as wrong…" })).toBeInTheDocument();
     });
 
-    it.each(["meeting", "chat"] as const)(
+    it.each(["meeting", "chat", "email", "issue", "document"] as const)(
       "edits a %s decision only through Edit and confirm…, with no Delete or Report",
       async (origin) => {
         await open("writer", reviewed({ origin }));
@@ -528,9 +585,9 @@ describe("MemoryInspector lifecycle actions", () => {
       },
     );
 
-    it.each(["document", "recorded"] as const)("keeps Edit, Delete and Report on a %s decision", async (origin) => {
-      await open("writer", reviewed({ origin }));
-      expect(screen.queryByRole("button", { name: "Edit and confirm…" })).toBeNull();
+    it("keeps Edit, Delete and Report on a recorded decision, beside Edit and confirm…", async () => {
+      await open("writer", reviewed({ origin: "recorded" }));
+      expect(screen.getByRole("button", { name: "Edit and confirm…" })).toBeInTheDocument();
       expect(screen.getAllByRole("button", { name: "Edit" }).length).toBeGreaterThan(0);
       expect(screen.getAllByRole("button", { name: "Delete" }).length).toBeGreaterThan(0);
       expect(within(await menu()).getByRole("menuitem", { name: "Report a problem…" })).toBeInTheDocument();
@@ -686,24 +743,47 @@ describe("MemoryInspector lifecycle actions", () => {
       verification: "none",
       content_sha256: "",
     });
-    await open("writer", { ...LIVE, content_sha256: "abc" });
-    vi.mocked(api.getMemory).mockResolvedValue({ ...LIVE, found: false });
+    const onClose = await open("writer", { ...LIVE, content_sha256: "abc" });
+    let finish!: (result: MemoryDetail) => void;
+    vi.mocked(api.getMemory).mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)));
     await userEvent.click(within(await menu()).getByRole("menuitem", { name: "Verify" }));
+    await menu();
+    act(() => finish({ ...LIVE, found: false }));
     await waitFor(() => expect(toast).toHaveBeenCalledWith("This memory is no longer live", "info"));
     expect(await screen.findByText("Memory not found. It may have been deleted.")).toBeInTheDocument();
     expect(toast).not.toHaveBeenCalledWith(expect.stringContaining("Verified as"), "ok");
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    expect(onClose).not.toHaveBeenCalled();
+    await userEvent.keyboard("{Escape}");
+    expect(onClose).toHaveBeenCalledOnce();
   });
 
   it("says why a share was refused", async () => {
     vi.mocked(lc.shareMemory).mockRejectedValueOnce(new Error("a shared memory already holds this key"));
     await open("admin");
-    await userEvent.click(within(await menu()).getByRole("menuitem", { name: "Share with every agent" }));
+    await userEvent.click(within(await menu()).getByRole("menuitem", { name: "Share with every agent here" }));
     await waitFor(() =>
       expect(toastError).toHaveBeenCalledWith(
         "Share failed",
         expect.objectContaining({ message: "a shared memory already holds this key" }),
       ),
     );
+  });
+
+  // Fails when a share reads as one with another namespace, or when the drawer offers no
+  // reviewed way to another namespace.
+  it("says a share stays in this namespace, and opens a proposal to another from beside Copy to", async () => {
+    await open("admin");
+    await userEvent.click(within(await menu()).getByRole("menuitem", { name: "Share with every agent here" }));
+    expect(vi.mocked(confirmAction).mock.calls[0][0].message).toBe(
+      "This value becomes the namespace's shared memory under the key, replacing any shared there now. It stays in team: Propose to namespace… offers it to another namespace for review.",
+    );
+    const items = within(await menu())
+      .getAllByRole("menuitem")
+      .map((i) => i.textContent);
+    expect(items.indexOf("Propose to namespace…")).toBe(items.indexOf("Copy live to namespace…") + 1);
+    await userEvent.click(screen.getByRole("menuitem", { name: "Propose to namespace…" }));
+    expect(await screen.findByRole("dialog", { name: "Propose to namespace" })).toBeInTheDocument();
   });
 
   it("names the lock holder and when it lapses in the lock's tip", async () => {
@@ -726,6 +806,101 @@ describe("MemoryInspector lifecycle actions", () => {
     await userEvent.type(within(dialog).getByLabelText("Reason"), "legal hold");
     await userEvent.click(within(dialog).getByRole("button", { name: "Lock" }));
     await waitFor(() => expect(lc.lockMemory).toHaveBeenCalledWith(row, "coffee_pref", "no_delete", "legal hold"));
+  });
+
+  it.each([
+    ["Edit", "memory"],
+    ["Rename", "memory"],
+    ["Edit", "proposals"],
+  ])("keeps the %s draft and offers the %s link again after a click", async (action, destination) => {
+    await open("writer");
+    const proposals = destination === "proposals";
+    confirmMemoryWrite(
+      identity.org,
+      identity.namespace,
+      "drink",
+      proposals ? { status: "proposed" } : { memory_id: "retained", conflict_verdict: "merge" },
+      "propose",
+    );
+    const link = vi.mocked(toast).mock.calls.at(-1)?.[2]?.action;
+    expect(link).toBeDefined();
+    if (action === "Edit") {
+      await userEvent.click(screen.getByRole("button", { name: "Edit" }));
+    } else {
+      await userEvent.click(within(await menu()).getByRole("menuitem", { name: "Rename" }));
+    }
+    const form = () =>
+      action === "Edit" ? screen.getByRole("button", { name: "Save new version" }) : screen.getByTestId("rename-form");
+    expect(form()).toBeVisible();
+    const navigate = vi.spyOn(useStore.getState(), "navigate").mockImplementation(() => {});
+    const inspect = vi.spyOn(useStore.getState(), "inspect").mockImplementation(() => {});
+    vi.mocked(api.getMemoryById)
+      .mockClear()
+      .mockResolvedValue({
+        ...LIVE,
+        namespace: identity.namespace,
+        memory_key: "drink",
+        memory_id: "retained",
+      } as api.MemoryById);
+    try {
+      await act(async () => link?.run());
+      expect(navigate).not.toHaveBeenCalled();
+      expect(api.getMemoryById).not.toHaveBeenCalled();
+      expect(inspect).not.toHaveBeenCalled();
+      expect(form()).toBeVisible();
+      const retry = vi.mocked(toast).mock.calls.at(-1);
+      expect(retry?.[0]).toMatch(/finish.*editing/i);
+      expect(retry?.[2]?.action?.label).toBe(link?.label);
+      await userEvent.keyboard("{Escape}");
+      if (action === "Edit") expect(screen.queryByRole("button", { name: "Save new version" })).toBeNull();
+      else expect(screen.queryByTestId("rename-form")).toBeNull();
+      await act(async () => retry?.[2]?.action?.run());
+      expect(proposals ? navigate : inspect).toHaveBeenCalledOnce();
+    } finally {
+      navigate.mockRestore();
+      inspect.mockRestore();
+      vi.mocked(api.getMemoryById).mockReset();
+    }
+  });
+
+  it.each(["Edit", "Rename", "Copy"])("keeps a new %s draft over a delayed receipt", async (action) => {
+    await open("writer");
+    const inspect = vi.spyOn(useStore.getState(), "inspect");
+    try {
+      let finish!: (result: api.MemoryById) => void;
+      vi.mocked(api.getMemoryById).mockReturnValueOnce(
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+      );
+      confirmMemoryWrite(
+        identity.org,
+        "other",
+        "drink",
+        { memory_id: "retained", conflict_verdict: "merge" },
+        "propose",
+      );
+      const pending = vi.mocked(toast).mock.calls.at(-1)?.[2]?.action?.run();
+      expect(api.getMemoryById).toHaveBeenCalled();
+      if (action === "Edit") {
+        await userEvent.click(screen.getByRole("button", { name: "Edit" }));
+        expect(await screen.findByRole("button", { name: "Save new version" })).toBeVisible();
+      } else if (action === "Rename") {
+        await userEvent.click(within(await menu()).getByRole("menuitem", { name: "Rename" }));
+        expect(await screen.findByTestId("rename-form")).toBeVisible();
+      } else {
+        act(() => useStore.setState({ whoami: { ...person, roles: ["WRITER"] } }));
+        await userEvent.click(within(await menu()).getByRole("menuitem", { name: "Copy live to namespace…" }));
+        expect(await screen.findByRole("dialog", { name: "Copy live to namespace" })).toHaveTextContent("coffee_pref");
+      }
+      await act(async () => {
+        finish({ ...LIVE, namespace: "other", memory_key: "drink", memory_id: "retained" } as api.MemoryById);
+        await pending;
+      });
+      expect(inspect).not.toHaveBeenCalled();
+    } finally {
+      inspect.mockRestore();
+    }
   });
 
   it("closes an open edit when a read only lock lands, and says so", async () => {
@@ -913,25 +1088,25 @@ describe("MemoryInspector lifecycle actions", () => {
     ["is not active", { agent: "-", user_id: "-", session_id: "-", status: "rejected" }],
   ])("offers no share for a definition that %s", async (_why, over) => {
     await open("admin", { ...LIVE, ...over, memory_type: "definition" }, "definition/arr");
-    expect(within(await menu()).queryByRole("menuitem", { name: "Share with every agent" })).toBeNull();
+    expect(within(await menu()).queryByRole("menuitem", { name: "Share with every agent here" })).toBeNull();
   });
 
   it("offers no share for a definition outside a definition/ key", async () => {
     const shared = { agent: "-", user_id: "-", session_id: "-" };
     await open("admin", { ...LIVE, ...shared, memory_type: "definition" }, "arr_note");
-    expect(within(await menu()).queryByRole("menuitem", { name: "Share with every agent" })).toBeNull();
+    expect(within(await menu()).queryByRole("menuitem", { name: "Share with every agent here" })).toBeNull();
   });
 
   it("offers no share for another type under a definition/ key", async () => {
     const shared = { agent: "-", user_id: "-", session_id: "-" };
     await open("admin", { ...LIVE, ...shared, memory_type: "semantic" }, "definition/arr");
-    expect(within(await menu()).queryByRole("menuitem", { name: "Share with every agent" })).toBeNull();
+    expect(within(await menu()).queryByRole("menuitem", { name: "Share with every agent here" })).toBeNull();
   });
 
   it("shares a definition with the hash of the text it shows", async () => {
     const shared = { agent: "-", user_id: "-", session_id: "-" };
     await open("admin", { ...LIVE, ...shared, memory_type: "definition", content_sha256: "abc123" }, "definition/arr");
-    await userEvent.click(within(await menu()).getByRole("menuitem", { name: "Share with every agent" }));
+    await userEvent.click(within(await menu()).getByRole("menuitem", { name: "Share with every agent here" }));
     await waitFor(() =>
       expect(lc.shareMemory).toHaveBeenCalledWith(
         expect.objectContaining({ agent: "-", user_id: "-", session_id: "-" }),
@@ -943,7 +1118,7 @@ describe("MemoryInspector lifecycle actions", () => {
 
   it("shares with every agent and stops sharing, for an admin, each after a confirmation", async () => {
     await open("admin");
-    await userEvent.click(within(await menu()).getByRole("menuitem", { name: "Share with every agent" }));
+    await userEvent.click(within(await menu()).getByRole("menuitem", { name: "Share with every agent here" }));
     // Only a definition names the text it approves.
     await waitFor(() => expect(lc.shareMemory).toHaveBeenCalledWith(row, "coffee_pref", undefined));
     await userEvent.click(within(await menu()).getByRole("menuitem", { name: "Stop sharing" }));
@@ -954,10 +1129,36 @@ describe("MemoryInspector lifecycle actions", () => {
     });
   });
 
+  // Fails when the drawer offers Stop sharing on a key the namespace does not share, or
+  // keeps the menu it had before a share or a stop. A row from a server that does not say
+  // (no `shared`) offers it, as the cases above show.
+  it("offers Stop sharing only while the namespace shares the key, and reads the row again after each", async () => {
+    await open("admin", { ...LIVE, shared: false });
+    expect(api.getMemory).toHaveBeenCalledWith(
+      identity,
+      "coffee_pref",
+      expect.objectContaining({ include_shared: true }),
+    );
+    const items = within(await menu())
+      .getAllByRole("menuitem")
+      .map((i) => i.textContent);
+    expect(items).toContain("Share with every agent here");
+    expect(items).not.toContain("Stop sharing");
+
+    vi.mocked(api.getMemory).mockResolvedValue({ ...LIVE, shared: true });
+    await userEvent.click(screen.getByRole("menuitem", { name: "Share with every agent here" }));
+    await waitFor(() => expect(api.getMemory).toHaveBeenCalledTimes(2));
+    vi.mocked(api.getMemory).mockResolvedValue({ ...LIVE, shared: false });
+    await userEvent.click(await within(await menu()).findByRole("menuitem", { name: "Stop sharing" }));
+    await waitFor(() => expect(api.getMemory).toHaveBeenCalledTimes(3));
+    expect(lc.unshareMemory).toHaveBeenCalledWith(identity, "coffee_pref");
+    expect(within(await menu()).queryByRole("menuitem", { name: "Stop sharing" })).toBeNull();
+  });
+
   it("shares nothing when the confirmation is declined", async () => {
     vi.mocked(confirmAction).mockResolvedValueOnce(false);
     await open("admin");
-    await userEvent.click(within(await menu()).getByRole("menuitem", { name: "Share with every agent" }));
+    await userEvent.click(within(await menu()).getByRole("menuitem", { name: "Share with every agent here" }));
     await waitFor(() => expect(confirmAction).toHaveBeenCalled());
     expect(lc.shareMemory).not.toHaveBeenCalled();
   });
@@ -1119,6 +1320,8 @@ describe("MemoryInspector lifecycle actions", () => {
     await waitFor(() => expect(vi.mocked(api.getMemory).mock.calls.length).toBe(reads + 1));
     expect(vi.mocked(api.getMemory).mock.calls.at(-1)?.[2]).toEqual({
       include_recall_breakdown: true,
+      include_shared: true,
+      with_entity_types: true,
     });
   });
 });

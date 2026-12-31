@@ -150,6 +150,8 @@ async def test_session_summaries_inherit_known_source_state_and_version(
             query_vec=vector,
             embedding_model="fixture-model",
             n=20,
+            session_id=None,
+            session_ids=[],
         )
     finally:
         await ch.disconnect()
@@ -417,7 +419,12 @@ async def test_clear_pages_heads_and_removes_orphan_vectors(
         )
     finally:
         await ch.disconnect()
-    assert counts == {"loom.memory": 5, "loom.memory_embeddings": 6, "locked_skipped": 1}
+    assert counts == {
+        "loom.memory": 5,
+        "loom.memory_embeddings": 6,
+        "locked_skipped": 1,
+        "skipped_protected": 0,
+    }
     assert pages == [keys[:2], keys[2:4], keys[4:]]
     live = ch_client.query(
         "SELECT memory_key FROM loom.memory_embeddings FINAL WHERE org = {org:String} "
@@ -533,7 +540,12 @@ async def test_a_lock_that_overtakes_clear_keeps_its_old_vector(
     finally:
         await ch.disconnect()
     assert locked
-    assert counts == {"loom.memory": 0, "loom.memory_embeddings": 0, "locked_skipped": 1}
+    assert counts == {
+        "loom.memory": 0,
+        "loom.memory_embeddings": 0,
+        "locked_skipped": 1,
+        "skipped_protected": 0,
+    }
     rows = ch_client.query(
         "SELECT memory_key FROM loom.memory_embeddings FINAL WHERE org = {org:String} "
         "AND namespace = {namespace:String} AND tombstoned_at IS NULL",
@@ -587,6 +599,8 @@ async def test_nearest_stale_summary_does_not_hide_the_next_valid_digest(
             query_vec=query,
             embedding_model="fixture-model",
             n=1,
+            session_id=None,
+            session_ids=[],
         )
     finally:
         await ch.disconnect()

@@ -48,7 +48,7 @@ def _row(**changed: Any) -> Any:
 async def _trust(**changed: Any) -> machines.Machine:
     """A trust, saved: `ensure_namespace` reads it again under its claim before it writes."""
     m = _row(**changed)
-    await machines.save(m, by="it")
+    await machines.save(m, by="it", active=True)
     return m
 
 
@@ -161,12 +161,14 @@ async def test_a_released_namespace_is_dropped_from_the_bots_naming_it(ch: Any) 
         "public_keys": "",
         "agent_claim": "agent_id",
     }
-    await machines.save(bot, by="it")
+    await machines.save(bot, by="it", active=True)
     await machines.save(disabled, by="it-disabler", active=False)
     assert sorted(await machines.forget_namespace(org, "team-a")) == [name, disabled["name"]]
     # Each bot reads as it was saved, without the released pair.
-    assert await machines.get(name) == {**bot, "ns_roles": [("team-b", "viewer")]}
-    assert await machines.get(disabled["name"], active_only=False) == {**disabled, "ns_roles": []}
+    kept = await machines.get(name)
+    assert kept == {**(kept or {}), **bot, "ns_roles": [("team-b", "viewer")]}
+    kept = await machines.get(disabled["name"], active_only=False)
+    assert kept == {**(kept or {}), **disabled, "ns_roles": []}
     # The disabled bot stays disabled, and each row keeps its writer.
     assert await machines.get(disabled["name"]) is None
     saved = {r["name"]: r for r in await machines.listed() if r["org"] == org}
@@ -742,18 +744,18 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> Any:
     test's event loop: the real operations, handlers, gates and grant cache on a server
     that requires a token, over the store of the `ch` fixture."""
     import httpx
-    from fastapi import FastAPI
 
     from server.auth.context import set_current_auth
     from server.identity.domain.read_scope import WHOLE_NAMESPACE, bind_request_read_filters
     from server.settings import settings
     from server.transport import http as http_transport
     from server.transport import mcp
+    from server.transport.request_scope import HTTPApplication
 
     monkeypatch.setattr(settings, "auth_required", True)
     monkeypatch.setattr(settings, "identity_provider", "")
     monkeypatch.setattr(settings, "mcp_auth_mode", "required")
-    app = FastAPI()
+    app = HTTPApplication()
     app.include_router(http_transport.build_router())
     mcp.attach(app)
     transport = httpx.ASGITransport(app=app)

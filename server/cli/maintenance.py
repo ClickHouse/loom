@@ -11,14 +11,31 @@ from typing import Any
 
 from server.cli._apply import add_apply_flags
 from server.cli._ch import dry_run_orgs, reads, run_connected
-from server.cli._client import count_notes, refused_for_agent, resolve_token, run_notes
+from server.cli._client import (
+    count_notes,
+    refused_for_agent,
+    require_address,
+    resolve_token,
+    run_notes,
+)
 
 
 def _cmd_period_digest(args: argparse.Namespace) -> int:
     """Write period digests over K consecutive session digests of one namespace."""
     from server.memory.app.period_digest import PeriodDigestConfig, run_period_digest
+    from server.settings import settings
 
     async def _go(ch: Any) -> int:
+        # Read once the configuration in force is applied: an LLM saved in Models & keys
+        # runs over the environment's `none`. A dry run plans the periods with no model; a
+        # write compresses each with one.
+        if not args.dry_run and settings.llm_disabled():
+            print(
+                "refusing to write period digests: "
+                "LOOM_LLM_PROVIDER=none runs no server-side LLM job",
+                file=sys.stderr,
+            )
+            return 2
         cfg = PeriodDigestConfig(
             sessions_per_period=int(args.sessions),
             max_identities_per_pass=int(args.max_identities),
@@ -196,8 +213,9 @@ def _add_reextract_parser(sub: Any) -> None:
         "--dates",
         choices=("auto", "none"),
         default="auto",
-        help="auto: send each session's day from its evidence (skipped for rows that "
-        "carry the ingest minute); none: never send observation_date",
+        help="auto: send with each request the earliest day of its part's turns (none "
+        "when the session's rows carry the ingest minute); none: never send "
+        "observation_date",
     )
     p_rx.add_argument(
         "--concurrency", type=int, default=2, help="Maximum number of concurrent replay requests"
@@ -206,7 +224,9 @@ def _add_reextract_parser(sub: Any) -> None:
         "--limit-sessions", type=int, default=0, help="Replay only the first N sessions"
     )
     p_rx.add_argument(
-        "--dry-run", action="store_true", help="List the sessions and dates; post nothing"
+        "--dry-run",
+        action="store_true",
+        help="List each call with its session, date and class; post nothing",
     )
     p_rx.set_defaults(func=_cmd_reextract)
 
@@ -229,6 +249,10 @@ def _cmd_reextract(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 2
+    if not args.dry_run:
+        # A dry run sends nothing; anything else ends here for a server address no
+        # request goes to, before the evidence is read.
+        require_address(args.base_url)
     token, source = resolve_token(args.token)
     # A dry run sends nothing, so it needs no token; anything else refuses an
     # agent before the evidence is read.
@@ -266,7 +290,7 @@ def _cmd_reextract(args: argparse.Namespace) -> int:
                 print(
                     render_report(rep, source=args.namespace, into=args.into, dry_run=args.dry_run)
                 )
-                return 1 if rep.failed and rep.failed == rep.sessions else 0
+                return 0 if rep.sessions > rep.failed_sessions else 1
         finally:
             first = sys.exception()
             try:
@@ -337,7 +361,7 @@ def _add_reembed_parser(sub: Any) -> None:
         "--in-database",
         default="",
         metavar="NAMED_COLLECTION",
-        help="Re-embed inside ClickHouse with aiEmbed (ClickHouse 26.7+): the "
+        help="Re-embed inside ClickHouse with aiEmbed: the "
         "named collection holding provider/endpoint/api_key. One INSERT … SELECT per "
         "table instead of a Python loop; refuses when an embed-text switch is on, and "
         "with a customer or identity header set or the inference gateway required "

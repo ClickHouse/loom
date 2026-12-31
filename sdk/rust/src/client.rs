@@ -21,6 +21,7 @@ use serde_json::{json, Value};
 
 use crate::{
     capabilities::supports_namespace_hint,
+    error::delegation_required,
     session_protection::{decode_answer, Unchecked},
     ApiError, CallFailure, CallMetadata, CallOptions, CallResult, Capabilities, DeleteResponse,
     Error, GetResponse, RetryPolicy, SearchRequest, SearchResponse, SetRequest, SetResponse,
@@ -93,6 +94,20 @@ pub struct Client {
     declare_protection: bool,
     /// Calls of this client count as sent by the application on its own.
     automatic: bool,
+    /// The server's `write_labels` as last read, when the builder required labelled
+    /// writes; every clone shares it.
+    write_labels: Option<Arc<Mutex<Option<WriteLabelsReading>>>>,
+}
+
+/// How long a client built with [`ClientBuilder::require_write_labels`] keeps a `pending`
+/// answer before it reads `ops.capabilities` again; `enforced` is kept for its life.
+pub const WRITE_LABELS_PENDING_FOR: Duration = Duration::from_secs(30);
+
+/// The server's `write_labels` as a client read it: whether it was `enforced`, and when.
+#[derive(Clone, Copy)]
+struct WriteLabelsReading {
+    enforced: bool,
+    at: tokio::time::Instant,
 }
 
 /// Explicit endpoints and nonempty tokens override LOOM_BASE_URL and LOOM_API_KEY.
@@ -109,6 +124,7 @@ pub struct ClientBuilder {
     ratelimit_max_wait: Duration,
     protection: Option<Arc<dyn crate::SessionProtectionStore + UnwindSafe + RefUnwindSafe>>,
     declare_protection: bool,
+    require_write_labels: bool,
 }
 
 impl Client {
@@ -217,6 +233,7 @@ impl Client {
             ratelimit_max_wait: Duration::from_secs(15),
             protection: None,
             declare_protection: false,
+            require_write_labels: false,
         }
     }
 
@@ -499,6 +516,47 @@ impl Client {
         }
     }
 
+    /// `Error::NotApplied` for `op`, naming `write_labels` with nothing stored, unless the
+    /// server reports `write_labels` `enforced`, read from `ops.capabilities` once the kept
+    /// answer lapsed. A server that answers no such key, or another value, reads as
+    /// `pending`.
+    async fn require_labelled_writes(
+        &self,
+        op: &str,
+        reading: &Mutex<Option<WriteLabelsReading>>,
+    ) -> Result<(), CallFailure> {
+        let kept = *reading.lock().await;
+        let enforced =
+            match kept.filter(|r| r.enforced || r.at.elapsed() < WRITE_LABELS_PENDING_FOR) {
+                Some(kept) => kept.enforced,
+                None => {
+                    // Boxed: the read is itself a call, and so a future of this one.
+                    let answer: CallResult<Value> = Box::pin(self.call(
+                        "ops.capabilities",
+                        &crate::OpsCapabilitiesInput::new(),
+                        CallOptions::default(),
+                    ))
+                    .await?;
+                    let enforced =
+                        answer.data.get("write_labels").and_then(Value::as_str) == Some("enforced");
+                    *reading.lock().await = Some(WriteLabelsReading {
+                        enforced,
+                        at: tokio::time::Instant::now(),
+                    });
+                    enforced
+                }
+            };
+        if enforced {
+            return Ok(());
+        }
+        Err(Error::NotApplied {
+            op: op.into(),
+            fields: vec![crate::not_applied::WRITE_LABELS.into()],
+            stored: false,
+        }
+        .into())
+    }
+
     /// Call any dotted wire operation, decoding its response as `T`.
     ///
     /// Known operations use generated identity and retry policies. Unknown operations
@@ -551,16 +609,24 @@ impl Client {
         if !valid_operation(op) {
             return Err(Error::Input("operation must be a dotted identifier".into()).into());
         }
+        if let Some(reading) = &self.write_labels {
+            if crate::wire_models::STORES_CONTENT.contains(&op) {
+                self.require_labelled_writes(op, reading).await?;
+            }
+        }
         let policy = crate::wire_models::OP_POLICIES
             .iter()
             .find(|(name, _, _, _, _)| *name == op);
         let idempotent = policy.is_some_and(|(_, idempotent, _, _, _)| *idempotent);
         let read_only = policy.is_some_and(|(_, _, read_only, _, _)| *read_only);
-        let replayable = policy.is_some_and(|(_, idem, read_only, _, _)| *idem && !*read_only);
+        let resendable = idempotent && !read_only;
+        // The server keeps the answer of a keyed call: not for a read-only operation, nor
+        // for one that declares `replays` false, whose resend runs it again.
+        let server_replays = !read_only && !crate::wire_models::NO_REPLAY_OPS.contains(&op);
         // An operation the generated table lacks counts as session content.
         let session_content =
             policy.is_none() || crate::wire_models::SESSION_CONTENT_OPS.contains(&op);
-        options.validate(replayable)?;
+        options.validate(resendable)?;
         let retry = options.retry.as_ref().unwrap_or(&self.retry);
         let mut body = serde_json::to_value(request)
             .map_err(|e| Error::Input(format!("cannot encode request: {e}")))?;
@@ -648,7 +714,7 @@ impl Client {
             .map_err(|_| Error::Configuration("cannot construct operation URL".into()))?;
         let idempotency_key = options
             .idempotency_key
-            .or_else(|| replayable.then(request_id));
+            .or_else(|| resendable.then(request_id));
         let request_id = options.request_id.unwrap_or_else(request_id);
         if self.pacing {
             let delay = self
@@ -712,11 +778,12 @@ impl Client {
                     submission.store(true, Ordering::Release);
                 }
                 let (status, headers, response) = send(request, &mut metadata).await?;
-                // From the head until the body is in hand, a dropped call marks the store.
+                // From the head until the body is in hand, a dropped call marks the store
+                // and, for a 401, sets the token aside.
                 let mut unchecked = Unchecked::armed(self.protection.as_ref());
-                if status == StatusCode::UNAUTHORIZED {
-                    self.auth.reject(&token);
-                }
+                let mut rejection = self
+                    .auth
+                    .rejection(&token, status == StatusCode::UNAUTHORIZED);
                 // Completion admission refusals are known before reading the body.
                 if matches!(status.as_u16(), 401 | 408 | 429) {
                     if let Some(submission) = &submission {
@@ -725,6 +792,11 @@ impl Client {
                 }
                 let bytes = response.bytes().await;
                 unchecked.disarm();
+                // A consent only the person can give: a renewed token cannot pass it.
+                if bytes.as_deref().is_ok_and(delegation_required) {
+                    rejection.keep();
+                }
+                drop(rejection);
                 Ok::<_, reqwest::Error>((status, headers, bytes?))
             }
             .await;
@@ -745,7 +817,7 @@ impl Client {
                             submission.store(previously_submitted, Ordering::Release);
                         }
                     }
-                    let allowed = retry.retries_transport(&error, replayable)
+                    let allowed = retry.retries_transport(&error, resendable)
                         && (error.is_connect() || idempotent);
                     (Error::Transport(error.without_url()), allowed, None)
                 }
@@ -767,6 +839,7 @@ impl Client {
                                     (error.status, error.code.as_str()),
                                     (400, "IDENTITY_INCOMPLETE")
                                         | (403, "AUTH_INSUFFICIENT" | "POLICY_FORBIDDEN")
+                                        | (422, "UNKNOWN_ARGUMENT")
                                 ))
                     }) {
                         if let Some(submission) = &submission {
@@ -774,7 +847,10 @@ impl Client {
                         }
                     }
                     self.record_rate_state(op, &headers).await;
-                    if status == StatusCode::UNAUTHORIZED && !refreshed {
+                    if status == StatusCode::UNAUTHORIZED
+                        && !refreshed
+                        && !delegation_required(&bytes)
+                    {
                         refreshed = true;
                         match self.auth.refresh(&token).await {
                             Ok(Some(replacement)) => {
@@ -808,6 +884,18 @@ impl Client {
                                 metadata: Some(Box::new(metadata)),
                             });
                         }
+                        // The client sends no audience header.
+                        if let Some(error) =
+                            crate::not_applied::not_applied(op, &body, &bytes, false)
+                        {
+                            // The failure keeps the answer's notes, `ignored_args` among them.
+                            metadata.record_notes(op, &bytes);
+                            log::error!(target: "clickhouse_loom", "{op} not_applied attempts={sent} rid={request_id}");
+                            return Err(CallFailure {
+                                error,
+                                metadata: Some(Box::new(metadata)),
+                            });
+                        }
                         let result = decode_answer(&bytes).map_err(|source| Error::Protocol {
                             status: status.as_u16(),
                             source,
@@ -819,7 +907,7 @@ impl Client {
                         }
                         return match result {
                             Ok(data) => {
-                                metadata.record_notes(&bytes);
+                                metadata.record_notes(op, &bytes);
                                 Ok((CallResult { data, metadata }, token))
                             }
                             Err(error) => Err(CallFailure {
@@ -878,7 +966,10 @@ impl Client {
                 });
             }
             log::warn!(target: "clickhouse_loom", "{op} retry status={status} attempt={attempt} wait_ms={} rid={request_id}", delay.as_millis());
-            if !read_only
+            // A resend under another principal misses the server's replay of this attempt
+            // (the `same_principal` check on the next 401); an operation that keeps no replay
+            // runs again anyway.
+            if server_replays
                 && match &error {
                     Error::Transport(transport) => !transport.is_connect(),
                     Error::Api(api) => !api.handler_never_ran(),
@@ -1037,6 +1128,17 @@ impl ClientBuilder {
     /// [`ClientBuilder::session_protection`] store: without one `build` fails.
     pub fn declare_session_protection(mut self, declare: bool) -> Self {
         self.declare_protection = declare;
+        self
+    }
+
+    /// Send an operation that stores content (`memory.set`, `memory.pin`,
+    /// `knowledge.upsert`, the `working_memory` writes and the bulk writes) only once
+    /// `ops.capabilities` reads `write_labels` `enforced` (default: false). Until then
+    /// such a call fails with [`Error::NotApplied`] naming `write_labels`, with `stored`
+    /// false, and sends nothing. `enforced` is kept for the client's life and `pending`
+    /// for [`WRITE_LABELS_PENDING_FOR`].
+    pub fn require_write_labels(mut self, require: bool) -> Self {
+        self.require_write_labels = require;
         self
     }
 
@@ -1222,6 +1324,9 @@ impl ClientBuilder {
             }),
             declare_protection: self.declare_protection,
             automatic: false,
+            write_labels: self
+                .require_write_labels
+                .then(|| Arc::new(Mutex::new(None))),
         })
     }
 }
@@ -1353,9 +1458,10 @@ impl fmt::Debug for ClientBuilder {
 }
 
 /// The error for a request that asked `op` for another time and got an answer with no
-/// coverage block: a server that did not read the time field served today's state.
-/// `None` for an operation whose answer never carries the block, a request with no
-/// time field, and an answer that carries the block.
+/// past-time coverage block, one whose `clock` is set: a server that did not read the
+/// time field served today's state. Some operations answer a present-time block on every
+/// request, so the block alone proves nothing. `None` for an operation whose answer never
+/// carries the block, a request with no time field, and an answer for that time.
 fn past_time_not_answered(op: &str, request: &Value, answer: &[u8]) -> Option<Error> {
     let (_, fields, block) = crate::wire_models::PAST_TIME_OPS
         .iter()
@@ -1369,7 +1475,8 @@ fn past_time_not_answered(op: &str, request: &Value, answer: &[u8]) -> Option<Er
         return None;
     }
     let answer: Value = decode_answer(answer).ok()?;
-    if answer.get(block).is_some_and(|value| !value.is_null()) {
+    let clock = answer.get(block).and_then(|value| value.get("clock"));
+    if clock.is_some_and(|value| !value.is_null()) {
         return None;
     }
     Some(Error::PastTimeNotAnswered {

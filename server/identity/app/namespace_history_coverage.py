@@ -10,9 +10,10 @@ A period answers the block of each end and the counts `memory.changes` gives for
 The op writes nothing: no receipt, no exposure-ledger row (it names no key) and no
 usage event. A kind that becomes reconstructible changes its `KIND_LEVELS` entry, and
 where its history starts is read here: a skill's and a guide's, from the namespace's
-oldest stored act and oldest stored revision, and a document's, from the namespace's
-oldest stored ingestion (`_history_starts`); the shared copies', with their gaps at the
-instant asked, from the history of shared copies (`_shared`).
+oldest stored act and oldest stored revision, and a document's, from the oldest stored
+ingestion the caller may read in the namespace or its derived shadow
+(`_history_starts`); the shared copies', with their gaps at the instant asked, from the
+history of shared copies (`_shared`).
 """
 
 from __future__ import annotations
@@ -25,13 +26,13 @@ from server.core.ch import sequential_reads
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.errors import ValidationError
 from server.core.past_time import (
-    Coverage,
     Instants,
     Kind,
     record_bound_ns,
     resolve_instants,
     summary_sentence,
 )
+from server.core.read_envelope import Coverage
 from server.identity.api.models import (
     NamespaceHistoryCoverageInput,
     NamespaceHistoryCoverageOutput,
@@ -119,6 +120,9 @@ async def _shared(
 def _with_shared(block: Coverage, shared: past_time.SharedSet) -> Coverage:
     """`block` with shared copies dated from where their history starts, their gaps
     listed, and the summary saying so."""
+    # A block of a read of the past: build_coverage set its past-time fields.
+    assert block.clock is not None and block.known_as_of is not None
+    assert block.namespace is not None and block.kinds is not None and block.todays is not None
     kinds = [shared.kind() if k.kind == "shared" else k for k in block.kinds]
     gaps = [*block.gaps, *shared.gaps()]
     return block.model_copy(
@@ -166,6 +170,7 @@ async def _history_starts(org: str, namespace: str) -> dict[Kind, datetime]:
 
 def _with_starts(block: Coverage, starts: dict[Kind, datetime]) -> Coverage:
     """`block` with each kind of `starts` dated from where its history starts."""
+    assert block.kinds is not None  # a block of a read of the past: build_coverage set it
     kinds = [
         k.model_copy(update={"retained_from": starts[k.kind]}) if k.kind in starts else k
         for k in block.kinds

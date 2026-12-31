@@ -19,13 +19,18 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, NamedTuple
 
+from server.core import label_scope
 from server.core.hashing import hash_text
 from server.core.repo_base import _CHClient, query_all_sliced
 from server.identity.domain.read_scope import ReadFilters, scope_and, scope_where
-from server.memory.domain.capture_review import CAPTURE_SQL, NOT_DECIDED_REASONS
+from server.memory.domain.capture_review import (
+    CAPTURE_SQL,
+    NOT_DECIDED_REASONS,
+    VISIBLE_PROPOSAL_SQL,
+)
 
 
-def _pending(
+async def _pending(
     org: str,
     namespace: str,
     *,
@@ -36,18 +41,21 @@ def _pending(
     captures_of: str | None = None,
     visible_to: str | None = None,
 ) -> tuple[str, dict[str, Any]]:
-    """The WHERE of the pending proposals inside `scope`, narrowed by prefix, tags and
-    keys, with its parameters. `captures_of` keeps only captures (session memories
-    waiting for review): '' every capture, an actor the captures that actor wrote; None
-    (the default) every proposal. `visible_to` hides the captures another actor wrote,
-    which wait for their own writer's review: None (the default) hides none."""
+    """The WHERE of the pending proposals the request may read (`label_scope`, on the
+    table that names their writer, so it reads the caller's own kept rows at per-item
+    `own` and those of a set a collection limit clamps, `LabelScope.own_only`) inside
+    `scope`, narrowed by prefix, tags and keys, with its parameters. `captures_of` keeps
+    only captures (session memories waiting for review): '' every capture, an actor the
+    captures that actor wrote; None (the default) every proposal. `visible_to` hides the
+    captures another actor wrote, which wait for their own writer's review: None (the
+    default) hides none."""
+    params: dict[str, Any] = {"org": org}
     where = [
         "org = {org:String}",
-        "namespace = {ns:String}",
+        await label_scope.where(params, org=org, targets=[namespace], table="loom.memory"),
         "tombstoned_at IS NULL",
         "status = 'proposed'",
     ]
-    params: dict[str, Any] = {"org": org, "ns": namespace}
     if prefix:
         where.append("startsWith(memory_key, {p:String})")
         params["p"] = prefix
@@ -63,7 +71,7 @@ def _pending(
         where.append("actor = {me:String}")
         params["me"] = captures_of
     if visible_to is not None:
-        where.append(f"(NOT {CAPTURE_SQL} OR actor = {{viewer:String}})")
+        where.append(VISIBLE_PROPOSAL_SQL)
         params["viewer"] = visible_to
     where.extend(scope_where(scope, params))
     return " AND ".join(where), params
@@ -83,7 +91,7 @@ async def count_pending(
 ) -> int:
     """Every pending proposal that matches, past any cap, with no column read beyond the
     filter's. `captures_of` and `visible_to` as `_pending`."""
-    where, params = _pending(
+    where, params = await _pending(
         org,
         namespace,
         prefix=prefix,
@@ -120,7 +128,7 @@ async def count_captures(
     `_pending`): every one that matches, and those last written before the epoch second
     `expiring_before` (`capture_review.expiring_before`), which the expiry rule drops
     within 3 days. One statement; `status = 'proposed'` lets the status index prune."""
-    where, params = _pending(
+    where, params = await _pending(
         org, namespace, prefix=prefix, tags=tags, keys=keys, scope=scope, captures_of=captures_of
     )
     params["expiring_before"] = int(expiring_before)
@@ -149,10 +157,10 @@ async def count_deleted_captures(
     """The captures a `mine` listing covers (`captures_of` as `_pending`, any status)
     that were deleted at or after the epoch second `since`. A tombstone keeps any status,
     so no status index prunes: it reads the namespace's rows, or one actor's."""
-    params: dict[str, Any] = {"org": org, "ns": namespace, "since": int(since)}
+    params: dict[str, Any] = {"org": org, "since": int(since)}
     where = [
         "org = {org:String}",
-        "namespace = {ns:String}",
+        await label_scope.where(params, org=org, targets=[namespace], table="loom.memory"),
         "tombstoned_at >= toDateTime({since:UInt32})",
         CAPTURE_SQL,
     ]
@@ -213,13 +221,14 @@ async def locate_pending(
     row, the `cap` that follow that row in the same order. `created_at` holds whole
     seconds, so the id orders those of one second, in the same direction: neither changes
     when a row is written again, so a row keeps its place between two reads. Each comes
-    without its text: the key, the id (`mid`), the version, the stored hash, agent,
+    without its text: the key, the id (`mid`), the namespace it is stored in (a labelled
+    row's derived shadow), the version, the stored hash, agent,
     `user_id`, `session_id`, actor, type, sensitivity, tags, `created`, `conflict_with`,
     the namespace in its lineage (`copied_from`), `source_trace`, `source_class`,
     `updated` (`updated_at` in epoch seconds, a capture's expiry clock), and the pin and
     attestation columns its stage reads (`memory_stage.row_stage`). `captures_of` and
     `visible_to` as `_pending`."""
-    where, params = _pending(
+    where, params = await _pending(
         org,
         namespace,
         prefix=prefix,
@@ -236,8 +245,8 @@ async def locate_pending(
         params["at"], params["mid"] = after
     return await ch.query_all(
         f"""
-        SELECT memory_key, toString(memory_id) AS mid, version, content_sha256, agent,
-               user_id, session_id, actor, memory_type, sensitivity, tags,
+        SELECT memory_key, toString(memory_id) AS mid, namespace, version, content_sha256,
+               agent, user_id, session_id, actor, memory_type, sensitivity, tags,
                toString(created_at) AS created, conflict_with,
                cross_promoted_from_namespace AS copied_from, source_trace, source_class,
                toUnixTimestamp(updated_at) AS updated, pinned, verified_by, verified_sha256
@@ -257,6 +266,8 @@ async def locate_pending(
 # after it was located) answers the present time, so every run so far is set aside: a
 # run that started after that version's write may have relied on its text. No value
 # column and no FINAL: a version an unmerged part repeats moves no minimum and no maximum.
+# The rows are ones the listing already located under the label condition, and the floor
+# is a fact of each one's whole history: the versions are read by the namespace's names.
 _TEXT_FLOORS_SQL = """
     WITH {idents:Array(Tuple(String, String, String, String, String))} AS idents
     SELECT memory_key,
@@ -273,7 +284,7 @@ _TEXT_FLOORS_SQL = """
                    (agent, user_id, session_id, memory_key,
                     toStringCutToZero(content_sha256)) IN idents AS current
             FROM loom.memory_versions
-            WHERE org = {org:String} AND namespace = {ns:String}
+            WHERE org = {org:String} AND /*key*/
               AND (agent, user_id, session_id, memory_key)
                   IN arrayMap(i -> (i.1, i.2, i.3, i.4), idents)
         )
@@ -295,9 +306,14 @@ async def text_floors(
     the present time: no run so far is known to have relied on its text. The identities
     are bound a slice at a time, each in one slice, which answers its whole history;
     none, no statement."""
-    rows = await query_all_sliced(
-        ch, _TEXT_FLOORS_SQL, {"org": org, "ns": namespace, "idents": identities}, "idents"
+    params: dict[str, Any] = {"org": org, "idents": identities}
+    # By name alone (`/*key*/`), at the names the listing located its rows by: the shadow
+    # of the caller's own kept rows among them. A history read names no shadow a
+    # publication request alone is read in (`label_scope.REQUESTED_TABLES`).
+    sql = await label_scope.filled(
+        _TEXT_FLOORS_SQL, params, org=org, targets=[namespace], table="loom.memory_versions"
     )
+    rows = await query_all_sliced(ch, sql, params, "idents")
     return [(str(r["memory_key"]), int(r["floor"])) for r in rows]
 
 
@@ -321,17 +337,20 @@ async def fetch_previews(
     FINAL. No pair, no statement. A `high` row answers nothing even when it is named:
     its value is readable by key only, so the caller leaves it out. Neither does a pair
     whose row was written again and merged since the locate, which keeps the newer
-    version alone: the caller serves that row as not read."""
+    version alone: the caller serves that row as not read. The located versions passed
+    the whole label condition; their previews need the namespace names alone."""
     if not pairs:
         return {}
-    params: dict[str, Any] = {"org": org, "ns": namespace, "pairs": pairs}
+    params: dict[str, Any] = {"org": org, "pairs": pairs}
+    label = await label_scope.scope(org, [namespace])
+    names = label_scope.key_sql(label, params, table="loom.memory")
     rows = await ch.query_all(
         f"""
         SELECT toString(memory_id) AS mid, version, substring(value_preview, 1, 400) AS preview,
                grounding, evidence
         FROM loom.memory
         WHERE org = {{org:String}}
-          AND namespace = {{ns:String}}
+          AND {names}
           AND (memory_id, version) IN {{pairs:Array(Tuple(UUID, UInt64))}}
           AND sensitivity != 'high'{scope_and(scope, params)}
         LIMIT 1 BY memory_id, version
@@ -361,7 +380,7 @@ async def same_text(
     (`_pending`) do. A `high` row is neither counted nor named, and two pending rows of
     one key are one key. The hashes are bound a slice at a time, each hash in one slice,
     which answers its whole group; none, no statement."""
-    where, params = _pending(
+    where, params = await _pending(
         org, namespace, prefix="", tags=[], keys=[], scope=scope, visible_to=visible_to
     )
     params["hashes"] = list(hashes)
@@ -442,3 +461,29 @@ async def rejected_by(
         },
     )
     return {hash_text(r["head_sha"]) for r in rows}
+
+
+async def promotion_groups(
+    ch: _CHClient, org: str, namespace: str, hashes: list[str]
+) -> dict[str, list[str]]:
+    """Bounded groups of identical proposals. An existing fact or a rejected copy
+    holds the whole group for review. Read only the team's own shared rows.
+    Bound the group by the number of rules a team can have."""
+    if not hashes:
+        return {}
+    rows = await query_all_sliced(
+        ch,
+        """
+        SELECT content_sha256, groupArraySorted(100)(memory_key) AS members
+        FROM loom.memory FINAL
+        WHERE org = {org:String} AND namespace = {ns:String}
+          AND user_id = '-' AND session_id = '-' AND tombstoned_at IS NULL
+          AND content_sha256 IN {hashes:Array(String)}
+        GROUP BY content_sha256
+        HAVING count() <= 100 AND countIf(status != 'proposed') = 0
+        LIMIT {lim:UInt32}
+        """,
+        {"org": org, "ns": namespace, "hashes": hashes, "lim": len(hashes)},
+        "hashes",
+    )
+    return {hash_text(r["content_sha256"]): list(r["members"]) for r in rows}

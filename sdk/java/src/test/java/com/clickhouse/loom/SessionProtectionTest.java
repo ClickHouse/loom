@@ -328,7 +328,12 @@ class SessionProtectionTest {
   }
 
   private static LoomClient.Builder builder(String baseUrl) {
-    return LoomClient.builder().baseUrl(baseUrl).org("dev").namespace("local").agent("java-test");
+    return LoomClient.builder()
+        .baseUrl(baseUrl)
+        .token("")
+        .org("dev")
+        .namespace("local")
+        .agent("java-test");
   }
 
   private LoomClient withStore(RecordingStore store) {
@@ -466,7 +471,11 @@ class SessionProtectionTest {
         Pattern.compile("(?i)content-length: *(\\d+)")
             .matcher(head.toString(StandardCharsets.ISO_8859_1));
     if (length.find()) {
-      in.readNBytes(Integer.parseInt(length.group(1)));
+      try {
+        in.readNBytes(Integer.parseInt(length.group(1)));
+      } catch (NumberFormatException e) {
+        throw new IOException("Request body too large for the test peer", e);
+      }
     }
   }
 
@@ -550,7 +559,7 @@ class SessionProtectionTest {
     // Refused before the base URL and the identity are read.
     assertThrows(
         IllegalStateException.class,
-        () -> LoomClient.builder().declareSessionProtection(true).build());
+        () -> LoomClient.builder().token("").declareSessionProtection(true).build());
     assertTrue(seen.isEmpty());
 
     builder(url()).declareSessionProtection(false).build().get("k");
@@ -677,7 +686,7 @@ class SessionProtectionTest {
     LoomClient client = builder(base).sessionProtection(store).build();
 
     assertWithheld(() -> client.get("k"));
-    assertEquals(1, store.marks.get());
+    assertEquals(1, store.marks.get(), name);
     assertEquals(State.PROTECTED, store.state);
   }
 
@@ -773,7 +782,7 @@ class SessionProtectionTest {
     RecordingStore store = new RecordingStore();
     LoomClient client = builder(rawPeer(raw, null)).sessionProtection(store).build();
 
-    LoomException e = assertThrows(LoomException.class, () -> client.get("k"));
+    LoomException e = assertThrows(LoomException.class, () -> client.get("k"), name);
 
     assertEquals("UNREACHABLE", e.code());
     assertEquals(0, e.status());
@@ -1033,7 +1042,7 @@ class SessionProtectionTest {
       assertTrue(e.getMessage().endsWith("timed out after PT1S"), e.getMessage());
     }
     // The peer never closes first: the read ended on the connection.
-    assertTrue(peer.closed.await(5, TimeUnit.SECONDS));
+    assertTrue(peer.closed.await(5, TimeUnit.SECONDS), name);
     assertEquals(1, peer.requests.get());
     assertFalse(interruptedAfterTheThrow.get());
   }
@@ -1192,7 +1201,7 @@ class SessionProtectionTest {
     LoomClient client = builder(url()).httpClient(early).sessionProtection(store).build();
 
     assertWithheld(() -> client.get("k"));
-    assertEquals(1, store.marks.get());
+    assertEquals(1, store.marks.get(), name);
     assertEquals(State.PROTECTED, store.state);
   }
 

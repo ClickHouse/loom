@@ -1,6 +1,8 @@
-"""Heads read by id in one batch (`reads.heads_by_ids`): the two statements a batch of
-ids costs on ClickHouse, the heads it answers, and the write paths that read through it
-(`lifecycle.write_versions_by_ids`, `conflicts.mark_peers_conflicted`)."""
+"""Heads read by id in one batch (`reads.heads_by_ids`, `own_heads_by_ids`,
+`settling_heads_by_ids`): the two statements a batch of ids costs on ClickHouse, the heads each
+answers, and the write paths that read through it
+(`lifecycle.write_versions_by_ids`, `conflicts.mark_peers_conflicted`,
+`conflicts.mark_judged_write`)."""
 
 from __future__ import annotations
 
@@ -10,14 +12,24 @@ from typing import Any
 
 import pytest
 
+from server.core import label_scope
 from server.core.ch_params import chunks
+from server.core.hashing import sha256_value
+from server.core.label_scope import LabelScope
+from server.core.naming import shadow_of
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.app import conflicts
+from server.memory.domain.redaction_lineage import REDACTED_VALUE
 from server.memory.store import lifecycle, pg_memory, reads
 from server.settings import settings
 from tests.unit.memory_store import heads_from, sort_key
 
-_COLUMNS = ("agent", "user_id", "session_id", "memory_key")
+_COLUMNS = ("namespace", "agent", "user_id", "session_id", "memory_key")
+_LOCATE = "SELECT DISTINCT namespace, agent, user_id, session_id, memory_key"
+# The two names terms a locating read takes: a write's namespace alone, and a served read's
+# names under its label scope (`label_scope.key_sql`).
+_WRITE_NAMES = "AND org = {org:String} AND namespace = {ns:String}"
+_READ_NAMES = "AND org = {org:String} AND namespace IN {lk_n:Array(String)}"
 
 
 def _row(mid: str, key: str, version: int, **over: Any) -> dict[str, Any]:
@@ -46,7 +58,9 @@ class _Memory:
     """loom.memory's versions. Answers the locating read and the read of heads by key
     under FINAL (the later insert wins a version tie, and tombstoned heads are dropped
     only when the statement asks); a point read by id finds nothing. Records every
-    statement. A locating read not scoped to the org and namespace fails."""
+    statement. A locating read not scoped to the org and its names fails; one that takes
+    a scope's sets of the shadow (`label_scope.namespaces_sql`) locates no other set's row
+    there."""
 
     def __init__(self, rows: list[dict[str, Any]]) -> None:
         self.rows = rows
@@ -57,13 +71,25 @@ class _Memory:
         self.statements.append(sql)
         p = params or {}
         self.params.append(p)
-        if "SELECT DISTINCT agent, user_id, session_id, memory_key" in sql:
-            assert "AND org = {org:String} AND namespace = {ns:String}" in sql, "unscoped"
+        if _LOCATE in sql:
+            if _WRITE_NAMES in sql:
+                names = {p["ns"]}
+            else:
+                assert _READ_NAMES in sql, "unscoped"
+                names = set(p["lk_n"])
             ids = set(p["ids"])
+            sets = "label_set_id IN {ls_l0:Array(UInt64)}" in sql
             located = {
                 tuple(r[c] for c in _COLUMNS)
                 for r in self.rows
-                if r["memory_id"] in ids and (r["org"], r["namespace"]) == (p["org"], p["ns"])
+                if r["memory_id"] in ids
+                and r["org"] == p["org"]
+                and r["namespace"] in names
+                and not (
+                    sets
+                    and r["namespace"] == p["ls_s0"]
+                    and r.get("label_set_id", 0) not in p["ls_l0"]
+                )
             }
             return [dict(zip(_COLUMNS, t, strict=True)) for t in sorted(located)]
         if "FROM loom.memory FINAL" in sql and "keys" in p:
@@ -176,6 +202,135 @@ async def test_ids_that_locate_no_key_send_only_the_locating_read() -> None:
     assert len(ch.statements) == 1
 
 
+SHADOW = shadow_of("n")
+
+
+def _reading_shadow(monkeypatch: pytest.MonkeyPatch, *sets: int) -> None:
+    """The request's label scope reads `sets` of each target's derived shadow."""
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, shadows={shadow_of(t): sets for t in targets or ()})
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+
+
+async def test_an_id_stored_in_the_shadow_the_scope_reads_answers_its_head_there(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a read by id finds a head in the namespace alone, so a memory a labelled
+    write stored in the derived shadow reads as absent to a request that reads it, or when
+    it serves a head of the shadow whose label set the request does not read. A write's read
+    finds neither."""
+    _reading_shadow(monkeypatch, 7)
+    shown, hidden, kept = _ids(3)
+    ch = _Memory(
+        [
+            _row(shown, "k0", 2, namespace=SHADOW, label_set_id=7),
+            _row(shown, "k0", 1, tombstoned_at=datetime(2026, 1, 2)),  # the version it replaced
+            _row(hidden, "k1", 1, namespace=SHADOW, label_set_id=8),
+            _row(kept, "k2", 1),
+        ]
+    )
+    heads = await reads.heads_by_ids("o", "n", [shown, hidden, kept], ch=ch)
+    assert {mid: (h.namespace, h.version) for mid, h in heads.items()} == {
+        shown: (SHADOW, 2),
+        kept: ("n", 1),
+    }
+    assert ch.params[0]["lk_n"] == ["n", SHADOW]
+    written = await reads.heads_by_ids_for_write("o", "n", [shown, hidden, kept], ch=ch)
+    assert list(written) == [kept]
+
+
+@pytest.mark.parametrize("sets", [(7,), ()], ids=["unread-set", "unread-shadow"])
+async def test_a_hidden_head_of_the_shadow_reads_as_an_absent_id(
+    monkeypatch: pytest.MonkeyPatch, sets: tuple[int, ...]
+) -> None:
+    """A head of the shadow whose set the request does not read, or of a shadow it reads no
+    set of, answers as an absent id, through the very statements an absent id sends. Fails
+    when the locating read finds the key of a head the scope's sets leave out, which then
+    costs the read of heads under FINAL that an absent id never sends."""
+    _reading_shadow(monkeypatch, *sets)
+    (hidden,) = _ids(1)
+    ch, absent = _Memory([_row(hidden, "k", 1, namespace=SHADOW, label_set_id=8)]), _Memory([])
+    assert await reads.heads_by_ids("o", "n", [hidden], ch=ch) == {}
+    assert await reads.heads_by_ids("o", "n", [hidden], ch=absent) == {}
+    assert (ch.statements, ch.params) == (absent.statements, absent.params)
+
+
+async def test_own_heads_read_no_shadow_and_shared_heads_keep_each_names_head(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `own_heads_by_ids` names a derived shadow the request reads, so a report or
+    a mark reads and notes shadow rows it acts on none of; or when `settling_heads_by_ids`
+    keeps one head an id holds under the namespace's two names, leaves out one the
+    request's label scope hides, or returns a person's kept version, which keeps the
+    memory's id beside the shared one: a change request is settled by the newest shared
+    head whoever may read it, and its card shows the newest shared head the caller reads."""
+    _reading_shadow(monkeypatch, 7)
+    both, hidden, plain = _ids(3)
+    kept_entry = label_scope.kept_entry("ann@acme.com")
+    rows = [
+        _row(both, "k0", 3, namespace=SHADOW, label_set_id=7),
+        _row(both, "k0", 2),  # a labelled write that left the namespace's version live
+        _row(
+            both,
+            "k0",
+            4,
+            namespace=SHADOW,
+            user_id="ann@acme.com",
+            label_set_id=7,
+            input_namespaces=["n", kept_entry],
+        ),
+        _row(hidden, "k1", 1, namespace=SHADOW, label_set_id=8),
+        _row(plain, "k2", 1),
+    ]
+    own = _Memory(rows)
+    heads = await reads.own_heads_by_ids("o", "n", [both, hidden, plain], ch=own)
+    assert {mid: (h.namespace, h.version) for mid, h in heads.items()} == {
+        both: ("n", 2),
+        plain: ("n", 1),
+    }
+    assert [p["lk_n"] for p in own.params if "lk_n" in p] == [["n"]]
+    shared = _Memory(rows)
+    found = await reads.settling_heads_by_ids("o", "n", [both, hidden, plain], ch=shared)
+    assert {mid: [(h.namespace, h.version) for h in hs] for mid, hs in found.items()} == {
+        both: [(SHADOW, 3), ("n", 2)],
+        hidden: [(SHADOW, 1)],
+        plain: [("n", 1)],
+    }
+    assert [p["lk_n"] for p in shared.params if "lk_n" in p] == [["n", SHADOW]]
+    # A read that serves the person's heads serves them their newer kept version.
+    served = await reads.heads_by_ids("o", "n", [both], ch=_Memory(rows))
+    assert (served[both].namespace, served[both].version) == (SHADOW, 4)
+
+
+async def test_a_writes_read_of_the_shared_head_leaves_out_a_kept_version() -> None:
+    """A person's kept version of a memory stored in the derived shadow keeps its id beside
+    the shared version there, under the person's user_id. Fails when a write's read of the
+    shared head (`heads_by_ids_for_write` with `shared`) picks the kept version as the
+    newer, so a review's status or attestation would land on the person's own version, or
+    when it reads under any name but the one it is given."""
+    (mid,) = _ids(1)
+    rows = [
+        _row(mid, "k0", 2, namespace=SHADOW, label_set_id=7),
+        _row(
+            mid,
+            "k0",
+            3,
+            namespace=SHADOW,
+            user_id="ann@acme.com",
+            label_set_id=7,
+            input_namespaces=[label_scope.kept_entry("ann@acme.com")],
+        ),
+    ]
+    ch = _Memory(rows)
+    shared = await reads.heads_by_ids_for_write("o", SHADOW, [mid], ch=ch, shared=True)
+    assert (shared[mid].user_id, shared[mid].version) == ("-", 2)
+    assert [p["ns"] for p in ch.params if "ns" in p] == [SHADOW]
+    newest = await reads.heads_by_ids_for_write("o", SHADOW, [mid], ch=_Memory(rows))
+    assert (newest[mid].user_id, newest[mid].version) == ("ann@acme.com", 3)
+
+
 async def test_writing_versions_of_ten_rows_reads_them_in_two_statements(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -195,6 +350,102 @@ async def test_writing_versions_of_ten_rows_reads_them_in_two_statements(
     assert n == 10 and [r["memory_id"] for r in written] == ids
     assert all(r["version"] > 1 for r in written)
     assert len(ch.statements) == 2
+
+
+@pytest.mark.parametrize(
+    ("which", "change"),
+    [
+        *[
+            (which, change)
+            for which in ("earlier", "later")
+            for change in ("superseded", "redated", "high")
+        ],
+        ("before", "external"),
+        ("before", "definition"),
+        ("before", "scoped"),
+        ("before", "different_type"),
+        ("before", "undecided"),
+    ],
+)
+async def test_an_import_rechecks_both_versions_when_it_gets_the_review_locks(
+    monkeypatch: pytest.MonkeyPatch, which: str, change: str
+) -> None:
+    from contextlib import asynccontextmanager
+    from unittest.mock import AsyncMock
+
+    from server.memory.app import conflict_resolver, value_updates
+    from server.memory.domain.decision_schema import PROPOSED_TAG
+    from server.memory.store import conflicts as store
+
+    old, new = _ids(2)
+    earlier = _row(
+        old,
+        "earlier",
+        10,
+        value='"The retry limit is 1."',
+        valid_at=datetime(2026, 1, 2),
+        content_sha256="first",
+        source_class="asserted",
+    )
+    later = _row(
+        new,
+        "later",
+        10,
+        value='"The retry limit is 2."',
+        valid_at=datetime(2026, 1, 3),
+        content_sha256="second",
+        source_class="asserted",
+    )
+    ch = _Memory([earlier, later])
+    if which == "before":
+        revision = {**later, "version": 11}
+        revision.update(
+            {
+                "external": {"source_class": "external"},
+                "definition": {"memory_type": "definition"},
+                "different_type": {"memory_type": "episodic"},
+                "scoped": {"tags": ["scope:session"]},
+                "undecided": {"tags": [PROPOSED_TAG]},
+            }[change]
+        )
+        ch.rows.append(revision)
+    held = []
+
+    @asynccontextmanager
+    async def hold(org, namespace, a, b):
+        if which == "before":
+            yield
+            return
+        assert (a.version, b.version) == (10, 10)
+        changed = {**(earlier if which == "earlier" else later), "version": 11}
+        if change == "superseded":
+            changed["status"] = "superseded"
+        elif change == "redated":
+            changed["valid_at"] = datetime(2026, 1, 1 if which == "later" else 4)
+        else:
+            changed["sensitivity"] = "high"
+        ch.rows.append(changed)
+        held.append(1)
+        yield
+
+    insert = AsyncMock()
+    monkeypatch.setattr(lifecycle, "insert_versions_over_heads", insert)
+    monkeypatch.setattr(conflict_resolver, "_pair_locks", hold)
+    monkeypatch.setattr(store, "allowed_pair", AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        value_updates, "_peers_codes_first", AsyncMock(return_value=[{**earlier, "cos": 0.92}])
+    )
+    refused = AsyncMock()
+    monkeypatch.setattr(value_updates, "refuse_outranked", refused)
+    result = await value_updates.link_value_updates(
+        org="o", namespace="n", agent="a", rows=[later], embeddings_by_key={"later": [1.0]}, ch=ch
+    )
+    if which != "before":
+        assert held == [1]
+    if change == "external":
+        assert refused.await_args.kwargs["kept"]
+    insert.assert_not_awaited()
+    assert result.errors == 0 and not result.links and not result.follow_links
 
 
 @pytest.mark.parametrize("guard_index", [0, 1], ids=["winner", "loser"])
@@ -285,6 +536,93 @@ async def test_a_protected_head_prevents_the_whole_settlement_write(
     )
 
 
+@pytest.mark.parametrize("edited", [False, True])
+async def test_a_resolver_retirement_guards_the_winner_through_commit(
+    monkeypatch: pytest.MonkeyPatch, edited: bool
+) -> None:
+    from unittest.mock import AsyncMock
+
+    import server.memory.store as memory_repo
+    from server.memory.domain import standing
+    from server.memory.domain.conflicts import conflict_peer
+    from server.memory.store import protection_gate
+
+    winner, loser = _ids(2)
+    latest = _row(winner, "later", 10, valid_at=datetime(2026, 1, 3), content_sha256="new")
+    ch = _Memory(
+        [latest, _row(loser, "earlier", 10, valid_at=datetime(2026, 1, 2), content_sha256="old")]
+    )
+    heads = await reads.heads_by_ids("o", "n", [winner, loser], ch=ch, strong=True)
+    seen = []
+
+    async def standing_read(*args: Any) -> dict[str, float]:
+        seen.append(winner)
+        if edited:
+            ch.rows.append(
+                latest | dict(version=11, valid_at=datetime(2026, 1, 1), tags=["scope:session"])
+            )
+        return {loser: standing.DECIDED}
+
+    commit = AsyncMock(side_effect=pg_memory.AdmissionContendedError("stop at the commit"))
+    monkeypatch.setattr(memory_repo, "get_by_id", AsyncMock(return_value=heads[winner]))
+    monkeypatch.setattr(conflicts, "_victims_behind", standing_read)
+    monkeypatch.setattr(protection_gate, "skipper", AsyncMock(return_value=lambda row: False))
+    monkeypatch.setattr(lifecycle, "insert_versions_over_heads", commit)
+    written = await conflicts.apply_refines(
+        org="o",
+        namespace="n",
+        new_memory_id=winner,
+        new_memory_key="later",
+        refined_peers=[conflict_peer(heads[loser])],
+        ch=ch,
+        record_into={},
+        expected_sha256="new",
+        expected_version=10,
+    )
+    assert not written and seen == [winner]
+    if edited:
+        commit.assert_not_awaited()
+    else:
+        commit.assert_awaited_once()
+        guards = commit.await_args.kwargs["guard_heads"]
+        assert [(str(h.memory_id), h.version) for h in guards.values()] == [(winner, 10)]
+
+
+@pytest.mark.parametrize("edited", [0, 1], ids=["target", "peer"])
+@pytest.mark.parametrize("linked", [True, False], ids=["clear", "flag"])
+async def test_a_resolver_link_write_requires_both_compared_versions(
+    monkeypatch: pytest.MonkeyPatch, edited: int, linked: bool
+) -> None:
+    from server.memory.app import conflict_resolver as resolver
+
+    ids = _ids(2)
+    original = [
+        _row(
+            mid,
+            f"k{i}",
+            1,
+            content_sha256="same text",
+            status="conflicted" if linked else "active",
+            conflict_with=[ids[1 - i]] if linked else [],
+        )
+        for i, mid in enumerate(ids)
+    ]
+    ch = _Memory(original)
+    pair = await reads.heads_by_ids("o", "n", ids, ch=ch, strong=True)
+    left, right = (pair[mid] for mid in ids)
+    # The scope changed after the row locks were checked. The text stayed the same.
+    ch.rows.append(original[edited] | {"version": 2, "tags": ["scope:session"]})
+
+    async def unexpected_write(*args: Any, **kwargs: Any) -> None:
+        raise AssertionError("a stale verdict must change neither side")
+
+    monkeypatch.setattr(reads, "_default_client", lambda: ch)
+    monkeypatch.setattr(lifecycle, "_default_client", lambda: ch)
+    monkeypatch.setattr(lifecycle, "insert_versions_over_heads", unexpected_write)
+    change = resolver._clear if linked else resolver._flag
+    assert not await change("o", left, right)
+
+
 async def test_marking_ten_peers_conflicted_reads_heads_in_six_statements(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -314,6 +652,105 @@ async def test_marking_ten_peers_conflicted_reads_heads_in_six_statements(
     ]
     assert written[0]["conflict_with"] == peers
     assert all(r["conflict_with"] == [new] for r in written[1:])
+
+
+async def test_a_peer_stored_in_the_shadow_is_neither_linked_nor_flagged(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the peer heads read by id, which include a derived shadow the request
+    reads, let a shadow row into the mark: no shadow row is ever flagged, so the new row
+    names only the peer stored in the namespace."""
+    _reading_shadow(monkeypatch, 7)
+    new, peer, labelled = _ids(3)
+    ch = _Memory(
+        [
+            _row(new, "k0", 1),
+            _row(peer, "k1", 1),
+            _row(labelled, "k2", 1, namespace=SHADOW, label_set_id=7),
+        ]
+    )
+    written: list[dict[str, Any]] = []
+
+    async def insert(rows: list[dict[str, Any]], read: Any, **_: Any) -> int:
+        written.extend(rows)
+        return len(rows)
+
+    async def mirrored(*_: Any, **__: Any) -> None:
+        return None
+
+    monkeypatch.setattr(reads, "_default_client", lambda: ch)
+    monkeypatch.setattr(lifecycle, "_default_client", lambda: ch)
+    monkeypatch.setattr(lifecycle, "insert_versions_over_heads", insert)
+    monkeypatch.setattr(lifecycle, "_mirror_statuses", mirrored)
+    landed = await conflicts.mark_peers_conflicted(
+        org="o", namespace="n", new_memory_id=new, peer_ids=[peer, labelled]
+    )
+    assert landed == "conflict"
+    assert [(r["memory_id"], r["conflict_with"]) for r in written] == [
+        (new, [peer]),
+        (peer, [new]),
+    ]
+    # The peers are read under the namespace alone: no shadow row is read or noted.
+    assert not any(SHADOW in p.get("lk_n", ()) for p in ch.params)
+
+
+@pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
+@pytest.mark.parametrize(
+    ("change", "lands"),
+    [
+        ({"verified_by": "human:ann"}, True),
+        ({"pinned": True}, True),
+        ({"value": '{"limit": 6}', "value_json": '{"limit": 6}', "content_sha256": "new"}, False),
+        ({"value": REDACTED_VALUE, "value_json": "{}", "redacted_at": datetime(2026, 1, 2)}, False),
+    ],
+    ids=["verified", "pinned", "edited", "redacted"],
+)
+async def test_a_later_verdict_lands_while_the_head_holds_the_content_judged(
+    monkeypatch: pytest.MonkeyPatch, authority: str, change: dict[str, Any], lands: bool
+) -> None:
+    """On either authority. The JSON column of ClickHouse renders a whole float as an
+    integer, so a verification there stores another hash of the same value; a Postgres head
+    is served as its text, whose hash a verification keeps."""
+    (mid,) = _ids(1)
+    judged = sha256_value({"limit": 5.0})
+    text, rendered = '{"limit": 5.0}', '{"limit": 5}'
+    verified = "verified_by" in change and authority == "clickhouse"
+    head = _row(mid, "k", 7) | {
+        "value": text,
+        "value_json": rendered if authority == "clickhouse" else text,
+        "content_sha256": sha256_value({"limit": 5}) if verified else judged,
+        **change,
+    }
+    written: list[dict[str, Any]] = []
+
+    async def insert(rows: list[dict[str, Any]], read: Any, **_: Any) -> int:
+        written.extend(rows)
+        return len(rows)
+
+    async def mirrored(*_: Any, **__: Any) -> None:
+        return None
+
+    async def postgres_heads(
+        _org: str, _ns: str, ids: list[str], **_: Any
+    ) -> dict[str, dict[str, Any]]:
+        return {i: head for i in ids}
+
+    monkeypatch.setattr("server.core.pg.enabled", lambda: authority == "postgres")
+    monkeypatch.setattr(pg_memory, "heads_by_ids", postgres_heads)
+    monkeypatch.setattr(lifecycle, "_default_client", lambda: _Memory([head]))
+    monkeypatch.setattr(lifecycle, "insert_versions_over_heads", insert)
+    monkeypatch.setattr(lifecycle, "_mirror_statuses", mirrored)
+    landed = await conflicts.mark_judged_write(
+        org="o",
+        namespace="n",
+        memory_id=mid,
+        expected_sha256=judged,
+        update=lambda _row: {"status": "conflicted"},
+    )
+    assert landed is lands
+    assert [(r["status"], r["version"], r["value"]) for r in written] == (
+        [("conflicted", 8, text)] if lands else []
+    )
 
 
 async def test_an_id_given_in_two_spellings_is_written_once(

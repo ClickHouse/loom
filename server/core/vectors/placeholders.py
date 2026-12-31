@@ -23,7 +23,7 @@ carries an empty vector.
 from __future__ import annotations
 
 from functools import cache
-from typing import Any
+from typing import Any, Final
 
 from server.core.vectors import codes_state
 from server.core.vectors.code_tables import is_chunks_table, vector_dim_for_table
@@ -39,6 +39,12 @@ PLACEHOLDER_COLUMNS: dict[str, tuple[str, ...]] = {
     "loom.session_summaries": ("summary_embedding",),
     "loom.conversation_embeddings": ("embedding",),
     "loom.chunks": ("embedding",),
+    # A write copies only chunk rows that carry a vector; the rule keeps it that way
+    # on the coded column.
+    "loom.chunk_ivf": ("embedding",),
+    # The memory copies take only rows that carry a vector, as `loom.chunk_ivf` does.
+    "loom.memory_ivf": ("embedding",),
+    "loom.memory_chunk_ivf": ("embedding",),
     "loom.entity_summaries": ("summary_embedding",),
     # code_answers writes a stub row with an empty question_embedding
     # (code_repo defaults), and an importer fills categories from a foreign
@@ -80,12 +86,39 @@ def _placeholder_spec(table: str) -> tuple[str, tuple[str, ...], int]:
     return full, (), dim
 
 
+# The tables whose empty vectors are padded only where their column is read as coded:
+# a plain column stores an empty array as it is, which costs nothing, and its rows of a
+# namespace whose vector is in the copy (`loom.chunk_ivf`) are written empty. A coded one
+# refuses it (code 190), and the insert pads again once that refusal has read its width
+# (`ch._insert_batch`).
+PAD_WHEN_CODED: frozenset[str] = frozenset({"loom.chunks"})
+
+# The ClickHouse value a statement writes for a vector a row stores elsewhere: a chunk of
+# `loom.chunks` whose vector is in its copy row. A plain column stores its size alone; a
+# coded one refuses it.
+EMPTY_VECTOR_SQL: Final = "CAST([] AS Array(BFloat16))"
+
+
+def no_vector_sql(coded_width: int | None) -> str:
+    """What a statement writes for a vector a row stores elsewhere: `EMPTY_VECTOR_SQL` in a
+    plain column (`coded_width` None), and in a coded one, which refuses it, the zeros of
+    the column's width, the placeholder an insert pads an empty vector to there
+    (`pad_rows`)."""
+    if coded_width is None:
+        return EMPTY_VECTOR_SQL
+    return f"CAST(arrayWithConstant({int(coded_width)}, toBFloat16(0)) AS Array(BFloat16))"
+
+
 def placeholder_width(table: str, column: str) -> int:
     """The width of a placeholder in `table.column`. A placeholder is never scored: it
     takes the width its coded column was created at, so a write without a vector is never
-    refused for its width."""
+    refused for its width. 0 for a table of `PAD_WHEN_CODED` whose column is not read as
+    coded: its empty vectors stay empty."""
     full, _, dim = _placeholder_spec(table)
-    return codes_state.stored_width(full, column) or dim
+    stored = codes_state.stored_width(full, column)
+    if full in PAD_WHEN_CODED:
+        return stored or 0
+    return stored or dim
 
 
 def pad_rows(table: str, rows: list[dict[str, Any]]) -> list[tuple[int, str]]:

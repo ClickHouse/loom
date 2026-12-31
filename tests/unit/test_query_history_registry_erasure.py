@@ -32,7 +32,7 @@ def registry(monkeypatch: pytest.MonkeyPatch) -> Any:
     async def find(*args: Any) -> Any:
         return dict(state.rows[-1]) if state.rows else None
 
-    async def insert(row: Any) -> None:
+    async def insert(row: Any, **kw: Any) -> None:
         state.pending = dict(row)
         if state.failure:
             raise state.failure
@@ -179,7 +179,7 @@ async def test_registry_eraser_cannot_finish_during_an_admitted_insert(
     entered, resume = asyncio.Event(), asyncio.Event()
     insert = sources.repo.insert
 
-    async def paused(row: Any) -> None:
+    async def paused(row: Any, **kw: Any) -> None:
         entered.set()
         await resume.wait()
         await insert(row)
@@ -252,7 +252,7 @@ async def test_source_projection_preserves_identity_and_refuses_credentials(
     assert selected.model_dump()["sources"] == [
         {"name": "sales", "source_id": registry.rows[0]["source_id"], "host": "db.example"}
     ]
-    with pytest.raises(ValidationError, match="unknown output field"):
+    with pytest.raises(ValidationError, match="unknown field"):
         await sources.handle_list(
             QueryHistoryListInput(org="o", namespace="n", fields=["password_enc"])
         )
@@ -384,3 +384,27 @@ async def test_remote_query_cancels_at_the_configured_read_deadline(
     with pytest.raises(TimeoutError):
         await remote.query(client, "SELECT 1")
     client.query.assert_awaited_once()
+
+
+async def test_a_reseal_takes_no_lease_for_a_password_under_the_current_seal_root(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A reseal runs on every chart upgrade once a sealing root is set: a registration the
+    scan read under the current seal root is neither leased nor read again."""
+    from server.core.secrets_at_rest import seal
+    from server.knowledge.store.query_history_remote import PASSWORD_PURPOSE
+
+    held: list[Any] = []
+
+    @asynccontextmanager
+    async def lease(*args: Any, **kw: Any) -> Any:
+        held.append(args)
+        yield True
+
+    scanned = {"org": "o", "namespace": "n", "name": "sales"}
+    scanned["password_enc"] = seal(PASSWORD_PURPOSE, "secret")
+    monkeypatch.setattr(leases, "holding", lease)
+    monkeypatch.setattr(sources.repo, "sealed_keys", AsyncMock(return_value=[scanned]))
+    monkeypatch.setattr(sources.repo, "find", AsyncMock(side_effect=AssertionError("re-read")))
+    assert await sources.reseal_registry(dry_run=False, ch=None) == (0, [])
+    assert held == []

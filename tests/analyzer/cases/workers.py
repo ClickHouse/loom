@@ -1,10 +1,11 @@
 """Pure statement builders and worker passes outside the search path:
 reconcile / sweep / usage-fold workers, the recall builder, the
-integrity and census constants, the response cache, the admin readers."""
+integrity and census constants, the response cache, the admin readers,
+the instance export's shadow probe."""
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from tests.analyzer.cases._common import NS, ORG, rows_by_substring
@@ -107,6 +108,8 @@ async def _recall(ch: RecordingCH, c: dict[str, Any]) -> None:
         agent="bot" if c["filters"] else None,
         user_id="alice" if c["user_id"] else None,
         thread_id="s1" if c["user_id"] else None,
+        # The class memory.ask's dated-turn recall leaves out under its hold.
+        exclude_class="external" if c["filters"] else None,
     )
     relevance = c["order"] == "relevance"
     scoring = L.Scoring(tokens=["deploy", "window"], idfs=[1.2, 0.7], avgdl=12.0)
@@ -144,11 +147,13 @@ async def _worker_passes(ch: RecordingCH, c: dict[str, Any]) -> None:
     await admin_repo.list_loom_tables(ch=ch)
     await admin_repo.budget_violations(3600, 50, orgs=[org] if org else None, ch=ch)
     # The worker_status reads the admin handler and the
-    # supervisor make (latest row per key, the resume cursor).
+    # supervisor make (latest row per key, the resume cursor, the last passes).
     from server.workers import status_store
 
     await status_store.latest_rows(ch=ch)
     await status_store.resume_cursor("embedding_worker", ch=ch)
+    await status_store.resume_cursor("embedding_worker", this_host=True, ch=ch)
+    await status_store.last_passes("embedding_worker", "deploy:workers:", this_host=True, ch=ch)
     # What one worker's passes of 28 days counted: its own range of the sort key.
     await status_store.counts_reading(status_store.COUNTS_READING_WORKER, ch=ch)
     # ops.incidents: the deployment's failing workers, the org's request failures and its
@@ -166,6 +171,29 @@ async def _worker_passes(ch: RecordingCH, c: dict[str, Any]) -> None:
     await source_store.failing_sources(
         ORG, sample=5, scope=SOURCES_SCOPE, scope_params=SOURCES_SCOPE_PARAMS, ch=ch
     )
+    # The entity catalogue partitions the removal guard holds, under the same scope.
+    from server.knowledge.store import entity_catalog_state
+
+    await entity_catalog_state.held_catalogues(
+        ORG, scope=SOURCES_SCOPE, scope_params=SOURCES_SCOPE_PARAMS, ch=ch
+    )
+    # The sources whose oldest followed channel waits for its notice past the cutoff.
+    await source_store.notice_waiting_sources(
+        ORG,
+        sample=5,
+        cutoff="2026-01-01T00:00:00+00:00",
+        scope=SOURCES_SCOPE,
+        scope_params=SOURCES_SCOPE_PARAMS,
+        ch=ch,
+    )
+    # namespace.worklist: the members of each Slack source's state its count of the
+    # channels waiting for their notice reads.
+    await source_store.read_follow_states(ORG, NS, {"chat": "s1", "eng": "s2"}, ch=ch)
+    # The source governance pass's link repair: the removal marks of an org's sources
+    # retired in the last day, the member alone, in one read across namespaces.
+    await source_store.read_removal_marks(
+        ORG, {(NS, "decks"): "s1", ("team-ops", "runbooks"): "s2"}, ch=ch
+    )
     # The cost-cap verdict for a pass's namespaces in one statement.
     from server.observability import budget
 
@@ -176,6 +204,15 @@ async def _worker_passes(ch: RecordingCH, c: dict[str, Any]) -> None:
 
     now = datetime(2026, 1, 1, tzinfo=UTC)
     await uf._fold_batch(ch, uf.UsageFoldConfig(), uf.UsageFoldResult(), (now, ORG, NS, "m1"))
+    # The conversation embedding repair walk: a first page, and one past its cursor.
+    from server.knowledge.store import conversations as conversation_repo
+
+    since = datetime(2026, 1, 1)
+    window = {"since": since, "until": datetime(2026, 1, 2), "limit": 9}
+    edge = conversation_repo.WalkedTurn(since, "", "", "", "", "")
+    first = await conversation_repo.turns_to_embed(edge, **window, ch=ch)
+    after = conversation_repo.WalkedTurn(since, ORG, NS, "t1", "a1", "m1")
+    await conversation_repo.turns_to_embed(first[-1] if first else after, **window, ch=ch)
 
 
 # The usage fold's cut always answers one row.
@@ -197,14 +234,44 @@ async def _usage_reconcile(ch: RecordingCH, c: dict[str, Any]) -> None:
     await usage.usage_slice_totals(ORG, after, upto, since=at, before=at, ch=ch)
 
 
+def _many() -> list[str]:
+    """1,100 names of 64 characters: more than one bound parameter carries
+    (`ch_params.FIELD_BYTES`), so a statement binds them in two."""
+    return [f"m{i:063d}" for i in range(1100)]
+
+
+async def _capacity_reading(ch: RecordingCH, c: dict[str, Any]) -> None:
+    from unittest.mock import patch
+
+    from server.core import pg
+    from server.insights.store import ops
+
+    # Under the Postgres authority: no org owes a delivery (`current`), or one does and
+    # leaves the mirror count, with no active row on the head (`empty`) or with one.
+    owing = [] if c["registry"] == "current" else [{"org": ORG}]
+    rows = [{"active": True}] if c["registry"] == "active" else []
+    with (
+        patch.object(pg, "enabled", return_value=True),
+        patch.object(pg, "fetch", side_effect=[owing, rows]),
+    ):
+        await ops.capacity_class_reading(ch=ch)
+
+
 async def _admin_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """Every reader of the admin store, by its signature: as an operator and as any other
+    caller, over one org and over an org list that needs two parameters, with no hidden
+    pair and with a pair list that needs two parameters, and `fleet_cost` in each
+    grouping. The combination holds a flag for each list, not its names: a drive's error
+    line prints the combination whole."""
     import inspect
 
     from server.insights.store import admin as admin_repo
 
     org = ORG if c["scoped"] else None
+    orgs = _many() if c["orgs"] == "two_parameters" else [ORG]
+    hidden = [(ORG, name) for name in _many()] if c["hidden"] == "two_parameters" else []
     for name, fn in inspect.getmembers(admin_repo, inspect.iscoroutinefunction):
-        if name.startswith("_") or name in ("list_loom_tables", "budget_violations"):
+        if name.startswith("_") or name == "list_loom_tables":
             continue
         sig = inspect.signature(fn)
         kwargs: dict[str, Any] = {}
@@ -217,11 +284,15 @@ async def _admin_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
                 if pname in ("org", "namespace") and org is not None:
                     kwargs[pname] = org if pname == "org" else NS
                 elif pname == "orgs" and org is not None:
-                    kwargs[pname] = [org]
+                    kwargs[pname] = orgs
+                elif pname == "operator":
+                    kwargs[pname] = c["operator"]
+                elif pname == "hidden":
+                    kwargs[pname] = hidden
                 continue
             value: Any
             if pname == "group_by":
-                value = "agent"
+                value = c["group_by"]
             elif pname == "org":
                 value = ORG
             elif pname in ("namespace", "ns"):
@@ -253,14 +324,39 @@ _ADMIN_ROWS = rows_by_substring(
 )
 
 
+async def _restricted_sets(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The restricted or closed directory rows of the orgs a platform-admin diagnostic
+    reads: of one org, and of an org list that needs two parameters."""
+    from server.identity.app import namespace_classification
+
+    orgs = _many() if c["orgs"] == "two_parameters" else [ORG]
+    await namespace_classification.restricted_sets(orgs)
+
+
 async def _usage_credit(ch: RecordingCH, c: dict[str, Any]) -> None:
     """run.retract_credit's check for a mutation still rewriting the events, its check
     that a run has a label at all, and its read of the labels still counting: a run's or
-    a window's, every principal's (an admin on a run) or the caller's own."""
-    from server.memory.store import usage_credit
+    a window's, every principal's (an admin on a run) or the caller's own; and
+    run.complete's reads of the memories it names, in the whole namespace and in one
+    user's scope, and of what the run reported before, and the labels `run.list` answers of
+    a page's runs; an import's read of the rows its agent already reinforced; and the
+    totals of rows of the namespace and its shadow, and what a run reported before for
+    them, a kept version among them."""
+    from server.core.naming import shadow_of
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
+    from server.memory.store import usage, usage_credit
 
+    mid = "00000000-0000-0000-0000-000000000001"
+    rows = [(NS, mid, False), (shadow_of(NS), mid, True)]
+    for scope in (WHOLE_NAMESPACE, ReadFilters("own_user", user_id="u", session_id=None)):
+        await usage.live_memories_by_key(ch, ORG, NS, ["k1"], scope=scope)
+    pairs = [(ns, m) for ns, m, _k in rows]
+    await usage.evidence_recorded_by(ORG, pairs, "okf-import", ch=ch)
+    await usage.usage_totals_of(ORG, pairs, ch=ch)
     await usage_credit.mutation_running(ch)
     await usage_credit.run_has_labels(ORG, NS, "r1", ch=ch)
+    await usage_credit.reported_kinds(ORG, "r1", rows, ch=ch)
+    await usage_credit.run_labels(ORG, NS, ["r1", "r2"], ch=ch)
     at = datetime(2026, 1, 1)
     by_run = c["form"] == "run"
     await usage_credit.net_credit(
@@ -314,6 +410,19 @@ async def _observe_extract(ch: RecordingCH, c: dict[str, Any]) -> None:
     }
     await ox._load_session_observations(session, ox.ObserveExtractConfig(), ch)
     await ox._load_session_context(session, ch=ch)
+
+
+async def _capture_inbox(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The capture inbox's reads and its delete: the sweep's aged entries and depth, the
+    entries of one session that crystallize lands, and the landed entries."""
+    from server.memory.store import capture_inbox
+
+    await capture_inbox.aged(datetime(2026, 1, 1), limit=10, per_org=5, skip=["held-org"], ch=ch)
+    await capture_inbox.of_session(
+        org=ORG, namespace=NS, agent="bot", user_id="alice", session_id="s1", limit=10, ch=ch
+    )
+    await capture_inbox.depth(["held-org"], ch=ch)
+    await capture_inbox.delete(["entry-1"], ch=ch)
 
 
 async def _resolver_cluster(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -405,6 +514,9 @@ async def _conflict_resolver(ch: RecordingCH, c: dict[str, Any]) -> None:
     held = [(ORG, NS, "bot", "alice", "s1", "fact")] if c["held"] else []
     await queue.owed_rows(limit=10, held=held, ch=ch)
     await queue.unjudged_conflicted_rows(limit=10, held=held, ch=ch)
+    value = ("00000000-0000-0000-0000-000000000001", "a" * 64)
+    await queue.asserted_versions(ORG, NS, [value], sessions=[value[0]], ch=ch)
+    await queue.kept_session_ids(ORG, NS, dict([value]), ch=ch)
 
 
 async def _audit_publish(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -416,12 +528,153 @@ async def _audit_publish(ch: RecordingCH, c: dict[str, Any]) -> None:
     await pg_publish.insert_audit_rows([row], ch=ch, retried=True)
 
 
+async def _registry_columns(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The columns the repository registry's table has, which its copy at the first Postgres
+    boot and a restore read."""
+    from server.core import pg_code_repos
+
+    await pg_code_repos.clickhouse_columns(ch)
+
+
 async def _authority_record(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The boot's read of the recorded authority, and of whether ClickHouse holds memory."""
     from server.core import pg_profile
 
     await pg_profile._ch_record(ch)
     await pg_profile._ch_holds_memory(ch)
+
+
+async def _export_shadow_probe(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The instance export's probe of a namespace's derived shadow for a deletion
+    refusal."""
+    from server.cli import instance_export
+
+    await instance_export.refuse_shadow_refusals(ch, {ORG: [NS]})
+
+
+async def _export_erasures(ch: RecordingCH, c: dict[str, Any]) -> None:
+    from server.cli import instance_export
+
+    await instance_export._erasures(ch, [ORG])
+
+
+async def _absorb_source(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """Absorb reads the source through a synchronous client, including the turn stream."""
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    from server.cli import consolidate_people, instance_absorb
+
+    class Source:
+        def query(self, sql: str, parameters: dict[str, Any], settings: Any) -> Any:
+            ch.calls.append(("query_all", sql, parameters, None))
+            return SimpleNamespace(result_rows=[])
+
+        def query_row_block_stream(self, sql: str, **kwargs: Any) -> Any:
+            self.query(sql, **kwargs)
+            return nullcontext(())
+
+    source = Source()
+    instance_absorb._wait_for_erasures(source, "loom", [ORG], 0, lambda: False)
+    instance_absorb._check_rename(source, "loom", ORG)
+    consolidate_people.People()._participant_keys((source, "loom"), ORG, "target", b"", b"")
+
+
+async def _export_history(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The head scan in both modes and the history lookup for a revised key."""
+    from collections.abc import AsyncIterator
+    from unittest.mock import patch
+
+    from server.cli import instance_export
+    from server.cli.instance_bundle import TransferRefused
+
+    async def stream(
+        client: RecordingCH, sql: str, params: dict[str, Any]
+    ) -> AsyncIterator[dict[str, Any]]:
+        for row in await client.query_all(sql, params):
+            yield row
+
+    with patch.object(instance_export, "stream_rows", stream):
+        async for _ in instance_export.memory_heads(ch, ORG, NS, history=c["history"]):
+            pass
+    if c["history"]:
+        head = {"agent": "a", "user_id": "-", "session_id": "-", "memory_key": "key"}
+        try:
+            await instance_export._revisions(ch, ORG, NS, head)
+        except TransferRefused:
+            pass  # the recorder's empty answer has no head
+
+
+async def _activity(ch: RecordingCH, c: dict[str, Any]) -> None:
+    from server.cli import instance_activity as activity
+    from server.cli import instance_mirrored
+    from server.core.label_scope import ItemRef
+
+    params = {"org": ORG, "ns": NS}
+    await ch.query_all(activity._TURNS, {**params, "days": 0, "shadow": False})
+    await instance_mirrored._proofs(ch, ORG, (ItemRef("acl-" + "a" * 24, "doc:one"),))
+    await ch.query_all(activity._TODOS, params)
+    await activity._inbox(
+        ch,
+        activity.TaskCreateInput(org=ORG, namespace=NS, title="task", kind="todo", inbox="work"),
+        dry=True,
+    )
+
+
+async def _import_history(ch: RecordingCH, c: dict[str, Any]) -> None:
+    from server.cli import instance_import
+
+    head = {
+        "org": ORG,
+        "namespace": NS,
+        "agent": "a",
+        "user_id": "-",
+        "session_id": "-",
+        "memory_key": "key",
+        "memory_id": "00000000-0000-0000-0000-000000000001",
+        "version": 2,
+    }
+    await instance_import._verify_history(ch, [head, {**head, "version": 1}], retry=True)
+    await instance_import._missing_versions(ch, [head, {**head, "version": 1}])
+
+
+async def _reextract_sessions(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """`loom reextract`'s read of a namespace's stored transcripts, each turn with the
+    class it was stored with, and of the classes of the facts linked to the turns stored
+    with none."""
+    from server.memory.app.reextract import load_sessions
+
+    await load_sessions(ch, org=ORG, namespace=NS)
+
+
+# A turn stored with no class, so the read of its facts' classes follows.
+_REEXTRACT_ROWS = rows_by_substring(
+    {
+        "memory_belief_sources": [],
+        "loom.memory_evidence": [
+            {
+                "eid": "00000000-0000-0000-0000-000000000001",
+                "session_id": "s",
+                "agent": "a",
+                "user_id": "-",
+                "content": "x",
+                "created_at": "2026-01-01 00:00:00",
+                "idx": 0,
+                "source_class": "",
+            }
+        ],
+    }
+)
+
+
+async def _offload_rows(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """Context offloads under the Postgres authority: the read of an offload's bytes from
+    its row, the reconcile's check of the rows a restore kept, and the boot copy's page."""
+    from server.memory.store import offload_rows
+
+    await offload_rows.content(ORG, NS, "#offload/" + "a" * 32, "b" * 64, ch=ch)
+    await offload_rows.held(ORG, [(NS, "tool/log", "b" * 64)], ch=ch)
+    await offload_rows.copy_page((ORG, NS, "tool/log"), 2000, pages="page/", ch=ch)
 
 
 async def _held_documents(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -434,12 +687,13 @@ async def _held_documents(ch: RecordingCH, c: dict[str, Any]) -> None:
 async def _retired_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The retired-version purge's statements: the keyset walk over the retired versions,
     the documents of a namespace whose versions may go, whether it holds a posting, the
-    deletes of chunks, postings and retirement rows, the read of unfinished mutations, and
-    the read and delete of the turn maps of revisions no longer served; in a namespace with
-    an active legal hold, the documents read without the held ones. The old-tombstone page,
-    without and with the namespaces whose held documents stay."""
+    deletes of chunks, their vector copies, postings and retirement rows, the read of
+    unfinished mutations, and the read and delete of the turn maps of revisions no longer
+    served. The old-tombstone page, without and with the namespaces whose held documents
+    stay."""
     from datetime import datetime
 
+    from server.knowledge.domain.legal_holds import held_params
     from server.knowledge.store import discussion_turns, document_purge
     from server.knowledge.store import retired_purge as store
 
@@ -451,11 +705,9 @@ async def _retired_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.purgeable_documents(
         ch, ORG, NS, ["doc://a"], deleted_before=before, written_before=written
     )
-    await store.purgeable_documents(
-        ch, ORG, NS, ["doc://a"], deleted_before=before, written_before=written, held=True
-    )
     await store.holds_postings(ch, ORG, NS)
     await store.delete_chunks(ch, ORG, NS, versions)
+    await store.delete_copies(ch, ORG, NS, versions)
     await store.delete_postings(ch, ORG, NS, versions)
     await store.delete_supersessions(ch, ORG, NS, versions)
     await store.unfinished_mutations(ch)
@@ -463,7 +715,27 @@ async def _retired_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
     await discussion_turns.revisions_of(ch, ORG, NS, ["doc://a"])
     await discussion_turns.delete_revisions(ch, ORG, NS, [("doc://a", 2)])
     await document_purge.purge_page(ORG, "loom.document_parses", None, ch=ch)
-    await document_purge.purge_page(ORG, "loom.document_parses", None, held_ns=[NS], ch=ch)
+    held = held_params(ORG, [NS], owners={})
+    await document_purge.purge_page(ORG, "loom.document_parses", None, holds=held, ch=ch)
+
+
+async def _catalogue_removals(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """A catalogue's removals of entity records: a key-ordered page of the origin's live
+    records a snapshot's write retires from, the whole rows of the keys it retires, the
+    keys retired before the history window, their deletes up to each key's retired
+    version, whether any retired record of the origin is left, and the deployment's count
+    of held partitions the storage gauges read."""
+    from server.memory.domain.entity_kinds import PUT_ROWS_MAX
+    from server.memory.store import entity_records as store
+    from server.observability import otel_probes
+
+    origin = "catalog:directory/accounts"
+    await store.live_of_origin(ORG, NS, "account", origin, after="a0", limit=PUT_ROWS_MAX, ch=ch)
+    await store.retire(ORG, NS, "account", origin, ["a1", "a2"], datetime(2026, 1, 1), ch=ch)
+    await store.expired(ORG, NS, "account", origin, history_days=180, limit=2_000, ch=ch)
+    await store.delete_up_to(ORG, NS, "account", {"a1": 7, "a2": 9}, ch=ch)
+    await store.retired_left(ORG, NS, "account", origin, ch=ch)
+    await ch.query_all(otel_probes._HELD_CATALOGUES_SQL)
 
 
 async def _parse_currency(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -474,15 +746,34 @@ async def _parse_currency(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.knowledge.store import document_parses as P
 
     await P.currency(ORG, [(NS, "doc://a")], ch=ch)
+    await P.link_targets(ORG, {(NS, "doc://a"): ("sha", 1)}, links_since=4, ch=ch)
     await P.page_parses(ORG, {(NS, "doc://a"): ("sha", 1)}, warnings=True, ch=ch)
     await P.decisions_behind_page(ORG, None, batch=200, version=6, ch=ch)
     await P.decisions_behind_page(ORG, (NS, "doc://a"), batch=200, version=6, ch=ch)
 
 
 # A purge's step 0 finds one address with one older version, one parse, one chunk
-# version and one dataset, and the original stays needed, so every delete renders.
+# version and one dataset, and the original stays needed; a whole purge finds one item
+# set holding the address, and one below a revision finds one retracted key in each
+# owner-keyed table (step 8c), which the residue counts no longer hold. So every delete
+# renders but the originals' (`blobs.delete`).
 _PURGE_ROWS = rows_by_substring(
     {
+        # First: the residue count's SQL wraps the retracted-key reads below, so it must match
+        # before them.
+        "SELECT owner AS source_uri, count() AS n FROM (": [],
+        "AS top FROM loom.item_links": [
+            {"owner": "doc://a", "k": [NS, "doc://a", "stated:text", "mentions", 11, 12], "top": 6}
+        ],
+        "AS top FROM loom.address_alias_owners": [
+            {"owner": "doc://a", "k": [21, NS, "doc://b", "doc://a"], "top": 6}
+        ],
+        "AS top FROM loom.document_facet_items": [
+            {"owner": "doc://a", "k": [NS, "team", "core", "doc://a"], "top": 6}
+        ],
+        # No pre-copy exists: the marker read answers its one aggregate row, empty, so the
+        # drive carries on to the residue counts after the purge.
+        "FROM loom.authority_copy": [{"m": []}],
         "AS vfloor": [
             {
                 "source_uri": "doc://a",
@@ -496,15 +787,18 @@ _PURGE_ROWS = rows_by_substring(
         "SELECT DISTINCT source_uri, doc_version": [{"source_uri": "doc://a", "doc_version": 4}],
         "SELECT DISTINCT source_uri, dataset_id": [{"source_uri": "doc://a", "dataset_id": "ds-1"}],
         "SELECT sha FROM (": [{"sha": "sha-a"}],
+        "SELECT DISTINCT item_set_id": [{"item_set_id": 7}],
     }
 )
 
 
 async def _document_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The privacy purge of documents: step 0's reads, every delete of a whole purge or
-    one below a revision, the residue counts and the read of unfinished mutations. The
-    vector request writes nothing here (no namespace has an index); the memory index's
-    case renders the purge window's write."""
+    """The privacy purge of documents: step 0's reads, every delete of a whole purge or one
+    below a revision, the read of the pre-copy's marker, the residue counts, the read of
+    unfinished mutations and, for a whole purge, the read of the records at a change's
+    closing owner, which only such an address sends. The vector request writes nothing
+    here (no namespace has an index); the memory index's case renders the purge window's
+    write."""
     from server.knowledge.store import document_purge as P
 
     uri = "doc://a"
@@ -518,6 +812,8 @@ async def _document_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
     await P.purge_documents(ORG, NS, [uri], vectors="window", **floors, ch=ch)
     await P.residue_by_uri(ORG, NS, [uri], **floors, ch=ch)
     await P.unfinished_mutations(postings=True, ch=ch)
+    if c["whole"]:
+        await P._closing_records(ORG, NS, ["code:closing/github://o/n/pull/5"], ch)
 
 
 async def _document_removals(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -525,6 +821,7 @@ async def _document_removals(ch: RecordingCH, c: dict[str, Any]) -> None:
     keyset pages by state with each filter, the purge worker's walk and lag, the hold
     release's reads, a rewrite and the finished records' selection and delete."""
     from server.knowledge.app.removal_audit import address_sha256
+    from server.knowledge.domain.legal_holds import held_params
     from server.knowledge.domain.removals import Removal
     from server.knowledge.store import document_removals as R
 
@@ -546,9 +843,12 @@ async def _document_removals(ch: RecordingCH, c: dict[str, Any]) -> None:
         ch=ch,
     )
     await R.deferred_uris(ORG, NS, source_name="drive", ch=ch)
+    await R.deferred_of(ORG, NS, [h], source_name="drive", ch=ch)
     await R.deferred_namespaces(ch=ch)
-    await R.free_deferred(ORG, NS, after=("", ""), upto="g", limit=1000, ch=ch)
+    held = held_params(ORG, [NS], owners={})
+    await R.free_deferred(ORG, NS, holds=held, after=("", ""), upto="g", limit=1000, ch=ch)
     await R.due_for_purge(("", "", "", ""), 10, ch=ch)
+    await R.purges([("o", "n", "a" * 64)], ch=ch)
     await R.oldest_removed_age_s(ch=ch)
     record = Removal(
         removal_id="r1",
@@ -569,41 +869,69 @@ async def _document_removals(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _decision_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The decision purge's statements: the ids, records and shared keys read first,
-    the reads of unfinished mutations and of rows a mutation table holds, every delete
-    and mutation, the graph rows only the purged keys link, and the residue."""
+    """The decision purge's statements: the ids, records and shared keys read first, every
+    delete, the graph rows only the purged keys link, the reads of unfinished mutations
+    and of what each mutation table still holds, each mutation, and the residue; and the
+    derived purge's: the identities at its keys, a writer's records of any schema and its
+    deletes with a row kept at a key, the tables only a derived row fills, the key tables
+    and suggestions of the keys it takes whole, and the shared identity's residue."""
     from server.memory.store import decision_purge as D
 
     keys = ["decision:a"]
-    ids = {"decision:a": {"00000000-0000-0000-0000-00000000000a"}}
+    ids = {"decision:a": {_PURGED_ID}}
     await D.incarnations(ORG, NS, keys, ch=ch)
     await D.record_ids(ORG, NS, keys, ch=ch)
     await D.shared_keys(ORG, NS, keys, ch=ch)
-    await D.unfinished_mutations(ch=ch)
-    for table in D.MUTATION_TABLES:
-        await D.holds_rows(table, ORG, NS, keys, ids, ch=ch)
     await D.delete_rows(ORG, NS, keys, ids, ["rec-1"], ch=ch)
-    await D.delete_entity_rows(ORG, NS, ids, ch=ch)
     for pair in D.GRAPH_PAIRS:
         await D.graph_owned_only(pair, ORG, NS, keys, ch=ch)
         await D.delete_graph(pair, ORG, NS, [11], ch=ch)
     await D.delete_links(ORG, NS, keys, ch=ch)
     await D.delete_after_graph(ORG, NS, keys, ids, ch=ch)
-    await D.delete_versions(ORG, NS, keys, ch=ch)
     await D.delete_heads(ORG, NS, keys, ch=ch)
+    # One row's id an entity table holds, another's only its history: every mutation.
+    rows = {(*D.EXTRACTOR, "decision:a"): {_PURGED_ID}, (*_PERSON, "note:b"): {_OTHER_ID}}
+    await D.send_mutations(ORG, NS, rows, ch=ch)
     await D.residue(ORG, NS, keys, ids, ch=ch)
+    kept = [("bot", "u1", "s2", "note:b")]
+    await D.identities_at(ORG, NS, ["note:b"], ch=ch)
+    await D.record_ids(ORG, NS, ["note:b"], identity=_PERSON, derived=True, ch=ch)
+    await D.delete_rows(
+        ORG, NS, ["note:b"], {}, ["rec-2"], identity=_PERSON, derived=True, kept=kept, ch=ch
+    )
+    for identity in (_PERSON, D.SHARED):
+        await D.delete_derived(ORG, NS, ["note:b"], identity=identity, ch=ch)
+    await D.delete_key_derived(ORG, NS, ["note:c"], [(*_PERSON, "note:b")], ch=ch)
+    await D.residue(ORG, NS, ["note:b"], {}, identity=D.SHARED, ch=ch)
 
 
-# A mutation table holds a row of the ids, so both entity mutations render.
-_DECISION_PURGE_ROWS = rows_by_substring({"LIMIT 1": [{"1": 1}]})
+_PURGED_ID = "00000000-0000-0000-0000-00000000000a"
+_OTHER_ID = "00000000-0000-0000-0000-00000000000b"
+_PERSON = ("bot", "u1", "s1")
+# An entity table holds the first row's id, the history the second row, and a suggestion
+# names a purged key, so every mutation and the suggestions' deletes render.
+_DECISION_PURGE_ROWS = rows_by_substring(
+    {
+        "AS id FROM": [{"id": _PURGED_ID}],
+        "SELECT DISTINCT agent, user_id, session_id, memory_key FROM loom.memory_versions": [
+            {"agent": "bot", "user_id": "u1", "session_id": "s1", "memory_key": "note:b"}
+        ],
+        "SELECT DISTINCT fingerprint": [{"fingerprint": "ab" * 32}],
+    }
+)
 
 
 def _relink_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
     """A retired row's sort key for the first read of the retired rows, so the read of
-    their heads is rendered too, and a triple a row links, so the read of the links of
-    what it carries is."""
+    their heads is rendered too, a key link for a page of key links, so the read of the
+    rows of its key is, and a triple a row links, so the read of the links of what it
+    carries is."""
     if "status = 'superseded'" in sql and "FINAL" not in sql:
         return [{"agent": "bot", "user_id": "u1", "session_id": "s1", "memory_key": "k1"}]
+    if "ORDER BY subject, relation, object, memory_key" in sql:
+        return [{"subject": "alice", "relation": "know", "object": "bob", "memory_key": "k1"}]
+    if "ORDER BY entity_a, entity_b, memory_key" in sql:
+        return [{"entity_a": "alice", "entity_b": "bob", "memory_key": "k1"}]
     if "SELECT DISTINCT subject, relation, object" in sql:
         return [{"subject": "alice", "relation": "know", "object": "bob"}]
     return []
@@ -613,13 +941,15 @@ async def _graph_relink(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The relink pass's statements: the namespaces holding links, a slice of row links
     with the count of those without their row's key (a leg's first slice, a later one,
     and the same rows read again), the insert that keys a slice, a page of key links
-    with the rows that lack a link (the first page, one after a key link and one inside
-    a key link, every key link and those seen since a time), the rest of what a page's
-    rows lack, the rows linking a fact at another value (every row, and those written
-    since a time), the rows retired behind another and their heads, the links and
-    values of a page's rows, and the write path's judgement of a page's rows as the
-    relink reads it, with heads in two steps: the triples and pairs a row holds by its
-    key's link, the links of what a row carries, and the rows along a retirement."""
+    (the first page, one after a key link and one inside a key link, every key link and
+    those seen since a time) and the rows of its keys that lack a link, the rest of what
+    a page's rows lack, a page of the row ids the links name and one of the sort keys
+    written since a time, the rows linking a fact at another value (of given ids, and of
+    given sort keys written since a time), the rows retired behind another and their
+    heads, the links and values of a page's rows, and the write path's judgement of a
+    page's rows as the relink reads it, with heads in two steps: the triples and pairs a
+    row holds by its key's link, the links of what a row carries, and the rows along a
+    retirement."""
     from datetime import datetime
     from types import SimpleNamespace
 
@@ -642,10 +972,14 @@ async def _graph_relink(ch: RecordingCH, c: dict[str, Any]) -> None:
         await store.unlinked_page(ch, tables, **scope, after=(), limit=10, since=None)
         await store.unlinked_page(ch, tables, **scope, after=(*key, ""), limit=10, since=since)
         await store.unlinked_page(ch, tables, **scope, after=(*key, row), limit=10, since=None)
-        await store.rows_linking_another_value(ch, tables, **scope, after="", limit=10, since=None)
-        await store.rows_linking_another_value(
-            ch, tables, **scope, after=row, limit=10, since=since
+        await store.link_page(ch, tables, **scope, after="", limit=10, links=200)
+        await store.link_page(ch, tables, **scope, after=row, limit=10, links=200)
+        await store.rows_linking_another_value(ch, tables, **scope, rows=[row])
+        await store.written_rows_linking_another_value(
+            ch, tables, **scope, keys=[("bot", "u1", "s1", "k1")], since=since
         )
+    await store.written_keys(ch, **scope, after=(), limit=10, since=since)
+    await store.written_keys(ch, **scope, after=("bot", "u1", "s1", "k1"), limit=10, since=since)
     await store.unlinked_of_rows(ch, store.PAIRS, **scope, rows=[row])
     await store.retired_page(ch, **scope, after=(), limit=10, since=None)
     await store.retired_page(ch, **scope, after=("bot", "u1", "s1", "k1"), limit=10, since=since)
@@ -661,42 +995,188 @@ async def _graph_relink(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _vector_retirement(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The keyed reads of a key's live vectors before an unembedded row retires them: the
-    whole rows a copy needs, or only the sort key a bare tombstone keeps."""
-    from server.memory.store.embeddings import retire_vectors_for_keys
+    whole rows a copy needs, or only the sort key a bare tombstone keeps. And the read of a
+    copy that retires nothing, which need not be sequentially consistent."""
+    from server.memory.store.embeddings import (
+        reemit_embedding_rows_for_keys,
+        retire_vectors_for_keys,
+    )
 
-    await retire_vectors_for_keys([((ORG, NS, "a", "-", "-", "k1"), 7)], ch=ch, bare=c["bare"])
+    key = (ORG, NS, "a", "-", "-", "k1")
+    await retire_vectors_for_keys([(key, 7)], ch=ch, bare=c["bare"])
+    await reemit_embedding_rows_for_keys([(key, {"expires_at": None})], ch=ch)
+
+
+async def _vector_method_watch(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The vector method threshold watch's reads: the scope sizes of every vector base
+    table, the rows and parts of every graph table, the ledger's vector legs and conflict
+    check p95, and the threshold and not-helping slots of every org, of one org and of one
+    namespace."""
+    from server.core.vectors.index.classes import VECTOR_CLASSES
+    from server.knowledge.store import vector_method_watch as store
+
+    await store.scope_rows(model="m", ch=ch)
+    await store.graph_rows(ch=ch)
+    await store.ledger_legs(window_s=3600, ch=ch)
+    await store.conflict_p95(window_s=3600, ch=ch)
+    await store.report_slots(ch=ch)
+    await store.report_slots(ORG, ch=ch)
+    await store.namespace_slots(ORG, NS, VECTOR_CLASSES, ch=ch)
 
 
 async def _kind_records(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """A kind's record retired with its writer's row, a decision's superseded once none of
-    its rows stands, and the record a live decision writer holds; under Postgres, against
-    the live writers the authority holds (one, and none: an empty typed array) and by the
-    server's send deadline."""
+    """A kind's record retired with its writer's row and a decision's superseded once none
+    of its rows stands (under Postgres a reconcile's, against the writers whose heads the
+    authority holds: one, and none, an empty typed array, by the server's send deadline),
+    the record a live decision writer holds, each writer's active kind record, the decision
+    record versions pairs name, the decision keys of runs and the records of ids. Under
+    Postgres the heads answer, here with none, and the versions and records no head holds
+    are read from the history and the projection, with no FINAL."""
     from server.core import rmt_carry
-    from server.memory.store import pg_memory, records
+    from server.memory.app import records as record_ops
+    from server.memory.store import pg_records, records
+
+    async def _none(*_: Any, **__: Any) -> Any:
+        return []
+
+    async def _no_head(*_: Any, **__: Any) -> Any:
+        return None
+
+    async def _no_heads_by_ids(*_: Any, **__: Any) -> Any:
+        return [], {}
 
     async def _deadline(*_: Any) -> float:
         return 1_700_000_000.0
 
-    real, deadline = pg_memory.live_kind_writers, rmt_carry.measured_send_deadline
+    stubs = {
+        "live_writer_head": _no_head,
+        "heads_of_pairs": _none,
+        "current_records": _none,
+        "heads_by_ids": _no_heads_by_ids,
+        "writer_records": _none,
+    }
+    real = {name: getattr(pg_records, name) for name in stubs}
+    deadline = rmt_carry.measured_send_deadline
+    for name, stub in stubs.items():
+        setattr(pg_records, name, stub)
     rmt_carry.measured_send_deadline = _deadline  # type: ignore[assignment]
     try:
         for live in ([("k1", "a", "-", "-")], []):
-
-            async def _writers(*_: Any, live: list[Any] = live, **__: Any) -> list[Any]:
-                return live
-
-            pg_memory.live_kind_writers = _writers  # type: ignore[assignment]
             await records.tombstone_kind_records(
-                ORG, NS, ["k1"], schema="hypothesis", version=7, ch=ch
+                ORG, NS, ["k1"], schema="hypothesis", version=7, ch=ch, live=live
             )
             await records.tombstone_kind_records(
-                ORG, NS, ["k1"], schema="decision", version=7, ch=ch, status="superseded"
+                ORG, NS, ["k1"], schema="decision", version=7, ch=ch, status="superseded", live=live
             )
-            await records.live_writer_record(ORG, NS, "k1", ch=ch)
+        await records.live_writer_record(ORG, NS, "k1", ch=ch)
+        await records.active_kind_records(ORG, NS, "hypothesis", [("k1", "a", "-", "-")], ch=ch)
+        await records.decision_record_versions(ORG, NS, [("decision:k", _RECORD_ID)], ch=ch)
+        await records.run_decision_keys(ORG, NS, ["r1"], per_run=50, ch=ch)
+        await record_ops._records_by_ids(ORG, NS, [_RECORD_ID], schema_name="vendor")
     finally:
-        pg_memory.live_kind_writers = real  # type: ignore[assignment]
+        for name, f in real.items():
+            setattr(pg_records, name, f)
         rmt_carry.measured_send_deadline = deadline  # type: ignore[assignment]
+
+
+_RECORD_ID = "00000000-0000-4000-8000-000000000002"
+# A field row names a record, so the states read follows, and a record with no key its
+# field states read.
+_KIND_RECORD_ROWS = rows_by_substring(
+    {
+        "AND memory_key = '' AND record_id IN": [
+            {
+                "rid": _RECORD_ID,
+                "memory_key": "",
+                "mid": "",
+                "record_json": "{}",
+                "status": "active",
+                "valid_at": None,
+                "valid_to": None,
+                "updated_at": datetime(2026, 1, 1),
+            }
+        ],
+        "FROM loom.memory_record_fields": [
+            {"rec": _RECORD_ID, "rid": "r1", "field_name": "f", "value_state": "value"}
+        ],
+    }
+)
+
+
+async def _records_copy(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The first boot's copy of the keyed records' heads and of their field rows into
+    Postgres, from the start and past a page's last key: the next keys with no FINAL,
+    then the page's rows FINAL; and the reconcile's reads after a restore."""
+    from server.memory.store import records_copy
+
+    await records_copy.copy_heads_page(None, ch=ch)
+    await records_copy.copy_heads_page((ORG, NS, "vendor", "k1"), ch=ch)
+    await records_copy.copy_fields_page(None, ch=ch)
+    await records_copy.copy_fields_page((ORG, NS, "vendor", "rating", _RECORD_ID), ch=ch)
+    await records_copy.projection_keys_since(datetime(2026, 1, 1), ch=ch)
+    await records_copy.projection_of_keys(ORG, NS, [("vendor", "k1")], ch=ch)
+
+
+# Each first read answers one key, so the page's FINAL read follows.
+_RECORDS_COPY_ROWS = rows_by_substring(
+    {
+        "SELECT org, namespace, schema_name, memory_key FROM": [
+            {"org": ORG, "namespace": NS, "schema_name": "vendor", "memory_key": "k1"}
+        ],
+        "SELECT org, namespace, schema_name, field_name, record_id FROM": [
+            {
+                "org": ORG,
+                "namespace": NS,
+                "schema_name": "vendor",
+                "field_name": "rating",
+                "record_id": _RECORD_ID,
+            }
+        ],
+    }
+)
+
+
+# One experiment record holding the assessment id read.
+_ASSESSED_ROWS = rows_by_substring(
+    {
+        "value_string": [
+            {
+                "rec": "00000000-0000-0000-0000-000000000001",
+                "field_name": "assessment_id",
+                "value_string": "a1",
+            }
+        ]
+    }
+)
+
+
+async def _assessed_fields(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The assessed fields of the experiment records holding some assessment ids, and
+    which of those records lie inside a caller's narrowed read scope."""
+    from server.identity.domain.read_scope import ReadFilters
+    from server.memory.store import records
+
+    scope = ReadFilters(c["scope"], "u1", "s1" if c["scope"] == "own_session" else None)
+    await records.assessed_fields(ORG, NS, "experiment", {"a1", "a2"}, scope=scope, ch=ch)
+
+
+async def _active_records_of_key(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The key's newest active record under a target and its derived shadow, which a
+    ClickHouse record write folds onto: any writer's, and one writer's."""
+    from server.memory.store import records
+
+    await records.active_records_of_key(ORG, NS, "vendor", "k1", ch=ch)
+    await records.active_records_of_key(ORG, NS, "vendor", "k1", identity=("a", "u1", "-"), ch=ch)
+
+
+async def _scoped_record_rows(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The newest active record of each key a finding names: a links read's, which leaves
+    out one past its end, and a record write's, whatever its end."""
+    from server.memory.store import records
+
+    refs = [(NS, "finding", "k1"), (NS, "finding", "k2")]
+    await records.scoped_record_rows(ORG, refs, ch=ch)
+    await records.scoped_record_rows(ORG, refs, for_write=True, ch=ch)
 
 
 async def _resting_pages(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -744,6 +1224,9 @@ async def _source_retirements(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     await queue.page(("", ""), ch=ch)
     await queue.pending(item, ch=ch)
+    # The copy freshness read: the sources whose switch to mirrored still waits for the
+    # retirement it queued in their namespace, several namespaces in one statement.
+    await queue.switched_in(ORG, [NS, "team-ops"], limit=10_001, ch=ch)
     await queue.write(item, pending=True, ch=ch)
     await queue.write(item, pending=False, ch=ch)
     # An assigned source's copies, by the key range its id names: one page of addresses,
@@ -752,10 +1235,22 @@ async def _source_retirements(ch: RecordingCH, c: dict[str, Any]) -> None:
 
     await sources.assigned_copies(ORG, NS, item.source_id, "", 500, ch=ch)
     await sources.count_assigned_copies(ORG, NS, item.source_id, ch=ch)
+    # The absent share's base: the source's documents, an email thread once, in total
+    # and in each of its largest partitions; and the partition of each observed copy.
+    await sources.count_assigned_documents_by_partition(
+        ORG, NS, item.source_id, besides="", limit=257, ch=ch
+    )
+    await sources.assigned_partitions(ORG, NS, item.source_id, [f"{item.source_id}/a"], ch=ch)
     # The source list's count of withheld copies: several sources' copies in one
     # statement, grouped by the source id each address names.
     await sources.count_copies_by_source(
         ORG, NS, [item.source_id, "00000000-0000-0000-0000-000000000002"], ch=ch
+    )
+    # A mirrored source's copies whose access list is past each source's own cutoff, in
+    # the namespace's mirror: several sources in one statement.
+    cut = datetime(2026, 1, 1, tzinfo=UTC)
+    await sources.count_stale_lists(
+        ORG, item.home, {item.source_id: cut, "00000000-0000-0000-0000-000000000002": cut}, ch=ch
     )
     # The copies of the documents a turn names: at most 500 addresses, each a point of
     # the documents' sort key inside (org, namespace) and a granule of the chunks',
@@ -765,6 +1260,25 @@ async def _source_retirements(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     # The copy at one address, as a put reads it: whether its chunks are live.
     await sources.document_at(ORG, NS, f"source-doc:{item.source_id}:" + "a" * 64, ch=ch)
+    # The list of a mail source's newest thread from one mailbox: one row.
+    await sources.mailbox_access(ORG, item.home, item.source_id, "help@example.com", ch=ch)
+    # The threads a mail source holds, by mailbox, as its acknowledgement shows them: one
+    # statement over the source's key range, grouped by the mailbox each thread names.
+    await sources.count_mailbox_threads(ORG, NS, item.source_id, ch=ch)
+    # The copies mail uploads wrote for one mailbox whose list a turn's end renews, those
+    # off its entries first, then the oldest, a page of them.
+    entries = '{"anyone":false,"emails":["help@example.com"],"unread":false}'
+    await sources.uploaded_threads(
+        ORG, item.home, item.source_id, "b" * 64, entries, 1_770_109_200_000, 500, ch=ch
+    )
+    # The copies at a batch's addresses, as a put_batch reads them, the addresses sent as
+    # an external table.
+    await sources.documents_at(
+        ORG,
+        NS,
+        [f"source-doc:{item.source_id}:" + digit * 64 for digit in "ab"],
+        ch=ch,
+    )
     # The copy age scan: every org's active assigned sources, from the start and from a
     # cursor.
     await sources.assigned_sources_page(("", "", ""), ch=ch)
@@ -783,6 +1297,25 @@ async def _source_retirements(ch: RecordingCH, c: dict[str, Any]) -> None:
     # The stamp read of the withhold bound: the active assigned sources of a request's
     # namespaces.
     await sources.assigned_in(ORG, [NS, "team-ops"], limit=10_001, ch=ch)
+    # The read gate's native sources holding an acknowledgement deadline, and the grace
+    # stamp pass over every org's collection-wide sources, without a deadline and with
+    # one, from the start and from a cursor.
+    await sources.ack_due_in(ORG, [NS, "team-ops"], limit=10_001, ch=ch)
+    await sources.collection_wide_page(stamped=False, after=("", "", ""), limit=500, ch=ch)
+    await sources.collection_wide_page(stamped=True, after=(ORG, NS, "decks"), limit=500, ch=ch)
+    # Who declared the upstream rights of a namespace's sources, a row per source within
+    # its declaration's span.
+    jan, feb = datetime(2026, 1, 1, tzinfo=UTC), datetime(2026, 2, 1, tzinfo=UTC)
+    await sources.declarers(
+        ORG,
+        NS,
+        [
+            sources.Declaration("decks", "per_item", jan, jan + timedelta(minutes=10)),
+            sources.Declaration("wiki", "none", feb, feb + timedelta(minutes=10)),
+        ],
+        events=["knowledge.source.update", "knowledge.source.worker_assign"],
+        ch=ch,
+    )
     # Whether a namespace was made as an agent's home, by its directory tag.
     await sources.trust_made(
         ORG, NS, prefix="machine:", claim_tag="machine:agent-signup:claimed", ch=ch
@@ -816,6 +1349,15 @@ async def _source_requests(ch: RecordingCH, c: dict[str, Any]) -> None:
     await markers.write(ORG, NS, "decks", pending=False, ch=ch)
 
 
+async def _transcribe_queue_age(ch: RecordingCH, c: dict[str, Any]) -> None:
+    from server.knowledge.store import ingestions
+    from server.knowledge.store.ingestions import Lane
+
+    # The queue-age gauge's read: the transcribe lane's oldest job of each format and org,
+    # quota, spend and source_busy waits in force left out.
+    await ingestions.oldest_open(Lane.TRANSCRIBE, ch=ch)
+
+
 def _refusal_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
     """The scope holds an anchor, which one run of the long passage hits: the check then
     reads the anchors and the passage behind it."""
@@ -834,9 +1376,14 @@ async def _refusal_publication(ch: RecordingCH, c: dict[str, Any]) -> None:
     key = (ORG, NS, "alice")
     await refusals._matches_clickhouse(ch, key, [inspect("a removed passage")])
     await refusals._matches_clickhouse(ch, key, [inspect("a removed passage")], erasure_only=True)
+    # A landing of captures also reads the erasures requested since their acceptance.
+    with refusals.landing_captures(datetime(2026, 1, 1, 12, 0, 0, 250000)):
+        await refusals._matches_clickhouse(ch, key, [inspect("a removed passage")])
     long = " ".join(f"word{i}" for i in range(12))
     await refusals._matches_clickhouse(ch, key, [inspect(long)])
     await refusals._matches_clickhouse(ch, key, [inspect(long)], erasure_only=True)
+    # the whole texts of a page of deleted rows, looked up in one statement
+    await refusals.refused_whole_texts(ch, ORG, NS, [("alice", "a removed passage")])
     await refusals._delete_old_vector(
         ch,
         {
@@ -871,8 +1418,81 @@ async def _refusal_publication(ch: RecordingCH, c: dict[str, Any]) -> None:
     await queue._drop_refused(ch, row)
 
 
+async def _moved_away(ch: RecordingCH, _c: dict[str, Any]) -> None:
+    """The boot's read of a move away from these stores."""
+    from server.core import moved_away
+
+    await moved_away.moved_refusal(ch)
+
+
+async def _deployment_status(ch: RecordingCH, _c: dict[str, Any]) -> None:
+    """What `deployment.status` reads, and what an org create or a sign-up reads of the
+    absorbs begun here: the ClickHouse version, the moves listing and the absorbs not landed."""
+    from server.core import absorbs_here
+    from server.identity.store import deployment_moves
+
+    await deployment_moves.clickhouse_version(ch=ch)
+    await deployment_moves.recent(10, ch=ch)
+    await absorbs_here.begun(ch)
+    await absorbs_here.unlanded(ch, [ORG])
+
+
+async def _transfer_ledger(ch: RecordingCH, _c: dict[str, Any]) -> None:
+    """The transfer ledger's reads, an absorb's columns among them: one transfer, a page, the
+    latest, the open ones with a refused org (which adds the kinds a refused org never holds
+    back, uploads and absorbs), the absorbs that apply, what a cut-off run left behind, and an
+    erasure's end of a transfer."""
+    from server.erasure.store import steps_ledgers
+    from server.identity.store import instance_transfers
+
+    await instance_transfers.get("t", ch=ch)
+    await instance_transfers.page("t", 10, ch=ch)
+    await instance_transfers.recent(10, ch=ch)
+    await instance_transfers.open_transfers(
+        10, datetime(2026, 1, 1, tzinfo=UTC), refused=[ORG], ch=ch
+    )
+    await instance_transfers.open_absorbs(ch=ch)
+    await instance_transfers.leftovers(10, ch=ch)
+    await steps_ledgers._end_ledger_transfers(["t"], ch)
+
+
+async def _label_item_upkeep(ch: RecordingCH, _c: dict[str, Any]) -> None:
+    """The label item upkeep's reads: the orgs, a page of item-carrying label sets after a
+    key, the stored states of a page, a page of the stored gone sets after a key, a shadow's
+    gone sets, and the heads that carry them."""
+    from server.memory.store import label_item_upkeep as store
+
+    shadow = f"{NS}~derived"
+    await store.orgs(refused=[ORG])
+    await store.carried_sets(ORG, (shadow, 7), store.PAGE)
+    await store.states(ORG, [(shadow, 7), (shadow, 9)])
+    await store.stored_gone(ORG, (shadow, 7), store.STORED_MAX)
+    await store.gone_in(ORG, shadow)
+    await store.rows_carrying(ORG, shadow, [7, 9])
+
+
+def _share_rows(_sql: str, _params: dict[str, Any]) -> list[dict[str, Any]]:
+    """An aggregate with no GROUP BY answers one row."""
+    return [{"row_count": 0, "deleted_rows": 0}]
+
+
+async def _derived_share(ch: RecordingCH, _c: dict[str, Any]) -> None:
+    """The deleted-row share's read of each derived table: its rows and tombstone rows."""
+    from server.knowledge.store import derived_share
+
+    for table in derived_share.DERIVED_TABLES:
+        await derived_share.table_share(table, ch=ch)
+
+
 def cases() -> list[Case]:
     return [
+        Case(
+            "workers.derived_share",
+            "server.knowledge.store.derived_share",
+            _derived_share,
+            {},
+            rows=_share_rows,
+        ),
         Case(
             "memory.summary_pages",
             "server.memory.store.summary_pages",
@@ -906,10 +1526,43 @@ def cases() -> list[Case]:
             {},
         ),
         Case(
+            "workers.transcribe_queue_age",
+            "server.knowledge.store.ingestions",
+            _transcribe_queue_age,
+            {},
+        ),
+        Case(
             "workers.kind_records",
             "server.memory.store.records",
             _kind_records,
             {"storage_authority": ("clickhouse", "postgres")},
+            rows=_KIND_RECORD_ROWS,
+        ),
+        Case(
+            "workers.records_copy",
+            "server.memory.store.records",
+            _records_copy,
+            {},
+            rows=_RECORDS_COPY_ROWS,
+        ),
+        Case(
+            "workers.assessed_fields",
+            "server.memory.store.records",
+            _assessed_fields,
+            {"scope": ("own_user", "own_session")},
+            rows=_ASSESSED_ROWS,
+        ),
+        Case(
+            "records.active_records_of_key",
+            "server.memory.store.records",
+            _active_records_of_key,
+            {},
+        ),
+        Case(
+            "records.scoped_record_rows",
+            "server.memory.store.records",
+            _scoped_record_rows,
+            {},
         ),
         Case(
             "knowledge.resting_pages",
@@ -925,6 +1578,7 @@ def cases() -> list[Case]:
         ),
         Case("workers.audit_publish", "server.memory.store.pg_publish", _audit_publish, {}),
         Case("workers.held_documents", "server.memory.store.pg_publish", _held_documents, {}),
+        Case("memory.offload_rows", "server.memory.store.offload_rows", _offload_rows, {}),
         Case(
             "workers.graph_relink",
             "server.memory.store.graph_relink",
@@ -933,6 +1587,12 @@ def cases() -> list[Case]:
             rows=_relink_rows,
         ),
         Case("workers.retired_purge", "server.knowledge.store.retired_purge", _retired_purge, {}),
+        Case(
+            "workers.catalogue_removals",
+            "server.memory.store.entity_records",
+            _catalogue_removals,
+            {},
+        ),
         Case(
             "workers.parse_currency",
             "server.knowledge.store.document_parses",
@@ -966,7 +1626,32 @@ def cases() -> list[Case]:
             _vector_retirement,
             {"bare": (False, True)},
         ),
+        Case(
+            "workers.vector_method_watch",
+            "server.knowledge.store.vector_method_watch",
+            _vector_method_watch,
+            {},
+        ),
         Case("boot.authority_record", "server.core.pg_profile", _authority_record, {}),
+        Case("boot.registry_columns", "server.core.pg_code_repos", _registry_columns, {}),
+        Case("cli.export_shadow_probe", "server.cli.instance_export", _export_shadow_probe, {}),
+        Case("cli.export_erasures", "server.cli.instance_export", _export_erasures, {}),
+        Case("cli.absorb_source", "server.cli.instance_absorb", _absorb_source, {}),
+        Case("cli.import_history", "server.cli.instance_import", _import_history, {}),
+        Case("cli.activity", "server.cli.instance_activity", _activity, {}),
+        Case(
+            "cli.export_history",
+            "server.cli.instance_export",
+            _export_history,
+            {"history": [False, True]},
+        ),
+        Case(
+            "cli.reextract_sessions",
+            "server.memory.app.reextract",
+            _reextract_sessions,
+            {},
+            rows=_REEXTRACT_ROWS,
+        ),
         Case(
             "workers.conflict_resolver",
             "server.memory.store.conflict_resolver",
@@ -988,11 +1673,26 @@ def cases() -> list[Case]:
             rows=_CLUSTER_ROWS,
         ),
         Case("workers.period_sources", "server.memory.app.period_digest", _period_sources, {}),
+        Case("boot.moved_away", "server.core.moved_away", _moved_away, {}),
+        Case("deployment_status", "server.core.absorbs_here", _deployment_status, {}),
+        Case("transfer_ledger", "server.identity.store.instance_transfers", _transfer_ledger, {}),
+        Case(
+            "workers.label_item_upkeep",
+            "server.memory.store.label_item_upkeep",
+            _label_item_upkeep,
+            {},
+        ),
         Case("workers.period_keys", "server.memory.app.period_digest", _period_keys, {}),
         Case(
             "workers.observe_extract",
             "server.memory.workers.observe_extract",
             _observe_extract,
+            {},
+        ),
+        Case(
+            "workers.capture_inbox",
+            "server.memory.store.capture_inbox",
+            _capture_inbox,
             {},
         ),
         Case(
@@ -1032,10 +1732,28 @@ def cases() -> list[Case]:
             rows=_FOLD_CUT_ROWS,
         ),
         Case(
+            "ops.capacity_class_reading",
+            "server.insights.store.ops",
+            _capacity_reading,
+            {"registry": ("current", "empty", "active")},
+        ),
+        Case(
             "admin_repo.readers",
             "server.insights.store.admin",
             _admin_readers,
-            {"scoped": (False, True)},
+            {
+                "scoped": (False, True),
+                "operator": (False, True),
+                "orgs": ("one", "two_parameters"),
+                "hidden": ("none", "two_parameters"),
+                "group_by": ("namespace", "agent", "org"),
+            },
             rows=_ADMIN_ROWS,
+        ),
+        Case(
+            "namespace_classification.restricted_sets",
+            "server.identity.app.namespace_classification",
+            _restricted_sets,
+            {"orgs": ("one", "two_parameters")},
         ),
     ]

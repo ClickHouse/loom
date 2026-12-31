@@ -30,7 +30,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from server.core import cell_sync, ch_errors, ch_names, pg, pg_mirrors
+from server.core import cell_sync, ch_errors, ch_names, pg, pg_mirrors, shard_replaced_tables
 from server.core.cell import ORG_FREE, named_org, org_name_refusal
 from server.core.cell_ch import (
     LOG_TABLES,
@@ -49,6 +49,7 @@ from server.core.ch import query_tag
 from server.core.ch_errors import error_code, error_line
 from server.erasure.store.census import classified_tables
 from server.erasure.store.steps_pg import PG_CENSUS, PG_NO_MEMORY_CONTENT
+from server.insights.domain import sql_surface_pg as surface_pg
 from server.insights.store.cell_catalog import own_refusals
 
 # Tables a worker drains into another table, deleting what it moved: each is scanned
@@ -80,10 +81,6 @@ _sleep = asyncio.sleep  # the seam the retry tests replace
 # holds a row for each org placed on the cell, suspended and deleted ones too, so a row
 # there places nothing.
 NOT_ORG_DATA = frozenset({"loom.orgs"})
-
-
-def pg_quote(name: str) -> str:
-    return '"' + name.replace('"', '""') + '"'
 
 
 # -- the table list ----------------------------------------------------------------------
@@ -167,9 +164,10 @@ def _without_exchanges(listing: dict[tuple[str, str], str]) -> dict[tuple[str, s
 async def list_clickhouse(
     ch: Any, topology: Topology, names: Mapping[str, str], dbs: list[str]
 ) -> tuple[list[Table], list[Refusal]]:
-    """Every object with an `org` column in `dbs`, a refreshable view's exchange table left
-    out; listed once more when one was seen or the hosts disagreed (a refresh runs on each
-    host on its own schedule), and refused when the hosts still disagree."""
+    """Every object with an `org` column in `dbs`, a refreshable view's exchange table and
+    the tables content shards replace (`shard_replaced_tables.guarded`) left out; listed
+    once more when an exchange table was seen or the hosts disagreed (a refresh runs on
+    each host on its own schedule), and refused when the hosts still disagree."""
     listings = await _host_listings(ch, topology, names, dbs)
     seen_exchange = any(_without_exchanges(v) != v for v in listings.values())
     if seen_exchange or _listing_problems(listings):
@@ -178,7 +176,9 @@ async def list_clickhouse(
     if problems := _listing_problems(listings):
         return [], problems
     merged = next(iter(listings.values()), {})
-    return [Table(db, name, engine) for (db, name), engine in sorted(merged.items())], []
+    tables = [Table(db, name, engine) for (db, name), engine in sorted(merged.items())]
+    guarded = shard_replaced_tables.guarded()
+    return [t for t in tables if t.canonical not in guarded], []
 
 
 def provider_copies(tables: Iterable[Table]) -> list[Refusal]:
@@ -203,6 +203,10 @@ def judge_clickhouse(
     for t in tables:
         if t.engine in _SKIPPED_ENGINES:
             continue  # stores no rows: a TO view's target is listed itself
+        if t.engine == "PostgreSQL" and t.name in surface_pg.TABLES:
+            # The SQL surface's tables store no rows; the writer check verifies each reads
+            # its own Postgres view over this deployment's collection.
+            continue
         if problem := _table_problem(t, known, topology):
             refusals.append(Refusal(f"clickhouse {t.canonical}", problem))
         elif t.canonical not in LOG_TABLES and not pg_mirrors.mirrored(t.canonical):
@@ -234,8 +238,9 @@ async def reverse_clickhouse(
 ) -> list[Refusal]:
     """A classified table the listing did not return, whose `DESCRIBE TABLE` (which errors
     rather than hides on a missing grant) shows an `org` column, refuses; so does a
-    `DESCRIBE` refused for want of a grant. A table that does not exist is not scanned."""
-    seen = {t.canonical for t in listed}
+    `DESCRIBE` refused for want of a grant. A table that does not exist is not scanned, nor
+    one the listing leaves out as content shards replace it."""
+    seen = {t.canonical for t in listed} | shard_replaced_tables.guarded()
     out = []
     for name in sorted(set(classified) - seen):
         db, table = ch_names.split_table(name)
@@ -429,18 +434,6 @@ def configured_orgs(*values: Mapping[str, Any] | None) -> set[str]:
     return out
 
 
-# The skip scan: one index probe per distinct org, each the next org past the last.
-_PG_SKIP_SCAN = """
-WITH RECURSIVE o(org) AS (
-    (SELECT org FROM {table} WHERE org IS NOT NULL ORDER BY org LIMIT 1)
-    UNION ALL
-    SELECT n.org FROM o, LATERAL (
-        SELECT t.org FROM {table} t WHERE t.org > o.org ORDER BY t.org LIMIT 1
-    ) n
-)
-SELECT org FROM o
-"""
-
 # A plain btree index (not partial, not on an expression) whose first key is `org`, with the
 # column's collation and the default operator class, so `ORDER BY org` and `>` use it.
 _PG_ORG_INDEX = """
@@ -455,11 +448,6 @@ SELECT EXISTS (
       AND i.indcollation[0] = a.attcollation AND opc.opcdefault
 )
 """
-
-
-def pg_skip_scan_sql(table: str) -> str:
-    schema, _, name = table.partition(".")
-    return _PG_SKIP_SCAN.format(table=f"{pg_quote(schema)}.{pg_quote(name)}")
 
 
 async def pg_orgs(table: str, budget: cell_sync.Budget) -> list[str]:
@@ -481,7 +469,7 @@ async def pg_orgs(table: str, budget: cell_sync.Budget) -> list[str]:
                             )
                         ]
                     )
-                return [str(r["org"]) for r in await conn.fetch(pg_skip_scan_sql(table))]
+                return [str(r["org"]) for r in await conn.fetch(pg.skip_scan_sql(table))]
         except Refused:
             raise
         except Exception as e:  # noqa: BLE001 — a failed statement is retried or named

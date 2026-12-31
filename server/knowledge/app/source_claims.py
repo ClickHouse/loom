@@ -3,8 +3,9 @@ across every Loom process.
 
 Every route that writes `loom.documents` rows of a source (text writes, metadata edits,
 deletes, ingests, restores, moves, dataset approvals, source rewrites) holds
-`knowledge-source:{org}:{namespace}:{source_uri}` from its re-read of the source's head to
-the end of its inserts, and decides from that re-read alone. So no write of the source
+`knowledge-source:{org}:{namespace}:{source_uri}` (a derived shadow's source under its
+target's name) from its re-read of the source's head to the end of its inserts, and
+decides from that re-read alone. So no write of the source
 lands between another's read and its insert, whoever wrote it, and a revision number is
 taken once under either storage authority. Embedding and uploads run before the claim.
 A claim is not re-entrant: a task that asks again for one it holds, or one the task that
@@ -12,15 +13,23 @@ started it holds, is a programming error (`ClaimNested`)."""
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator, Collection, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
+from typing import Any
 
-from server.core import leases
+from server.core import audit_label, label_scope, leases, naming, request_work
+from server.core.ch import op_named
+from server.core.diagnostics import private_work
 from server.core.errors import OverloadedError
+from server.erasure.domain.scopes import ERASED, PERSON_COLUMNS
+from server.knowledge.app import copy_freshness
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store.documents import DocumentRow
+from server.memory.app import labels as write_labels
+from server.memory.domain.labels import Pair
 from server.observability.otel import traced
 
 # The claim's key TTL: the block it covers gets 24 s of it, each statement 9 s.
@@ -37,8 +46,9 @@ _WAVE_MAX = 100  # not a setting: a bound on one statement's size
 
 
 def claim_name(org: str, namespace: str, source_uri: str) -> str:
-    """The key every build takes for the source."""
-    return f"knowledge-source:{org}:{namespace}:{source_uri}"
+    """The key every build takes for the source, the same for a namespace and its derived
+    shadow: a source has one current document across both names."""
+    return f"knowledge-source:{org}:{naming.target_of(namespace)}:{source_uri}"
 
 
 class ClaimNested(RuntimeError):
@@ -111,7 +121,8 @@ def claim_keys(
     return _holding(frozenset(claim_name(org, ns, u) for ns, u in keys), wait_s)
 
 
-def _busy(what: str) -> OverloadedError:
+def busy(what: str) -> OverloadedError:
+    """The 503 of a source another writer holds past the wait."""
     return OverloadedError(
         f"another write of {what} holds it; nothing was written. Retry in {BUSY_RETRY_AFTER_S} s.",
         retry_after_s=BUSY_RETRY_AFTER_S,
@@ -127,7 +138,7 @@ async def holding_source(
     2) when another holder keeps it past `wait_s`; nothing is written then."""
     async with claim_source(org, namespace, source_uri, wait_s=wait_s) as held:
         if not held:
-            raise _busy(source_uri)
+            raise busy(source_uri)
         yield
 
 
@@ -138,7 +149,7 @@ async def holding_sources(
     """`claim_sources`, raising as `holding_source` does."""
     async with claim_sources(org, namespace, source_uris, wait_s=wait_s) as held:
         if not held:
-            raise _busy(f"{len(set(source_uris))} documents")
+            raise busy(f"{len(set(source_uris))} documents")
         yield
 
 
@@ -171,33 +182,237 @@ def _active_names() -> set[str]:
 class Heads:
     # Each source's newest row, a deleted one included; None for a source with no row.
     rows: dict[str, DocumentRow | None]
-    # The sources whose newest row is not the one the write read before its claim.
+    # The sources whose newest row is at another version than the one the write read
+    # before its claim. An erasure's rewrite of a name in place moves none.
     moved: frozenset[str]
 
 
+def _names_person(row: DocumentRow | None) -> bool:
+    """Whether a column of `row` names a person (`PERSON_COLUMNS`): a user erasure writes
+    ERASED over such a name in place, so the row's version does not say it is as read."""
+    return row is not None and any(getattr(row, c) not in ("", ERASED) for c in PERSON_COLUMNS)
+
+
 async def heads_under_claim(
-    org: str, namespace: str, read: Mapping[str, DocumentRow | None]
+    org: str,
+    namespace: str,
+    read: Mapping[str, DocumentRow | None],
+    *,
+    unserved: Collection[str] = (),
 ) -> Heads:
     """Each source's head, read under its claim as an own write (`own_write` of
     `documents.get_many_by_uris`), for a write that read `read` before the claim
     (source_uri -> the row it read, None for none): one narrow read of every source's
     version, without its text, and the whole row read again only for the sources whose
-    version differs. A source that did not move answers the row the caller read."""
+    version differs and for those whose row as read names a person (`_names_person`),
+    so the write stores the names the source holds now. Any other source answers the row
+    the caller read. A source read whole is moved when its version is not the one read.
+    `unserved`: the sources whose row as read the caller's label scope does not admit,
+    each read whole as private work, under the op's name (`ch.op_named`), so the request's
+    counted statements show nothing of a row its caller cannot read: a write at an
+    address that held nothing when it read sends no such read unless a write landed there
+    since. It is decided from the row read before the claim, so two races shift one
+    counted statement: the caller's own write that replaced a hidden head since is read
+    as private work, and a hidden write landed since an empty read is read as counted
+    work."""
     # not served: a write's prior row; the write serves no text
     uris = list(read)
     versions = await documents_repo.document_heads(
         org, namespace, uris, deleted=True, own_write=True
     )
-    moved = [
+    whole = [
         u
         for u in uris
         if (versions[u].version if u in versions else 0) != documents_repo.version_of(read[u])
+        or _names_person(read[u])
     ]
+    hidden = [u for u in whole if u in unserved]
     fresh = await documents_repo.get_many_by_uris(
-        org, namespace, moved, include_superseded=True, own_write=True
+        org,
+        namespace,
+        [u for u in whole if u not in hidden],
+        include_superseded=True,
+        own_write=True,
     )
+    if hidden:
+        with private_work(logs_after=True), op_named():
+            fresh += await documents_repo.get_many_by_uris(
+                org, namespace, hidden, include_superseded=True, own_write=True
+            )
     again = {d.source_uri: d for d in fresh}
+    rows = {u: again.get(u) if u in whole else read[u] for u in uris}
+    version_of = documents_repo.version_of
     return Heads(
-        rows={u: again.get(u) if u in moved else read[u] for u in uris},
-        moved=frozenset(moved),
+        rows=rows,
+        moved=frozenset(u for u in whole if version_of(rows[u]) != version_of(read[u])),
     )
+
+
+async def document_pair(org: str, namespace: str, source_uri: str) -> Pair[DocumentRow]:
+    """The live document at `source_uri` under `namespace`'s target and under the target's
+    derived shadow, each read as an own write is, side by side, whatever the request's
+    label scope admits, split by that scope (`server.memory.domain.labels.pair_of`): the
+    one the request is served and the rest. A delete reads it under the address's claim,
+    the same for both names (`claim_name`). A write reads it before its claim, since the
+    label it computes from the served document decides where the write is stored and the
+    write is embedded before the claim: it reads the head it lands over, and the other
+    name's document it removes, again under the claim. A person's kept version of the
+    document is on the pair's kept side (`labels.document_pair`). The target's read counts
+    in the request and takes a document there that carries a removal its caller does not
+    hold, so in an org that may hold one the request holds its store figures back
+    (`request_work.withhold_store_parts_in`); the shadow's runs uncounted
+    (`documents._newest`)."""
+    # not served: a write's prior rows; the caller serves no text
+    await request_work.withhold_store_parts_in(org)
+    found = await asyncio.gather(
+        *(
+            documents_repo.get_one(org, name, source_uri, own_write=True)
+            for name in naming.key_names(namespace)
+        )
+    )
+    # The call's audit rows name the document it is served only to its label's readers.
+    return await write_labels.document_pair(org, namespace, [r for r in found if r is not None])
+
+
+async def served_document(
+    org: str,
+    namespace: str,
+    source_uri: str,
+    *,
+    include_superseded: bool = False,
+    own_write: bool = True,
+) -> DocumentRow | None:
+    """The document at `source_uri` the request is served under `namespace`'s target and
+    the target's derived shadow: of the head under each name, read side by side, the
+    newest the request's label scope of the target admits (`label_scope.admits`), as
+    `document_pair` serves it. The shadow is read only when the scope may read a row there
+    (`label_scope.reads_shadows`, a capped shadow included), as a search or a listing
+    reads it, since no other shadow row could be served. The shadow's read runs uncounted
+    in the request (`documents._newest`), so a row there the scope hides adds nothing to
+    the request's counted work; the target's, which takes its row whatever label columns
+    it carries, holds the request's store figures back by the scope and the org
+    (`request_work.withhold_store_parts_under`). `include_superseded` keeps a deleted
+    head, as `documents.get_one` does, served only when neither name holds a live document
+    the scope admits: a delete's tombstone outranks the live document under the other name
+    by version. Each head is read as an own write is unless `own_write` is False, for a
+    read that holds its own consistency (`documents.get_one`)."""
+    # served: hidden_text.served — knowledge.get serves the text of the row returned, which
+    # the scope admits, through it (`document_reads._get_output`)
+    target = naming.target_of(namespace)
+    scope = await label_scope.scope(org, [target])
+    await request_work.withhold_store_parts_under(org, scope)
+    found = await asyncio.gather(
+        *(
+            documents_repo.get_one(
+                org, name, source_uri, include_superseded=include_superseded, own_write=own_write
+            )
+            for name in (target, *label_scope.reads_shadows(scope, [target]))
+        )
+    )
+    admitted = (row for row in found if row is not None and label_scope.admits(row, scope))
+    served = max(admitted, key=lambda r: (r.superseded_at is None, r.version), default=None)
+    if served is not None:
+        # The call's audit rows name the document it is served only to its label's readers.
+        audit_label.note(served)
+    return served
+
+
+async def served_documents(
+    org: str, namespace: str, source_uris: Sequence[str]
+) -> dict[str, dict[str, Any]]:
+    """The live document at each of `source_uris` the request is served, by address, with
+    its version, revision and label columns alone (`documents_repo.head_reach`, as an own
+    write): one read of each name for every address, the names read at once. The heads
+    are split as a write's pair is (`write_labels.served_by`), not by `label_scope.admits`
+    as `served_document` chooses: a kept version is served to its person alone, none under
+    the per-item mode `none`, and a capped shadow's sets the loader did not read are read
+    by id, which a failure refuses. The shadow's read and that read by id run uncounted
+    in the request (`documents._newest`, `write_labels.with_capped_kept`); the target's
+    holds the request's store figures back by the scope and the org
+    (`request_work.withhold_store_parts_under`). A read that judges heads by
+    `label_scope.admits` uses `served_heads`. An address with no served document is
+    absent. Each one served is noted for the request's audit rows that name its address
+    (`audit_label.note`)."""
+    target = naming.target_of(namespace)
+    scope = await label_scope.scope(org, [target])
+    await request_work.withhold_store_parts_under(org, scope)
+    uris = list(dict.fromkeys(source_uris))
+    held: dict[str, list[dict[str, Any]]] = {}
+    for found in await asyncio.gather(
+        *(
+            documents_repo.head_reach(org, name, uris)
+            for name in (target, *label_scope.reads_shadows(scope, [target]))
+        )
+    ):
+        for uri, row in found.items():
+            held.setdefault(uri, []).append(row)
+    out: dict[str, dict[str, Any]] = {}
+    # Every address at once: a capped shadow's unknown sets take one read.
+    for uri, served in (await write_labels.served_by(org, held, scope)).items():
+        if served is not None:
+            out[uri] = served
+            audit_label.note({**served, "org": org, "source_uri": uri})
+    return out
+
+
+async def served_heads(
+    org: str,
+    namespace: str,
+    source_uris: Sequence[str],
+    *,
+    deleted: bool = True,
+    own_write: bool = True,
+    sized: bool = False,
+) -> dict[str, dict[str, Any]]:
+    """The head at each of `source_uris` the request is served, a deleted one included
+    unless `deleted` is False, by address, as `served_document` chooses one: of the newest
+    row under `namespace`'s target and under each derived shadow the scope may read, the
+    newest the request's label scope admits (`label_scope.admits`), a live one before any
+    deleted one. Each with its version, deletion, revision and label columns alone, and
+    with `sized` the UTF-8 bytes of its text (`documents_repo.head_reach`, as an own write
+    unless `own_write` is False): one read of each name for every address, the names read
+    at once. The rows are judged in process and no label set is read, and the shadows'
+    reads run uncounted in the request (`documents._newest`), so the work the request
+    counts is the same whatever a shadow holds at an address; the target's holds the
+    request's store figures back by the scope and the org
+    (`request_work.withhold_store_parts_under`). An address with no head the scope admits
+    is absent, as one that holds nothing. Each one served is noted for the request's audit
+    rows that name its address (`audit_label.note`)."""
+    target = naming.target_of(namespace)
+    scope = await label_scope.scope(org, [target])
+    await request_work.withhold_store_parts_under(org, scope)
+    uris = list(dict.fromkeys(source_uris))
+    found = await asyncio.gather(
+        *(
+            documents_repo.head_reach(
+                org, name, uris, deleted=deleted, own_write=own_write, sized=sized
+            )
+            for name in (target, *label_scope.reads_shadows(scope, [target]))
+        )
+    )
+    out: dict[str, dict[str, Any]] = {}
+    for uri in uris:
+        admitted = (
+            rows[uri] for rows in found if uri in rows and label_scope.admits(rows[uri], scope)
+        )
+        served = max(
+            admitted,
+            key=lambda r: (r.get("superseded_at") is None, int(r["version"])),
+            default=None,
+        )
+        if served is not None:
+            out[uri] = served
+            audit_label.note({**served, "org": org, "source_uri": uri})
+    return out
+
+
+async def served_document_heads(
+    org: str, namespace: str, source_uris: Sequence[str]
+) -> dict[str, dict[str, Any]]:
+    """The live head at each of `source_uris` that `knowledge.get` serves, by address, read
+    without its text, as `served_heads` serves it, with the UTF-8 bytes of its text
+    (`CONTENT_BYTES`), for each address the read of `namespace` does not withhold
+    (`copy_freshness.served`). The caller notes each head on the run's record beside the
+    reply's own rows (`citations.served_revision_heads`, `proposal_sources._documents`)."""
+    uris = await copy_freshness.served(org, namespace, list(dict.fromkeys(source_uris)))
+    return await served_heads(org, namespace, uris, deleted=False, sized=True)

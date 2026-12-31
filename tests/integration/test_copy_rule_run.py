@@ -18,7 +18,7 @@ import httpx
 import pytest
 
 from tests.integration._eventually import acl_change_adopted, wait_until
-from tests.integration._resources import decided_nothing_for_a_writer
+from tests.integration._resources import decided_nothing_for_a_writer, require_independent_review
 from tests.integration.test_copy_rule_preview import _Pair, ok, person, post
 
 _COPIES = """
@@ -48,7 +48,8 @@ ORDER BY ts
 class _Run(_Pair):
     """The pair of `test_copy_rule_preview.py` with an enabled rule. `alice` owns the
     rule and administers both namespaces, so only the independence rule refuses her own
-    accept; `bob` is another person who administers the destination."""
+    accept where the destination requires it; `bob` is another person who administers
+    the destination."""
 
     def __init__(self, base: str, ch: Any) -> None:
         super().__init__(base)
@@ -202,22 +203,27 @@ def test_proposals_name_the_source_namespace_and_rule(
     control_plane_url: str, ch_client: Any
 ) -> None:
     """Fails when `memory.proposals` answers another source namespace or rule than the
-    row the run stored, or names either for a proposal that is no copy."""
+    row the run stored, names either for a proposal that is no copy, or names the source
+    to a caller who does not read it."""
     pair = _proposed(control_plane_url, ch_client, "share/a", "share/b")
     own = {"agent": "w", "memory_key": "own/note", "value": "stand-up starts at ten"}
     ok(control_plane_url, pair.bob, "memory.set", {**pair.scope, **own, "proposed": True})
 
-    listed = ok(control_plane_url, pair.bob, "memory.proposals", pair.scope)["proposals"]
-    origins = {p["memory_key"]: (p["copied_from"], p["copy_rule"]) for p in listed}
+    def origins(token: str) -> dict[str, tuple[str, str]]:
+        listed = ok(control_plane_url, token, "memory.proposals", pair.scope)["proposals"]
+        return {p["memory_key"]: (p["copied_from"], p["copy_rule"]) for p in listed}
+
     held = pair.copies()
-    assert origins == {
-        **{
-            key: (row["from_namespace"], row["source_trace"].removeprefix("copy_rule:"))
-            for key, row in held.items()
-        },
-        "own/note": ("", ""),
+    stored = {
+        key: (row["from_namespace"], row["source_trace"].removeprefix("copy_rule:"))
+        for key, row in held.items()
     }
-    assert origins["share/a"] == origins["share/b"] == (pair.source, "shared@1")
+    assert origins(pair.alice) == {**stored, "own/note": ("", "")}
+    assert stored["share/a"] == stored["share/b"] == (pair.source, "shared@1")
+    # `bob` administers the destination and does not read the source: the rule is named,
+    # the source is not.
+    unnamed = {key: ("", rule) for key, (_, rule) in stored.items()}
+    assert origins(pair.bob) == {**unnamed, "own/note": ("", "")}
 
 
 def test_text_proposed_over_a_runs_proposal_names_no_source(
@@ -240,20 +246,37 @@ def test_text_proposed_over_a_runs_proposal_names_no_source(
     }
     assert (row["actor"], row["source_trace"]) == ("human:bob", "")
     assert row["content_sha256"] != ran["content_sha256"]
-    listed = ok(control_plane_url, pair.bob, "memory.proposals", pair.scope)["proposals"]
+    # Listed by `alice`, who reads the source, so a copy's source is named.
+    listed = ok(control_plane_url, pair.alice, "memory.proposals", pair.scope)["proposals"]
     origins = {p["memory_key"]: (p["copied_from"], p["copy_rule"]) for p in listed}
     assert origins == {"share/a": ("", ""), "share/b": (pair.source, "shared@1")}
 
 
-def test_the_owner_cannot_accept_what_the_rule_proposed(
+def test_the_owner_cannot_accept_what_the_rule_proposed_under_independent_review(
     control_plane_url: str, ch_client: Any
 ) -> None:
     pair = _proposed(control_plane_url, ch_client, "share/a")
+    require_independent_review(ch_client, pair.org, pair.team)
     r = pair.decide(pair.alice, "accept", "share/a")
     assert r.status_code == 200, r.text
     [result] = r.json()["results"]
     assert (r.json()["decided"], result["code"]) == (0, "not_independent")
     assert pair.copies()["share/a"]["status"] == "proposed"
+
+
+def test_where_the_rule_is_off_the_owner_accepts_it_and_attests_nothing(
+    control_plane_url: str, ch_client: Any
+) -> None:
+    """Fails when the owner, a person who administers the destination, cannot accept
+    what their rule proposed where its review rule is off, or when that acceptance
+    records them as its verifier or is not marked as their own."""
+    pair = _proposed(control_plane_url, ch_client, "share/a")
+    r = pair.decide(pair.alice, "accept", "share/a")
+    assert r.status_code == 200, r.text
+    [result] = r.json()["results"]
+    assert (r.json()["decided"], result["self_accepted"]) == (1, True), r.text
+    row = pair.copies()["share/a"]
+    assert (row["status"], row["verified_by"]) == ("active", "")
 
 
 def test_a_service_account_cannot_accept_it(
@@ -318,6 +341,47 @@ def test_an_accepted_copy_keeps_its_origin(control_plane_url: str, ch_client: An
     # The next run counts it as copied and writes nothing.
     answer = pair.real()
     assert (answer["applied"], answer["already_copied"], answer["rows"]) == (0, 1, [])
+    assert pair.copies()["share/a"] == after
+
+
+def test_a_pinned_copy_keeps_its_origin_and_stays_the_rules(
+    control_plane_url: str, ch_client: Any
+) -> None:
+    """A pin sends back the row a client read, without its trace, which the op refuses
+    from a caller, and names no class: the copy keeps both, and the rule's evaluation
+    still reads it as its copy."""
+    pair = _proposed(control_plane_url, ch_client, "share/a")
+    pair.decided("accept", "share/a")
+    before = pair.copies()["share/a"]
+    at = {**pair.scope, "agent": "-", "memory_key": "share/a"}
+    read = ok(control_plane_url, pair.bob, "memory.get", at)
+    assert (read["source_trace"], read["source_class"]) == ("copy_rule:shared@1", "imported")
+    sent = {name: read[name] for name in ("value", "memory_type", "tags", "entities")}
+    pin = {**at, **sent, "if_match_sha256": read["content_sha256"]}
+    out = ok(control_plane_url, pair.bob, "memory.pin", pin)
+    assert (out["pinned"], out["memory_id"]) == (True, before["memory_id"])
+
+    after = pair.copies()["share/a"]
+    kept = ("memory_id", "source_class", "source_trace", "from_id", "from_namespace")
+    assert {name: after[name] for name in kept} == {name: before[name] for name in kept}
+    assert (after["source_class"], after["source_trace"]) == ("imported", "copy_rule:shared@1")
+    assert (after["actor"], after["version"] > before["version"]) == ("human:bob", True)
+    served = ok(control_plane_url, pair.bob, "memory.get", at)
+    assert (served["pinned"], served["source_class"], served["source_trace"]) == (
+        True,
+        "imported",
+        "copy_rule:shared@1",
+    )
+    # The rule counts the pinned copy: once its source is gone, it is reported as a copy
+    # of the rule's whose source stopped matching.
+    source = {"org": pair.org, "namespace": pair.source, "agent": "w", "memory_key": "share/a"}
+    assert ok(control_plane_url, pair.alice, "memory.delete", source)["tombstoned"]
+    for answer in (pair.run().json(), pair.real()):
+        assert answer["reasons"] == {"stopped_matching": 1}
+        assert [
+            (r["memory_key"], r["status"], r["reason"], r["target_memory_id"])
+            for r in answer["rows"]
+        ] == [("share/a", "noop", "stopped_matching", before["memory_id"])]
     assert pair.copies()["share/a"] == after
 
 
@@ -738,7 +802,7 @@ def test_the_flow_runs_through_loom_call(
     pair.write("share/b", "the staging database is refreshed weekly")
     assert cli.main(["copy-rule", "run", "shared", "--apply", "--revision", "1", *scope]) == 0
     printed = capsys.readouterr().out
-    assert "applied 1" in printed and "  applied: share/b" in printed
+    assert "applied 1" in printed and "  share/b: proposed" in printed
     assert sorted(pair.copies()) == ["share/a", "share/b"]
 
 
@@ -775,8 +839,10 @@ def _run_subjects(rows: list[dict[str, Any]], field: str = "subject") -> list[di
 
 
 def _withheld(stored: dict[str, Any]) -> dict[str, Any]:
-    """`stored` as a reader of the destination alone gets it."""
-    return {**{name: stored[name] for name in _DESTINATION}, "source_counts": "withheld"}
+    """`stored` as a reader of the destination alone gets it: no source counts, and the
+    source namespace unnamed."""
+    kept = {name: stored[name] for name in _DESTINATION}
+    return {**kept, "from_namespace": "", "source_counts": "withheld"}
 
 
 def _run_recorded(control_plane_url: str, ch_client: Any) -> tuple[_Run, dict[str, Any]]:
@@ -824,12 +890,137 @@ def test_an_export_of_the_destination_withholds_source_counts_from_a_non_reader(
     assert _run_subjects(exported) == [stored]
 
 
-def test_a_snapshot_of_the_destination_withholds_source_counts(
+def test_a_snapshot_of_the_destination_withholds_source_counts_from_a_non_reader(
     control_plane_url: str, ch_client: Any
 ) -> None:
     pair, stored = _run_recorded(control_plane_url, ch_client)
-    # The payload is a file read later by people no scope check saw: the owner, who
-    # reads the source, gets the tail without its counts too.
-    for token in (pair.alice, pair.bob):
+    # The tail answers by the caller, as the snapshot's rows keep their lineage: the
+    # owner reads the source and gets the row whole.
+    for token, expected in ((pair.alice, stored), (pair.bob, _withheld(stored))):
         tail = ok(control_plane_url, token, "namespace.snapshot", pair.scope)["audit_tail"]
-        assert _run_subjects(tail, "subject_json") == [_withheld(stored)]
+        assert _run_subjects(tail, "subject_json") == [expected]
+
+
+@pytest.mark.parametrize("contributors", [1, 2])
+def test_team_publication_requires_two_passes_and_member_opt_in(
+    control_plane_url: str, ch_client: Any, contributors: int
+) -> None:
+    from server.settings import settings
+
+    pair = _Run(control_plane_url, ch_client)
+    registration = {**pair.scope, "owner_email": "bob", "curator_mode": "findings"}
+    ok(pair.base, pair.bob, "namespace.register", registration)
+    initial = ok(pair.base, pair.bob, "namespace.get", pair.scope)
+    assert initial["proposal_policy"]["promotion"] is None
+    rule = {
+        "topic": "runbook",
+        "key_prefix": "tips/",
+        "min_contributors": contributors,
+        "min_passes": 2,
+    }
+
+    request = {**registration, "proposal_policy": {"promotion": rule}}
+    if not settings.auth_actually_required():
+        assert post(pair.base, pair.bob, "namespace.register", request).status_code == 403
+        return
+    ok(pair.base, pair.bob, "namespace.register", request)
+    tags = ["share-with-team", "runbook", "auto-publish"]
+    members = ["alice", "carol"][:contributors]
+    for owner in members:
+        pair.source = "personal-" + owner
+        pair.alice = person(pair.org, [pair.source, pair.team], owner, "admin")
+        pair.write(
+            "tips/" + owner,
+            "Check the replica queue before a rollout.",
+            tags=tags,
+            memory_type="semantic",
+        )
+        pair.write("tips/notes", "A private note stays at the source.", tags=tags[:2])
+        pair.write(
+            "tips/preference", "I prefer brief reports.", tags=tags, memory_type="preference"
+        )
+        pair.enable(rule_id=owner, tags_all=tags)
+        answer = pair.real(rule_id=owner)
+        assert answer["applied"] == 1 and answer["reasons"]["private_lesson"] == 1
+    key = "tips/alice"
+    before = pair.copies()
+    assert list(before) == ["tips/" + owner for owner in members]
+    assert all(row["status"] == "proposed" for row in before.values())
+    for i in (1, 2):
+        run = ok(
+            pair.base,
+            pair.bob,
+            "run.begin",
+            {**pair.scope, "agent": "grader", "goal": f"review {i}", "session_id": f"grade-{i}"},
+        )
+        identity = {**pair.scope, "run_id": run["run_id"]}
+        ok(
+            pair.base,
+            pair.bob,
+            "run.complete",
+            {**identity, "status": "completed", "memories_used": [key]},
+        )
+        grade = ok(
+            pair.base, pair.bob, "run.grade", {**identity, "grade": "pass", "source": "maintainer"}
+        )
+        if i == 1:
+            assert not grade["proposals_decided"] and pair.copies() == before
+    assert grade["proposals_decided"] == [
+        {"memory_key": key, "passes": 2, "fails": 0, "decision": "accept"}
+    ]
+    copies = pair.copies()
+    assert sum(row["status"] == "active" for row in copies.values()) == 1
+    after = copies[key]
+    assert after["version"] > before[key]["version"]
+    assert after == {
+        **before[key],
+        "status": "active",
+        "requires_review": 0,
+        "version": after["version"],
+    }
+    assert not after["verified_by"]
+
+
+async def test_team_maintenance_previews_applies_and_recovers_a_demotion(
+    control_plane_url: str, ch_client: Any
+) -> None:
+    from datetime import UTC, datetime
+
+    from loom.agent import Agent
+    from loom.curator_rules import Rules
+    from loom.curator_run import run
+
+    from server.settings import settings
+
+    pair = _Run(control_plane_url, ch_client)
+    ok(pair.base, pair.bob, "namespace.register", {**pair.scope, "owner_email": "bob"})
+    ok(
+        pair.base,
+        pair.bob,
+        "memory.set",
+        {
+            **pair.scope,
+            "agent": "service",
+            "memory_key": "tips/check",
+            "memory_type": "episodic",
+            "value": "Checked the log size.",
+        },
+    )
+    rules = Rules.read(json.dumps({**pair.scope, "key_prefix": "tips/", "actions": ["episodic"]}))
+    async with Agent(
+        **pair.scope, agent="service", api_key=pair.bob, base_url=pair.base, auto_run=False
+    ) as agent:
+        if not settings.auth_actually_required():
+            # Without sign-in every namespace is the single user's own.
+            assert ok(pair.base, pair.bob, "namespace.get", pair.scope)["own"]
+            with pytest.raises(ValueError, match="active shared memory"):
+                await run(agent, now=datetime.now(UTC), rules=rules, apply=True)
+            return
+        preview = await run(agent, now=datetime.now(UTC), rules=rules)
+        assert preview["selected"] == 1 and preview["mode"] == "preview"
+        receipt = await run(agent, now=datetime.now(UTC), rules=rules, apply=True)
+        assert [(i["action"], i["result"]) for i in receipt["items"]] == [("expire", "applied")]
+        recovered = await run(agent, now=datetime.now(UTC), plan=receipt, recover=True, apply=True)
+        assert [(i["action"], i["result"]) for i in recovered["items"]] == [
+            ("clear_expiry", "applied")
+        ]

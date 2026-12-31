@@ -58,11 +58,12 @@ import math
 import os
 import re
 import statistics
+import sys
 import time
 import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 import httpx
 
@@ -70,14 +71,18 @@ from bench.judges import achat, is_claude
 
 try:
     from bench._gate import (
+        GoldProvenance,
         add_gate_arguments,
         flip_rate,
         gate_from_args,
         group_by,
         identical_share,
+        judge_context,
         labels_by_key,
         measurement_fields,
         printed_lines,
+        require_one_fingerprint,
+        rows_fingerprint,
     )
     from bench._gate import majority_label as _gate_majority_label
     from bench.answer_scoring import (
@@ -95,14 +100,18 @@ try:
     )
 except ModuleNotFoundError:  # `python bench/x.py` puts bench/ itself on sys.path
     from _gate import (  # type: ignore[no-redef]
+        GoldProvenance,
         add_gate_arguments,
         flip_rate,
         gate_from_args,
         group_by,
         identical_share,
+        judge_context,
         labels_by_key,
         measurement_fields,
         printed_lines,
+        require_one_fingerprint,
+        rows_fingerprint,
     )
     from _gate import majority_label as _gate_majority_label  # type: ignore[no-redef]
     from answer_scoring import (  # type: ignore[no-redef]
@@ -129,7 +138,13 @@ CATEGORY_NAMES: dict[int, str] = {
 COMPARABLE_CATEGORIES: frozenset[int] = frozenset({1, 2, 3, 4})
 
 _DEFAULT_READER_MODEL = os.environ.get("BENCH_READER_MODEL", "gpt-4.1-mini")
-_DEFAULT_JUDGE_MODEL = os.environ.get("BENCH_JUDGE_MODEL", "gpt-4.1")
+# The judge's fingerprint (bench/judge_configs.py) pins this literal, never the
+# environment's override.
+_PINNED_JUDGE_MODEL = "gpt-4.1"
+_DEFAULT_JUDGE_MODEL = os.environ.get("BENCH_JUDGE_MODEL") or _PINNED_JUDGE_MODEL
+# LoCoMo's question and answer annotations were written by people
+# (docs/benchmarks/methodology.md, Ground truth).
+GOLD: Final[GoldProvenance] = "person_written"
 _OPENAI_CHAT_URL = os.environ.get(
     "BENCH_OPENAI_CHAT_URL", "https://api.openai.com/v1/chat/completions"
 )
@@ -626,6 +641,9 @@ class QuestionResult:
     # ingest; 0 is a build that had turns and wrote nothing.
     ingest_errors: int = 0
     memories_written: int | None = None
+    # The fingerprint of the judge that labelled the row (bench/judge_configs.py with the
+    # run's judge model): --compare compares the rows of one judge only.
+    judge: str = ""
 
 
 @dataclass
@@ -1098,18 +1116,37 @@ async def _chat(
 ) -> str:
     # bench/judges.py shapes the request for the provider and model family
     # (reasoning models get output headroom and no temperature).
-    reply, u = await achat(
+    return await achat(
         client,
         model,
         prompt,
         max_tokens=max_tokens,
         system=system,
         api_key="" if is_claude(model) else api_key,
+        usage=usage,
     )
-    usage["tin"] += u["prompt_tokens"]
-    usage["tout"] += u["completion_tokens"]
-    usage["calls"] += 1
-    return reply
+
+
+async def judge_label(
+    client: httpx.AsyncClient,
+    model: str,
+    api_key: str,
+    *,
+    category: int,
+    question: str,
+    gold: str,
+    generated: str,
+    usage: dict[str, int],
+) -> tuple[str, str]:
+    """The judge's (label, reply) for one answer: CORRECT, WRONG, or ERROR for a reply
+    that names neither. Every caller (the run, the second judge and the calibration)
+    sends this request, so the judge they measure is the fingerprinted one."""
+    if category == 5:
+        prompt = _JUDGE_ADVERSARIAL_TEMPLATE.format(question=question, generated=generated)
+    else:
+        prompt = _JUDGE_TEMPLATE.format(question=question, gold=gold, generated=generated)
+    reply = await _chat(client, model, prompt, api_key, max_tokens=20, usage=usage)
+    return parse_judge_label(reply) or "ERROR", reply
 
 
 # ---------------------------------------------------------------- pipeline
@@ -1300,12 +1337,16 @@ async def answer_question(
                 )
                 answer_ms = int((time.perf_counter() - t1) * 1000)
                 abstained = _ABSTAIN_TEXT.lower()[:20] in generated.lower()
-        if category == 5:
-            prompt = _JUDGE_ADVERSARIAL_TEMPLATE.format(question=question, generated=generated)
-        else:
-            prompt = _JUDGE_TEMPLATE.format(question=question, gold=gold, generated=generated)
-        reply = await _chat(client, judge_model, prompt, api_key, max_tokens=20, usage=usage)
-        label = parse_judge_label(reply) or "ERROR"
+        label, reply = await judge_label(
+            client,
+            judge_model,
+            api_key,
+            category=category,
+            question=question,
+            gold=gold,
+            generated=generated,
+            usage=usage,
+        )
     except (httpx.HTTPError, KeyError, IndexError, ValueError) as e:
         label, reply = "ERROR", f"error: {e}"
     # Source recall needs hits that carry `session_id`; without any, the
@@ -1404,6 +1445,19 @@ def arm_namespace(prefix: str, arm: str, sample_id: str, nonce: str) -> str:
 def register_extra_for(arm: str) -> dict[str, Any] | None:
     """namespace.register fields for the arm: the conflict policy, or nothing."""
     return None if arm == POLICY_DEFAULT else {"default_conflict_policy": arm}
+
+
+def run_fingerprint(judge_model: str) -> str:
+    """This harness's judge fingerprint with a run's judge model, stamped on its rows."""
+    # Imported here: the registry imports this module to read the judge's inputs.
+    from bench.judge_configs import fingerprint_of
+
+    return fingerprint_of("locomo_qa", models=(judge_model,))
+
+
+def _column(rows: list[dict[str, str]], name: str) -> tuple[str, ...]:
+    """The distinct non-empty values of a column, in first-seen order."""
+    return tuple(dict.fromkeys(v for r in rows if (v := str(r.get(name) or ""))))
 
 
 def _load_rows(path: str) -> list[dict[str, str]]:
@@ -1642,8 +1696,24 @@ def compare_command(path_a: str, path_b: str, args: argparse.Namespace | None = 
     memory written (`memories_written` of 0), is a broken run of its file.
     Withheld: `paired_by` and the gate's record. Published: `paired_compare`
     over the rows the gate paired, so the report and the verdict read the same
-    questions."""
+    questions. Rows of two judge fingerprints, or rows that name none, are
+    refused with exit 2."""
     rows_a, rows_b = _load_rows(path_a), _load_rows(path_b)
+    args = args or argparse.Namespace()
+    try:
+        judge = judge_context(
+            args,
+            fingerprint=require_one_fingerprint(
+                {"judge": rows_fingerprint(rows_a, source=path_a), "source": path_a},
+                {"judge": rows_fingerprint(rows_b, source=path_b), "source": path_b},
+            ),
+            judge_models=_column(rows_a + rows_b, "judge_model"),
+            arms={path_a: _column(rows_a, "reader_model"), path_b: _column(rows_b, "reader_model")},
+            gold=GOLD,
+        )
+    except ValueError as e:
+        print(e, file=sys.stderr)
+        return 2
     report = paired_compare(rows_a, rows_b)
     # The gate reads the per-question MAJORITY labels (the `repeat_labels`
     # cells when the CSVs carry them), resampling whole conversations.
@@ -1668,9 +1738,10 @@ def compare_command(path_a: str, path_b: str, args: argparse.Namespace | None = 
         return out
 
     gate = gate_from_args(
-        args or argparse.Namespace(),
+        args,
         labels_by_key(rows_a, key=key),
         labels_by_key(rows_b, key=key),
+        judge=judge,
         clusters=group_by(rows_a, key=key, field="sample_id"),
         broken_a=broken(rows_a),
         broken_b=broken(rows_b),
@@ -1733,6 +1804,8 @@ def stamp_conversation(
 
 
 async def run(args: argparse.Namespace) -> int:
+    # Before anything is spent: the registry it reads can refuse the judge.
+    judge = run_fingerprint(args.judge_model)
     ask_json = json.loads(args.ask_json) if getattr(args, "ask_json", "") else None
     if args.reader == "ask" and int(getattr(args, "repeats", 1) or 1) > 1:
         # --repeats measures the reader's own variance; a served cache hit
@@ -1927,25 +2000,18 @@ async def run(args: argparse.Namespace) -> int:
             sj_sem = asyncio.Semaphore(max(1, args.qa_concurrency))
 
             async def _rejudge(r: QuestionResult) -> None:
-                if r.category == 5:
-                    prompt = _JUDGE_ADVERSARIAL_TEMPLATE.format(
-                        question=r.question, generated=r.generated
-                    )
-                else:
-                    prompt = _JUDGE_TEMPLATE.format(
-                        question=r.question, gold=r.gold, generated=r.generated
-                    )
                 async with sj_sem:
                     try:
-                        reply = await _chat(
+                        r.second_judge_label, _ = await judge_label(
                             client,
                             args.second_judge_model,
-                            prompt,
                             api_key,
-                            max_tokens=20,
+                            category=r.category,
+                            question=r.question,
+                            gold=r.gold,
+                            generated=r.generated,
                             usage=usage,
                         )
-                        r.second_judge_label = parse_judge_label(reply) or "ERROR"
                     except (httpx.HTTPError, KeyError, IndexError, ValueError):
                         r.second_judge_label = "ERROR"
 
@@ -1970,6 +2036,8 @@ async def run(args: argparse.Namespace) -> int:
                     {"org": args.org, "namespace": ns, "agent": "locomo-bench"},
                 )
 
+    for r in results:
+        r.judge = judge
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     with out.open("w", newline="") as f:
@@ -1992,6 +2060,7 @@ async def run(args: argparse.Namespace) -> int:
         "reader_model": args.reader_model if args.reader == "external" else "loom:memory.ask",
         "reader_prompt": args.reader_prompt if args.reader == "external" else "",
         "judge_model": args.judge_model,
+        "judge": judge,
         "search_mode": args.search_mode,
         "top_k": args.top_k,
         "embedding_model": next((r.embedding_model for r in results if r.embedding_model), ""),

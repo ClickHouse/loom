@@ -26,6 +26,8 @@ def _key(i: int, ns: str = "n") -> dict[str, Any]:
         "user_id": "u",
         "session_id": "s",
         "memory_key": f"k{i}",
+        "label_set_id": 0,
+        "reach_removed": [],
     }
 
 
@@ -195,13 +197,13 @@ async def _passes_failing(
         row = {"memory_type": "semantic", "version": 1, "content_sha256": ""}
         return [{**k, **row, "value": k["memory_key"]} for k in keys]
 
-    async def extract(value: str) -> list[str] | None:
+    async def extract(value: str) -> w.Named | None:
         attempts[value] = attempts.get(value, 0) + 1
         if fails(value, attempts[value]):
             if unparseable:
                 return None
             raise RuntimeError("provider unavailable")
-        return ["entity"]
+        return w.Named(["entity"], {})
 
     async def apply(items: Any, **kw: Any) -> dict[str, int]:
         return {}
@@ -213,7 +215,7 @@ async def _passes_failing(
     monkeypatch.setattr(memory_repo, "apply_entities_batch", apply)
     monkeypatch.setattr(w, "_extract", extract)
     monkeypatch.setattr(w, "namespaces_over_cap", under_cap)
-    monkeypatch.setattr(w, "emit_worker_cost_event_for", lambda **kw: None)
+    monkeypatch.setattr(w, "emit_split_cost_events", lambda *a, **kw: None)
     monkeypatch.setattr(w, "_heal_due", lambda: False)
     monkeypatch.setattr(settings, "entity_extract_pass_rows", 2)
     supervised = Passes("entity_extractor")

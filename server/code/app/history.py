@@ -7,9 +7,9 @@ Two narrow shapes, classified deterministically and unit-tested like
   number  — the query names an issue or PR: "issue 117585", "PR #114783",
             "what fixed #104969". `code_gh_items` says what the number is
             (issue / PR, state, title); `code_pr_history` supplies the PR's
-            own files (a PR number) or the merged PRs that close the issue
-            (`has(linked_issues, N)`, pruned by its bloom
-            index). A bare `#N` fires only next to a history phrase
+            own files (a PR number) or the merged PRs that close the issue,
+            found through their strong `fixes` links (`closing`). A bare `#N`
+            fires only next to a history phrase
             or in a very short query: mined issue titles say "regression
             after #104969" and backport titles say "Backport #95164 to
             25.10" — neither is a question about that number.
@@ -35,8 +35,9 @@ import logging
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, NamedTuple
 
+from server.code.app import closing
 from server.code.domain.units import CodeUnit, unit_from_chunk
 from server.code.store.index import CodeRepo
 from server.core import bm25
@@ -147,6 +148,14 @@ def _item_row(n: int, it: dict[str, Any] | None) -> dict[str, Any]:
     }
 
 
+class NumberedHistory(NamedTuple):
+    """The section for explicit number mentions, and the tracker namespace its items'
+    records were read from ("" when none was read)."""
+
+    section: dict[str, Any]
+    tracker: str
+
+
 async def history_for_numbers(
     repo: Any,
     org: str,
@@ -154,18 +163,26 @@ async def history_for_numbers(
     numbers: list[int],
     *,
     max_prs: int = 3,
-) -> dict[str, Any]:
+) -> NumberedHistory:
     """The section for explicit number mentions: item facts for every
     number, the PR row for a PR number, the merged PRs closing an issue
-    number (newest first). Three small reads, run together."""
+    number (newest first), each PR row with the issues it closes. Three small
+    reads run together, then the ledger rows of the closing PRs, then their
+    closed issues, the two closure reads under the caller's one set of link scopes."""
     nums = [int(n) for n in numbers if int(n) > 0][:_MAX_NUMBERS]
     if not nums:
-        return {}
-    items, own, linking = await asyncio.gather(
+        return NumberedHistory({}, "")
+    scopes = closing.LinkScopes()
+    items, own, closers = await asyncio.gather(
         repo.items_by_number(org, ns, nums),
         repo.prs_by_number(org, ns, nums),
-        repo.prs_linking_issue(org, ns, nums, limit=max(max_prs, 1) * len(nums)),
+        closing.closing_changes(org, ns, nums, scopes=scopes),
     )
+    among = sorted({c for changes in closers.values() for c in changes})
+    linking = (
+        await repo.prs_among(org, ns, among, limit=max(max_prs, 1) * len(nums)) if among else []
+    )
+    await closing.attach(org, ns, [*own.values(), *linking], scopes=scopes)
     prs: list[dict[str, Any]] = []
     seen: set[int] = set()
     for n in nums:
@@ -176,9 +193,9 @@ async def history_for_numbers(
     # PRs closing each issue, in the order the issues were named, newest first
     by_issue: dict[int, list[dict[str, Any]]] = {n: [] for n in nums}
     for r in linking:
-        linked = {int(x) for x in (r.get("linked_issues") or [])}
+        pr = int(r.get("pr_number") or 0)
         for n in nums:
-            if n in linked:
+            if pr in closers.get(n, ()):
                 by_issue[n].append(r)
     for n in nums:
         for r in by_issue[n]:
@@ -193,19 +210,26 @@ async def history_for_numbers(
     # test presence, the fixes / backports graph — from the tracker namespace bound to
     # this code namespace, as the current principal. Additive: unbound, unauthorized or
     # unknown adds nothing.
-    facts = await _tracker_facts(org, ns, nums)
+    tracker, facts = await _tracker_facts(org, ns, nums)
     for row in item_rows:
         fact = facts.get(int(row.get("number") or 0))
         if fact:
             row["tracker"] = fact
             if row.get("kind") == "unknown":
                 row["kind"] = fact.get("kind", "unknown")
-    return {
-        "intent": "number",
-        "numbers": nums,
-        "items": item_rows,
-        "prs": prs,
-    }
+    section = {"intent": "number", "numbers": nums, "items": item_rows, "prs": prs}
+    return NumberedHistory(section, tracker)
+
+
+def holds_tracker_records(section: dict[str, Any] | None) -> bool:
+    """Whether a history section, as built or as served, holds a tracker's record beside
+    one of its items: the tracker's text, read under the reading principal's grant
+    (`_tracker_facts`)."""
+    items = (section or {}).get("items") or []
+    return any(
+        isinstance(it, dict) and isinstance(it.get("tracker"), dict) and it["tracker"]
+        for it in items
+    )
 
 
 async def merged_prs_files(org: str, namespace: str, prs: Sequence[int]) -> dict[int, list[str]]:
@@ -215,19 +239,22 @@ async def merged_prs_files(org: str, namespace: str, prs: Sequence[int]) -> dict
     return {int(r["pr_number"]): [str(f) for f in r["files"]] for r in rows}
 
 
-async def _tracker_facts(org: str, ns: str, nums: list[int]) -> dict[int, dict[str, Any]]:
+async def _tracker_facts(
+    org: str, ns: str, nums: list[int]
+) -> tuple[str, dict[int, dict[str, Any]]]:
+    """(the tracker namespace read, its records of `nums`); ("", {}) when none was read."""
     try:
         from server.tracker.app.binding import authorized_tracker_namespace
         from server.tracker.app.facts import tracker_facts_for_numbers
 
         tracker_ns = await authorized_tracker_namespace(org, ns, hides_answer=False)
         if not tracker_ns:
-            return {}
-        return await tracker_facts_for_numbers(org, tracker_ns, nums)
+            return "", {}
+        return tracker_ns, await tracker_facts_for_numbers(org, tracker_ns, nums)
     except Exception as e:  # noqa: BLE001 — additive
         degradations.partial("tracker", "history_facts_dropped", e)
         logger.debug("qa history enrichment skipped: %s", e)
-        return {}
+        return "", {}
 
 
 async def history_for_phrase(
@@ -241,8 +268,8 @@ async def history_for_phrase(
     min_prs: int = 0,
 ) -> dict[str, Any]:
     """The section for a history phrasing: the top merged PRs by the history leg's
-    lexical score over the change text (the history leg's statement, pool = max_prs).
-    Two reads."""
+    lexical score over the change text (the history leg's statement, pool = max_prs),
+    each with the issues it closes. Two reads, then the closure of the rows served."""
     if not tokens:
         return {}
     dfs, n_prs = await repo.pr_corpus_stats(
@@ -262,11 +289,9 @@ async def history_for_phrase(
         pool=max(max_prs, 1),
         before=before,
     )
-    return {
-        "intent": "phrase",
-        "items": [],
-        "prs": [_pr_row(r, role="matched") for r in rows[: max(max_prs, 1)]],
-    }
+    served = rows[: max(max_prs, 1)]
+    await closing.attach(org, ns, served)
+    return {"intent": "phrase", "items": [], "prs": [_pr_row(r, role="matched") for r in served]}
 
 
 def section_tokens(section: dict[str, Any]) -> int:

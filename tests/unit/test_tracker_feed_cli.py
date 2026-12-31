@@ -8,6 +8,13 @@ import pytest
 
 from server.cli import tracker_feed as cli
 from server.core.github_values import FeedInputError
+from server.tracker.app import registry_sources
+
+
+@pytest.fixture(autouse=True)
+def _no_registry_read(monkeypatch):
+    """A run re-reads the self-service registry once connected; these fakes hold no row."""
+    monkeypatch.setattr(registry_sources, "refresh_db_sources", AsyncMock(return_value=[]))
 
 
 @pytest.fixture
@@ -32,6 +39,7 @@ def native_lifetime(monkeypatch):
     monkeypatch.setattr(provider_command, "load_active_configuration", AsyncMock())
     monkeypatch.setattr(provider_command, "_adopt_overrides", AsyncMock(return_value=True))
     monkeypatch.setattr(provider_command, "_finish_participant", finish)
+    monkeypatch.setattr(provider_command, "retire_dead_on_host", AsyncMock(return_value=0))
     monkeypatch.setattr(provider_command, "get_model_work_gate", lambda: model_gate)
     return SimpleNamespace(gate=gate, finishes=finishes)
 
@@ -44,16 +52,14 @@ def test_missing_credential_names_only_the_environment_variable(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_deployment_connect_failure_still_disconnects(monkeypatch):
+    from server.cli._ch import ClickHouseUnreachable
     from server.core import ch
 
     deployment = SimpleNamespace(
         connected=False, connect=AsyncMock(side_effect=OSError("failed")), disconnect=AsyncMock()
     )
     monkeypatch.setattr(ch, "get_client", lambda: deployment)
-    from server.settings import settings
-
-    monkeypatch.setattr(settings, "tracker_org", "team")
-    with pytest.raises(OSError):
+    with pytest.raises(ClickHouseUnreachable, match="failed"):
         await cli._run(SimpleNamespace(feed_command="init", org="team"))
     deployment.disconnect.assert_awaited_once()
 
@@ -134,17 +140,24 @@ def test_a_provider_failure_prints_its_fixed_text(monkeypatch, capsys, kind, tex
     assert capsys.readouterr().err == f"tracker feed refused: {text}\n"
 
 
-@pytest.mark.asyncio
-async def test_init_refuses_unusable_org_before_connecting(monkeypatch):
-    from server.core import ch
+def test_a_source_of_the_same_name_in_another_org_is_not_the_org_s(monkeypatch):
+    """`--source` names a source of `--org`: another org's source of that name is none."""
     from server.settings import settings
+    from server.tracker.domain import sources
+    from tests.unit._tracker_config import tracker_credentials_json, tracker_sources_json
 
-    connect = AsyncMock()
-    monkeypatch.setattr(settings, "tracker_org", "team")
-    monkeypatch.setattr(ch, "get_client", connect)
-    with pytest.raises(FeedInputError, match="configured tracker organization"):
-        await cli._run(SimpleNamespace(feed_command="init", org="other"))
-    connect.assert_not_called()
+    configured = tracker_sources_json({"acme/OPS": "open"}, org="acme", source="feed")
+    monkeypatch.setattr(settings, "tracker_sources_json", configured)
+    monkeypatch.setattr(
+        settings, "tracker_credentials_json", tracker_credentials_json(source="feed")
+    )
+    sources.reset_for_tests()
+    with pytest.raises(FeedInputError, match="'feed' is not a tracker source of org 'other'"):
+        cli._registered(SimpleNamespace(org="other", source="feed", writer_user="writer"))
+    endpoint, allowed, open_repos, reader = cli._registered(
+        SimpleNamespace(org="acme", source="feed", writer_user="writer")
+    )
+    assert (endpoint.key, allowed, open_repos, reader) == ("feed", {"acme/OPS"}, {"acme/OPS"}, "ro")
 
 
 @pytest.mark.asyncio
@@ -182,13 +195,110 @@ async def test_writer_refuses_record_engines_without_acknowledged_read_consisten
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("grants", "deletes"),
+    [
+        (["GRANT SELECT, INSERT, ALTER DELETE ON team_record.* TO writer"] * 2, True),
+        (["GRANT SELECT, INSERT ON team_record.* TO writer"] * 2, False),
+        # A delete granted to the user but not in force through its roles is not one.
+        (
+            [
+                "GRANT SELECT, INSERT, ALTER DELETE ON team_record.* TO writer",
+                "GRANT SELECT, INSERT ON team_record.* TO writer",
+            ],
+            False,
+        ),
+    ],
+)
+async def test_the_writer_may_delete_when_both_grant_listings_name_alter_delete(grants, deletes):
+    answers = iter(grants)
+
+    async def query_all(sql, params=None):
+        if sql.startswith("SHOW GRANTS"):
+            return [{"grant": next(answers)}]
+        return []
+
+    assert (
+        await cli._validate_writer(SimpleNamespace(query_all=query_all), "team_record") is deletes
+    )
+
+
+_RETENTION = (
+    "retention",
+    "--org",
+    "team",
+    "--writer-user",
+    "w",
+    "--source",
+    "s",
+    "--repo",
+    "acme/widgets",
+)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("flags", "called", "kwargs"),
+    [
+        (
+            ["--follow", "docs/records"],
+            "follow",
+            dict(allowed_repos={"acme/widgets"}, namespace="docs", name="records", deletes=True),
+        ),
+        (
+            ["--follow", "a/b/records"],
+            "follow",
+            dict(allowed_repos={"acme/widgets"}, namespace="a/b", name="records", deletes=True),
+        ),
+        (["--clear"], "unfollow", {}),
+    ],
+)
+async def test_retention_binds_or_clears_the_source_it_names(monkeypatch, flags, called, kwargs):
+    from server.tracker.app import github_feed as feed
+
+    record = object()
+    calls = {name: AsyncMock(return_value={"follows": None}) for name in ("follow", "unfollow")}
+    for name, call in calls.items():
+        monkeypatch.setattr(feed, name, call)
+    args = _parse(*_RETENTION, *flags)
+    allowed = {"acme/widgets"}
+    assert await cli._work(args, record, "owner", allowed, set(), None, True) == {"follows": None}
+    calls[called].assert_awaited_once_with(
+        record, org="team", owner_uuid="owner", repo="acme/widgets", **kwargs
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("value", ["records", "docs/", "/records"])
+async def test_retention_refuses_a_source_without_its_namespace(monkeypatch, value):
+    from server.tracker.app import github_feed as feed
+
+    follow = AsyncMock()
+    monkeypatch.setattr(feed, "follow", follow)
+    args = _parse(*_RETENTION, "--follow", value)
+    with pytest.raises(FeedInputError, match="<namespace>/<name>"):
+        await cli._work(args, object(), "owner", set(), set(), None, True)
+    follow.assert_not_awaited()
+
+
+def test_retention_takes_a_repository_and_exactly_one_of_follow_and_clear():
+    base = ["retention", "--org", "team", "--writer-user", "w", "--source", "s"]
+    for extra in (
+        ["--repo", "acme/widgets"],
+        ["--repo", "acme/widgets", "--follow", "docs/records", "--clear"],
+        ["--follow", "docs/records"],
+    ):
+        with pytest.raises(SystemExit):
+            _parse(*base, *extra)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("refusal", ["authority", "cell"])
 async def test_init_refuses_deployment_admission_before_record_or_write(
     monkeypatch, refusal, native_lifetime
 ):
     from server.cli import _ch
     from server.core import ch, pg, pg_profile
-    from server.settings import settings
     from server.tracker.app import github_feed as feed
     from server.tracker.store import github_feed as store
 
@@ -199,14 +309,13 @@ async def test_init_refuses_deployment_admission_before_record_or_write(
     )
     authority = AsyncMock(side_effect=admission_error if refusal == "authority" else None)
     held = AsyncMock(side_effect=admission_error if refusal == "cell" else None)
-    monkeypatch.setattr(settings, "tracker_org", "team")
     monkeypatch.setattr(ch, "get_client", lambda: deployment)
     monkeypatch.setattr(pg_profile, "check_configured", authority)
     monkeypatch.setattr(_ch, "check_orgs", held)
     monkeypatch.setattr(pg, "close_pool", AsyncMock())
     owner = AsyncMock(return_value="owner")
     monkeypatch.setattr(store, "database_uuid", owner)
-    external = AsyncMock(return_value=record)
+    external = AsyncMock(return_value=(record, False))
     monkeypatch.setattr(cli, "_connection", external)
     initialize = AsyncMock()
     monkeypatch.setattr(feed, "initialize", initialize)
@@ -239,7 +348,6 @@ async def test_init_checks_actual_deployment_before_external_record_and_closes_b
 ):
     from server.cli import _ch
     from server.core import ch, hosts, pg, pg_profile
-    from server.settings import settings
     from server.tracker.app import github_feed as feed
     from server.tracker.store import github_feed as store
 
@@ -283,7 +391,6 @@ async def test_init_checks_actual_deployment_before_external_record_and_closes_b
         disconnect=AsyncMock(side_effect=record_disconnect),
     )
     checked = AsyncMock(side_effect=authority)
-    monkeypatch.setattr(settings, "tracker_org", "team")
     monkeypatch.setattr(ch, "get_client", lambda: deployment)
     monkeypatch.setattr(ch, "ExternalCHClient", lambda **kwargs: record)
     monkeypatch.setattr(pg_profile, "check_configured", checked)
@@ -372,7 +479,6 @@ def test_documents_passes_its_flags_to_the_feed_and_prints_the_report(
 ):
     from server.cli import _ch
     from server.core import ch, pg, pg_profile
-    from server.settings import settings
     from server.tracker.app import github_feed as feed
     from server.tracker.store import github_feed as store
 
@@ -380,15 +486,14 @@ def test_documents_passes_its_flags_to_the_feed_and_prints_the_report(
     record = SimpleNamespace(disconnect=AsyncMock())
     endpoint = SimpleNamespace(host="record.example", database="record", port=8443, secure=True)
     allowed = {"team/project", "team/other"}
-    monkeypatch.setattr(settings, "tracker_org", "team")
     monkeypatch.setattr(ch, "get_client", lambda: deployment)
     monkeypatch.setattr(pg_profile, "check_configured", AsyncMock())
     monkeypatch.setattr(_ch, "check_orgs", AsyncMock())
     monkeypatch.setattr(pg, "close_pool", AsyncMock())
     monkeypatch.setattr(store, "database_uuid", AsyncMock(return_value="owner"))
-    registered = AsyncMock(return_value=(endpoint, allowed, set(), "reader"))
+    registered = Mock(return_value=(endpoint, allowed, set(), "reader"))
     monkeypatch.setattr(cli, "_registered", registered)
-    connection = AsyncMock(return_value=record)
+    connection = AsyncMock(return_value=(record, False))
     monkeypatch.setattr(cli, "_connection", connection)
     report = {
         "schema_version": 4,
@@ -408,7 +513,7 @@ def test_documents_passes_its_flags_to_the_feed_and_prints_the_report(
     )
     assert args.func(args) == 0
 
-    registered.assert_awaited_once_with(args)
+    registered.assert_called_once_with(args)
     connection.assert_awaited_once_with(args, endpoint, deployment)
     documents.assert_awaited_once_with(
         record, org="team", owner_uuid="owner", repo=repo, allowed_repos=allowed, rebuild=rebuild
@@ -435,25 +540,21 @@ def test_configure_provider_selects_the_default_credential_variable():
     assert not hasattr(_parse("sync", *base[1:], "--repo", "acme/ENG"), "provider")
 
 
-@pytest.mark.asyncio
-async def test_registered_source_reports_repositories_in_standard_namespaces(monkeypatch):
-    from server.settings import settings
-    from server.tracker.app import registry_sources
+def test_registered_source_reports_repositories_in_standard_namespaces(monkeypatch):
     from server.tracker.domain import sources
 
     entries = {
-        "open": sources.NamespaceEntry("open", "feed", ("acme/OPS",), False),
-        "closed": sources.NamespaceEntry("closed", "feed", ("acme/ENG",), True),
-        "elsewhere": sources.NamespaceEntry("elsewhere", "other", ("acme/HR",), False),
+        "open": sources.NamespaceEntry("acme", "open", "feed", ("acme/OPS",), False),
+        "closed": sources.NamespaceEntry("acme", "closed", "feed", ("acme/ENG",), True),
+        "elsewhere": sources.NamespaceEntry("acme", "elsewhere", "other", ("acme/HR",), False),
     }
     endpoint = SimpleNamespace(mapping_json="")
-    monkeypatch.setattr(settings, "tracker_org", "acme")
-    monkeypatch.setattr(registry_sources, "refresh_db_sources", AsyncMock())
-    monkeypatch.setattr(sources, "endpoint", lambda name: endpoint)
-    monkeypatch.setattr(sources, "credentials_for", lambda name: ("reader", "secret"))
-    monkeypatch.setattr(sources, "namespace_entries", lambda: entries)
+    monkeypatch.setattr(sources, "key_for", lambda org, name: name if org == "acme" else None)
+    monkeypatch.setattr(sources, "endpoint", lambda key: endpoint)
+    monkeypatch.setattr(sources, "credentials_for", lambda key: ("reader", "secret"))
+    monkeypatch.setattr(sources, "namespace_entries_for", lambda org: entries)
     args = SimpleNamespace(org="acme", source="feed", writer_user="writer")
-    assert await cli._registered(args) == (
+    assert cli._registered(args) == (
         endpoint,
         {"acme/OPS", "acme/ENG"},
         {"acme/OPS"},
@@ -488,6 +589,7 @@ def test_tracker_feed_help_describes_every_command_and_argument():
         "sync",
         "documents",
         "ignore",
+        "retention",
     ]
     for name, command in feed_commands.choices.items():
         for action in command._actions:

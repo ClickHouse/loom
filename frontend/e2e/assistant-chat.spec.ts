@@ -1,6 +1,6 @@
 import { expect, test, type Page, type Request } from "@playwright/test";
 import { violations } from "./axe";
-import { installApi, NAMESPACE } from "./fixtures";
+import { installApi, NAMESPACE, namespaceInfo, posted } from "./fixtures";
 
 // The Ask AI panel's chat, opened from its launcher, against a fake chat route: the answer
 // arrives as the server-sent chunks `POST /v1/assistant/chat/completions` streams (OpenAI's
@@ -8,7 +8,8 @@ import { installApi, NAMESPACE } from "./fixtures";
 // envelope. The answer carries every Markdown form the chat draws, a table wider than a
 // phone, HTML and an image that must stay text, and citations, each drawn as its number;
 // the checked ones follow in its Sources, led by the same numbers, from the stream's last
-// `loom.citations` event.
+// `loom.citations` event, which also says what the answer read. The namespace has no
+// default answer set, so each question names none besides it.
 
 const SCREENSHOT = process.env.ASSISTANT_CHAT_SCREENSHOT;
 
@@ -55,27 +56,79 @@ const CITATIONS = [
   },
 ];
 
-/** The answer as the route streams it: a few chunks, usage, its checked citations, then the end. */
-function streamed(text: string): string {
+/** A bar chart over a query result the answer ran, as a `loom.chart` event carries one. */
+const CHART = {
+  title: "Invoices by month",
+  mark: "bar",
+  x: "month",
+  y: "invoices",
+  color: null,
+  receipt: "sha256:ab12/40",
+  points: 3,
+  lower_bound: false,
+  spec: {
+    $schema: "https://vega.github.io/schema/vega-lite/v5.json",
+    title: "Invoices by month",
+    data: {
+      values: [
+        { x: "2026-01", y: 120 },
+        { x: "2026-02", y: 95 },
+        { x: "2026-03", y: 140 },
+      ],
+    },
+    mark: { type: "bar" },
+    encoding: {
+      x: { field: "x", type: "ordinal", sort: null, title: "month" },
+      y: { field: "y", type: "quantitative", title: "invoices" },
+    },
+  },
+};
+
+/** A page of Loom's documentation, whose row opens in a new tab and says so in a visually
+ *  hidden label. */
+const HELP = {
+  kind: "help",
+  text: "[help:reference/configuration.md]",
+  verified: true,
+  reason: "",
+  ref: "reference/configuration.md",
+};
+
+/** The answer as the route streams it: a few chunks, usage, its charts, its checked citations,
+ *  then the end. */
+function streamed(text: string, charts: object[] = [], citations: object[] = CITATIONS): string {
   const pieces = text.match(/[\s\S]{1,40}/g) ?? [];
   const events = pieces.map((p) => ({ id: "chatcmpl-1", choices: [{ index: 0, delta: { content: p } }] }));
   events.push({ id: "chatcmpl-1", choices: [], usage: { prompt_tokens: 900, completion_tokens: 120 } } as never);
-  events.push({ object: "loom.citations", id: "chatcmpl-1", choices: [], citations: CITATIONS } as never);
+  for (const chart of charts) events.push({ object: "loom.chart", id: "chatcmpl-1", choices: [], chart } as never);
+  events.push({
+    object: "loom.citations",
+    id: "chatcmpl-1",
+    choices: [],
+    citations,
+    namespaces_read: [NAMESPACE],
+    namespaces_unread_count: 0,
+  } as never);
   return `${events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join("")}data: [DONE]\n\n`;
 }
 
-/** A page with the panel open on an empty chat: readiness reports the assistant ready, and
- *  the Ask AI button opens it. */
+/** A page with the panel open on an empty chat: readiness reports the assistant ready, the
+ *  Ask AI button opens it, and its Reads chip has read the namespace's settings, so a
+ *  question names the set the chip shows. */
 async function openChat(page: Page) {
   await installApi(page);
   await page.route("**/v1/health/ready", (r) =>
     r.fulfill({ status: 200, json: { ready: true, checks: { assistant: { ok: true, required: false } } } }),
+  );
+  await page.route("**/v1/namespace.get", (route) =>
+    route.fulfill({ json: namespaceInfo(String(posted(route).namespace)) }),
   );
   await page.goto("/memories");
   await expect(page.locator("main h1").first()).toBeVisible();
   await expect(launcher(page)).toBeVisible();
   await launcher(page).click();
   await expect(page.getByRole("textbox", { name: "Question" })).toBeFocused();
+  await expect(panel(page).getByRole("button", { name: /^Reads:/ })).toHaveText(`Reads: ${NAMESPACE}`);
 }
 
 const launcher = (page: Page) => page.locator('[data-focus-key="assistant-launcher"]');
@@ -116,6 +169,7 @@ for (const width of [1400, 375]) {
       expect(request.postDataJSON()).toEqual({
         stream: true,
         messages: [{ role: "user", content: `${ON_MEMORIES}How does billing run?` }],
+        loom: { citation_retry: true, clarify: true, namespaces: [] },
       });
 
       await expect(chat.locator("strong", { hasText: "Billing" })).toBeVisible();
@@ -126,8 +180,16 @@ for (const width of [1400, 375]) {
       await expect(chat).toContainText("schedule.py 3.");
       await expect(chat).toContainText('<img src="https://evil.example/x.png">');
       expect(await chat.locator("img").count()).toBe(0);
-      expect(await chat.locator("a:not([href^='#'])").count()).toBe(0);
+      // The answer's text links nothing but its citation numbers: the one other link is the
+      // cited document's, in its Sources, to the document in the Library.
       const sources = chat.getByRole("list", { name: "Sources" });
+      expect(await chat.locator("a:not([href^='#'])").count()).toBe(1);
+      await expect(
+        sources.getByRole("link", { name: "https://example.com/specs/billing.pdf § Retries" }),
+      ).toHaveAttribute(
+        "href",
+        `/library?namespace=${NAMESPACE}&doc=${encodeURIComponent("https://example.com/specs/billing.pdf")}`,
+      );
       await expect(sources.getByRole("listitem")).toHaveCount(4);
       await expect(sources.getByRole("listitem").first()).toHaveText("1. billing/invoices");
       const one = chat.getByRole("link", { name: "Source 1" });
@@ -140,6 +202,50 @@ for (const width of [1400, 375]) {
       expect(overflow).toBeLessThanOrEqual(0);
       expect(await violations(page)).toEqual([]);
       if (SCREENSHOT && width === 1400) await panel(page).screenshot({ path: SCREENSHOT });
+    });
+
+    test("a long chat scrolls in the panel and never the page", async ({ page }) => {
+      await openChat(page);
+      const body = streamed(`${ANSWER} ${HELP.text}`, [], [...CITATIONS, HELP]);
+      await page.route("**/v1/assistant/chat/completions", (r) =>
+        r.fulfill({ status: 200, contentType: "text/event-stream", body }),
+      );
+      for (const n of [1, 2, 3]) {
+        await ask(page, `How does billing run? (${n})`);
+        await expect(conversation(page).getByRole("link", { name: /opens in a new tab/ })).toHaveCount(n);
+      }
+      const transcript = page.getByTestId("assistant-transcript");
+      expect(await transcript.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeGreaterThan(0);
+      // The header and the rail stay put: nothing in the chat makes the document scroll.
+      const moved = await page.evaluate(() => {
+        window.scrollTo(0, 1_000_000);
+        return { by: window.scrollY, over: document.documentElement.scrollHeight - window.innerHeight };
+      });
+      expect(moved).toEqual({ by: 0, over: 0 });
+    });
+
+    test("an answer's chart draws its text at 10 px or more", async ({ page }) => {
+      await openChat(page);
+      await page.route("**/v1/assistant/chat/completions", (r) =>
+        r.fulfill({
+          status: 200,
+          contentType: "text/event-stream",
+          body: streamed("Invoices rose in March.", [CHART]),
+        }),
+      );
+      await ask(page, "How many invoices a month?");
+      const figure = conversation(page).getByRole("figure");
+      await expect(figure.getByRole("img", { name: "Bar chart of invoices by month, 3 points." })).toBeVisible();
+      // The size each label is drawn at on the page: its font size times the drawing's scale.
+      const sizes = await figure
+        .locator("svg text")
+        .evaluateAll((texts) =>
+          texts.map(
+            (t) => parseFloat(getComputedStyle(t).fontSize) * ((t as SVGGraphicsElement).getScreenCTM()?.a ?? 0),
+          ),
+        );
+      expect(sizes.length).toBeGreaterThan(0);
+      expect(Math.min(...sizes)).toBeGreaterThanOrEqual(10);
     });
   });
 }
@@ -159,10 +265,11 @@ test("each turn sends the whole conversation", async ({ page }) => {
   expect(bodies[1]).toEqual({
     stream: true,
     messages: [
-      { role: "user", content: `${ON_MEMORIES}Who owns billing?` },
-      { role: "assistant", content: "Answer 1." },
+      { role: "user", content: `${ON_MEMORIES}Who owns billing?`, speaker: "asker" },
+      { role: "assistant", content: "Answer 1.", speaker: "assistant" },
       { role: "user", content: `${ON_MEMORIES}Since when?` },
     ],
+    loom: { citation_retry: true, clarify: true, namespaces: [] },
   });
 });
 
@@ -178,8 +285,26 @@ test("a refusal before the stream and an error event inside it are shown in the 
           detail: { code: "OVERLOADED", message: "the assistant is already answering 4 questions", retry_after_s: 5 },
         },
       });
-    // The route's one error inside a stream ends it: no [DONE] follows.
-    const error = { code: "ASSISTANT_UPSTREAM_FAILED", message: "the model provider answered HTTP 400" };
+    // The route's one error inside a stream ends it: no [DONE] follows. As
+    // runtime.error_event sends it: a provider's refusal of the request (a 400) is not
+    // retryable; a provider that fails (a 502) is, after 5 s.
+    const error =
+      n === 2
+        ? {
+            code: "ASSISTANT_UPSTREAM_FAILED",
+            message: "the model provider answered HTTP 400",
+            category: "configuration",
+            retryable: false,
+            status: 503,
+          }
+        : {
+            code: "ASSISTANT_UPSTREAM_FAILED",
+            message: "the model provider answered HTTP 502",
+            category: "dependency",
+            retryable: true,
+            retry_after_s: 5,
+            status: 503,
+          };
     return r.fulfill({
       status: 200,
       contentType: "text/event-stream",
@@ -194,10 +319,20 @@ test("a refusal before the stream and an error event inside it are shown in the 
   await expect(page.getByRole("textbox", { name: "Question" })).toHaveValue("Who owns billing?");
   await page.getByRole("button", { name: "Ask", exact: true }).click();
   // The server's reason; it did not mark it retryable, so the alert offers no Retry.
-  const failed = page.getByRole("alert").filter({ hasText: "The assistant could not finish this answer:" });
-  await expect(failed).toContainText("the model provider answered HTTP 400. Your question is kept.");
-  await expect(failed.getByRole("button", { name: "Retry" })).toHaveCount(0);
+  const refused = page.getByRole("alert").filter({ hasText: "the model provider answered HTTP 400" });
+  await expect(refused).toContainText(
+    "The assistant could not finish this answer: the model provider answered HTTP 400. Your question is kept.",
+  );
+  await expect(refused.getByRole("button", { name: "Retry" })).toHaveCount(0);
   await expect(conversation(page)).toContainText("Partly");
+  // A provider that failed may pass later: the alert offers Retry, with no advice to wait.
+  await ask(page, "Who runs billing?");
+  const failed = page.getByRole("alert").filter({ hasText: "the model provider answered HTTP 502" });
+  await expect(failed).toContainText(
+    "The assistant could not finish this answer: the model provider answered HTTP 502. Your question is kept.",
+  );
+  await expect(failed).not.toContainText("Try again in");
+  await expect(failed.getByRole("button", { name: "Retry" })).toBeVisible();
 });
 
 test("Stop aborts the request", async ({ page }) => {
@@ -295,7 +430,7 @@ for (const width of [360, 400]) {
         ask: true,
         newShown: false,
         small: [],
-        items: ["Memories", "Library", "Runs", "More"].map((text) => ({ text, big: true })),
+        items: ["Memories", "Documents", "Runs", "More"].map((text) => ({ text, big: true })),
       });
     });
 
@@ -388,7 +523,7 @@ test("at 390 px, Ask about this in the document preview opens the sheet, which B
     r.fulfill({ status: 200, json: { ready: true, checks: { assistant: { ok: true, required: false } } } }),
   );
   const uri = "docs/runbooks/handbook-000.md";
-  await page.goto(`/library?doc=${encodeURIComponent(uri)}`, { waitUntil: "domcontentloaded" });
+  await page.goto(`/documents?doc=${encodeURIComponent(uri)}`, { waitUntil: "domcontentloaded" });
   const preview = page.getByRole("dialog", { name: "Runbook 0: lane 0 recovery" });
   const ask = preview.getByRole("button", { name: "Ask AI about this document" });
   await expect(ask).toHaveText("Ask about this");
@@ -398,7 +533,7 @@ test("at 390 px, Ask about this in the document preview opens the sheet, which B
   await expect(field).toBeFocused();
   await expect(panel(page)).toHaveAttribute("data-mode", "sheet");
   await expect(panel(page).getByTestId("assistant-page-chip")).toHaveText(
-    "Includes: Library · document Runbook 0: lane 0 recovery",
+    "Includes: Documents · document Runbook 0: lane 0 recovery",
   );
   expect(await page.evaluate(() => (history.state as { loomSheet?: boolean } | null)?.loomSheet)).toBe(true);
   expect(await violations(page)).toEqual([]);
@@ -406,5 +541,5 @@ test("at 390 px, Ask about this in the document preview opens the sheet, which B
   expect(overflow).toBeLessThanOrEqual(0);
   await page.goBack();
   await expect(panel(page)).toBeHidden();
-  await expect(page.locator("main h1").first()).toHaveText("Library");
+  await expect(page.locator("main h1").first()).toHaveText("Documents");
 });

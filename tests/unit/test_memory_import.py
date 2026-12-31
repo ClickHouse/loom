@@ -10,6 +10,7 @@ not refused.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import sys
@@ -19,6 +20,7 @@ from typing import Any
 
 import pydantic
 import pytest
+from loom.memory import COALESCE_MAX_BATCH
 
 import server.memory.store as memory_repo
 from server.core.datetimes import naive_utc_now
@@ -27,18 +29,26 @@ from server.memory.api.models_bulk import (
     REFUSED,
     REJECTED_BEFORE,
     MemoryBulkSetInput,
+    MemoryBulkSetOutput,
     _BulkSetEntry,
+    _BulkSetResult,
 )
+from server.memory.api.models_crud import MemorySetOutput
 from server.memory.api.models_import import MAX_IMPORT_ENTRIES, MemoryImportInput
+from server.memory.app import bulk_labels, labels
 from server.memory.app import bulk_set as _bulk_set_mod
 from server.memory.app import memory_import as _import_mod
 from server.memory.app.memory_import import handle_memory_import
+from server.memory.domain import temporal_sql
 from server.memory.domain.conflicts import ConflictPeer, ConflictResult
 from server.memory.domain.embed_text import embedding_texts
 from server.memory.domain.excerpt import EXCERPT_LIMIT, build_excerpt
 from server.memory.domain.import_keys import import_key, is_import_key
+from server.memory.domain.labels import LabelSet
+from server.memory.domain.set_chunk_session import SetChunks
 from server.memory.domain.temporal_sql import LIVE_STATUSES
 from server.operations.base import Role
+from server.settings import settings
 from tests.unit.bulk_stubs import BatchEmbedder, StubCH, no_delete_in_flight, wire_stubs
 from tests.unit.memory_rows import projection_row
 
@@ -102,8 +112,14 @@ class _StoreCH(StubCH):
         rows = [*self.rows, *sent]
         if params is None:
             return rows
-        ident = (params["org"], params["ns"], params["agent"], params["uid"])
-        return [r for r in rows if (r["org"], r["namespace"], r["agent"], r["user_id"]) == ident]
+        # The identity dedup names its namespaces as the label scope's names list.
+        names = params.get("lk_n") or [params["ns"]]
+        ident = (params["org"], params["agent"], params["uid"])
+        return [
+            r
+            for r in rows
+            if (r["org"], r["agent"], r["user_id"]) == ident and r["namespace"] in names
+        ]
 
     async def query_all(
         self, sql: str, params: dict[str, Any] | None = None
@@ -133,6 +149,7 @@ class _StoreCH(StubCH):
             heads = _newest(self._stored(params), _identity)
             return [
                 {
+                    "namespace": r["namespace"],
                     "head_sha": r["content_sha256"],
                     "session_id": r["session_id"],
                     "memory_key": r["memory_key"],
@@ -159,6 +176,7 @@ class _StoreCH(StubCH):
                 "head_status": r["status"],
                 "head_sha256": r["content_sha256"],
                 "head_sensitivity": r.get("sensitivity", ""),
+                "head_valid_to": r.get("valid_to"),
             }
             for r in _newest(asked, lambda r: r["memory_key"])
         ]
@@ -346,6 +364,171 @@ async def test_a_restatement_of_an_imported_key_is_embedded_as_the_import_was(ha
     assert (embedding["content_excerpt"], embedding["memory_key_embedding_dim"]) == (stored, 0)
 
 
+# ---- a long item ------------------------------------------------------------
+
+# About 5 KB of notes whose one distinctive term sits past the excerpt.
+_LONG_ITEM = (
+    "\n\n".join(
+        f"Note {i}: the nightly export retried its upload and the queue drained by morning."
+        for i in range(60)
+    )
+    + "\n\nThe export bucket is named saffron-ledger."
+)
+_UNSTORED = "Embedder down: "
+
+
+@pytest.fixture
+def chunk_writes(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, dict[str, Any]]]:
+    """Each chunk write the batch asks for: the write and the row it is over. A write
+    over a value holding `_UNSTORED` stores no chunk, as one whose embedder failed."""
+    calls: list[tuple[Any, dict[str, Any]]] = []
+
+    async def _write(input: Any, *, head: dict[str, Any], **_: Any) -> int:
+        calls.append((input, head))
+        return 0 if _UNSTORED in input.value else 1
+
+    monkeypatch.setattr("server.memory.app.set_chunks.write_set_chunks_fail_open", _write)
+    return calls
+
+
+@pytest.mark.asyncio
+async def test_a_long_item_is_also_cut_into_chunks_over_its_row(harness, chunk_writes) -> None:
+    """An item its excerpt does not hold whole is written as memory.set writes a long value:
+    the row, then its chunks under its key, in the caller's identity and labelled as the
+    row; a short item writes none."""
+    assert "saffron" not in build_excerpt(json.dumps(_LONG_ITEM), memory_key=import_key("x"))
+    ch = _StoreCH()
+    harness(ch)
+    out = await handle_memory_import(_input({"value": _LONG_ITEM}, {"value": "Likes tea."}))
+    assert _outcomes(out) == [("written", ""), ("written", "")]
+    assert (out.chunked, out.clipped) == (1, 0)
+    rows = {r["memory_key"]: r for r in ch.rows_for("loom.memory")}
+    ((write, head),) = chunk_writes
+    assert head == rows[import_key(_LONG_ITEM)]
+    assert {k: getattr(write, k) for k in (*_IDENT, "memory_key", "memory_type", "value")} == {
+        **_IDENT,
+        "memory_key": import_key(_LONG_ITEM),
+        "memory_type": "semantic",
+        "value": _LONG_ITEM,
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_dry_run_counts_a_long_item_and_writes_no_chunk(harness, chunk_writes) -> None:
+    ch = _StoreCH()
+    harness(ch)
+    out = await handle_memory_import(
+        _input({"value": _LONG_ITEM}, {"value": "Likes tea."}, dry_run=True)
+    )
+    assert _outcomes(out) == [("written", ""), ("written", "")]
+    assert (out.chunked, out.clipped) == (1, 0)
+    assert chunk_writes == [] and ch.insert_calls == []
+
+
+@pytest.mark.asyncio
+async def test_an_item_past_the_chunk_cap_counts_as_clipped(
+    harness, chunk_writes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "memory_set_chunk_max_chunks", 2)
+    ch = _StoreCH()
+    harness(ch)
+    dry = await handle_memory_import(_input({"value": _LONG_ITEM}, dry_run=True))
+    out = await handle_memory_import(_input({"value": _LONG_ITEM}))
+    assert (dry.chunked, dry.clipped) == (out.chunked, out.clipped) == (1, 1)
+    assert len(chunk_writes) == 1
+
+
+@pytest.mark.asyncio
+async def test_an_item_whose_chunks_are_not_stored_is_not_counted(
+    harness, chunk_writes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The counts are of the chunks stored: an item whose chunk write stores none (its
+    embedder failed, or the key's head changed meanwhile) is neither chunked nor clipped,
+    though its dry run counts it."""
+    monkeypatch.setattr(settings, "memory_set_chunk_max_chunks", 2)
+    lost = _UNSTORED + _LONG_ITEM
+    ch = _StoreCH()
+    harness(ch)
+    dry = await handle_memory_import(_input({"value": lost}, {"value": _LONG_ITEM}, dry_run=True))
+    out = await handle_memory_import(_input({"value": lost}, {"value": _LONG_ITEM}))
+    assert _outcomes(out) == [("written", ""), ("written", "")]
+    assert (dry.chunked, dry.clipped) == (2, 2)
+    assert (out.chunked, out.clipped) == (1, 1)
+    assert sorted(w.memory_key for w, _ in chunk_writes) == sorted(
+        map(import_key, (lost, _LONG_ITEM))
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_import_cancels_its_chunk_writes(
+    harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A call cancelled while its follow-ups run (its client gone, a shutdown) cancels the
+    chunk writes beside them, rather than waiting them out first."""
+    started, cancelled = asyncio.Event(), asyncio.Event()
+
+    async def _write(input: Any, **_: Any) -> int:
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+        return 1
+
+    async def _follow_ups(*_: Any) -> None:
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr("server.memory.app.set_chunks.write_set_chunks_fail_open", _write)
+    monkeypatch.setattr(_bulk_set_mod, "_bulk_follow_ups", _follow_ups)
+    harness(_StoreCH())
+    call = asyncio.create_task(handle_memory_import(_input({"value": _LONG_ITEM})))
+    await asyncio.wait_for(started.wait(), 5)
+    call.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(call, 5)
+    assert cancelled.is_set()
+
+
+@pytest.mark.asyncio
+async def test_only_a_written_embedded_item_that_is_no_duplicate_is_chunked(
+    harness, chunk_writes
+) -> None:
+    """A `high` item is never embedded, a duplicate's canonical answers for it, and a
+    re-run writes no row: none of them is chunked."""
+    secret, near = "Badge 4242. " + _LONG_ITEM, "Again: " + _LONG_ITEM
+    ch = _StoreCH()
+    rec = harness(ch)
+    rec.verdicts[near] = ConflictResult(verdict="duplicate", peers=[], duplicate_of_id="m-peer")
+    out = await handle_memory_import(
+        _input({"value": secret, "sensitivity": "high"}, {"value": near}, {"value": _LONG_ITEM})
+    )
+    assert _outcomes(out) == [("written", ""), ("written", "duplicate"), ("written", "")]
+    assert out.chunked == 1
+    assert [w.memory_key for w, _ in chunk_writes] == [import_key(_LONG_ITEM)]
+    again = await handle_memory_import(_input({"value": _LONG_ITEM}))
+    assert _outcomes(again) == [("skipped", "unchanged")]
+    assert again.chunked == 0 and len(chunk_writes) == 1
+
+
+def test_an_entry_written_alone_answers_its_write_chunk_plan() -> None:
+    """A labelled entry is written alone by memory.set, which writes its chunks: the
+    entry's result carries what that write's chunk step did, or on a dry run would do, and
+    nothing for a merge, which stores no row."""
+    entry = _BulkSetEntry(memory_key=import_key(_LONG_ITEM), value=_LONG_ITEM)
+    label = LabelSet(entries=(), reach_removed=(), writer_rule="", writer_kind="")
+    out = MemoryBulkSetOutput(written=[])
+    for verdict, dry_run, chunks in [
+        ("clear", False, SetChunks(chunked=True)),
+        ("clear", True, SetChunks(chunked=True)),
+        ("merge", True, SetChunks()),
+    ]:
+        done = MemorySetOutput(version=7, conflict_verdict=verdict, dry_run=dry_run)
+        done._set_chunks = SetChunks(chunked=True)
+        result = bulk_labels._answer_alone(entry, label, done, out, skipped=())
+        assert result._set_chunks == chunks
+
+
 # ---- writes ----------------------------------------------------------------
 
 
@@ -462,6 +645,92 @@ async def test_a_rerun_naming_another_sensitivity_says_the_stored_level_stands(h
     assert _outcomes(same) == [("skipped", "unchanged")]
 
 
+# ---- an item that ends ---------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_an_items_end_is_stored_on_its_row_and_vector_in_utc(harness) -> None:
+    """The bulk write stores the end on the memory row and the embedding row, the two
+    a memory.set with that `valid_to` writes, and the answer counts it."""
+    ch = _StoreCH()
+    rec = harness(ch)
+    ended = datetime(2024, 6, 1, 12, 0, tzinfo=timezone(timedelta(hours=2)))
+    out = await handle_memory_import(
+        _input(
+            {"value": "Dog is Biscuit.", "valid_at": "2024-01-01T00:00:00Z", "valid_to": ended},
+            {"value": "Deploys happen on Tuesday."},
+        )
+    )
+    assert _outcomes(out) == [("written", ""), ("written", "")]
+    assert out.valid_to_written == 1
+    keys = [import_key("Dog is Biscuit."), import_key("Deploys happen on Tuesday.")]
+    rows = {r["memory_key"]: r for r in ch.rows_for("loom.memory")}
+    vectors = {r["memory_key"]: r for r in rec.embedded}
+    assert rows[keys[0]]["valid_at"] == datetime(2024, 1, 1)
+    assert rows[keys[0]]["valid_to"] == vectors[keys[0]]["valid_to"] == datetime(2024, 6, 1, 10)
+    assert rows[keys[1]]["valid_to"] is None and vectors[keys[1]]["valid_to"] is None
+
+
+@pytest.mark.asyncio
+async def test_a_rerun_of_an_ended_item_writes_nothing(harness) -> None:
+    """The key holds the text past its end, so a re-run naming the same end, to the
+    second, is unchanged and does not bring the item back."""
+    value = "Dog is Biscuit."
+    ch = _StoreCH()
+    rec = harness(ch)
+    await handle_memory_import(_input({"value": value, "valid_to": "2024-06-01T12:00:00+02:00"}))
+    again = await handle_memory_import(
+        _input({"value": value, "valid_to": "2024-06-01T10:00:00.400Z"})
+    )
+    assert _outcomes(again) == [("skipped", "unchanged")] and again.valid_to_written == 0
+    assert (len(ch.rows_for("loom.memory")), len(rec.embedded)) == (1, 1)
+    assert rec.events == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stored", [None, "2024-06-01T10:00:00Z"])
+async def test_a_rerun_naming_another_end_says_the_stored_end_stands(
+    harness, stored: str | None
+) -> None:
+    """The stored row keeps its end, none included (a row a server that does not read
+    `valid_to` wrote), and the entry says so on a dry run and for real; its key holds
+    the item, so its category is linked. An entry naming no end is unchanged."""
+    value = "Dog is Biscuit."
+    ch = _StoreCH(registry={"pets": "cat-1"})
+    harness(ch)
+    await handle_memory_import(_input({"value": value, "valid_to": stored}))
+    other = {"value": value, "valid_to": "2025-06-01T10:00:00Z", "category": "pets"}
+    dry = await handle_memory_import(_input(other, dry_run=True))
+    real = await handle_memory_import(_input(other))
+    for out in (dry, real):
+        assert [(r.outcome, r.reason, r.note) for r in out.results] == [
+            ("skipped", "valid_to_kept", "")
+        ]
+        assert out.valid_to_written == 0
+    (row,) = ch.rows_for("loom.memory")
+    assert row["valid_to"] == (datetime(2024, 6, 1, 10) if stored else None)
+    links = ch.rows_for("loom.memory_categories")
+    assert [(r["memory_key"], r["category_id"]) for r in links] == [(import_key(value), "cat-1")]
+    same = await handle_memory_import(_input({"value": value}))
+    assert _outcomes(same) == [("skipped", "unchanged")]
+
+
+@pytest.mark.asyncio
+async def test_a_dry_run_counts_the_ends_it_would_write(harness) -> None:
+    ch = _StoreCH()
+    rec = harness(ch)
+    out = await handle_memory_import(
+        _input(
+            {"value": "Dog is Biscuit.", "valid_to": "2024-06-01T10:00:00Z"},
+            {"value": "Cat is Miso."},
+            dry_run=True,
+        )
+    )
+    assert out.dry_run is True and out.valid_to_written == 1
+    assert _outcomes(out) == [("written", ""), ("written", "")]
+    assert ch.insert_calls == [] and rec.embedded == []
+
+
 @pytest.mark.asyncio
 async def test_the_same_text_under_another_key_is_held_and_never_reinforced(harness) -> None:
     value = "Dog is Biscuit."
@@ -497,6 +766,18 @@ async def test_a_text_repeated_in_one_request_is_written_once(harness) -> None:
     assert [(r["memory_key"], r["category_id"]) for r in links] == [(out.results[0].key, "cat-1")]
 
 
+@pytest.mark.asyncio
+async def test_a_repeat_counts_once_among_the_labels_applied(harness) -> None:
+    """Fails when `labels_applied` counts a repeat, whose label is never computed: only
+    the first entry of a text is labelled."""
+    ch = _StoreCH()
+    harness(ch)
+    item = {"value": "Dog is Biscuit.", "labels": []}
+    out = await handle_memory_import(_input(item, item, {"value": "Cat is Tom."}))
+    assert _outcomes(out) == [("written", ""), ("skipped", "repeated"), ("written", "")]
+    assert out.labels_applied == 1
+
+
 def test_a_repeat_with_other_labels_is_refused() -> None:
     """A repeat is not written again, so labels it adds would be dropped."""
     with pytest.raises(pydantic.ValidationError, match="entries 0 and 1"):
@@ -510,6 +791,7 @@ async def test_a_repeat_of_a_refused_entry_is_refused_as_it_was(harness) -> None
     harness(ch, blacklist="launch code")
     out = await handle_memory_import(_input({"value": secret}, {"value": secret}))
     assert _outcomes(out) == [("refused", "blacklist"), ("refused", "blacklist")]
+    assert out.results[0].message == out.results[1].message
     assert out.totals.refused == 2 and ch.rows_for("loom.memory") == []
 
 
@@ -803,39 +1085,53 @@ _CAPITALS = [
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("valid_at", "survivor"),
+    ("valid_at", "active", "valid_to"),
     [
-        (["2024-06-01T00:00:00Z", "2021-01-01T00:00:00"], 0),  # newest first; naive is UTC
-        (["2021-01-01T00:00:00", "2024-06-01T00:00:00Z"], 1),
-        ([None, None], 1),  # undated: the later in the request
-        (["2021-01-01T00:00:00Z", None], 1),  # an undated item counts as said now
-        ([None, "2021-01-01T00:00:00Z"], 0),
-        (["2024-06-01T00:00:00Z", None, "2021-01-01T00:00:00Z"], 1),
+        (["2024-06-01T00:00:00Z", "2021-01-01T00:00:00"], {0}, None),  # newest first; naive is UTC
+        (["2021-01-01T00:00:00", "2024-06-01T00:00:00Z"], {1}, None),
+        ([None, None], {1}, None),  # undated: the later in the request
+        (["2021-01-01T00:00:00Z", None], {1}, None),  # an undated item counts as said now
+        ([None, "2021-01-01T00:00:00Z"], {0}, None),
+        (["2024-06-01T00:00:00Z", None, "2021-01-01T00:00:00Z"], {1}, None),
+        # An item that has ended neither retires another nor is retired.
+        (["2024-06-01T00:00:00Z", None], {0, 1}, [None, "2021-01-01T00:00:00Z"]),
+        ([None, "2024-06-01T00:00:00Z"], {0, 1}, ["2021-01-01T00:00:00Z", None]),
+        # One whose end is still ahead counts as said now, as an undated one does: the
+        # later in the request.
+        ([None, None], {1}, ["2025-01-01T00:00:00Z", None]),
     ],
 )
 async def test_an_import_keeps_the_newest_statement_of_an_attribute(
-    harness, monkeypatch, valid_at: list[str | None], survivor: int
+    harness,
+    monkeypatch,
+    valid_at: list[str | None],
+    active: set[int],
+    valid_to: list[str | None] | None,
 ) -> None:
     """Under newest_wins, entries stating one attribute differently: whatever order the
-    source exported them in, only the newest stays active, and each result keeps its own
-    entry's key."""
+    source exported them in, only the newest stays active beside those that have ended, and
+    each result keeps its own entry's key."""
 
     async def _row(*_: Any, **__: Any) -> dict[str, Any]:
         return {"default_conflict_policy": "newest_wins"}
 
     monkeypatch.setattr("server.memory.store.conflicts.namespace_write_row", _row)
+    # An undated item is said at this time, and an end at or before it has passed.
+    for clock in (_import_mod, temporal_sql):
+        monkeypatch.setattr(clock, "naive_utc_now", lambda: datetime(2024, 9, 1))
     ch = _StoreCH()
     harness(ch)
+    ends = valid_to or [None] * len(valid_at)
     entries = [
-        {"value": value, "valid_at": at}
-        for value, at in zip(_CAPITALS[: len(valid_at)], valid_at, strict=True)
+        {"value": value, "valid_at": at, "valid_to": end}
+        for value, at, end in zip(_CAPITALS[: len(valid_at)], valid_at, ends, strict=True)
     ]
     out = await handle_memory_import(_input(*entries))
     assert [r.key for r in out.results] == [import_key(e["value"]) for e in entries]
     assert {r.outcome for r in out.results} == {"written"}
     status = {json.loads(r["value"]): r["status"] for r in ch.rows_for("loom.memory")}
     assert [status[e["value"]] for e in entries] == [
-        "active" if i == survivor else "superseded" for i in range(len(entries))
+        "active" if i in active else "superseded" for i in range(len(entries))
     ]
 
 
@@ -1022,6 +1318,74 @@ async def test_a_registered_category_is_linked_and_an_unregistered_one_noted(har
     # The audit rows hold keys and hashes, never the text.
     assert "content_sha256" in audited["memory.bulk_set"]["subject"]
     assert "Biscuit" not in json.dumps(rec.audits, default=str)
+
+
+@pytest.mark.asyncio
+async def test_the_batchs_audit_row_names_each_entrys_declaration(
+    harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an entry the batch writes leaves its label's declaration out of the
+    call's audit row: a bot's `labels: []` there would be audited nowhere, where the same
+    write alone records it on its receipt."""
+    from server.memory.domain.labels import LabelSet
+
+    rec = harness(_StoreCH())
+    computed = LabelSet((), (), "bot", "service_account")
+    external = LabelSet((), (), "bot", "service_account", declaration="external")
+
+    async def entry_label(ctx: Any, declared: labels.Declared, **_: Any) -> LabelSet:
+        return external if declared.labels == () else computed
+
+    monkeypatch.setattr(labels, "entry_label", entry_label)
+    out = await handle_memory_import(
+        _input({"value": "Dog is Biscuit.", "labels": []}, {"value": "Cat is Miso."})
+    )
+    assert _outcomes(out) == [("written", ""), ("written", "")]
+    subject = dict(rec.audits)["memory.bulk_set"]["subject"]
+    assert (subject["writer_rule"], subject["writer_kind"]) == ("bot", "service_account")
+    assert subject["labels"] == {
+        import_key("Dog is Biscuit."): {
+            "label_checked": True,
+            "declaration": "external",
+            "derived_from_run": "",
+        }
+    }
+
+
+@pytest.mark.asyncio
+async def test_an_entry_its_label_refuses_is_answered_refused_with_the_reason(
+    harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an entry whose `labels` declare an access mirror, or whose per-item reads
+    pass what one row carries, is answered as a key that holds its text already
+    (`skipped`, `unchanged`): its write was refused and nothing was stored."""
+    from server.core.errors import DerivedFromMirrorError, PerItemLabelOverLimitError
+    from server.memory.domain.labels import LabelSet
+
+    harness(_StoreCH())
+    mirror = "acl-0123456789abcdef01234567"
+
+    async def entry_label(ctx: Any, declared: labels.Declared, **_: Any) -> Any:
+        if declared.labels == (mirror,):
+            return DerivedFromMirrorError(f"names {mirror}", namespaces=[mirror])
+        if declared.labels == ("wide",):
+            return PerItemLabelOverLimitError(cause="kept_limit")
+        return LabelSet((), (), "bot", "service_account")
+
+    monkeypatch.setattr(labels, "entry_label", entry_label)
+    out = await handle_memory_import(
+        _input(
+            {"value": "Dog is Biscuit.", "labels": [mirror]},
+            {"value": "Cat is Miso.", "labels": ["wide"]},
+            {"value": "Fish is Bubbles."},
+        )
+    )
+    assert _outcomes(out) == [
+        ("refused", "derived_from_mirror"),
+        ("refused", "per_item_label_over_limit"),
+        ("written", ""),
+    ]
+    assert out.results[0].message == f"names {mirror}"
 
 
 @pytest.mark.asyncio
@@ -1225,6 +1589,26 @@ async def test_a_bulk_write_checks_up_to_its_setting_unless_its_caller_names_a_c
         ({"value": "v", "source_trace": "memory.delete_version:x"}, ("entries", 0, "source_trace")),
         ({"value": "v", "category": "c" * 257}, ("entries", 0, "category")),
         ({"value": "v", "sensitivity": "secret"}, ("entries", 0, "sensitivity")),
+        ({"value": "v", "valid_at": "1850-01-01T00:00:00Z"}, ("entries", 0, "valid_at")),
+        ({"value": "v", "valid_to": "2200-01-01T00:00:00Z"}, ("entries", 0, "valid_to")),
+        # An end in the start's second: the columns hold both to the second.
+        (
+            {
+                "value": "v",
+                "valid_at": "2024-01-01T00:00:00Z",
+                "valid_to": "2024-01-01T00:00:00.9Z",
+            },
+            ("entries", 0, "valid_to"),
+        ),
+        # An end before the start, compared in UTC.
+        (
+            {
+                "value": "v",
+                "valid_at": "2024-01-01T02:00:00+02:00",
+                "valid_to": "2023-12-31T23:59:59Z",
+            },
+            ("entries", 0, "valid_to"),
+        ),
     ],
 )
 def test_an_entry_out_of_bounds_is_refused_by_its_own_field(
@@ -1265,6 +1649,51 @@ def test_repeats_with_one_time_in_two_zone_spellings_are_the_same_entry() -> Non
     ]
     parsed = MemoryImportInput(**_IDENT, entries=entries)
     assert parsed.entries[0].valid_at == parsed.entries[1].valid_at == datetime(2024, 1, 1)
+
+
+def test_repeats_with_one_stored_end_are_the_same_entry() -> None:
+    """Two zone spellings of one time, and a fraction of its second, which the column
+    does not hold, are one end."""
+    entries = [
+        {"value": "Dog is Biscuit.", "valid_to": "2024-06-01T12:00:00+02:00"},
+        {"value": "Dog is Biscuit.", "valid_to": "2024-06-01T10:00:00"},
+        {"value": "Dog is Biscuit.", "valid_to": "2024-06-01T10:00:00.4Z"},
+    ]
+    parsed = MemoryImportInput(**_IDENT, entries=entries)
+    assert {e.valid_to for e in parsed.entries} == {datetime(2024, 6, 1, 10)}
+
+
+def test_a_repeat_with_another_end_is_refused() -> None:
+    """A repeat is not written again, so the end it names would be dropped."""
+    with pytest.raises(pydantic.ValidationError, match="entries 0 and 1"):
+        _input(
+            {"value": "Dog is Biscuit.", "valid_to": "2024-06-01T10:00:00Z"},
+            {"value": "Dog is Biscuit.", "valid_to": "2025-06-01T10:00:00Z"},
+        )
+
+
+def test_an_end_after_the_start_is_compared_in_utc() -> None:
+    """01:00 at UTC+2 is 23:00 UTC the day before, so an end at midnight UTC is after it,
+    and an end one second after the start is too."""
+    parsed = MemoryImportInput(
+        **_IDENT,
+        entries=[
+            {
+                "value": "Dog is Biscuit.",
+                "valid_at": "2024-01-01T01:00:00+02:00",
+                "valid_to": "2024-01-01T00:00:00Z",
+            },
+            {
+                "value": "Cat is Miso.",
+                "valid_at": "2024-01-01T00:00:00Z",
+                "valid_to": "2024-01-01T00:00:01Z",
+            },
+        ],
+    )
+    assert [(e.valid_at, e.valid_to) for e in parsed.entries] == [
+        (datetime(2023, 12, 31, 23), datetime(2024, 1, 1)),
+        (datetime(2024, 1, 1), datetime(2024, 1, 1, 0, 0, 1)),
+    ]
 
 
 @pytest.mark.asyncio
@@ -1331,3 +1760,151 @@ async def test_a_suite_refusal_reads_refused_checks_required(harness) -> None:
     ]
     assert out.totals.model_dump() == {"written": 1, "held": 0, "skipped": 0, "refused": 2}
     assert [json.loads(r["value"]) for r in ch.rows_for("loom.memory")] == [free_text]
+
+
+async def test_a_key_is_judged_against_the_version_its_writer_is_served(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an import skips an entry against a shadow version its writer may not
+    read, which would confirm that text exists under a label, or keeps an older version
+    over the newer one it is served."""
+    from server.core import label_scope
+
+    heads = {
+        "c": [
+            {"memory_key": "newer-apart", "deleted": False, "head_version": 1},
+            {"memory_key": "hidden", "deleted": True, "head_version": 4},
+            {"memory_key": "gone", "deleted": True, "head_version": 2},
+        ],
+        "c~derived": [
+            {
+                "memory_key": "newer-apart",
+                "deleted": False,
+                "head_version": 5,
+                "head_label_set_id": 7,
+            },
+            {"memory_key": "hidden", "deleted": False, "head_version": 6, "head_label_set_id": 9},
+        ],
+    }
+
+    async def key_heads(org: str, ns: str, *_: Any, **__: Any) -> list[dict[str, Any]]:
+        return heads[ns]
+
+    async def scope(org: str, targets: Any) -> label_scope.LabelScope:
+        return label_scope.LabelScope(
+            targets=("c",), shadows={"c~derived": (7,)}, loaded={"c~derived": frozenset({7, 9})}
+        )
+
+    monkeypatch.setattr(memory_repo, "key_heads_across_sessions", key_heads)
+    monkeypatch.setattr(label_scope, "scope", scope)
+    body = MemoryImportInput(org="acme", namespace="c", agent="a", entries=[{"value": "x"}])
+    got = await _import_mod._key_heads(body, ["newer-apart", "hidden", "gone"], None)
+    assert sorted((h["memory_key"], h["namespace"], h["version"]) for h in got) == [
+        ("gone", "c", 2),
+        ("hidden", "c", 4),
+        ("newer-apart", "c~derived", 5),
+    ]
+
+
+async def test_a_key_is_read_under_the_namespace_alone_when_no_shadow_set_is_served(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an import reads its keys under the derived shadow for a writer whose
+    label scope admits no label set there: no version under it can be served, and each
+    read is a sequentially consistent statement."""
+    from server.core import label_scope
+
+    read: list[str] = []
+
+    async def key_heads(org: str, ns: str, *_: Any, **__: Any) -> list[dict[str, Any]]:
+        read.append(ns)
+        return [{"memory_key": "k", "deleted": False, "head_version": 3}]
+
+    async def scope(org: str, targets: Any) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=("c",))
+
+    monkeypatch.setattr(memory_repo, "key_heads_across_sessions", key_heads)
+    monkeypatch.setattr(label_scope, "scope", scope)
+    body = MemoryImportInput(org="acme", namespace="c", agent="a", entries=[{"value": "x"}])
+    got = await _import_mod._key_heads(body, ["k"], None)
+    assert read == ["c"]
+    assert [(h["memory_key"], h["namespace"], h["version"]) for h in got] == [("k", "c", 3)]
+
+
+async def test_a_key_is_judged_under_a_capped_shadow_as_a_read_admits_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an import leaves out a derived shadow whose label sets the loader capped,
+    or judges a version there without its `input_namespaces`: a read admits that version,
+    so a re-run would not find the entry an earlier run stored there and would write it
+    again. The version's set, which the capped loader did not reach, is read by id in the
+    import's org and holds no kept entry (`labels.with_capped_kept`)."""
+    from server.auth import namespace_labels
+    from server.core import label_scope
+
+    entries = ["r1#0"]
+    read: list[str] = []
+    by_id: list[tuple[str, str]] = []
+
+    async def sets_by_id(org: str, shadow: str, ids: Any) -> dict[int, tuple[str, ...]]:
+        by_id.append((org, shadow))
+        return {i: tuple(entries) for i in ids}
+
+    async def key_heads(org: str, ns: str, *_: Any, **__: Any) -> list[dict[str, Any]]:
+        read.append(ns)
+        if ns != "c~derived":
+            return []
+        head = {"memory_key": "k", "deleted": False, "head_version": 5}
+        return [
+            {
+                **head,
+                "head_label_set_id": label_scope.label_identity(entries, 0),
+                "head_input_namespaces": entries,
+            }
+        ]
+
+    async def scope(org: str, targets: Any) -> label_scope.LabelScope:
+        return label_scope.LabelScope(
+            targets=("c",),
+            capped=frozenset({"c~derived"}),
+            org="acme",
+            admit=label_scope.AdmitContext(allowed=frozenset(entries)),
+        )
+
+    monkeypatch.setattr(memory_repo, "key_heads_across_sessions", key_heads)
+    monkeypatch.setattr(label_scope, "scope", scope)
+    monkeypatch.setattr(namespace_labels, "sets_by_id", sets_by_id)
+    body = MemoryImportInput(org="acme", namespace="c", agent="a", entries=[{"value": "x"}])
+    got = await _import_mod._key_heads(body, ["k"], None)
+    assert read == ["c", "c~derived"] and by_id == [("acme", "c~derived")]
+    assert [(h["memory_key"], h["namespace"], h["version"]) for h in got] == [("k", "c~derived", 5)]
+
+
+def test_a_refused_entry_says_why_as_its_write_does() -> None:
+    """Fails when a refused import entry answers its reason alone, dropping the code or
+    the text the bulk result carries (a quota, the namespaces a label names)."""
+    said = "QUOTA_EXCEEDED: the org holds its most memories"
+    result = _BulkSetResult(memory_key="k", version=0, conflict_verdict="write_refused", next=said)
+    assert _import_mod._entry_outcome("k", result, None) == _import_mod._Answer(
+        "refused", "write_refused", "", said
+    )
+    wide = _BulkSetResult(
+        memory_key="k", version=0, conflict_verdict="label_too_wide", next="names 9: r1, r2"
+    )
+    assert _import_mod._entry_outcome("k", wide, None).message == "names 9: r1, r2"
+    written = _BulkSetResult(memory_key="k", version=3, next="stored")
+    assert _import_mod._entry_outcome("k", written, None).message == ""
+
+
+def test_an_import_takes_no_more_entries_than_a_call_writes_alone() -> None:
+    """Fails when an import may send more entries than one bulk call writes alone for
+    their labels: the import has no reason for an entry refused past that bound, and
+    would answer it `skipped`."""
+    assert MAX_IMPORT_ENTRIES <= labels.ALONE_MAX
+
+
+def test_no_coalesced_flush_meets_the_bound_on_entries_written_alone() -> None:
+    """Fails when one bulk call writes alone fewer entries than the Python SDK coalesces
+    into one memory.bulk_set: an SDK of an earlier release reads a coalesced set refused
+    past that bound as a set that changed nothing, with no error."""
+    assert labels.ALONE_MAX >= COALESCE_MAX_BATCH

@@ -1,7 +1,7 @@
 """Removal requests: a participant with read access asks a namespace's admins to take a
-meeting transcript, a chat thread or a discussion decision out of Loom, or their own words
-in it, and reads what was done (docs/architecture/knowledge-reports.md, "Removal
-requests").
+meeting transcript, a chat, issue, change request or email thread, a page that names who
+wrote its blocks, or a discussion decision out of Loom, or their own words in it, and reads
+what was done (docs/architecture/knowledge-reports.md, "Removal requests").
 
 A removal request is a knowledge report of kind `remove`. It is filed by
 `knowledge.reports.request_removal` (viewer), never by `knowledge.reports.submit`, and it
@@ -46,17 +46,15 @@ from server.knowledge.api.models_reports import (
 )
 from server.knowledge.app import document_removals, document_state, record_writes, reports
 from server.knowledge.domain import reports as rules
-from server.knowledge.domain.discussion import discussion_kind
 from server.knowledge.domain.removals import Removal
 from server.knowledge.domain.sources import json_object
 from server.knowledge.store import reports as reports_store
+from server.memory.domain.lineage import DISCUSSION_ORIGINS
 from server.observability import degradations
 from server.settings import settings
 
 log = logging.getLogger(__name__)
 
-# The origins of a decision mined from a meeting or a chat.
-_DISCUSSION_ORIGINS = ("meeting", "chat")
 # The document actions a removal record settles.
 _RECORD_KINDS = ("rule_added", "deleted_for_good")
 _GONE = ("removed", "purged")
@@ -77,8 +75,9 @@ def _not_recorded() -> rules.ReportRefused:
 
 def _not_discussion() -> ValidationError:
     return ValidationError(
-        "only a meeting transcript, a chat thread or a decision from one can be asked to be"
-        " removed",
+        "only a meeting transcript, a chat, issue, change request or email thread, a page"
+        " that names who wrote its blocks, or a decision from a meeting or thread can be"
+        " asked to be removed",
         reason="not_discussion",
     )
 
@@ -109,22 +108,24 @@ async def handle_knowledge_reports_request_removal(
     existing = await reports_store.latest(input.org, input.namespace, report_id)
     if existing is not None and existing["state"] != "dismissed":
         return KnowledgeReportsRequestRemovalOutput(report_id=report_id, state=existing["state"])
-    async with record_writes.claim(
-        reports.claim_name(input.org, input.namespace, report_id)
-    ) as held:
-        if not held:
-            raise reports.busy()
-        existing = await reports_store.latest(input.org, input.namespace, report_id)
-        if existing is not None and existing["state"] != "dismissed":
-            return KnowledgeReportsRequestRemovalOutput(
-                report_id=report_id, state=existing["state"]
-            )
-        if existing is not None:
-            row = _reopened(existing, row)
-        await reports.write_version(
-            row, row["reporter"], started_s, {row["reporter"], row["user_id"]}
-        )
-    return KnowledgeReportsRequestRemovalOutput(report_id=report_id, state="open")
+
+    async def change() -> KnowledgeReportsRequestRemovalOutput:
+        # Under the Postgres authority a new request meets another filing of it as the
+        # insert's conflict, and a reopen a head changed since its read: both read again.
+        async with reports.turn(input.org, input.namespace, report_id) as held:
+            if not held:
+                raise reports.busy()
+            head = await reports_store.latest(input.org, input.namespace, report_id)
+            if head is not None and head["state"] != "dismissed":
+                return KnowledgeReportsRequestRemovalOutput(
+                    report_id=report_id, state=head["state"]
+                )
+            version = row if head is None else _reopened(head, row)
+            people = {version["reporter"], version["user_id"]}
+            await reports.write_version(version, version["reporter"], started_s, people, read=head)
+        return KnowledgeReportsRequestRemovalOutput(report_id=report_id, state="open")
+
+    return await reports.rereading(change, reports.refuse_busy)
 
 
 def request_audit_subject(
@@ -181,9 +182,10 @@ async def _removal_target(input: KnowledgeReportsRequestRemovalInput) -> dict[st
     """The target columns of a request, read as the caller reads the item: a document by
     its address or a Slack or Drive link to it (`sources.document_address`), read in the
     namespace's own copy as `knowledge.get` reads it; a decision by its memory id, read
-    as `memory.get_by_id` reads it. NotFoundError for an item the caller cannot read or
-    that is gone, with one message whatever the reason; `not_discussion` for an item that
-    is no meeting or chat."""
+    in the namespace as `memory.get_by_id` reads it. NotFoundError for an item the caller
+    cannot read or that is gone, with one message whatever the reason; `not_discussion`
+    for a document that is no meeting, chat or page that names who wrote its blocks
+    (`rules.removal_item`), and for a memory that is no decision from a meeting or chat."""
     org, namespace = input.org, input.namespace
     if input.target.source_uri:
         from server.knowledge.app import sources
@@ -196,7 +198,7 @@ async def _removal_target(input: KnowledgeReportsRequestRemovalInput) -> dict[st
         if address is None or read is None:
             raise missing
         doc, copy = read
-        if not discussion_kind(json_object(doc.metadata)):
+        if not rules.removal_item(json_object(doc.metadata)):
             raise _not_discussion()
         return {
             "target_kind": "document",
@@ -209,10 +211,13 @@ async def _removal_target(input: KnowledgeReportsRequestRemovalInput) -> dict[st
     from server.memory.app.handlers import handle_memory_get_by_id
 
     memory_id = input.target.memory_id.strip()
-    got = await handle_memory_get_by_id(MemoryGetByIdInput(org=org, memory_id=memory_id))
-    if not got.found or got.namespace != namespace:
+    # In the request's namespace: a namespace restored from it holds the same ids.
+    got = await handle_memory_get_by_id(
+        MemoryGetByIdInput(org=org, memory_id=memory_id), in_namespace=namespace
+    )
+    if not got.found:
         raise NotFoundError(f"memory {memory_id[:64]!r} was not found")
-    if got.memory_type != "decision" or got.origin not in _DISCUSSION_ORIGINS:
+    if got.memory_type != "decision" or got.origin not in DISCUSSION_ORIGINS:
         raise _not_discussion()
     return {
         "agent": got.agent,
@@ -309,8 +314,8 @@ async def resolved_columns(
         state: Literal["resolved", "taken"] = "resolved" if progress == "done" else "taken"
         text = rules.resolution_action_text(ra.kind, ref, "", saga_completed=progress == "held")
     else:
-        state, address = await document_removal_state(row["org"], row, ra.kind)
-        text = rules.resolution_action_text(ra.kind, ref, "", address)
+        state, address, item = await document_removal_state(row["org"], row, ra.kind)
+        text = rules.resolution_action_text(ra.kind, ref, "", address, item=item)
     columns: dict[str, Any] = {"state": state, "resolution_action": text}
     if state == "taken":
         columns["assignee"] = maintainer
@@ -352,26 +357,29 @@ def _summary_namespaces(scope_value: str | None) -> list[str]:
 
 async def document_removal_state(
     org: str, row: dict[str, Any], kind: str
-) -> tuple[Literal["resolved", "taken"], str]:
-    """(state, address) of a document action on a request: the item the action took out
-    (the target, or a decision's cited document) and whether Loom has done it. `excluded`
-    resolves once no live head is at the address. `deleted_for_good` and `rule_added` read
-    the item's privacy removal record: `removed` or `purged` resolves, `candidate` (a rule
-    change's pending hour) and `deferred` (a legal hold) leave it `taken`. Anything else
-    is refused `removal_not_recorded`."""
+) -> tuple[Literal["resolved", "taken"], str, rules.RemovalItem | Literal[""]]:
+    """(state, address, item) of a document action on a request: the item the action
+    took out (the target, or a decision's cited document), whether Loom has done it, and
+    what the item is (`rules.removal_item`) as its newest stored row says, which still
+    names it once it is purged ('' when it already is). `excluded` resolves once no live
+    head is at the address. `deleted_for_good` and `rule_added` read the item's privacy
+    removal record: `removed` or `purged` resolves, `candidate` (a rule change's pending
+    hour) and `deferred` (a legal hold) leave it `taken`. Anything else is refused
+    `removal_not_recorded`."""
     namespace = row["namespace"]
     address = row["target_key"] if row["target_kind"] == "document" else await _cited_document(row)
     if not address:
         raise _not_recorded()
+    head = (await document_state.head_facts(org, namespace, [address])).get(address)
+    item = rules.removal_item(head.metadata) if head is not None else ""
     if kind == "excluded":
-        head = (await document_state.head_facts(org, namespace, [address])).get(address)
         if head is not None and not head.deleted:
             raise _not_recorded()
-        return "resolved", address
+        return "resolved", address, item
     record = await document_removals.removal_of(org, namespace, address)
-    if record is None or record.kind != "privacy":
+    if record is None:
         raise _not_recorded()
-    return ("resolved" if record.state in _GONE else "taken"), address
+    return ("resolved" if record.state in _GONE else "taken"), address, item
 
 
 async def settle_taken(
@@ -418,7 +426,7 @@ async def _write_next_version(
         "updated_at": naive_utc_now(),
     }
     people = {*reports.people_named(row), *reports.people_named(next_row), writer}
-    await reports.write_version(next_row, writer, started_s, people)
+    await reports.write_version(next_row, writer, started_s, people, read=row)
     return next_row
 
 
@@ -437,22 +445,33 @@ async def _rewrite_taken_by(
     report_id: str,
     erasure_id: str,
     changes: Callable[[dict[str, str]], dict[str, Any] | None],
+    *,
+    started_s: int | None = None,
 ) -> dict[str, Any] | None:
     """Write the request's next version with `changes(action)` if it is still taken by
-    the speaker erasure `erasure_id`, under its claim. Answers the version written, None
-    when nothing was (another erasure took it over, an admin changed it, `changes`
-    answered None, or another change holds its claim)."""
-    started_s = int(time.time())
-    async with record_writes.claim(reports.claim_name(org, namespace, report_id)) as held:
-        if not held:
-            log.warning("removal request %s not changed: another change holds it", report_id)
-            return None
-        row = await reports_store.latest(org, namespace, report_id)
-        action = _taken_for(row, ("speaker_erasure",))
-        if row is None or action is None or action["ref"] != erasure_id:
-            return None
-        update = changes(action)
-        return None if update is None else await _write_next_version(row, update, started_s)
+    the speaker erasure `erasure_id`, under its claim (`reports.turn`). Answers the version
+    written, None when nothing was (another erasure took it over, an admin changed it,
+    `changes` answered None, or another change holds its claim or kept moving its head).
+    `started_s`: when the caller read what `changes` writes back, if before this call."""
+    if started_s is None:
+        started_s = int(time.time())
+
+    async def change() -> dict[str, Any] | None:
+        async with reports.turn(org, namespace, report_id) as held:
+            if not held:
+                log.warning("removal request %s not changed: another change holds it", report_id)
+                return None
+            row = await reports_store.latest(org, namespace, report_id)
+            action = _taken_for(row, ("speaker_erasure",))
+            if row is None or action is None or action["ref"] != erasure_id:
+                return None
+            update = changes(action)
+            return None if update is None else await _write_next_version(row, update, started_s)
+
+    def kept_moving() -> None:
+        log.warning("removal request %s not changed: its head kept moving", report_id)
+
+    return await reports.rereading(change, kept_moving)
 
 
 async def finish(
@@ -496,9 +515,10 @@ type _RequestWrite = Callable[[str, str, str, str], Awaitable[dict[str, Any] | N
 async def _each_taken_by(org: str, erasure_id: str, write: _RequestWrite) -> int:
     """Call `write` on each removal request taken by the speaker erasure `erasure_id`, a
     page at a time: a page goes on after the last request of the one before, so a request
-    `write` leaves taken is read once. A write that fails (a write fence not taken in time,
-    a user erasure running) is logged and the next request still written, since the
-    erasure's hooks do not run again. Answers how many versions it wrote."""
+    `write` leaves taken is read once. A write that fails (a write fence or a report lock
+    not taken in time, a user erasure running) is logged and the next request still
+    written, since the erasure's hooks do not run again. Answers how many versions it
+    wrote."""
     written, after = 0, ("", "")
     while True:
         page = await reports_store.taken_by_erasure(org, erasure_id, after=after)
@@ -591,25 +611,30 @@ async def after_removals(org: str, namespace: str, removals: Sequence[Removal]) 
 
 async def settle_removal(org: str, namespace: str, report_id: str) -> dict[str, Any] | None:
     """A request taken for `rule_added` or `deleted_for_good` against its item's removal
-    record now: `removed` or `purged` resolves it; no record, or a restorable one only
-    (the rule change was cancelled, or its sweep left the item), puts it back to its
-    assignee with no action, so the requester reads no outcome; `candidate` and `deferred`
-    leave it. Answers the version written, None for none (also when another change holds
-    the claim: the record's next transition or the admin's next resolve settles it)."""
+    record now: `removed` or `purged` resolves it; no privacy record (the rule change was
+    cancelled, or its sweep left the item) puts it back to its assignee with no action,
+    so the requester reads no outcome; `candidate` and `deferred` leave it. Answers the
+    version written, None for none (also when another change holds the claim or kept
+    moving the head: the record's next transition or the admin's next resolve settles
+    it)."""
     started_s = int(time.time())
-    async with record_writes.claim(reports.claim_name(org, namespace, report_id)) as held:
-        if not held:
-            return None
-        row = await reports_store.latest(org, namespace, report_id)
-        action = _taken_for(row, _RECORD_KINDS)
-        if row is None or action is None:
-            return None
-        record = await document_removals.removal_of(org, namespace, action["address"])
-        if record is None or record.kind != "privacy":
-            return await _write_next_version(row, {"resolution_action": ""}, started_s)
-        if record.state not in _GONE:
-            return None
-        return await _write_next_version(row, {"state": "resolved"}, started_s)
+
+    async def change() -> dict[str, Any] | None:
+        async with reports.turn(org, namespace, report_id) as held:
+            if not held:
+                return None
+            row = await reports_store.latest(org, namespace, report_id)
+            action = _taken_for(row, _RECORD_KINDS)
+            if row is None or action is None:
+                return None
+            record = await document_removals.removal_of(org, namespace, action["address"])
+            if record is None:
+                return await _write_next_version(row, {"resolution_action": ""}, started_s)
+            if record.state not in _GONE:
+                return None
+            return await _write_next_version(row, {"state": "resolved"}, started_s)
+
+    return await reports.rereading(change, lambda: None)
 
 
 # ---- A speaker erasure started from a request (`erasure.request` with `report_id`) ----
@@ -640,9 +665,11 @@ async def take_for_erasure(report: dict[str, Any], erasure_id: str) -> None:
     org, namespace, report_id = report["org"], report["namespace"], report["report_id"]
     started_s = int(time.time())
     assignee = await record_writes.person(org) or "-"
-    async with record_writes.claim(reports.claim_name(org, namespace, report_id)) as held:
+    async with reports.turn(org, namespace, report_id) as held:
         if not held:
             raise reports.busy()
+        # Read after started_s: a user erasure clears names in place, keeping the version,
+        # so only a head read since then carries its clear forward.
         row = await reports_store.latest(org, namespace, report_id)
         if row is None or int(row["version"]) != int(report["version"]):
             raise reports.busy()
@@ -654,19 +681,28 @@ async def take_for_erasure(report: dict[str, Any], erasure_id: str) -> None:
             "version": int(row["version"]) + 1,
             "updated_at": naive_utc_now(),
         }
-        await reports.write_version(
-            next_row, assignee, started_s, {*reports.people_named(row), assignee}
-        )
+        try:
+            await reports.write_version(
+                next_row, assignee, started_s, {*reports.people_named(row), assignee}, read=row
+            )
+        except reports.HeadMoved:
+            raise reports.busy() from None
 
 
-async def release_for_erasure(report: dict[str, Any], erasure_id: str) -> None:
+async def release_for_erasure(report: dict[str, Any], erasure_id: str, started_s: int) -> None:
     """Hand back a request taken for an erasure whose registration failed: its state,
-    assignee and action as `report_for_erasure` read them. Best effort: the registration's
-    own error is what the caller reads."""
+    assignee and action as `report_for_erasure` read them, after `started_s`. The write
+    waits for the user erasures run since then, so it stores no name one of them cleared.
+    Best effort: the registration's own error is what the caller reads."""
     as_read = {k: report[k] for k in ("state", "assignee", "resolution_action")}
     try:
         await _rewrite_taken_by(
-            report["org"], report["namespace"], report["report_id"], erasure_id, lambda _: as_read
+            report["org"],
+            report["namespace"],
+            report["report_id"],
+            erasure_id,
+            lambda _: as_read,
+            started_s=started_s,
         )
     except Exception as e:  # noqa: BLE001 — the registration's error must reach its caller
         log.warning("removal request %s not handed back: %s", report["report_id"], type(e).__name__)

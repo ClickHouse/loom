@@ -86,7 +86,7 @@ export function ListPager({
   // the number in it; these are the names they read as.
   const nav = useRef<HTMLElement>(null);
   // Click UI resets them as the page or the size changes, and the bar may first render
-  // nothing: they are set again after every render, as SplitButton does.
+  // nothing. Set the names again after every render.
   useLayoutEffect(() => {
     const el = nav.current;
     if (!el) return;

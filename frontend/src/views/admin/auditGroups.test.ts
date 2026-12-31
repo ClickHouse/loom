@@ -9,6 +9,7 @@ import {
   eventLabel,
   exclusionLabel,
   groupLabel,
+  groupLine,
   groupRows,
   isPreview,
   isZoomLink,
@@ -16,6 +17,7 @@ import {
   mergeRows,
   rulesLabel,
   timeline,
+  NOTHING_KNOWN,
   type AuditItem,
   type KnownHashes,
   type SourceKinds,
@@ -27,8 +29,10 @@ type FixtureRow = Omit<AuditEntry, "subject" | "request_id"> & { subject: Record
 type Line = { label: string; actor: string; cause: string; item_type: string; item_time: string };
 type Case = {
   name: string;
-  /** The hashes `audit.list` answers in `document_sha256s`. */
+  /** The hashes `audit.list` answers in `document_hmacs` and `document_sha256s`. */
   matched?: string[];
+  /** What `audit.list` answers in `document_sha256_of`. */
+  sha256_of?: Record<string, string>;
   rows: FixtureRow[];
   kinds?: SourceKinds;
   sentence: string | null;
@@ -42,11 +46,16 @@ type Fixture = {
   now: string;
   kinds: SourceKinds;
   cases: Case[];
-  day: {
-    rows: FixtureRow[];
-    groups: { address_sha256: string; item_time: string; sentence: string; until?: string; timeline: Line[] }[];
-  };
+  day: Day;
+  /** The same day with its removal and deferral rows as an earlier server wrote them. */
+  day_earlier: Day;
   zoom_links: [string, boolean][];
+};
+type Day = {
+  rows: FixtureRow[];
+  /** What `audit.list` answers in `document_sha256_of`. */
+  sha256_of?: Record<string, string>;
+  groups: { address: string; item_time: string; sentence: string; until?: string; timeline: Line[] }[];
 };
 // null in a frontend-only checkout, which has no tests tree.
 const text = await repositoryText("tests/fixtures", "document_verdicts.json");
@@ -75,7 +84,7 @@ describe("documentVerdict over the shared fixtures", () => {
     for (const c of fixture.cases) {
       const rows = wire(c.rows);
       const kinds = c.kinds ?? fixture.kinds;
-      const known = new Set(c.matched ?? []);
+      const known = { hashes: new Set(c.matched ?? []), sha256Of: c.sha256_of ?? {} };
       const verdict = documentVerdict(rows, kinds, known, WHEN, NOW);
       expect(verdict?.sentence ?? null, c.name).toBe(drawn(c));
       if (verdict) expect(verdict.row.ts, c.name).toBe(c.verdict_ts ?? rows[0].ts);
@@ -83,17 +92,16 @@ describe("documentVerdict over the shared fixtures", () => {
     }
   });
 
-  it("groups a day's rows by transcript in meeting order", () => {
+  it("groups a day's rows by transcript in meeting order, across both hash forms", () => {
     if (fixture === null) return;
-    const groups = dayGroups(wire(fixture.day.rows));
-    expect(groups.map((g) => [g.address, g.itemTime])).toEqual(
-      fixture.day.groups.map((g) => [g.address_sha256, g.item_time]),
-    );
-    groups.forEach((g, i) => {
-      const known = new Set([g.address]);
-      expect(documentVerdict(g.rows, fixture.kinds, known, WHEN, NOW)?.sentence).toBe(drawn(fixture.day.groups[i]));
-      expect(lines(g.rows, fixture.kinds, known)).toEqual(fixture.day.groups[i].timeline);
-    });
+    for (const day of [fixture.day, fixture.day_earlier]) {
+      const groups = dayGroups(wire(day.rows), day.sha256_of);
+      expect(groups.map((g) => [g.address, g.itemTime])).toEqual(day.groups.map((g) => [g.address, g.item_time]));
+      groups.forEach((g, i) => {
+        expect(documentVerdict(g.rows, fixture.kinds, g.known, WHEN, NOW)?.sentence).toBe(drawn(day.groups[i]));
+        expect(lines(g.rows, fixture.kinds, g.known)).toEqual(day.groups[i].timeline);
+      });
+    }
   });
 
   it("tells a Zoom link apart from the stored recording address", () => {
@@ -114,7 +122,7 @@ const row = (event_type: string, subject: Record<string, unknown>, namespace = "
 });
 const removed = (cause: string, pass_id = "p_1", source = "weekly-planning") =>
   row("knowledge.document.removed", {
-    address_sha256: `h${at}`,
+    address_hmac: `h${at}`,
     item_time: "2026-11-04T15:00:00",
     item_type: "meeting_transcript",
     cause,
@@ -162,16 +170,99 @@ describe("groupRows", () => {
 
   it("labels deferrals, purges and decision cascades", () => {
     const deferred = [1, 2, 3].map(() =>
-      row("knowledge.document.deferred", { address_sha256: "h", cause: "retention", pass_id: "p_4", source: "a" }),
+      row("knowledge.document.deferred", { address_hmac: "h", cause: "retention", pass_id: "p_4", source: "a" }),
     );
     const purged = [1, 2].map(() =>
-      row("knowledge.document.purged", { address_sha256: "h", purge_cause: "retention", pass_id: "p_5" }),
+      row("knowledge.document.purged", { address_hmac: "h", purge_cause: "retention", pass_id: "p_5" }),
     );
     const cascade = [row("decision.cascade", { memory_id: "m", action: "retired", pass_id: "p_6" })];
     expect(groupRows([...deferred, ...purged, ...cascade], false).map((i) => labelText(i))).toEqual([
       "3 deletions deferred by a legal hold",
       "Purged 2 documents",
       "1 decision retired after their document was removed",
+    ]);
+  });
+
+  // Fails when a retention pass's rewrites read as a speaker erasure, or a line drops the
+  // count of messages removed.
+  it("labels a retention pass's rewritten threads", () => {
+    const rewritten = [4, 1].map((turns) =>
+      row("knowledge.document.rewritten", {
+        address_hmac: "h",
+        cause: "retention",
+        pass_id: "p_7",
+        turns,
+        participants: 0,
+        retitled: false,
+      }),
+    );
+    const [item] = groupRows(rewritten, false);
+    expect(labelText(item)).toBe("Older messages removed from 2 threads for retention");
+    expect(rewritten.map((r) => groupLine(r, rewritten, {}))).toEqual([
+      "4 older messages removed",
+      "1 older message removed",
+    ]);
+    expect(eventLabel("knowledge.document.rewritten")).toBe("Document rewritten");
+    expect(eventLabel("governance.declassified")).toBe("Declassified");
+    expect(eventLabel("memory.disclosed")).toBe("Disclosed");
+  });
+
+  // Fails when an attribution opt-out's rewrites read as a speaker erasure that removed
+  // words, or a line drops the count of turns renamed or, for a participant who never
+  // spoke, of participants removed.
+  it("labels an attribution opt-out's rewritten meetings", () => {
+    const rewritten = [3, 1, 0].map((turns) =>
+      row("knowledge.document.rewritten", {
+        address_hmac: "h",
+        cause: "attribution_opt_out",
+        pass_id: "oo_1",
+        turns,
+        participants: 1,
+        retitled: false,
+      }),
+    );
+    const [item] = groupRows(rewritten, false);
+    expect(labelText(item)).toBe("Names removed from 3 meetings for the attribution opt-out");
+    expect(rewritten.map((r) => groupLine(r, rewritten, {}))).toEqual([
+      "3 turns renamed Participant",
+      "1 turn renamed Participant",
+      "1 participant removed",
+    ]);
+  });
+
+  // Fails when a purge of older versions reads as purged documents, for any cause: every
+  // document it touched stays. An opt-out row written before rows said so reads the same.
+  it("labels a pass's purge of older versions by its cause", () => {
+    const passes: [Record<string, unknown>, string][] = [
+      [{ purge_cause: "erasure", pass_id: "e_1", older_versions: true }, "from 2 documents by an erasure"],
+      [
+        { purge_cause: "attribution_opt_out", pass_id: "oo_1", older_versions: true },
+        "from 2 meetings for the attribution opt-out",
+      ],
+      [{ purge_cause: "attribution_opt_out", pass_id: "oo_2" }, "from 2 meetings for the attribution opt-out"],
+    ];
+    for (const [subject, want] of passes) {
+      const purged = ["a", "b"].map((h) => row("knowledge.document.purged", { address_hmac: h, ...subject }));
+      const [item] = groupRows(purged, false);
+      expect(labelText(item)).toBe(`Older versions purged ${want}`);
+    }
+  });
+
+  // Fails when one erasure's purges of kept documents' older versions and of deleted
+  // documents whole share a line, which can name only one of them.
+  it("splits an erasure's older-version purges from its whole purges", () => {
+    const purged = [true, false, true].map((older, i) =>
+      row("knowledge.document.purged", {
+        address_hmac: `h${i}`,
+        purge_cause: "erasure",
+        pass_id: "e_2",
+        mechanism: "erasure",
+        ...(older ? { older_versions: true } : {}),
+      }),
+    );
+    expect(groupRows(purged, false).map((i) => labelText(i))).toEqual([
+      "Older versions purged from 2 documents by an erasure",
+      "Purged 1 document",
     ]);
   });
 
@@ -188,9 +279,18 @@ describe("isPreview", () => {
     expect(isPreview(row("knowledge.source.set_retention", { action: "set" }))).toBe(false);
   });
 
+  // Fails when a registration that wrote nothing stays in the list while previews are hidden:
+  // a previewed change sent without the dry run's value holds `dry_run: false`.
+  it("is true for a registration that answered registered false, and for no other event type", () => {
+    expect(isPreview(row("namespace.register", { dry_run: false, registered: false, created: false }))).toBe(true);
+    expect(isPreview(row("namespace.register", { dry_run: false, registered: true, created: false }))).toBe(false);
+    expect(isPreview(row("namespace.register", { dry_run: false }))).toBe(false);
+    expect(isPreview(row("namespace.register_ontology", { registered: false }))).toBe(false);
+  });
+
   it("keeps a preview newer than a removal out of the verdict", () => {
     const rows = [row("knowledge.source.set_retention", { action: "preview" }), removed("retention")];
-    expect(documentVerdict(rows, {}, new Set(), WHEN)?.sentence).toBe(
+    expect(documentVerdict(rows, {}, NOTHING_KNOWN, WHEN)?.sentence).toBe(
       "Deleted for good by the source's retention on {when}, pass p_1.",
     );
   });
@@ -242,6 +342,6 @@ describe("eventLabel", () => {
   it("names the document rows in words", () => {
     expect(eventLabel("knowledge.document.removed")).toBe("Deleted for good");
     expect(eventLabel("knowledge.document.purged")).toBe("Purged");
-    expect(eventLabel("knowledge.restore")).toBe("Library restore");
+    expect(eventLabel("knowledge.restore")).toBe("Document restore");
   });
 });

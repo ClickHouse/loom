@@ -44,6 +44,8 @@ const FORMATS: KnowledgeFormats = {
     { format: "pdf", extensions: ["pdf"], media_types: ["application/pdf"], available: true },
     { format: "markdown", extensions: ["md"], media_types: [], available: true },
     { format: "transcript", extensions: ["transcript.json", "vtt"], media_types: ["text/vtt"], available: true },
+    { format: "audio", extensions: ["m4a"], media_types: [], available: true },
+    { format: "video", extensions: ["mp4"], media_types: [], available: true },
   ],
   max_upload_bytes: 1_000_000,
   refused_extensions: ["doc"],
@@ -282,6 +284,21 @@ describe("runBatch", () => {
     expect(row).toMatchObject({ state: "skipped", line: "A document with this source is already here" });
   });
 
+  // Fails when a failed job's row drops its id, which Copy and a later retry by id need, or
+  // a row sent again keeps the id of the run before.
+  it("keeps the id of a job that failed on its row, and drops it when the row is sent again", async () => {
+    vi.mocked(ingestKnowledge).mockResolvedValue({ ingestion_id: "j", state: "pending", source_uri: "a.md" });
+    vi.mocked(knowledgeIngestStatus).mockResolvedValue(
+      status("failed", { error_code: "retries_exhausted", error_message: "the extractor failed" }),
+    );
+    const [row] = await run(plan(["a.md"]));
+    expect(row).toMatchObject({ state: "failed", line: "the extractor failed", failedJob: "j" });
+    vi.mocked(knowledgeIngestStatus).mockResolvedValue(status("ready", { revision: 2 }));
+    const [again] = await run([{ ...row, state: "waiting" }]);
+    expect(again.state).toBe("done");
+    expect(again.failedJob).toBeUndefined();
+  });
+
   it("replaces a document already there unconditionally", async () => {
     vi.mocked(ingestKnowledge).mockResolvedValue({ ingestion_id: "j", state: "pending", source_uri: "a.md" });
     vi.mocked(knowledgeIngestStatus).mockResolvedValue(status("ready", { revision: 2 }));
@@ -289,6 +306,26 @@ describe("runBatch", () => {
     const [replaced] = await run(there);
     expect(replaced).toMatchObject({ state: "done", line: "Revision 2" });
     expect(vi.mocked(ingestKnowledge).mock.calls[0][1]).not.toHaveProperty("expected_revision");
+  });
+
+  // Fails when a video, whose transcript never carries the picture, is counted as a file
+  // read only in part.
+  it("counts a transcribed recording done, naming what its transcript does not carry", async () => {
+    vi.mocked(ingestKnowledge).mockImplementation(async (_id, o) => ({
+      ingestion_id: o.source_uri,
+      state: "pending",
+      source_uri: o.source_uri,
+    }));
+    vi.mocked(knowledgeIngestStatus).mockImplementation(async (_id, job) =>
+      job === "demo.mp4"
+        ? status("partial", { format: "video", coverage: { lost: ["visual"] } })
+        : status("ready", { format: "audio" }),
+    );
+    const rows = await run(plan(["demo.mp4", "call.m4a"]));
+    expect(rows.map((r) => [r.state, r.line])).toEqual([
+      ["done", "Revision 1, transcribed; not in the transcript: the video's picture (audio only)"],
+      ["done", "Revision 1, transcribed"],
+    ]);
   });
 
   it("keeps a replaced document's title, description and tags, adding the batch's", async () => {
@@ -345,6 +382,63 @@ describe("runBatch", () => {
     const [row] = await run(plan(["a.md"]), ctrl.signal);
     expect(cancelIngestion).toHaveBeenCalledWith(ID, "late");
     expect(row).toMatchObject({ state: "not_sent", line: "Stopped" });
+  });
+
+  // Fails when a server a release behind that queued a mail file without its mailbox, or
+  // without its being the uploader's own, as one text document every reader of the
+  // namespace reads, is followed as a success.
+  it("cancels a mail file's job a server queued without who it is for, saying so", async () => {
+    const mail = { format: "mail", extensions: ["eml", "mbox"], media_types: [], available: true };
+    const mailPlan = (names: string[]) =>
+      planBatch(
+        names.map((n) => ({ file: file(n), path: "" })),
+        { ...FORMATS, formats: [...FORMATS.formats, mail] },
+        () => ID,
+      );
+    const sent = { mailbox: "help@example.com", mail_source: "help-mail" };
+    vi.mocked(ingestKnowledge).mockImplementation(async (_id, o) => ({
+      ingestion_id: o.source_uri,
+      state: "pending",
+      source_uri: o.source_uri,
+      ignored_args: [...(o.mailbox ? ["mailbox", "mail_source"] : []), ...(o.own_mail ? ["own_mail"] : [])],
+    }));
+    vi.mocked(knowledgeIngestStatus).mockResolvedValue(status("ready"));
+    vi.mocked(cancelIngestion).mockResolvedValue({ found: true, cancelled: true, state: "cancelled" });
+    const rows = new Map<string, BatchRow>();
+    await runBatch(mailPlan(["help.mbox", "notes.md"]), {
+      fields: { tags: [], allow_partial: false },
+      fieldsOf: (r) => (r.sourceUri === "help.mbox" ? sent : {}),
+      signal: new AbortController().signal,
+      onRow: (r) => rows.set(r.sourceUri, r),
+    });
+    expect(cancelIngestion).toHaveBeenCalledExactlyOnceWith(ID, "help.mbox");
+    expect(rows.get("help.mbox")).toMatchObject({
+      state: "failed",
+      line: "Not applied by this server: mailbox and mail source. The upload was cancelled; nothing was stored.",
+    });
+    expect(rows.get("notes.md")?.state).toBe("done");
+    // One that published before the cancel stands, without them.
+    vi.mocked(cancelIngestion).mockResolvedValue({ found: true, cancelled: false, state: "ready" });
+    await runBatch(mailPlan(["help.mbox"]), {
+      fields: { tags: [], allow_partial: false },
+      fieldsOf: () => sent,
+      signal: new AbortController().signal,
+      onRow: (r) => rows.set(r.sourceUri, r),
+    });
+    expect(rows.get("help.mbox")).toMatchObject({ state: "done", line: "Added without mailbox and mail source." });
+    // The uploader's own threads, the same.
+    vi.mocked(cancelIngestion).mockResolvedValue({ found: true, cancelled: true, state: "cancelled" });
+    await runBatch(mailPlan(["mine.eml"]), {
+      fields: { tags: [], allow_partial: false },
+      fieldsOf: () => ({ own_mail: true }),
+      signal: new AbortController().signal,
+      onRow: (r) => rows.set(r.sourceUri, r),
+    });
+    expect(cancelIngestion).toHaveBeenLastCalledWith(ID, "mine.eml");
+    expect(rows.get("mine.eml")).toMatchObject({
+      state: "failed",
+      line: "Not applied by this server: own mail. The upload was cancelled; nothing was stored.",
+    });
   });
 
   it("calls a transcript added when Stop finds it published and writing its turns", async () => {

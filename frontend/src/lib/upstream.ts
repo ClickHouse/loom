@@ -2,8 +2,11 @@
 // (a `depends_on` or `derived_from` link) whose upstream changed after it was written or
 // last confirmed. The Review queue's Upstream changes tab, the memory drawer's Upstream
 // changes section, the counts of what rests on a memory and the search badge take every
-// word they print from here, and share the settle memory and the bulk runner.
+// word they print from here, and share the settle memory and the bulk runner. So do the tab
+// and the drawer for a memory that only names something a replaced decision was about.
 import { useSyncExternalStore } from "react";
+import type { MemoryDetail } from "../api";
+import type { NamesReplaced } from "../api/namesReplaced";
 import {
   countDependents,
   type KeepCallArguments,
@@ -17,7 +20,7 @@ import { inTurn, sharedTurn } from "./inTurn";
 import { parseChTime } from "./chTime";
 import { ApiError } from "./errors";
 import { errorLine } from "./errorWords";
-import { truncate } from "./format";
+import { andList, truncate } from "./format";
 import { displaySubject } from "./grantSubject";
 import { knownUpstreamEdges, shared } from "./sharedReads";
 
@@ -26,17 +29,20 @@ import { knownUpstreamEdges, shared } from "./sharedReads";
 /** A key as a button prints it; the whole key is the button's accessible name and tooltip. */
 export const buttonKey = (key: string) => truncate(key, 40);
 
+/** A blank key still names a memory. Keep the original key for reads and writes. */
+export const memoryLabel = (key: string, id: string) => (key.trim() ? key : id);
+
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
-/** "3 Dec", or "12 Dec 14:05" with the time, in UTC as the server's labels print it; "" for
- *  no time. */
+/** "3 Dec", or "12 Dec 14:05 UTC" with the time, in UTC as the server's labels print it; ""
+ *  for no time. */
 export function dayOf(time: string | null | undefined, withTime = false): string {
   const at = parseChTime(time);
   if (!at) return "";
   const day = `${at.getUTCDate()} ${MONTHS[at.getUTCMonth()]}`;
   if (!withTime) return day;
   const pad = (n: number) => String(n).padStart(2, "0");
-  return `${day} ${pad(at.getUTCHours())}:${pad(at.getUTCMinutes())}`;
+  return `${day} ${pad(at.getUTCHours())}:${pad(at.getUTCMinutes())} UTC`;
 }
 
 /** A writer as a person reads it: "human:alice" is alice, a service account its name. */
@@ -56,7 +62,14 @@ export const INTRO_LEAD = "Memories that rest on a memory that changed.";
 export const INTRO_TAIL = "settles the note without marking the text verified.";
 export const LOADING = "Loading upstream changes";
 export const THINGS = "upstream changes";
-export const EMPTY = "Nothing here rests on a change any more";
+/** Both lists of the tab are empty. */
+export const EMPTY = "No memory here waits on a change any more";
+/** The same, under Show only this upstream, which leaves the other upstreams out. */
+export const EMPTY_ONE = "Nothing here rests on a change any more";
+/** An empty list from a read cut short: it is not known that nothing waits. */
+export const CUT_SHORT = "The read was cut short before it found any changed upstream.";
+/** The same, under Show only this upstream: the upstream is named, its memories are not. */
+export const CUT_SHORT_ONE = "The read was cut short before it found a memory resting on this upstream.";
 export const NOT_READ = "The upstream changes could not be read.";
 export const UNKNOWN_KIND = "This list becomes available when every server runs this release.";
 export const OLDER_LATER = "Older ones show here as these are settled.";
@@ -66,6 +79,12 @@ export const COMPARE = "Compare";
 export const EDIT = "Edit";
 export const OPEN = "Open";
 export const STILL_HOLDS = "Still holds after this change";
+/** Sets the resting memory aside too, for its premise, offered on the four kinds. */
+export const SET_ASIDE_TOO = "Set this aside too";
+/** The two answers to a premise that holds again: bring the memory set aside for it back, or
+ *  settle the note and leave it set aside. */
+export const RESTORE = "Restore";
+export const KEEP_SET_ASIDE = "Keep set aside";
 export const UNKNOWN = "Could not check what this rests on.";
 export const READING = "Reading the texts";
 export const GONE_LINK = "This link was removed, so there is nothing to settle.";
@@ -94,6 +113,10 @@ export const changeWords = (kind: string) => kind.replaceAll("_", " ");
  *  that was superseded or retired, beside what replaced it when that is readable. */
 export const comparable = (kind: string) => kind === "revised" || kind === "superseded" || kind === "retired";
 
+/** A change of the upstream's state, not its claim: it names no version the rows stood
+ *  behind. */
+export const isStateChange = (kind: string) => kind === "refuted" || kind === "set_aside" || kind === "reinstated";
+
 /** What happened to the upstream, after its key: " was revised on 3 Dec by bob", " stopped
  *  being valid on 3 Dec". An expiry, and a change no writer made, name nobody. */
 export function changePhrase(c: Pick<UpstreamChange, "change" | "changed_at" | "changed_by">): string {
@@ -109,8 +132,10 @@ export const REPLACED_BY = "; replaced by ";
 export const rowsChanged = (n: number) => ` (${rows(n)} at this key changed)`;
 
 /** A row's writer: its agent, and the user it is filed under when it names one. */
-export const rowWriter = (agent: string, userId: string) =>
-  userId && userId !== "-" ? `${agent} for ${userId}` : agent;
+export const rowWriter = (agent: string, userId: string) => {
+  const writer = agent || "Unnamed writer";
+  return userId && userId !== "-" ? `${writer} for ${userId}` : writer;
+};
 
 /** A row's note on its writer: "+2 rows of other writers at this key". */
 export const otherRows = (m: number) => `+${rows(m)} of other writers at this key`;
@@ -122,16 +147,28 @@ export function textOf(at: string | null | undefined, by: string | null | undefi
 }
 
 /** A version step's label: "Stood behind the text of 3 Dec by alice · 4 memories". A row
- *  that was not live at the key when it last stood behind it stood behind no text. */
+ *  that was not live at the key when it last stood behind it stood behind no text; a state
+ *  change names no text, so its step says only the count. */
 export function stepLabel(step: Step, withTime: boolean): string {
-  const what = step.at ? textOf(step.at, step.by, withTime) : "no live text at this key";
-  return `Stood behind ${what} · ${memories(step.entries.length)}`;
+  const n = memories(step.entries.length);
+  if (step.at) return `Stood behind ${textOf(step.at, step.by, withTime)} · ${n}`;
+  return step.entries.some((e) => isStateChange(e.upstream.change))
+    ? n
+    : `Stood behind no live text at this key · ${n}`;
 }
 
-/** The two sides of a revised upstream's Compare: the text the rows stood behind, and now. */
+/** A revised upstream's two texts, the one the rows stood behind first: "the text of 3 Dec
+ *  by alice", "the text of 12 Dec by bob". Two of one day name their times, so only two
+ *  written in one minute read the same. */
 export function revisedSides(c: UpstreamChange): [string, string] {
-  return [textOf(c.version_then_at, c.version_then_by), textOf(c.changed_at, c.changed_by)];
+  const sameDay = dayOf(c.version_then_at) === dayOf(c.changed_at);
+  return [textOf(c.version_then_at, c.version_then_by, sameDay), textOf(c.changed_at, c.changed_by, sameDay)];
 }
+
+/** Compare's labels of a revised upstream's two versions, older first; each version's header
+ *  says who wrote it and when, in UTC. */
+export const BEFORE = "Before";
+export const AFTER = "After";
 
 /** The label over the last text the rows stood behind: "The text of 3 Dec by alice". */
 export const lastTextLabel = (c: UpstreamChange) => capital(textOf(c.version_then_at, c.version_then_by));
@@ -161,6 +198,9 @@ export const rowNames = {
   restOnInstead: (row: string, successor: string) => `Rest on ${successor} instead: ${row}`,
   keepResting: (row: string, up: string) => `Still holds; keep resting on ${up}: ${row}`,
   noLongerRestsOn: (row: string, up: string) => `No longer rests on ${up}: ${row}`,
+  setAsideToo: (row: string, up: string) => `${SET_ASIDE_TOO}: ${row}, upstream ${up}`,
+  restore: (row: string, up: string) => `${RESTORE}: ${row}, upstream ${up}`,
+  keepSetAside: (row: string, up: string) => `${KEEP_SET_ASIDE}: ${row}, upstream ${up}`,
   edit: (row: string) => `Edit ${row}`,
   open: (row: string) => `Open ${row}`,
   step: (label: string, k: number, up: string) => `${label}, for these ${memories(k)}, upstream ${up}`,
@@ -174,19 +214,28 @@ export const lineNames = {
   keepResting: (up: string) => `Still holds; keep resting on ${up}`,
   stillHolds: (up: string) => `${STILL_HOLDS}, upstream ${up}`,
   noLongerRestsOn: (up: string) => `No longer rests on ${up}`,
+  setAsideToo: (up: string) => `${SET_ASIDE_TOO}, upstream ${up}`,
+  restore: (up: string) => `${RESTORE}, upstream ${up}`,
+  keepSetAside: (up: string) => `${KEEP_SET_ASIDE}, upstream ${up}`,
 };
 
 /** Which settle a person picked: re-affirm, re-point to the successor, re-affirm a replaced
- *  upstream where it is, or remove the link. */
-export type SettleKind = "still" | "repoint" | "keep" | "remove";
+ *  upstream where it is, remove the link, set the resting memory aside too, or, under a
+ *  premise that holds again, restore the memory or keep it set aside. */
+export type SettleKind = "still" | "repoint" | "keep" | "remove" | "aside" | "restore" | "keepAside";
+/** The settles that change the resting memory's state, each a `memory.set_aside` call. */
+export type AsideKind = "aside" | "restore";
+/** The settles of an edge, each a `memory.link` call: Keep set aside re-affirms the edge. */
+export type LinkKind = Exclude<SettleKind, AsideKind>;
+export const isAsideKind = (kind: SettleKind): kind is AsideKind => kind === "aside" || kind === "restore";
 
 /** The rows a settle reaches at the keys it covers, and how many of them other writers wrote. */
 export type Reach = { rows: number; others: number };
 
-/** The confirm a settle asks before it runs over `k` memories, reaching `reach` rows at their
- *  keys. `c` is the upstream change the rows rest on. */
+/** The confirm a settle of the edge asks before it runs over `k` memories, reaching `reach`
+ *  rows at their keys. `c` is the upstream change the rows rest on. */
 export function confirmOf(
-  kind: SettleKind,
+  kind: LinkKind,
   c: UpstreamChange,
   k: number,
   reach: Reach,
@@ -198,6 +247,12 @@ export function confirmOf(
   const settle = `This settles the note on every row at ${k === 1 ? "this key" : "these keys"}: ${all}, ${others.toLocaleString()} of them written by others.`;
   const hold = k === 1 ? "Does this memory still hold" : `Do these ${memories(k)} still hold`;
   const successor = c.successor?.key ?? "";
+  if (kind === "keepAside")
+    return {
+      title: `${KEEP_SET_ASIDE}?`,
+      message: `${key} holds again since ${day}. ${k === 1 ? "This memory stays" : `These ${memories(k)} stay`} set aside. ${settle} ${NOT_VERIFIED}`,
+      confirmLabel: KEEP_SET_ASIDE,
+    };
   if (kind === "remove")
     return {
       title: `No longer rests on ${key}?`,
@@ -236,12 +291,23 @@ export function confirmOf(
   };
 }
 
-export const progressLine = (done: number, total: number) =>
-  `${done.toLocaleString()} of ${total.toLocaleString()} re-affirmed`;
+/** What a settle did to each row, as its progress and result lines say it. */
+const SETTLED: Record<SettleKind, string> = {
+  still: "re-affirmed",
+  repoint: "re-affirmed",
+  keep: "re-affirmed",
+  remove: "removed",
+  aside: "set aside",
+  restore: "restored",
+  keepAside: "kept set aside",
+};
+
+export const progressLine = (kind: SettleKind, done: number, total: number) =>
+  `${done.toLocaleString()} of ${total.toLocaleString()} ${SETTLED[kind]}`;
 
 /** The result a settle announces: "12 re-affirmed, 1 refused". */
 export function resultLine(kind: SettleKind, done: number, refused: number): string {
-  const said = kind === "remove" ? `${done.toLocaleString()} removed` : `${done.toLocaleString()} re-affirmed`;
+  const said = `${done.toLocaleString()} ${SETTLED[kind]}`;
   return refused > 0 ? `${said}, ${refused.toLocaleString()} refused` : said;
 }
 
@@ -289,27 +355,32 @@ export function refusalLine(err: unknown, upstreamKey: string): string {
  *  the changes past those served (`upstream_changes_more`). */
 export const changedUpstreams = (changes: UpstreamChange[], more = 0) =>
   new Set(changes.map((c) => JSON.stringify([c.key, c.relation]))).size + more;
+const restInstead = (successor: string, up: string, others: number) =>
+  `rest on ${successor} instead of ${up}${others > 0 ? ` (also settles ${rows(others)} of other writers at this key)` : ""}`;
 export const repointBox = (successor: string, up: string, others: number) =>
-  `Rest on ${successor} instead of ${up}${others > 0 ? ` (also settles ${rows(others)} of other writers at this key)` : ""}`;
+  capital(restInstead(successor, up, others));
 export const stopsWatching = (up: string) => `${up} will not change again; this memory stops being watched for it.`;
-/** The Still true confirm's line for `n` changed upstreams, after `outOfDate`, the
- *  out-of-date message, when the row is out of date too. */
-export function stillTrueLine(n: number, outOfDate?: string): string {
+/** The Still true confirm's line for `n` changed upstreams: after `signs`, the message for
+ *  the other marks on the row, when it has one, and naming each re-point the press makes
+ *  (`ticked`), whose checkbox can be off screen where the button is pressed. */
+export function stillTrueLine(n: number, signs = "", ticked: (UpstreamChange & { successor: RowRef })[] = []): string {
   const notes =
     n === 1 ? "the note from its changed upstream" : `the notes from all ${n.toLocaleString()} changed upstreams`;
-  return outOfDate
-    ? `${outOfDate} It also settles ${notes}.`
+  const line = signs
+    ? `${signs} It also settles ${notes}.`
     : `This signs the text as verified by you and settles ${notes}.`;
+  if (ticked.length === 0) return line;
+  const moves = ticked.map((c) => restInstead(c.successor.key, c.key, c.also_settles_other_writers));
+  return `${line} This memory will then ${andList(moves)}.`;
 }
-/** Still true's done line: what it settled, after the re-points it made first. */
-export function stillTrueDone(n: number, opts: { outOfDate?: boolean; moved?: string[] } = {}): string {
+/** Still true's done line: what it settled, after the re-points it made first (`moved`) and
+ *  the other marks it `cleared` (`clearedMarks`). */
+export function stillTrueDone(n: number, opts: { cleared?: string; moved?: string[] } = {}): string {
   const notes =
     n === 1
       ? "the note from its changed upstream is settled"
       : `the notes from ${n.toLocaleString()} changed upstreams are settled`;
-  const done = opts.outOfDate
-    ? `marked still true; the out-of-date label is cleared, and ${notes}`
-    : `marked still true; ${notes}`;
+  const done = `marked still true; ${opts.cleared ? `${opts.cleared}, and ` : ""}${notes}`;
   return opts.moved?.length ? `${nowRestsOn(opts.moved)}; ${done}.` : `${capital(done)}.`;
 }
 /** The line above Save: "This memory rests on B (revised 3 Dec). Saving a change settles
@@ -332,6 +403,8 @@ export const nowRestsOn = (keys: string[]) => `Now rests on ${keys.join(", ")}`;
 export const savedLine = (moved: string[]) => (moved.length ? `${nowRestsOn(moved)}; saved` : "Saved");
 export const editNotSaved = (keys: string[], reason: string) =>
   `${nowRestsOn(keys)}; your edit was not saved: ${reason}`;
+/** A Publish of an edit closed unpublished after its confirm re-pointed edges, which stand. */
+export const editNotPublished = (keys: string[]) => `${nowRestsOn(keys)}; your edit was not published`;
 
 // The drawer's status line and Links section, and its Rests on… control.
 export const SUPERSEDED_BY = "Superseded by ";
@@ -361,6 +434,30 @@ export function removeLinkConfirm(
     confirmLabel: "Remove the link",
   };
 }
+
+// ===== What names something from a replaced decision =====
+
+export const NAMES_SECTION = "Names something from a replaced decision";
+export const NAMES_UNREAD = "Could not check whether this names something from a replaced decision.";
+export const CHECK_FIRST = "Check this note before you rely on it.";
+export const NAMES_THINGS = "memories that name something from a replaced decision";
+export const NAMES_LOADING = `Loading ${NAMES_THINGS}`;
+export const NAMES_NOT_READ = `The ${NAMES_THINGS} could not be read.`;
+export const NAMES_CUT_SHORT =
+  "Loom could not finish checking for memories on the same topic as an earlier decision. Check again in a moment.";
+export const NAMES_INTRO =
+  "Each changed decision counts once here. Check the memories below it for references to the old decision. A writer can correct each memory or choose";
+
+/** The read of a memory could not check what it names. */
+export const namesUnread = (detail: MemoryDetail) =>
+  (detail.degraded ?? []).some((n) => n.includes("names_replaced_unread"));
+
+/** After "A" or "a": "decision about Redis was replaced on 3 Dec". */
+export const aboutChanged = (m: NamesReplaced) =>
+  `decision about ${m.about} was ${changeWords(m.change)} on ${dayOf(m.changed_at)}`;
+
+/** How many memories to check under this decision. */
+export const nameIt = (n: number, atLeast: boolean) => ` · ${atLeast ? "at least " : ""}${memories(n)} to check`;
 
 // ===== What rests on a memory =====
 
@@ -442,13 +539,18 @@ export function restingNow(
 
 // A read can lag a settle by a replica's lag, so every surface leaves out, for 20 s, a note
 // a settle here cleared. An edge settle keeps each row of its `notes_settled` with the
-// change it cleared, so a newer change on the edge still shows. A whole-row settle (Still
-// true, an edit) keeps the server's time of the write, so a note whose `since` is later
-// still shows. The times are the server's, never the browser clock. A search hit carries no
-// memory id, so each is also kept by the row's key and writer for the badge.
+// change it cleared, so a newer change on the edge still shows. A whole-row settle (an edit,
+// or the attestation of Verify and Still true) keeps the server's time of the write, so a
+// note whose `since` is later still shows; the two are kept apart, because a revoke takes
+// back the attestation alone. The times are the server's, never the browser clock. A search
+// hit carries no memory id, so each is also kept by the row's key and writer for the badge.
 const KEEP_MS = 20_000;
 const edges = new Map<string, { at: number; changedAt: number }>();
-const wholeRows = new Map<string, { at: number; time: number }>();
+type RowSettle = "edit" | "attestation";
+const wholeRows: Record<RowSettle, Map<string, { at: number; time: number }>> = {
+  edit: new Map(),
+  attestation: new Map(),
+};
 const listeners = new Set<() => void>();
 let settleVersion = 0;
 
@@ -490,10 +592,17 @@ export function rememberSettled(
 
 /** Remember a whole-row settle of one row at `serverMs`: a verify's `verified_at`, or an
  *  update's `new_version` (epoch nanoseconds) in milliseconds. */
-export function rememberRow(memoryId: string, row: HitRow, serverMs: number, now = Date.now()): void {
+export function rememberRow(memoryId: string, row: HitRow, by: RowSettle, serverMs: number, now = Date.now()): void {
   const kept = { at: now, time: serverMs };
-  wholeRows.set(byId(memoryId), kept);
-  wholeRows.set(byRow(row), kept);
+  wholeRows[by].set(byId(memoryId), kept);
+  wholeRows[by].set(byRow(row), kept);
+  changed();
+}
+
+/** A revoke brings back the notes the attestation settled. What an edit settled stays settled. */
+export function forgetAttestation(memoryId: string, row: HitRow): void {
+  wholeRows.attestation.delete(byId(memoryId));
+  wholeRows.attestation.delete(byRow(row));
   changed();
 }
 
@@ -505,6 +614,10 @@ function fresh<T extends { at: number }>(map: Map<string, T>, id: string, now: n
   map.delete(id);
   return null;
 }
+
+/** The server's time of the row's last whole-row settle still held, 0 with none. */
+const rowSettledAt = (id: string, now: number) =>
+  Math.max(...Object.values(wholeRows).map((held) => fresh(held, id, now)?.time ?? 0));
 
 const edgeHeld = (id: string, changedAt: string, now: number) => {
   const s = fresh(edges, id, now);
@@ -518,14 +631,13 @@ export function settledHere(
   now = Date.now(),
 ): boolean {
   if (edgeHeld(byId(memoryId, c.key, c.relation), c.changed_at, now)) return true;
-  const row = fresh(wholeRows, byId(memoryId), now);
-  return !!row && timeOf(c.since) < row.time;
+  return timeOf(c.since) < rowSettledAt(byId(memoryId), now);
 }
 
 /** A search hit's flag, which names its newest change but no edge or `since`: by the change,
  *  or by any whole-row settle of the row. */
 export function settledHit(row: HitRow, flag: { key: string; changed_at: string }, now = Date.now()): boolean {
-  return !!fresh(wholeRows, byRow(row), now) || edgeHeld(byRow(row, flag.key), flag.changed_at, now);
+  return rowSettledAt(byRow(row), now) > 0 || edgeHeld(byRow(row, flag.key), flag.changed_at, now);
 }
 
 /** Drawn again whenever a settle is remembered. */
@@ -545,9 +657,11 @@ export function useSettleMemory(): number {
  *  and on one by two relations). */
 export const entryId = (e: UpstreamEntry) => JSON.stringify([e.ref, e.upstream.key, e.upstream.relation]);
 
-/** The rows that stood behind one upstream version. */
+/** The rows that stood behind one upstream version. A state change names none; a reinstated
+ *  one forms a step apart from a refuted or set-aside one, since other settles answer it. */
 export interface Step {
   versionThen: string | null;
+  reinstated: boolean;
   at: string | null;
   by: string | null;
   entries: UpstreamEntry[];
@@ -576,10 +690,12 @@ export function groupEntries(entries: UpstreamEntry[]): Group[] {
     g.entries.push(e);
     if (timeOf(e.upstream.changed_at) > timeOf(g.head.upstream.changed_at)) g.head = e;
     const then = e.upstream.version_then ?? null;
-    let step = g.steps.find((s) => s.versionThen === then);
+    const reinstated = e.upstream.change === "reinstated";
+    let step = g.steps.find((s) => s.versionThen === then && s.reinstated === reinstated);
     if (!step) {
       step = {
         versionThen: then,
+        reinstated,
         at: e.upstream.version_then_at ?? null,
         by: e.upstream.version_then_by ?? null,
         entries: [],
@@ -591,10 +707,12 @@ export function groupEntries(entries: UpstreamEntry[]): Group[] {
   return [...groups.values()];
 }
 
-/** Whether two steps of a group share a day and a writer, so their labels need the time. */
+/** Whether two steps of a group that name a text share a day and a writer, so their labels
+ *  need the time. */
 export function stepsNeedTime(steps: Step[]): boolean {
   const seen = new Set<string>();
   for (const s of steps) {
+    if (!s.at) continue;
     const id = `${dayOf(s.at)}\u0000${s.by ?? ""}`;
     if (seen.has(id)) return true;
     seen.add(id);
@@ -648,7 +766,7 @@ const keepCall = (c: UpstreamChange, fromKey: string, namespace: string): KeepCa
 });
 
 /** The call `kind` sends for a change's edge from `fromKey`, in `namespace`. */
-export function callFor(kind: SettleKind, c: UpstreamChange, fromKey: string, namespace: string): LinkCall {
+export function callFor(kind: LinkKind, c: UpstreamChange, fromKey: string, namespace: string): LinkCall {
   if (kind === "remove") return { namespace, from_key: fromKey, to_key: c.key, relation: c.relation, tombstone: true };
   const keep = keepCall(c, fromKey, namespace);
   if (kind === "repoint" && replacedElsewhere(c)) return { ...keep, successor_key: c.successor.key };
@@ -666,30 +784,51 @@ export const alsoRestOnCall = (
   namespace: string,
 ): KeepCallArguments => ({ ...keepCall(c, fromKey, namespace), successor_key: other });
 
-const callId = (c: LinkCall) =>
-  JSON.stringify([
-    c.namespace,
-    c.from_key,
-    c.to_key,
-    c.relation,
-    "successor_key" in c ? (c.successor_key ?? null) : null,
-    "tombstone" in c,
-  ]);
+/** The `memory.set_aside` call Set this aside too sends for `row`: reason `premise`, with the
+ *  upstream's key `to_key` as its note, which the row's set-aside label quotes; with
+ *  `restore`, the call Restore sends to bring the row back. */
+export type AsideCall = { namespace: string; from_key: string; to_key: string; row: RowRef; restore: boolean };
+export type SettleCall = LinkCall | AsideCall;
+
+/** Set `row`, which rests on `c`, aside too, or with `restore` bring it back, in `namespace`. */
+export const asideCall = (c: UpstreamChange, row: RowRef, namespace: string, restore = false): AsideCall => ({
+  namespace,
+  from_key: row.key,
+  to_key: c.key,
+  row,
+  restore,
+});
+
+const callId = (c: SettleCall) =>
+  JSON.stringify(
+    "row" in c
+      ? // A set-aside or a restore acts as the row's user and reaches that user's rows at
+        // the key and the team's: one call per user.
+        [c.namespace, c.from_key, c.to_key, c.row.user_id, c.restore]
+      : [
+          c.namespace,
+          c.from_key,
+          c.to_key,
+          c.relation,
+          "successor_key" in c ? (c.successor_key ?? null) : null,
+          "tombstone" in c,
+        ],
+  );
 
 /** What one call of a run answered. */
-export type CallOutcome = { call: LinkCall; result: LinkResult } | { call: LinkCall; error: unknown };
+export type CallOutcome<C, R> = { call: C; result: R } | { call: C; error: unknown };
 
 /** Send each distinct call once, 4 at a time (copies of one key share one edge, so they
  *  share one call), reporting each answer as it lands. Every answer's `notes_settled` goes
  *  into the settle memory. */
-export async function runSettles(
-  calls: LinkCall[],
-  send: (call: LinkCall) => Promise<LinkResult>,
-  onEach: (outcome: CallOutcome) => void,
-): Promise<CallOutcome[]> {
+export async function runSettles<C extends SettleCall, R extends { notes_settled?: SettledNote[] }>(
+  calls: C[],
+  send: (call: C) => Promise<R>,
+  onEach: (outcome: CallOutcome<C, R>) => void,
+): Promise<CallOutcome<C, R>[]> {
   const distinct = [...new Map(calls.map((c) => [callId(c), c])).values()];
-  return inTurn(distinct, AT_ONCE, async (call): Promise<CallOutcome> => {
-    let outcome: CallOutcome;
+  return inTurn(distinct, AT_ONCE, async (call): Promise<CallOutcome<C, R>> => {
+    let outcome: CallOutcome<C, R>;
     try {
       const result = await send(call);
       rememberSettled(result.notes_settled, { namespace: call.namespace, fromKey: call.from_key });

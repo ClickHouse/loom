@@ -1,7 +1,7 @@
 """The analysis boundary as data: the tables and columns `insights.query` may
 read, and the ClickHouse access entities that hold a statement to them.
 
-The boundary is the database user, never a parse of the statement. The user
+Loom builds scoped reports from the catalog. As a second check, the user
 `loom_analyst` gets column grants on the allowlist below and nothing else, a
 settings profile that pins `readonly`, the caps and the overflow modes, and on
 each physical allowlisted table a row policy that admits a row only when its `org`
@@ -23,21 +23,25 @@ from __future__ import annotations
 import hashlib
 import hmac
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import NamedTuple
 
 from server.core.event_source import event_source
-from server.core.naming import not_reserved_sql
+from server.core.naming import NAMESPACE_MAX_LEN, not_reserved_sql
 from server.core.sql_literal import sql_string
 
-# Bumped whenever the allowlist, the profile or the policy shape changes. The
-# profile carries it, and a build writes the entities only when its version is
-# at least the stored one, so during a rolling upgrade build N-1 never puts
-# back its narrower grants over N's (`needs_rewrite`).
-ENTITY_VERSION = 8
+# Bumped whenever the allowlist, the profile, the policy shape or an event view's
+# text changes, a change that reaches the views through `naming.not_reserved_sql`
+# or `event_source` included. The profile carries it, and a build writes the
+# entities only when its version is at least the stored one, so during a rolling
+# upgrade build N-1 never puts back its narrower grants or its event views over
+# N's (`needs_rewrite`).
+ENTITY_VERSION = 15
 
 # ClickHouse server error codes.
 BAD_ARGUMENTS = 36
+PROFILE_MISSING = 180  # THERE_IS_NO_PROFILE
 ACCESS_DENIED = 497
 
 ANALYST_USER = "loom_analyst"
@@ -61,6 +65,11 @@ EVENT_VIEWS = (ORDINARY_EVENTS_VIEW, EVENTS_VIEW)
 CANARY_TABLE = "analysis_canary"
 CANARY_ORG = ""
 CANARY_NAMESPACE = ""
+# The probe's leak counts are signed for the canary's org and this namespace, one character
+# longer than any call may name (`naming.sent_name_refusal`), so no row sits in that scope.
+# The canary's own scope holds the deployment's outbound host refusal rows
+# (`server/observability/egress.py`), which a count there would read, every one.
+PROBE_NAMESPACE = "x" * (NAMESPACE_MAX_LEN + 1)
 # Custom settings carry the scope and the profiles' stamps. A server takes
 # one only under a prefix it names in custom_settings_prefixes: ClickHouse's
 # default config names `SQL_`, ClickHouse Cloud `custom_`. Loom uses the first
@@ -103,6 +112,13 @@ class SettingNames:
         """The caps profile's own stamp: the digest of the caps it holds."""
         return f"{self.prefix}loom_analyst_caps_digest"
 
+    @property
+    def every(self) -> frozenset[str]:
+        """The scope settings and the profiles' stamps."""
+        return frozenset(
+            {self.org, self.ns, self.exp, self.sig, self.version, self.digest, self.caps_digest}
+        )
+
 
 # Logged statement text is cut to "(removed N characters)"; the formatted copy,
 # which the cut misses, is not written. Cloud pins log_queries but not these.
@@ -139,7 +155,17 @@ class Table:
     columns: tuple[Column, ...]
     # The rows the policy admits beside the scope, after FINAL: a row a
     # deletion or an erasure tombstoned is gone, as on every read path.
-    live: str = "1"
+    removed_at: str = ""
+
+    @property
+    def live(self) -> str:
+        return f"{self.removed_at} IS NULL" if self.removed_at else "1"
+
+    @property
+    def grants(self) -> tuple[str, ...]:
+        # The report can test liveness but never select the removal timestamp.
+        names = tuple(c.name for c in self.columns)
+        return (*names, self.removed_at) if self.removed_at else names
 
 
 def _c(name: str, type_: str, comment: str) -> Column:
@@ -157,15 +183,19 @@ _WRITER = (
 )
 
 # Metadata only: no memory value, document text, prompt, query or request
-# argument is granted. A question about content goes through memory.search,
-# memory.ask or knowledge.search, which apply their own scope and sensitivity
-# rules. Every table here is deleted from by the erasure saga or listed in the
-# census as holding no memory content (tests/unit/test_analysis_boundary.py).
+# argument is granted. The event views derive two values from a row's argument map
+# (`DERIVED_EVENT_COLUMNS`), never content: a count, and the exception class name the ledger
+# stores. A question about content goes through memory.search, memory.ask or
+# knowledge.search, which apply their own scope and sensitivity rules. Every table
+# here is deleted from by the erasure saga or listed in the census as holding no
+# memory content (tests/unit/test_analysis_boundary.py).
 _EVENT_COLUMNS = (
     _c("ts", "DateTime64(3)", "when the call ended"),
     *_IDENTITY,
     *_WRITER,
     _c("run_id", "String", "the run the call belonged to"),
+    _c("prompt_id", "String", "the client's prompt id, '' when it declared none"),
+    _c("tool_call_id", "String", "the client's tool-call id, '' when it declared none"),
     _c("operation", "LowCardinality(String)", "the op name, e.g. memory.search"),
     _c("request_id", "String", "the request id"),
     _c("latency_ms", "UInt32", "server time in ms"),
@@ -177,12 +207,56 @@ _EVENT_COLUMNS = (
     _c("input_tokens", "UInt32", "model input tokens the call spent"),
     _c("output_tokens", "UInt32", "model output tokens the call spent"),
     _c("upstream_cost_usd", "Decimal(18, 6)", "model spend in USD"),
-    _c("model", "LowCardinality(String)", "the model the call used most"),
+    _c("model", "LowCardinality(String)", "the LLM model with the largest cost share"),
     _c("consumer", "LowCardinality(String)", "the client the call came from"),
     _c("subject", "LowCardinality(String)", "the token subject that called"),
     _c("transport", "LowCardinality(String)", "http or mcp"),
     _c("build_commit", "LowCardinality(String)", "the server build that served it"),
+    _c(
+        "returned_items",
+        "Nullable(UInt32)",
+        "items the reply to a served read carried (hits, rows or finds; a bulk read's keys "
+        "found; 1 or 0 for a read of one item); 0 when it was served and carried none; NULL "
+        "when not recorded: failed or marked calls, write and admin ops, idempotent "
+        "replays, reads that record no count, list reads an older build recorded",
+    ),
+    _c(
+        "error_class",
+        "LowCardinality(String)",
+        "the exception class a failed call ended with, e.g. NotFoundError; '' on success, "
+        "on a marked row, and for a failure recorded without its exception or of an op "
+        "whose row keeps no payload",
+    ),
+    _c("bot", "LowCardinality(String)", "the bot behind the call, by its name; '' for none"),
+    _c(
+        "mirror_marked",
+        "UInt8",
+        "1 when the call ran a private source's leg: its spend, work and outcome read neutral",
+    ),
 )
+
+# The SLO classes of a read (`sli.slo_class`). A call of a `write` or `admin` op can answer
+# `found` too, which says that its target existed, not that it returned an item.
+READ_SLO_CLASSES = ("read", "search", "code")
+
+# The event views' columns computed from the masked projection, which reads a marked
+# row's `args` as empty and its `success` as false.
+DERIVED_EVENT_COLUMNS: dict[str, str] = {
+    # The items a served read's reply carried (`out_served_n`, `event_args.SERVED_LISTS`),
+    # else a bulk read's found keys, else whether a read of one item found it; NULL where
+    # no count is recorded (docs/architecture/assistant.md, "The analysis op").
+    "returned_items": (
+        "CAST(if(mirror_marked = 0 AND success AND slo_class IN ("
+        + ", ".join(sql_string(c) for c in READ_SLO_CLASSES)
+        + "), multiIf("
+        "mapContains(args, 'out_served_n'), toUInt32OrNull(args['out_served_n']), "
+        "mapContains(args, 'out_found_n'), toUInt32OrNull(args['out_found_n']), "
+        "mapContains(args, 'out_found'), toUInt32(args['out_found'] = 'true'), NULL), "
+        "NULL), 'Nullable(UInt32)')"
+    ),
+    # The exception's type name (`ledger._error_args`); its message, `args['error']`, stays out.
+    "error_class": "CAST(if(success, '', args['error_class']), 'LowCardinality(String)')",
+}
 
 
 TABLES: tuple[Table, ...] = (
@@ -240,7 +314,7 @@ TABLES: tuple[Table, ...] = (
             _c("grounding", "LowCardinality(String)", "how the fact is grounded"),
             _c("value_len", "UInt32", "the value's length in characters (not the value)"),
         ),
-        live="tombstoned_at IS NULL",
+        removed_at="tombstoned_at",
     ),
     Table(
         "memory_record_conflicts",
@@ -258,7 +332,7 @@ TABLES: tuple[Table, ...] = (
             _c("resolved_at", "Nullable(DateTime)", "when it was resolved, NULL while open"),
             _c("version", "UInt64", "the row version"),
         ),
-        live="tombstoned_at IS NULL",
+        removed_at="tombstoned_at",
     ),
     Table(
         "memory_usage_totals",
@@ -287,7 +361,7 @@ TABLES: tuple[Table, ...] = (
             _c("title", "String", "the document's title"),
             _c("version", "UInt64", "the version; higher is newer"),
             _c("revision", "UInt64", "the source's revision number"),
-            _c("ingested_at", "DateTime", "when this version was ingested"),
+            _c("ingested_at", "DateTime", "when this version's text was written"),
             # What a count of documents groups by. The text stays out: `metadata`,
             # `content_preview` and the chunks are not granted.
             _c("tags", "Array(LowCardinality(String))", "the tags; ARRAY JOIN to count per tag"),
@@ -299,7 +373,7 @@ TABLES: tuple[Table, ...] = (
             _c("actor", "String", "the token subject that ingested it"),
             _c("source_class", "LowCardinality(String)", "first_party, external, imported, ..."),
         ),
-        live="superseded_at IS NULL",
+        removed_at="superseded_at",
     ),
     Table(
         ORDINARY_EVENTS_VIEW,
@@ -311,8 +385,9 @@ TABLES: tuple[Table, ...] = (
         EVENTS_VIEW,
         "the request ledger with protected marked fields withheld",
         "one row per call, append only: filter on ts; upstream_cost_usd is model spend in "
-        "USD for ordinary calls; marked spend, model work and outcomes are neutral; "
-        "an erased end user's rows read user_id '<erased>'",
+        "USD for ordinary calls; a marked row (mirror_marked 1) reads its spend, model work "
+        "and outcomes as neutral and returned_items as NULL; an erased end user's rows read "
+        "user_id '<erased>'",
         _EVENT_COLUMNS,
     ),
 )
@@ -370,8 +445,9 @@ def scope_settings(
 
 
 def _setting(name: str) -> str:
-    # toString: a statement can set the setting to a number or an array, and a
-    # type error raised inside the policy would quote it, key included.
+    # toString: a statement can set the setting to a number or an array, which then
+    # reads nothing, as a changed scope does, rather than raise an error inside the
+    # policy that quotes it.
     return f"toString(getSetting('{name}'))"
 
 
@@ -389,8 +465,8 @@ def _pads(key: bytes) -> tuple[bytes, bytes]:
     return bytes(b ^ 0x36 for b in padded), bytes(b ^ 0x5C for b in padded)
 
 
-# key_spellings and policy_spellings serve the log checks (the isolation
-# tests and the mixed-version gate), kept beside the pads they spell.
+# key_spellings serves the log checks (the isolation tests and the
+# mixed-version gate), kept beside the pads it spells.
 def key_spellings(key: bytes) -> list[str]:
     """The hex spellings of `key` and its HMAC pads, and the printable runs
     of 0x36 ('6') and 0x5C ('\\') its zero padding XORs to."""
@@ -398,18 +474,9 @@ def key_spellings(key: bytes) -> list[str]:
 
 
 # A hex literal in a policy's text, as written or TSV-escaped: the key and
-# its pads are spelled so.
-KEY_LITERAL = re.compile(r"unhex\(\\?'([0-9A-Fa-f]+)\\?'\)")
-
-
-def policy_spellings(select_filter: str) -> list[str]:
-    """The spellings of the key a policy filter holds; the filter may be
-    TSV-escaped."""
-    literals = KEY_LITERAL.findall(select_filter)
-    key = next((h for h in literals if len(h) == 64), None)
-    if key is None:
-        raise ValueError("the policy holds no 32-byte key literal")
-    return key_spellings(bytes.fromhex(key))
+# its pads are spelled so. The closing quote is optional: a syntax error quotes
+# the statement cut to 160 characters, which can end inside a literal.
+KEY_LITERAL = re.compile(r"unhex\(\\?'([0-9A-Fa-f]+)(?:\\?'\))?")
 
 
 def _hmac_sql(key: bytes, payload: str) -> str:
@@ -474,6 +541,12 @@ def profile_settings() -> list[str]:
         "format_display_secrets_in_show_and_select = 0 CONST",
         "use_query_condition_cache = 0 CONST",
     ]
+
+
+def inherit_settings(name: str) -> list[str]:
+    """The operator's profile, first in a SETTINGS list so every later element wins: an
+    `ALTER SETTINGS PROFILE … SETTINGS` replaces the whole list, so each one starts with it."""
+    return [f"INHERIT {sql_string(name)}"] if name else []
 
 
 def caps_settings(caps: Caps) -> list[str]:
@@ -544,9 +617,26 @@ def policy_sql(db: str, name: str, table: str, using: str, to: str) -> str:
     )
 
 
+def scope_policies_sql(db: str, names: SettingNames, key: bytes) -> dict[str, str]:
+    """The analyst's scope policy by table, in the scope `key` signs: a policy
+    table's live rows, the canary's every row. `db` is already quoted."""
+    condition = policy_filter(names, key)
+    user = f"`{ANALYST_USER}`"
+    scoped = {
+        t.name: policy_sql(db, POLICY_NAME, t.name, f"({t.live}) AND {condition}", user)
+        for t in policy_tables()
+    }
+    return {**scoped, CANARY_TABLE: policy_sql(db, POLICY_NAME, CANARY_TABLE, condition, user)}
+
+
 def event_views_sql(db: str, names: SettingNames, key: bytes, event_columns: str) -> list[str]:
     """Project signed, masked events without giving the analyst a physical table grant."""
-    selected = ", ".join(c.name for c in _EVENT_COLUMNS)
+    selected = ", ".join(
+        f"{DERIVED_EVENT_COLUMNS[c.name]} AS {c.name}"
+        if c.name in DERIVED_EVENT_COLUMNS
+        else c.name
+        for c in _EVENT_COLUMNS
+    )
     scope = policy_filter(names, key)
     public_namespace = not_reserved_sql()
     return [
@@ -571,6 +661,7 @@ def entity_sql(
     roles: frozenset[str] = frozenset(),
     *,
     event_columns: str,
+    inherit: str = "",
 ) -> list[str]:
     """Every statement that writes the analyst user, in an order that never
     leaves a granted table without its policy (ClickHouse lets a user with no
@@ -579,17 +670,17 @@ def entity_sql(
     one, then every grant and role the user holds outside the allowlist
     (`granted` and `roles` are what it holds now) is revoked, and then the
     event views are written, and then the allowlist is granted, since a table's revoke
-    also takes the column grants
-    under it. The profile's pins come after every policy, so on an upgrade
-    the older profile's `log_queries = 0` holds until no policy has the pads
-    in clear, and before every grant, so a new pin is in force before the
-    grant it guards. A private table keeps a policy that reads nothing. The
-    stamp comes last, so a write cut short is written again by the next boot.
-    `db` is already quoted."""
+    also takes the column grants under it. The profile's pins come after every
+    policy, so a pin this build drops holds until no older policy is left, and
+    before every grant, so a new pin is in force before the grant it guards. A
+    private table keeps a policy that reads nothing. The stamp comes last, so a
+    write cut short is written again by the next boot.
+    The main profile inherits the operator's profile `inherit` ('' for none) first,
+    so Loom's pins and caps win over it. `db` is already quoted."""
     user = f"`{ANALYST_USER}`"
     identified = f"IDENTIFIED WITH sha256_password BY {sql_string(password)}"
-    condition = policy_filter(names, key)
-    profile = profile_settings()
+    scoped = scope_policies_sql(db, names, key)
+    profile = [*inherit_settings(inherit), *profile_settings()]
 
     out = [
         f"CREATE SETTINGS PROFILE IF NOT EXISTS {user} SETTINGS " + ", ".join(profile),
@@ -598,14 +689,14 @@ def entity_sql(
     ]
     for t in policy_tables():
         out.append(policy_sql(db, OTHERS_POLICY_NAME, t.name, "1", f"ALL EXCEPT {user}"))
-        out.append(policy_sql(db, POLICY_NAME, t.name, f"({t.live}) AND {condition}", user))
+        out.append(scoped[t.name])
     for name in REFUSED_TABLES:
         out.append(policy_sql(db, OTHERS_POLICY_NAME, name, "1", f"ALL EXCEPT {user}"))
         out.append(policy_sql(db, POLICY_NAME, name, "0", user))
     out.append(f"INSERT INTO {db}.{CANARY_TABLE} (id) VALUES (0)")
     out.append(policy_sql(db, OTHERS_POLICY_NAME, CANARY_TABLE, "1", f"ALL EXCEPT {user}"))
     # Last of the policies: a canary that reads under the key means all of them do.
-    out.append(policy_sql(db, POLICY_NAME, CANARY_TABLE, condition, user))
+    out.append(scoped[CANARY_TABLE])
     out.append(f"ALTER SETTINGS PROFILE {user} SETTINGS " + ", ".join(profile))
     out.extend(f"REVOKE SELECT ON {db}.{table} FROM {user}" for table in EVENT_STORAGE_TABLES)
     out.extend(
@@ -616,10 +707,7 @@ def entity_sql(
     )
     out += [f"REVOKE `{role}` FROM {user}" for role in sorted(roles)]
     out.extend(event_views_sql(db, names, key, event_columns))
-    out += [
-        f"GRANT SELECT({', '.join(c.name for c in t.columns)}) ON {db}.{t.name} TO {user}"
-        for t in TABLES
-    ]
+    out += [f"GRANT SELECT({', '.join(t.grants)}) ON {db}.{t.name} TO {user}" for t in TABLES]
     out.append(f"GRANT SELECT(id) ON {db}.{CANARY_TABLE} TO {user}")
     stamp = [
         *profile,
@@ -633,7 +721,7 @@ def entity_sql(
 
 def allowed_columns() -> set[tuple[str, str]]:
     """Every (table, column) the analyst may hold SELECT on."""
-    return {(t.name, c.name) for t in TABLES for c in t.columns} | {(CANARY_TABLE, "id")}
+    return {(t.name, c) for t in TABLES for c in t.grants} | {(CANARY_TABLE, "id")}
 
 
 @dataclass(frozen=True)
@@ -646,7 +734,9 @@ class Stored:
 
 def needs_rewrite(stored: Stored | None, digest: str) -> bool:
     """Whether this build writes the entities at boot: never over a newer
-    build's, so during a rolling upgrade N-1 never narrows N's grants."""
+    build's, so during a rolling upgrade N-1 never narrows N's grants or puts
+    back its event views. At the same version a differing digest rewrites them,
+    so a view's text that changes with no new version flips between builds."""
     if stored is None or stored.version < ENTITY_VERSION:
         return True
     return stored.version == ENTITY_VERSION and stored.digest != digest
@@ -662,18 +752,22 @@ def entity_digest(names: SettingNames, sql: list[str]) -> str:
 
 
 def structure_digest(event_columns: str) -> str:
-    """The grants and policies a version names, caps aside, spelled with the
-    `SQL_` prefix: a server's prefix is not part of a version. A unit test
-    pins it to ENTITY_VERSION, so a change to either cannot ship without a
-    new version."""
+    """The grants, policies and event views a version names, caps aside, spelled
+    with the `SQL_` prefix: a server's prefix is not part of a version. The views'
+    text holds what `naming.not_reserved_sql` and `event_source` return, so a
+    change to either helper changes it too. A unit test pins it with
+    ENTITY_VERSION, so a change fails the pin until its digest and version are
+    both updated."""
     # Every other user's policy goes on each table the analyst has one on.
     parts = [f"others:{t}" for t in others_policy_tables()]
     parts += [f"refused:{name}" for name in REFUSED_TABLES]
-    parts += [f"{t.name}:{t.live}:{','.join(c.name for c in t.columns)}" for t in TABLES]
+    parts += [f"{t.name}:{t.live}:{','.join(t.grants)}" for t in TABLES]
     parts += [
         policy_filter(SettingNames("SQL_"), b"\0" * 32),
         CANARY_TABLE,
         f"{CAPS_PROFILE}:TO {ANALYST_USER}",
+        # The operator's profile, when one is named, comes first in the main profile.
+        "inherit:first",
     ]
     parts += event_views_sql("`loom`", SettingNames("SQL_"), b"\0" * 32, event_columns)
     return hashlib.sha256("\n".join(parts).encode()).hexdigest()[:32]
@@ -687,12 +781,11 @@ def _digest(db: str, profile: list[str], event_columns: str) -> str:
     return hashlib.sha256("\n".join(parts).encode()).hexdigest()[:32]
 
 
-def wrap_statement(sql: str, limit: int) -> str:
-    """The caller's statement, less one trailing `;`, as a subquery, so only a
-    SELECT or WITH parses; the newline ends a trailing `--` comment before
-    the closing parenthesis."""
+def wrap_statement(sql: str, limit: int, *, ctes: Sequence[str] = ()) -> str:
+    """Bound a generated report, including the extra row that signals truncation."""
     body = sql.strip().removesuffix(";").rstrip()
-    return f"SELECT * FROM (\n{body}\n) LIMIT {int(limit) + 1}"
+    head = f"WITH {', '.join(ctes)}\n" if ctes else ""
+    return f"{head}SELECT * FROM (\n{body}\n) LIMIT {int(limit) + 1}"
 
 
 _PASSWORD_FIX = (
@@ -705,13 +798,52 @@ _PASSWORD_FIX = (
 )
 
 
-def error_cause(code: int, name: str | None, text: str) -> tuple[str, str]:
+def profile_missing(code: int | None, text: str, profile: str) -> bool:
+    """Whether ClickHouse's error says the operator's profile `profile` does not exist.
+    ClickHouse quotes the name; the quotes keep it apart from Loom's own profiles and from a
+    word of the message."""
+    return (
+        code == PROFILE_MISSING
+        and bool(profile)
+        and (f"`{profile}`" in text or f"'{profile}'" in text)
+    )
+
+
+# ClickHouse's refusal of a setting a statement changes names the setting at the head of
+# its message, after the user's name on some versions: SETTING_CONSTRAINT_VIOLATION for
+# one a profile holds CONST or bounds, READONLY for one a readonly profile holds.
+_REFUSED_SETTING = {
+    452: re.compile(r"(?:\S+: )?Setting (\S+) should(?: not|n't) be "),
+    164: re.compile(r"(?:\S+: )?Cannot modify '([^']+)' setting "),
+}
+_MESSAGE_HEAD = "DB::Exception: "
+
+
+def refused_setting(code: int | None, text: str) -> str:
+    """The setting ClickHouse refused a statement for changing, or '' for any other
+    error. Only the head of the message counts: what follows can quote the statement."""
+    pattern = _REFUSED_SETTING.get(code) if code is not None else None
+    head = text.find(_MESSAGE_HEAD)
+    if pattern is None or head < 0:
+        return ""
+    m = pattern.match(text, head + len(_MESSAGE_HEAD))
+    return m.group(1) if m else ""
+
+
+def error_cause(code: int, name: str | None, text: str, *, profile: str = "") -> tuple[str, str]:
     """(cause, fix) for a ClickHouse error: its code, its error name and, for a
     known cause, what it means. Never the message `text`, which can quote a
-    policy; '' is health's default fix."""
+    policy; '' is health's default fix. `profile` is the operator's profile the
+    main profile inherits, which a missing-profile error may name."""
     shown = f"Code {code} ({name})" if name else f"Code {code}"
     if code == BAD_ARGUMENTS and "Invalid password" in text:
         return f"{shown}: the password does not meet the server's password policy", _PASSWORD_FIX
     if code == ACCESS_DENIED:
         return f"{shown}: a privilege the statement needs is missing", ""
+    if profile_missing(code, text, profile):
+        return (
+            f"{shown}: the settings profile named by LOOM_CH_PROFILE_ANALYST does not exist "
+            "in ClickHouse",
+            "",
+        )
     return shown, ""

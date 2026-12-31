@@ -23,7 +23,7 @@ import inspect
 import json
 import sys
 from collections import Counter
-from collections.abc import AsyncIterator, Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -43,6 +43,8 @@ from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
 from server.core import request_work
 from server.core.errors import AuthInsufficientError, NotFoundError, register_exception_handler
+from server.core.label_scope import LabelScope
+from server.identity.app import policy_gate
 from server.identity.domain import policy_rules
 from server.identity.domain.read_scope import row_in_read_scope
 from server.insights.app import mentor
@@ -66,7 +68,12 @@ from server.memory.store import key_write_lock
 from server.memory.store import past_time as past_time_store
 from server.memory.store.rows import MemoryRow, version_time
 from server.observability import budget, event_args, ledger
-from server.observability.event_args import IDENTIFIER_KEYS, TEXT_KEYS, UNPLACED_ROW_KEYS
+from server.observability.event_args import (
+    IDENTIFIER_KEYS,
+    TEXT_KEYS,
+    UNPLACED_ROW_KEYS,
+    WITHHELD_KEY,
+)
 from server.operations import registry
 from server.operations.base import Operation, Role
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
@@ -210,6 +217,15 @@ def _name_entries(row: Any) -> list[str]:
     return sorted(IDENTIFIER_KEYS & set(row.args) - UNPLACED_ROW_KEYS)
 
 
+def _keeps_text(row: Any, text: str) -> bool:
+    """Whether the row keeps the call's text entry as the row of a namespace that is not
+    restricted keeps it: a `reason` as its digest and length, and an update's `value`,
+    which the ledger withholds whatever it holds, as its length under `_withheld`."""
+    if text == "value":
+        return row.args.get(WITHHELD_KEY) == f"value={len(_TEXT)}" and "value" not in row.args
+    return row.args[text].startswith("sha256:") and row.args[text].endswith(_DIGEST)
+
+
 _BY_ROW = [("by_id", _UPDATE, "value"), ("in_scope", _REDACT, "reason")]
 
 
@@ -238,7 +254,8 @@ def test_the_row_of_a_call_by_id_into_a_restricted_namespace_holds_no_text(
 ) -> None:
     """Fails when the row of a call by id into a restricted namespace holds a text-class
     entry (`value`, `reason`), or loses the id it names; or when the row of the same call
-    into a namespace that is not restricted loses the entry's digest and length."""
+    into a namespace that is not restricted loses the entry's length, and a `reason` its
+    digest (`_keeps_text`)."""
     op = getattr(env, probe_op)
     row = _serve(env, op, body, transport)
     assert _tenant(row) == ("o", "n")
@@ -247,7 +264,7 @@ def test_the_row_of_a_call_by_id_into_a_restricted_namespace_holds_no_text(
     monkeypatch.setattr(event_args, "directory", lambda: _Directory())
     row = _serve(env, op, body, transport)
     assert _tenant(row) == ("o", "n")
-    assert row.args[text].startswith("sha256:") and row.args[text].endswith(_DIGEST)
+    assert _keeps_text(row, text)
 
 
 def _is_unplaced(row: Any) -> None:
@@ -264,17 +281,21 @@ def test_a_call_by_id_whose_namespace_no_check_named_is_filed_as_admitted_withou
     """Fails when the row of a call to an op addressed by a row's id, filed before a
     handler's check named the row's namespace, names another namespace than the gate
     admitted the call in or holds a text-class entry or the id: a call the handler
-    admitted on no namespace, a call answered from a stored result and a call refused at
-    validation. Whether the row's namespace is restricted is not known there."""
+    admitted on no namespace and a call refused at validation. Whether the row's
+    namespace is restricted is not known there. Or when a call answered from a stored
+    result, which is served once its caller is admitted on the namespace that result
+    records, is filed outside that namespace or without the text entry the first call's
+    row holds."""
     # No directory restricts anything: the text is left out because no check placed it.
     monkeypatch.setattr(event_args, "directory", lambda: _Directory())
     wired, rows = env.wired, env.rows
     _is_unplaced(_serve(env, env.unreached, _REDACT, transport))
     # A keyed call is filed where its handler's check placed it, and its replay, which
-    # runs no handler, as the gate admitted it.
+    # runs no handler, where the check of the namespace the stored answer records did.
     first = _serve(env, env.by_id, _UPDATE, transport, key=f"key-{transport}")
-    assert _tenant(first) == ("o", "n") and first.args["value"].endswith(_DIGEST)
-    _is_unplaced(_serve(env, env.by_id, _UPDATE, transport, key=f"key-{transport}"))
+    assert _tenant(first) == ("o", "n") and _keeps_text(first, "value")
+    replay = _serve(env, env.by_id, _UPDATE, transport, key=f"key-{transport}")
+    assert _tenant(replay) == ("o", "n") and _keeps_text(replay, "value")
     rows.clear()
     refused = {**_UPDATE, "char_limit": "not-a-number"}
     if transport == "http":
@@ -374,7 +395,7 @@ def test_a_batch_entrys_noted_namespace_names_no_other_entrys_row(
     assert [(a["id"], a["result"]["isError"]) for a in answers] == [(1, False), (2, False)]
     noting, unplaced = env.rows
     assert (noting.operation, _tenant(noting)) == (env.by_id.name, ("o", "n"))
-    assert noting.args["value"].endswith(_DIGEST)
+    assert _keeps_text(noting, "value")
     assert unplaced.operation == env.unreached.name
     _is_unplaced(unplaced)
 
@@ -589,7 +610,8 @@ def test_a_read_of_the_past_by_id_notes_the_one_namespace_whose_history_holds_it
     async def _holders(_org: str, _memory_id: str) -> list[str]:
         return ["gone", "other"]
 
-    async def _reach(_org: str, namespace: str) -> bool | None:
+    async def _reach(_org: str, namespace: str, role: Role) -> bool | None:
+        assert role is Role.VIEWER
         return reach.get(namespace, False)
 
     monkeypatch.setattr(past_time_store, "namespaces_of_id", _holders)
@@ -649,14 +671,10 @@ def test_a_copy_between_namespaces_is_filed_in_the_one_it_writes_to(
     async def _reach(_org: str, namespace: str, _role: Role) -> bool:
         return namespace == "source" or admitted_on_destination
 
-    async def _refusal(message: str, *_a: Any) -> AuthInsufficientError:
-        return AuthInsufficientError(message)
-
     async def _absent(*_a: Any, **_k: Any) -> None:
         return None
 
     monkeypatch.setattr(authz, "row_reach", _reach)
-    monkeypatch.setattr(authz, "scope_refusal", _refusal)
     monkeypatch.setattr(memory_repo, "get_by_id", _absent)
     monkeypatch.setattr(memory_repo, "get_by_key", _absent)
     monkeypatch.setattr("server.core.ch.get_client", lambda: object())
@@ -714,7 +732,7 @@ def test_a_namespaces_readers_see_a_call_by_id(env: _Env) -> None:
             "n",
             "a",
             3600,
-            ops={"sets": (), "gets": (), "searches": (), "packs": ()},
+            ops={"sets": (), "gets": (), "searches": (), "packs": (), "reads": ()},
             limits=dict.fromkeys(("ttl", "large", "huge", "advisory", "clip", "episodic_chars"), 1),
             ch=ch,
         )
@@ -874,7 +892,11 @@ def _a_read_at_a_past_time(
             newest_status="active",
         )
         head = past_time_store.Head(
-            version=newest, tombstoned_at=None, expires_at=None, created_at=written
+            version=newest,
+            tombstoned_at=None,
+            expires_at=None,
+            created_at=written,
+            status="active",
         )
 
     async def _key(*_a: Any, **_k: Any) -> tuple[str, str, str, str]:
@@ -891,6 +913,7 @@ def _a_read_at_a_past_time(
             instants,
             window=None,
             fence=fence,
+            label=LabelScope(targets=(namespace,)),
             stated_dates_only=False,
             now=datetime(2030, 1, 1, tzinfo=UTC),
         )
@@ -948,12 +971,52 @@ def _a_key_outside_the_read_scope_at_a_past_time(
     return {"known_as_of": _THEN}
 
 
+def _a_row_its_read_checks_and_does_not_serve(
+    _read: _ReadById, monkeypatch: pytest.MonkeyPatch
+) -> dict[str, Any]:
+    """The read of the head checks a mirrored item, which marks the call, and serves no
+    row."""
+
+    async def _checked(_memory_id: str, **_: Any) -> None:
+        assert request_work.mark_mirrored()
+
+    monkeypatch.setattr(memory_repo, "get_by_id", _checked)
+    return {}
+
+
+def _an_id_its_lookup_checks_and_finds_in_no_namespace(
+    _read: _ReadById, monkeypatch: pytest.MonkeyPatch
+) -> dict[str, Any]:
+    """The lookup of the namespaces that hold `_MID` checks a mirrored item, which marks
+    the call, and finds no head the caller reads."""
+
+    async def _checked(_org: str, memory_id: str, **_: Any) -> list[str]:
+        if memory_id == _MID:
+            assert request_work.mark_mirrored()
+        return []
+
+    monkeypatch.setattr(memory_repo, "namespaces_of_id", _checked)
+    return {}
+
+
+def _an_id_its_lookup_checks_and_finds_in_no_namespace_at_a_past_time(
+    read: _ReadById, monkeypatch: pytest.MonkeyPatch
+) -> dict[str, Any]:
+    """The same lookup of a read at another time, whose history holds no version of the
+    id either."""
+    _an_id_its_lookup_checks_and_finds_in_no_namespace(read, monkeypatch)
+    return {"known_as_of": _THEN}
+
+
 @pytest.mark.parametrize("transport", ["http", "mcp"])
 @pytest.mark.parametrize(
     "not_there",
     [
         _another_users_row,
         _a_row_past_its_retention,
+        _a_row_its_read_checks_and_does_not_serve,
+        _an_id_its_lookup_checks_and_finds_in_no_namespace,
+        _an_id_its_lookup_checks_and_finds_in_no_namespace_at_a_past_time,
         _a_key_dropped_at_a_past_time,
         _a_key_outside_the_read_scope_at_a_past_time,
     ],
@@ -966,9 +1029,11 @@ def test_a_read_by_id_answered_as_for_a_missing_row_is_filed_as_an_id_no_namespa
 ) -> None:
     """Fails when `memory.get_by_id` of an id a namespace the caller reads holds, answered
     as for a missing row (the row is outside the token's read scope or past its retention,
-    or at another time its key is dropped or outside that scope), leaves another answer,
+    its read or the lookup of its namespace checked a mirrored item and served no row, or
+    at another time its key is dropped or outside that scope), leaves another answer,
     ledger row or mentor question than the same call of an id no namespace holds: the row
-    is filed as the gate admitted the call and the mentor is asked for no namespace."""
+    is filed as the gate admitted the call and the mentor is asked for no namespace, and
+    an answer that serves no row carries no `mirrored` mark."""
     fields = not_there(read_by_id, monkeypatch)
     answer, row, hint = read_by_id.ask(transport, _MID, **fields)
     unheld_answer, unheld, unheld_hint = read_by_id.ask(transport, _UNHELD, **fields)
@@ -1056,22 +1121,34 @@ _READS_ITS_HEAD: dict[str, tuple[Callable[..., Any], dict[str, Any], dict[str, A
 }
 
 
-@pytest.mark.parametrize("gone", ["before its head is read", "under the lock of its write"])
+@pytest.mark.parametrize(
+    "gone",
+    ["before its namespace is found", "before its head is read", "under the lock of its write"],
+)
 @pytest.mark.parametrize("op", sorted(_READS_ITS_HEAD))
 def test_a_call_by_id_that_finds_no_live_row_leaves_no_namespace_noted(
     monkeypatch: pytest.MonkeyPatch, op: str, gone: str
 ) -> None:
-    """Fails when a call by id whose handler admitted the caller on the namespace that
-    holds the id, and then found no live row of it there (before its write, or under the
-    lock or lease its write takes), leaves that namespace noted for its ledger row: the
-    call answers as for an id no namespace holds, and its row is filed as that one's."""
+    """Fails when a call by id whose lookup found no namespace holding the id for the
+    caller, or whose handler admitted the caller on the namespace that holds the id and
+    then found no live row of it there (before its write, or under the lock or lease its
+    write takes), leaves a namespace noted for its ledger row, or leaves the `mirrored`
+    mark the lookup or the read that found no row set: the call answers as for an id no
+    namespace holds, its row is filed as that one's, and an answer that serves no row
+    carries no `mirrored` mark."""
     call, columns, under_lock, not_there = _READS_ITS_HEAD[op]
+    unheld = gone == "before its namespace is found"
     first = gone == "before its head is read"
     heads = [] if first else [_held_row(**columns)]
     noted: list[tuple[str, str] | None] = []
     left: list[tuple[str, str] | None] = []
+    marked: list[bool] = []
 
     async def _holders(_org: str, _memory_id: str, **_: Any) -> list[str]:
+        if unheld:
+            # The lookup that finds no head the caller reads checked a mirrored item.
+            assert request_work.mark_mirrored()
+            return []
         return ["n"]
 
     async def _reach(*_a: Any, **_k: Any) -> bool:
@@ -1079,12 +1156,23 @@ def test_a_call_by_id_that_finds_no_live_row_leaves_no_namespace_noted(
 
     async def _head(*_a: Any, **_k: Any) -> MemoryRow | None:
         noted.append(request_work.row_namespace())
+        if not heads:
+            # The read that finds no row checked a mirrored item, which marks the call.
+            assert request_work.mark_mirrored()
         return heads.pop(0) if heads else None
+
+    async def _heads(
+        _org: str, _namespace: str, memory_ids: Sequence[str], **_: Any
+    ) -> dict[str, MemoryRow]:
+        # The shared head a review reads by id (`live_head_by_id` with `shared`).
+        row = await _head()
+        return {} if row is None else dict.fromkeys(memory_ids, row)
 
     async def _ready() -> bool:
         return True
 
-    async def _no_head(_row: Any) -> Any:
+    async def _no_head(_row: Any, collection: str) -> Any:
+        assert collection == ""
         return SimpleNamespace(head=await _head())
 
     @contextlib.asynccontextmanager
@@ -1094,6 +1182,7 @@ def test_a_call_by_id_that_finds_no_live_row_leaves_no_namespace_noted(
     monkeypatch.setattr(memory_repo, "namespaces_of_id", _holders)
     monkeypatch.setattr(authz, "row_reach", _reach)
     monkeypatch.setattr(memory_repo, "get_by_id", _head)
+    monkeypatch.setattr(memory_repo, "heads_by_ids", _heads)
     monkeypatch.setattr(memory_update, "get_client", lambda: object())
     monkeypatch.setattr(decision_review, "review_fleet_ready", _ready)
     monkeypatch.setattr(decision_review, "review_lease", _held)
@@ -1104,16 +1193,127 @@ def test_a_call_by_id_that_finds_no_live_row_leaves_no_namespace_noted(
         set_current_auth(_EVERY_ORG)  # in the task's own context
         request_work.begin()
         try:
-            return await call(**({} if first else under_lock))
+            return await call(**({} if first or unheld else under_lock))
         except NotFoundError:
             return None
         finally:
             left.append(request_work.row_namespace())
+            marked.append(request_work.mirror_marked())
 
     assert asyncio.run(answered()) == not_there
-    # The check had noted the namespace when the head was read, and the answer dropped it.
-    assert noted == [("o", "n")] * (1 if first else 2)
+    # The check had noted the namespace when the head was read, and the answer dropped it;
+    # a lookup that found no namespace read no head.
+    assert noted == [("o", "n")] * (0 if unheld else 1 if first else 2)
     assert left == [None]
+    assert marked == [False]
+
+
+def _marks() -> tuple[bool, bool]:
+    """Whether the call bound here is marked, and whether its HTTP request is."""
+    return request_work.mirror_marked(), request_work.http_mirror_marked()
+
+
+def test_a_drop_takes_off_the_marks_set_since_the_calls_lookup_by_id_began() -> None:
+    """Fails when the drop leaves a `mirrored` mark set since the call's lookup by a row's
+    id began, by the lookup or by the read after it, on the call or on its HTTP request:
+    the call answers that the row is not there, and an answer that serves no row carries
+    no `mirrored` mark."""
+    with request_work.http_owner({}):
+        request_work.begin()
+        request_work.note_lookup_by_id()
+        assert request_work.mark_mirrored()  # the lookup's own check
+        request_work.note_row_namespace("o", "n")
+        assert request_work.mark_mirrored()  # the read of the row
+        assert _marks() == (True, True)
+        request_work.drop_row_namespace()
+        assert _marks() == (False, False)
+        assert request_work.flag_response({"found": False}) == {"found": False}
+
+
+@pytest.mark.parametrize("kept", ["set before the lookup", "of a call with no lookup by id"])
+def test_a_drop_keeps_a_mark_no_lookup_by_id_precedes(kept: str) -> None:
+    """Fails when the drop of a noted namespace takes off a `mirrored` mark that was set
+    before the call's lookup by a row's id began, or one of a call that ran no such
+    lookup (a caller in process that names the namespace, a check after the fetch): only
+    the marks a lookup by id precedes belong to the row the call answers as missing."""
+    with request_work.http_owner({}):
+        request_work.begin()
+        if kept == "set before the lookup":
+            assert request_work.mark_mirrored()
+            request_work.note_lookup_by_id()
+        request_work.note_row_namespace("o", "n")
+        assert request_work.mark_mirrored()
+        request_work.drop_row_namespace()
+        assert _marks() == (True, True)
+        assert request_work.flag_response({"found": False}) == {"mirrored": True, "found": False}
+
+
+def test_a_later_lookup_by_id_of_a_call_keeps_the_marks_of_its_first() -> None:
+    """Fails when a second lookup by id of one call takes the marks as they are then, so
+    a drop would leave the mark the first lookup set: a read at another time looks up
+    the id's live head and then its history, and answers as for a missing row once."""
+    request_work.begin()
+    request_work.note_lookup_by_id()
+    assert request_work.mark_mirrored()
+    request_work.note_lookup_by_id()
+    request_work.drop_row_namespace()
+    assert not request_work.mirror_marked()
+
+
+def test_a_drop_keeps_the_http_requests_mark_another_call_of_it_set() -> None:
+    """Fails when the drop of a call that looked a row up by its id takes the `mirrored`
+    mark off the HTTP request after another call of that request marked it since the
+    lookup began: the call's own mark goes, and the request keeps the mark the other call
+    set."""
+    with request_work.http_owner({}):
+        request_work.begin()
+        request_work.note_lookup_by_id()
+        assert request_work.mark_mirrored()
+        mine = request_work.current()
+
+        def another_call() -> None:
+            request_work.begin()
+            assert request_work.mark_mirrored()
+
+        contextvars.copy_context().run(another_call)
+        assert request_work.current() is mine
+        request_work.drop_row_namespace()
+        assert _marks() == (False, True)
+
+
+def test_the_lookup_by_a_rows_id_keeps_the_marks_before_it_reads_the_ids_holders(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `namespace_for_id` keeps the call's marks only after it read the id's
+    holders, whose checks may mark the call, so a drop would leave their mark; or when
+    the lookup of a caller in process that names the namespace keeps them, so a drop
+    would take off a mark the row the caller read set."""
+    from server.memory.app import id_namespace
+
+    steps: list[str] = []
+
+    async def _holders(_org: str, _memory_id: str, **_: Any) -> list[str]:
+        steps.append("holders read")
+        return ["n"]
+
+    async def _reach(*_a: Any, **_k: Any) -> bool:
+        return True
+
+    async def _live(_org: str, holders: Any) -> list[str]:
+        return list(holders)
+
+    monkeypatch.setattr(memory_repo, "namespaces_of_id", _holders)
+    monkeypatch.setattr(authz, "row_reach", _reach)
+    monkeypatch.setattr(id_namespace, "without_soft_deleted", _live)
+    monkeypatch.setattr(request_work, "note_lookup_by_id", lambda: steps.append("marks kept"))
+
+    async def lookups() -> None:
+        assert await id_namespace.namespace_for_id("o", _MID, strong=False) == "n"
+        assert steps == ["marks kept", "holders read"]
+        assert await id_namespace.namespace_named("o", "named") == "named"
+        assert steps == ["marks kept", "holders read"]
+
+    asyncio.run(lookups())
 
 
 @pytest.mark.parametrize("admitted", [True, False])
@@ -1137,7 +1337,6 @@ def test_a_verify_by_key_that_finds_no_row_is_filed_in_the_namespace_its_check_a
         return False
 
     monkeypatch.setattr(authz, "row_reach", _reach)
-    monkeypatch.setattr(memory_verify, "wielding_admits_read", _unnoted)
     monkeypatch.setattr(memory_repo, "get_by_key", _absent)
 
     async def answered() -> MemoryVerifyOutput | int:
@@ -1175,7 +1374,10 @@ def test_an_apply_everywhere_by_key_is_filed_in_the_namespace_it_names_with_its_
         return ["n"]
 
     async def _live(inp: Any, _ch: Any) -> list[dict[str, Any]]:
-        return [{"memory_id": memory_id} for memory_id in live.get(inp.memory_key, [])]
+        return [
+            _held_row(memory_id=memory_id, agent="a" if memory_id == _MID else "b").model_dump()
+            for memory_id in live.get(inp.memory_key, [])
+        ]
 
     async def _head(_memory_id: str, **_: Any) -> MemoryRow | None:
         return heads.pop(0) if heads else None
@@ -1258,6 +1460,8 @@ def test_a_review_whose_decision_is_gone_after_its_write_leaves_no_namespace_not
             session_id=head.session_id,
             record_json=json.dumps({"outcome": "as recorded"}),
             created_at=head.created_at,
+            record_id="rec-1",
+            version=10,
         )
 
     async def _unwritten(*_a: Any, **_k: Any) -> bool:
@@ -1280,7 +1484,12 @@ def test_a_review_whose_decision_is_gone_after_its_write_leaves_no_namespace_not
                 if_match_sha256=sha,
                 fields={"outcome": "as corrected"},
             )
-            written = decision_review._correct(review, head, [], "human:reviewer", sha, False)
+            active = SimpleNamespace(
+                record_id="rec-1", version=10, record={"outcome": "as recorded"}
+            )
+            written = decision_review._correct(
+                review, head, [], "human:reviewer", sha, False, active=active, mark=""
+            )
         else:
             mark = SimpleNamespace(review_id="r1")
             written = decision_review._write_reject(head, [], mark, sha, undo=False)
@@ -1298,9 +1507,13 @@ def _filed_as(row: Any) -> tuple[Any, ...]:
 
 
 _NOTE_CALLS = ("note_row_namespace", "drop_row_namespace")
-# The calls that find the namespace of the row a call acts on, beside a check that
-# passes `files_row` and a function that notes the namespace itself.
-_FINDS_THE_NAMESPACE = ("namespace_for_id", "_history_namespace_of_id")
+# The calls that find the namespace of the row a call acts on (by its id among the live
+# heads, by its id in the history, or as an in-process caller names it), beside a check
+# that passes `files_row` and a function that notes the namespace itself.
+_FINDS_THE_NAMESPACE = ("namespace_for_id", "_history_namespace_of_id", "namespace_named")
+# The functions those lookups answer through, which note the namespace for them: any other
+# function that calls one finds the namespace too.
+_NOTES_FOR_THE_LOOKUPS = ("one_reached_holder", "_one_reached", "_requested_holder")
 
 
 class _Sites(ast.NodeVisitor):
@@ -1311,8 +1524,10 @@ class _Sites(ast.NodeVisitor):
     argument names; `finders` are the functions that find the namespace, and `calls` each
     call of the file: the function called, the one that calls it, and whether the call
     passes `files_row`. A function that calls `note_row_namespace` itself is a finder
-    too, outside `server/auth` (the check every `files_row` goes through) and the
-    `_FINDS_THE_NAMESPACE` lookups, whose callers are the finders."""
+    too, outside `server/auth` (the check every `files_row` goes through), the
+    `_FINDS_THE_NAMESPACE` lookups, whose callers are the finders, and the functions
+    those lookups answer through (`_NOTES_FOR_THE_LOOKUPS`), which only a function that
+    is neither may call without being a finder."""
 
     finders: set[tuple[str, str]]
     calls: set[tuple[str, tuple[str, str], bool]]
@@ -1343,10 +1558,10 @@ class _Sites(ast.NodeVisitor):
             (op,) = node.args
             assert isinstance(op, ast.Constant), where  # the op's name, written out
             self.found[(f"gate_row {op.value}", *where)] += 1
-        notes = (
-            called == "note_row_namespace"
-            and not self.file.startswith("server/auth/")
-            and "".join(self.enclosing[-1:]) not in _FINDS_THE_NAMESPACE
+        a_lookup = "".join(self.enclosing[-1:]) in (*_FINDS_THE_NAMESPACE, *_NOTES_FOR_THE_LOOKUPS)
+        notes = not a_lookup and (
+            called in _NOTES_FOR_THE_LOOKUPS
+            or (called == "note_row_namespace" and not self.file.startswith("server/auth/"))
         )
         if files_row or called in _FINDS_THE_NAMESPACE or notes:
             self.finders.add(where)
@@ -1362,7 +1577,14 @@ def _sites() -> tuple[Counter[tuple[str, str, str]], set[tuple[str, str]]]:
     for path in sorted(_SERVER.rglob("*.py")):
         text = path.read_text()
         if any(
-            name in text for name in ("files_row", "gate_row", *_NOTE_CALLS, *_FINDS_THE_NAMESPACE)
+            name in text
+            for name in (
+                "files_row",
+                "gate_row",
+                *_NOTE_CALLS,
+                *_FINDS_THE_NAMESPACE,
+                *_NOTES_FOR_THE_LOOKUPS,
+            )
         ):
             sites = _Sites(path.relative_to(_SERVER.parent).as_posix(), found)
             sites.visit(ast.parse(text))
@@ -1397,29 +1619,40 @@ def test_the_rows_namespace_is_noted_only_by_a_check_that_passed() -> None:
     """Fails when a call site in `server/` that decides the namespace of a ledger row is
     added, moved or removed without this list. `request_work.note_row_namespace` is called
     by the five checks that note the namespace they admitted the caller on, once each.
-    `files_row` is passed by the checks of the twelve functions listed, which decide the
+    `files_row` is passed by the checks of the seventeen functions listed, which decide the
     namespace of the row their call acts on (`readable_repository` passes on what its
-    caller chose), and by no other check of those files. And
+    caller chose), and by no other check of those files. The transport passes it once,
+    for the namespace a stored answer of a call by a row's id records. And
     `request_work.drop_row_namespace` is called where a call by id answers that the row
     is not there. A site outside the list would file a ledger row in a namespace no check
     admitted its caller on, or in the namespace that holds an id the call answered as
     missing. `policy_gate.gate_row` is called once by each handler of `_ASKS_THE_RULES`,
-    with its op's name; `handle_memory_verify` calls it twice, for a call by key before
-    the lookup and for a call by id once it has the row."""
+    with its op's name (`handle_memory_redact` in the redaction it nests);
+    `handle_memory_verify` calls it twice, for a call by key before the lookup and for a
+    call by id once it has the row."""
     found, _ = _sites()
     assert dict(found) == {
         ("note_row_namespace", "server/auth/authz.py", "row_in_scope"): 1,
         ("note_row_namespace", "server/code/app/draft_doc.py", "_require_target"): 1,
-        ("note_row_namespace", "server/identity/app/namespace.py", "handle_namespace_register"): 1,
-        ("note_row_namespace", "server/memory/app/handlers.py", "_history_namespace_of_id"): 1,
-        ("note_row_namespace", "server/memory/app/id_namespace.py", "namespace_for_id"): 1,
+        ("note_row_namespace", "server/identity/app/namespace.py", "_admit_registration_update"): 1,
+        ("note_row_namespace", "server/memory/app/id_namespace.py", "_one_reached"): 1,
+        ("note_row_namespace", "server/memory/app/id_namespace.py", "_requested_holder"): 1,
+        ("files_row", "server/assistant/app/feedback.py", "handle_assistant_feedback_close"): 1,
+        ("files_row", "server/assistant/app/feedback.py", "readable_answer"): 1,
         ("files_row", "server/code/app/draft_targets.py", "handle_code_draft_targets"): 1,
         ("files_row", "server/code/app/repo_scope.py", "readable_repository"): 1,
         ("files_row", "server/code/app/repo_scope.py", "requested_repository"): 1,
-        ("files_row", "server/erasure/app/handlers.py", "_authorize_status_read"): 3,
+        ("files_row", "server/erasure/app/handlers.py", "_authorize_status_read"): 1,
         ("files_row", "server/insights/app/audit.py", "handle_audit_list"): 1,
+        ("files_row", "server/insights/app/reads.py", "reads_scope"): 1,
+        (
+            "files_row",
+            "server/knowledge/app/presenters.py",
+            "handle_knowledge_source_presenter_set",
+        ): 1,
         ("files_row", "server/memory/app/apply_everywhere.py", "_resolve"): 1,
         ("files_row", "server/memory/app/blacklist.py", "handle_blacklist_remove"): 1,
+        ("files_row", "server/memory/app/blacklist.py", "handle_blacklist_sweep"): 1,
         ("files_row", "server/memory/app/copy_ops.py", "handle_memory_copy_to"): 1,
         ("files_row", "server/memory/app/copy_ops.py", "handle_memory_cross_promote"): 1,
         ("files_row", "server/memory/app/curation.py", "handle_memory_redact"): 1,
@@ -1429,23 +1662,50 @@ def test_the_rows_namespace_is_noted_only_by_a_check_that_passed() -> None:
             "handle_extraction_policy_get",
         ): 1,
         ("files_row", "server/memory/app/verify.py", "handle_memory_verify"): 1,
+        ("files_row", "server/transport/gates.py", "_stored_answer_admitted"): 1,
+        ("drop_row_namespace", "server/knowledge/app/presenters.py", "_missing"): 1,
         ("drop_row_namespace", "server/memory/app/apply_everywhere.py", "_not_found"): 1,
         ("drop_row_namespace", "server/memory/app/decision_review.py", "_not_found"): 1,
+        ("drop_row_namespace", "server/memory/app/disclose_row.py", "handle_disclosure_by_id"): 1,
         ("drop_row_namespace", "server/memory/app/handlers.py", "_memory_get_by_id_at.missing"): 1,
         ("drop_row_namespace", "server/memory/app/handlers.py", "_not_served"): 1,
+        (
+            "drop_row_namespace",
+            "server/memory/app/publish_requests.py",
+            "handle_publish_request",
+        ): 1,
         ("drop_row_namespace", "server/memory/app/update.py", "_no_live_row"): 1,
         ("drop_row_namespace", "server/memory/app/verify.py", "_not_found"): 1,
-        **{(f"gate_row {op}", *where): 1 for where, op in _ASKS_THE_RULES.items()},
+        **{
+            (f"gate_row {op}", *where): 1
+            for where, op in _ASKS_THE_RULES.items()
+            if where != _REDACTS
+        },
         ("gate_row memory.verify", "server/memory/app/verify.py", "handle_memory_verify"): 2,
+        # The redaction asks, for a version the caller is served and for one it is not.
+        (
+            "gate_row memory.redact",
+            "server/memory/app/curation.py",
+            "handle_memory_redact.redaction",
+        ): 1,
     }
 
 
+# The redact handler, whose ask runs in the redaction it nests.
+_REDACTS = ("server/memory/app/curation.py", "handle_memory_redact")
 # The function in which each op asks the history rules of the namespace its check noted
 # (`policy_gate.gate_row`), once it has the row: (file, function) and the op.
 _ASKS_THE_RULES = {
     ("server/memory/app/update.py", "handle_memory_update_by_id"): "memory.update_by_id",
+    # A disclosure of a row by its id, which `handle_memory_update_by_id` hands on before
+    # it finds the row.
+    ("server/memory/app/disclose_row.py", "handle_disclosure_by_id"): "memory.update_by_id",
     ("server/memory/app/handlers.py", "handle_memory_get_by_id"): "memory.get_by_id",
     ("server/memory/app/handlers.py", "_memory_get_by_id_at"): "memory.get_by_id",
+    (
+        "server/memory/app/publish_requests.py",
+        "handle_publish_request",
+    ): "memory.publish_request",
     (
         "server/memory/app/apply_everywhere.py",
         "handle_memory_apply_everywhere",
@@ -1454,10 +1714,12 @@ _ASKS_THE_RULES = {
     ("server/memory/app/decision_review.py", "handle_decision_review"): "decision.review",
     ("server/memory/app/curation.py", "handle_memory_redact"): "memory.redact",
     ("server/memory/app/blacklist.py", "handle_blacklist_remove"): "blacklist.remove",
-    ("server/erasure/app/handlers.py", "handle_erasure_status"): "erasure.status",
+    ("server/memory/app/blacklist.py", "handle_blacklist_sweep"): "blacklist.sweep",
+    ("server/erasure/app/handlers.py", "_erasure_status"): "erasure.status",
     ("server/memory/app/copy_ops.py", "handle_memory_copy_to"): "memory.copy_to",
     ("server/memory/app/copy_ops.py", "handle_memory_cross_promote"): "memory.cross_promote",
     ("server/insights/app/audit.py", "handle_audit_list"): "audit.list",
+    ("server/insights/app/reads.py", "reads_scope"): "audit.reads",
     ("server/code/app/why.py", "handle_code_why"): "code.why",
     ("server/code/app/catch_up.py", "handle_code_catch_up"): "code.catch_up",
     ("server/code/app/draft_targets.py", "handle_code_draft_targets"): "code.draft_targets",
@@ -1466,7 +1728,21 @@ _ASKS_THE_RULES = {
         "server/memory/app/extraction_policy.py",
         "handle_extraction_policy_get",
     ): "extraction_policy.get",
-    ("server/identity/app/namespace.py", "handle_namespace_register"): "namespace.register",
+    ("server/identity/app/namespace.py", "_admit_registration_update"): "namespace.register",
+    (
+        "server/assistant/app/feedback.py",
+        "handle_assistant_feedback_submit",
+    ): "assistant.feedback.submit",
+    (
+        "server/assistant/app/feedback.py",
+        "handle_assistant_feedback_close",
+    ): "assistant.feedback.close",
+    # A present, once the caller is admitted on the source's collection; a stop admits
+    # them on none.
+    (
+        "server/knowledge/app/presenters.py",
+        "handle_knowledge_source_presenter_set",
+    ): "knowledge.source.presenter_set",
 }
 _REPO_SCOPE = "server/code/app/repo_scope.py"
 # A function that finds the row's namespace for other functions, of its file or of
@@ -1483,7 +1759,7 @@ _FINDS_IT_FOR = {
         ("server/memory/app/decision_review.py", "handle_decision_review")
     },
     ("server/erasure/app/handlers.py", "_authorize_status_read"): {
-        ("server/erasure/app/handlers.py", "handle_erasure_status")
+        ("server/erasure/app/handlers.py", "_erasure_status")
     },
     # Notes the namespace only for the callers that pass `files_row`.
     (_REPO_SCOPE, "readable_repository"): {
@@ -1498,31 +1774,73 @@ _FINDS_IT_FOR = {
     ("server/code/app/draft_doc.py", "_require_target"): {
         ("server/code/app/draft_doc.py", "handle_code_draft_doc")
     },
+    # Files the call under the answer's home namespace once the caller's check there passed.
+    ("server/assistant/app/feedback.py", "readable_answer"): {
+        ("server/assistant/app/feedback.py", "handle_assistant_feedback_submit")
+    },
+    # Finds the namespace of a kept row its person asks to share without a writer's grant,
+    # to refuse the share there; the caller answers any other call as for a missing row.
+    ("server/memory/app/share.py", "refuse_unwritten"): {
+        ("server/memory/app/update.py", "handle_memory_update_by_id")
+    },
+    # Finds the namespace of the row a disclosure names, which its caller need only read:
+    # on a viewer's reach, then through the caller's label scope.
+    ("server/memory/app/disclose_row.py", "_read_row"): {
+        ("server/memory/app/disclose_row.py", "handle_disclosure_by_id")
+    },
+    # Finds the namespace of the kept row its person asks to have published.
+    ("server/memory/app/publish_requests.py", "_own_kept_row"): {
+        ("server/memory/app/publish_requests.py", "handle_publish_request")
+    },
+    # A per-item decision read or review is filed under the collection that granted
+    # access to the item. The mirror itself never grants access.
+    ("server/memory/app/decision_mirror.py", "collection_of_id"): {
+        ("server/memory/app/handlers.py", "handle_memory_get_by_id"),
+        ("server/memory/app/handlers.py", "_memory_get_by_id_at"),
+        ("server/memory/app/decision_review.py", "_reviewed_row"),
+    },
 }
 # The other ops marked `row_scoped`: the handler authorizes the namespaces the call names
-# or lists, and notes the namespace of no row.
+# or lists, and notes the namespace of no row. `live.query` reading a stored page by its
+# handle checks the caller again on each page's namespace, and notes none either.
+# `credentials.list` and `delegation.list` list rows that each name several namespaces, and
+# `delegation.revoke` reads a consent, which names several and is held in none: a call of
+# theirs is filed under no row's namespace and judged by no namespace's history rules, like a
+# call of `delegation.grant`. `memory.publish_decline` reads a publication request by its
+# org-wide id and checks the caller is one it names, which no namespace's grant decides.
 _NOTES_NO_ROW = {
+    "credentials.list",
+    "delegation.list",
+    "delegation.revoke",
     "erasure.list",
     "knowledge.source.worker.claim",
+    "live.query",
     "memory.instructions_plan",
     "memory.instructions_sync",
+    "memory.publish_decline",
 }
+# The one function that checks the namespace a stored answer of a call by a row's id
+# records. It finds no row and asks no rule: the history rules of that namespace judged
+# the answer it serves when its call ran.
+_CHECKS_A_STORED_ANSWER = {("server/transport/gates.py", "_stored_answer_admitted")}
 
 
 def test_every_op_that_finds_a_rows_namespace_asks_that_namespaces_history_rules() -> None:
     """Fails when a function of `server/` finds the namespace of the row a call acts on
-    (`namespace_for_id`, the past-time lookup, a check that passes `files_row`, or its
-    own `note_row_namespace` call outside `server/auth`) and is
-    neither one of the functions of `_ASKS_THE_RULES` nor a finder of `_FINDS_IT_FOR`; or
+    (`namespace_for_id`, the past-time lookup, `namespace_named`, a check that passes
+    `files_row`, or its own `note_row_namespace` call outside `server/auth`) and is
+    neither one of the functions of `_ASKS_THE_RULES` nor a finder of `_FINDS_IT_FOR`,
+    nor the transport's check of the namespace a stored answer records; or
     when a function that calls such a finder, in the finder's file or in another, is not
     one the finder names, or is one that neither asks after the call nor is a finder
     itself: the history rules of that namespace would not judge its call. Or when the ops
-    those functions ask for are not the seventeen whose handler notes a row's namespace, or
+    those functions ask for are not the twenty-three whose handler notes a row's namespace, or
     an op marked `row_scoped` is neither one of them nor listed in `_NOTES_NO_ROW`:
     whoever adds an op addressed by a row's id, or a handler that calls a finder, places
-    it."""
+    it. Or when those ops are not the ones `policy_gate.HANDLER_ASKS` names: `policy.check`
+    and a rule's answer would call an op judged in its handler unjudged, or the reverse."""
     _, finders = _sites()
-    assert finders - set(_ASKS_THE_RULES) == set(_FINDS_IT_FOR)
+    assert finders - set(_ASKS_THE_RULES) - _CHECKS_A_STORED_ANSWER == set(_FINDS_IT_FOR)
     for finder, found_for in _FINDS_IT_FOR.items():
         assert _callers_of(finder) == found_for, finder
         for caller in sorted(found_for - set(_FINDS_IT_FOR)):
@@ -1532,11 +1850,18 @@ def test_every_op_that_finds_a_rows_namespace_asks_that_namespaces_history_rules
             assert -1 < source.find(f"{finder[1]}(") < source.rfind("await gate_row("), caller
     judged = set(_ASKS_THE_RULES.values())
     assert judged <= set(OPERATIONS_BY_NAME)
-    assert len(judged) == 17
+    assert len(judged) == 23
+    assert judged == policy_gate.HANDLER_ASKS
     row_scoped = {op.name for op in ALL_OPERATIONS if op.row_scoped}
     # A copy names the namespace it writes to, and an update of a registered namespace
-    # the one it updates, which the handler's check notes.
-    assert judged - row_scoped == {"memory.copy_to", "memory.cross_promote", "namespace.register"}
+    # the one it updates, which the handler's check notes. A sweep names a namespace the
+    # role gate checks and acts in the one that holds its pattern.
+    assert judged - row_scoped == {
+        "blacklist.sweep",
+        "memory.copy_to",
+        "memory.cross_promote",
+        "namespace.register",
+    }
     assert row_scoped - judged == _NOTES_NO_ROW
 
 
@@ -1614,10 +1939,12 @@ def _function_of(where: tuple[str, str]) -> Any:
 # The function of its handler's module in which an op finds the namespace of the row it
 # acts on, where that is not the handler itself.
 _FINDS_THE_ROW_IN = {
+    "audit.reads": "reads_scope",
     "code.catch_up": "requested_repository",
     "code.draft_doc": "_require_target",
     "code.why": "requested_repository",
     "decision.review": "_reviewed_row",
+    "namespace.register": "_admit_registration_update",
 }
 
 
@@ -1669,6 +1996,7 @@ def test_every_op_by_id_that_takes_text_files_its_row_through_its_handlers_check
 # namespace, and under no namespace for a first registration, which needs no role.
 _FILED_BY_THE_HANDLERS_CHECK = (
     "audit.list",
+    "audit.reads",
     "code.catch_up",
     "code.draft_doc",
     "code.draft_targets",
@@ -1683,7 +2011,7 @@ _FILED_BY_THE_HANDLERS_CHECK = (
 
 # How the source of such an op's handler, or of its lookup, says that its check names the
 # namespace of the row. `memory.cross_promote` checks both namespaces in one loop, and
-# the writer check of `code.draft_doc` and the handler of `namespace.register`, once its
+# the writer check of `code.draft_doc` and the update check of `namespace.register`, once its
 # admin check passed, note the namespace themselves.
 _NAMES_THE_ROWS_NAMESPACE = (
     "namespace_for_id(",
@@ -1700,11 +2028,14 @@ _GROUP_MEMBERS = "a group names several namespaces and the handler checks each m
 # Those whose row is filed under no namespace, each with the reason.
 _FILED_UNDER_NO_NAMESPACE = {
     "admin.users": _ORG_ADMIN_ONLY,
+    "audit.mirror_purges": "a platform admin's op: no role on the namespace decides it, and "
+    "its rows are of the namespace's mirrors, which no token names",
     "extraction_policy.clear": _ORG_ADMIN_ONLY,
     "extraction_policy.set": _ORG_ADMIN_ONLY,
     "ops.health": _ORG_ADMIN_ONLY,
     "ops.projection_failures.list": _ORG_ADMIN_ONLY,
     "ops.projection_failures.retry": _ORG_ADMIN_ONLY,
+    "org.set_identity_source": _ORG_ADMIN_ONLY,
     "code.agent_sessions": _SEVERAL_CODE_NAMESPACES,
     "code.agent_use": _SEVERAL_CODE_NAMESPACES,
     "code.repos": _SEVERAL_CODE_NAMESPACES,
@@ -1721,6 +2052,11 @@ _FILED_UNDER_NO_NAMESPACE = {
     "code.repo_group.delete": _GROUP_MEMBERS,
     "code.repo_group.list": _GROUP_MEMBERS,
     "code.repo_group.set": _GROUP_MEMBERS,
+    "knowledge.source.worker.claim": "a claim weighs every source assigned to the caller, in "
+    "each namespace that holds one, and a `namespace` sent with `name` only narrows the offers",
+    "session.list": "the handler reads every namespace of the caller's sessions, not one",
+    "tracker.source.set_audience": "the call writes the named tracker source's one "
+    "registry row, which holds every namespace the source serves",
 }
 
 

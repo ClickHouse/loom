@@ -1,5 +1,5 @@
 /**
- * A repository's tabs: six, the open one in the address (`?tab=`), so a reload and Back
+ * A repository's tabs: seven, the open one in the address (`?tab=`), so a reload and Back
  * return to it. Another branch of the repository keeps the tab; going back to the list drops it.
  * A session's timeline is the page's object at `?session=`, drawn in place of the list.
  */
@@ -10,6 +10,7 @@ import { useStore } from "../lib/state";
 import { report, reportRow, sessionRow, sessionsPage, timeline, timelineStep } from "../test/agentUse";
 import { codeRepoFixture, stubCodeFetch } from "../test/codeRepos";
 import { cleanup, render, screen, waitFor, within } from "../test/rtl";
+import { noReceipt } from "../test/session";
 import { CodeView } from "./Code";
 
 const MAIN = { ...codeRepoFixture, my_role: "viewer" as const };
@@ -28,6 +29,7 @@ describe("a repository's tabs", () => {
       "/v1/code.agent_use": report({ rows: [claude], totals: [claude] }),
       "/v1/code.agent_sessions": sessionsPage([sessionRow({ session_id: "s1", own: true })]),
       "/v1/code.session_timeline": timeline([timelineStep({ path: "src/cart.py" })]),
+      "/v1/session.receipt": noReceipt(),
     });
   });
   afterEach(() => {
@@ -36,7 +38,7 @@ describe("a repository's tabs", () => {
     window.history.replaceState(null, "", "/");
   });
 
-  it("are Health, Explore, PR packs, Catch up, Access and Agent use, and choosing one rewrites the entry", async () => {
+  it("are Health, Explore, PR packs, Catch up, Settings, Access and Agent use, and choosing one rewrites the entry", async () => {
     const user = userEvent.setup();
     window.history.replaceState({ loomNamespace: "default" }, "", "/repositories?namespace=default&repo=code-app");
     const length = window.history.length;
@@ -47,6 +49,7 @@ describe("a repository's tabs", () => {
         "Explore",
         "PR packs",
         "Catch up",
+        "Settings",
         "Access",
         "Agent use",
       ]),
@@ -59,6 +62,20 @@ describe("a repository's tabs", () => {
     // Health is the page's first tab, so it leaves no key behind.
     await user.click(screen.getByRole("tab", { name: "Health" }));
     expect(window.location.search).toBe("?namespace=default&repo=code-app");
+  });
+
+  it("keeps the card’s org when two readable entries have the same namespace", async () => {
+    const user = userEvent.setup();
+    const other = { ...MAIN, repo: "acme/other", org: "other" };
+    stubCodeFetch(() => [MAIN, other], { "/v1/code.index_status": null });
+    window.history.replaceState(null, "", "/repositories");
+    render(<CodeView />);
+    const card = await screen.findByRole("region", { name: other.repo });
+    await user.click(within(card).getByRole("button", { name: "Open" }));
+    await screen.findByRole("heading", { name: other.repo });
+    expect(new URLSearchParams(window.location.search).get("repo_org")).toBe(other.org);
+    await user.click(screen.getByRole("button", { name: "Repositories" }));
+    await waitFor(() => expect(window.location.search).toBe(""));
   });
 
   it("opens the tab the address names", async () => {

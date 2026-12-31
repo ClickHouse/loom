@@ -5,8 +5,8 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+from collections.abc import Callable
 from contextlib import AsyncExitStack, asynccontextmanager
-from copy import deepcopy
 from dataclasses import replace
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -14,23 +14,39 @@ from types import SimpleNamespace
 import pytest
 import pytest_asyncio
 
+from server.auth import reach
 from server.auth.session_protection import protected_for, request_declaration
+from server.clients import _vendor
 from server.core import request_tail, request_work
 from server.core.diagnostics import codes_only
+from server.core.read_envelope import SUMMARY_VIEW_MAX_CHARS, Coverage, CoverageNotes
 from server.knowledge.app import live_search
 from server.knowledge.domain.sources import MIRRORED_ACCESS
+from server.live.domain.model import Limits
 from server.memory.api.models_loom_search import SearchInput
+from server.observability import degradations
+from tests._inner_run import INNER_TIMEOUT_S
+from tests.unit._search_plan import plan_of, turns_found
+from tests.unit.conftest import _REPO
 from tests.unit.principals import acting_as, principal
+
+pytest_plugins = ["pytester"]
 
 
 @asynccontextmanager
-async def _request(auth, *, bag=True, tail=True, protected=True):
+async def _request(auth, *, bag=True, tail=True, protected=True, token_reach=False):
     async with AsyncExitStack() as stack:
         stack.enter_context(request_work.http_owner({}))
+        if token_reach:  # a token's own reach, as the op transport binds it (`for_token`)
+            stack.enter_context(reach.bound(reach.for_token(auth, auth.org)))
+        elif auth is not None:  # the person's own session, as the op transport binds it
+            stack.enter_context(reach.bound(reach.Reach(org=auth.org, person=auth.subject)))
         headers = [(b"x-loom-session-protection", b"v1")] if protected else []
         stack.enter_context(request_declaration({"headers": headers}))
         stack.enter_context(acting_as(auth))
-        work = request_work.RequestWork()
+        # Read at the call: a bag made under `budget_clock` starts on that clock.
+        began = time.perf_counter()
+        work = request_work.RequestWork(began=began, last_mark=began)
         if bag:
             stack.enter_context(request_work.bind(work))
         if tail:
@@ -45,18 +61,30 @@ def native(monkeypatch, request):
 
     monkeypatch.setattr(settings, "auth_required", True)
     monkeypatch.setattr(settings, "knowledge_mirrored_sources_enabled", True)
-    auth = principal("viewer", org="org", namespaces=("allowed",), service_account=False)
+    auth = principal(
+        "viewer",
+        org="org",
+        namespaces=("allowed",),
+        service_account=False,
+        session_id="s-1",
+        issued_at=int(time.time()),
+    )
     kind = getattr(request, "param", "gdrive")
     source = SimpleNamespace(
+        org="org",
         namespace="allowed",
         name="personal",
         source_id="original-source",
+        connection_id="original-connection",
         active=True,
         credential_mode="connected",
         owner_subject="canonical@example.test",
         access=MIRRORED_ACCESS,
         kind=kind,
         items=[{"type": "project", "id": "22345678-1234-1234-1234-123456789abc"}],
+        version=1,
+        rate_budget={},
+        paused=False,
     )
     state = SimpleNamespace(
         auth=auth,
@@ -103,6 +131,9 @@ def native(monkeypatch, request):
         assert actual is auth
         return "org", "canonical@example.test"
 
+    async def canonical_subject(org, subject, **kw):
+        return "canonical@example.test" if subject == auth.subject else subject
+
     async def connected_sources(org, subject):
         private("sources")
         assert (org, subject) == ("org", "canonical@example.test")
@@ -125,7 +156,8 @@ def native(monkeypatch, request):
                 raise RuntimeError("authority revoked")
             return await callback(state.access)
 
-    async def resolve(org, namespace, name, *, deadline, expected_source_id):
+    async def resolve(org, namespace, name, *, deadline, live_read, expected_source_id):
+        assert live_read is True
         private("resolve")
         assert org == "org"
         matched = state.registrations[namespace, name, expected_source_id]
@@ -144,7 +176,7 @@ def native(monkeypatch, request):
         try:
             if state.block:
                 await asyncio.Event().wait()
-            return [hit]
+            return live_search.live_provider_search.ProviderPage([hit])
         finally:
             state.closed.set()
 
@@ -158,28 +190,36 @@ def native(monkeypatch, request):
         assert deadline == state.deadline
         return True
 
+    async def row_reach(org, namespace, role):
+        return org == "org" and namespace in ("allowed", "foreign")
+
     monkeypatch.setattr(live_search.connected_accounts, "own_subject", own_subject)
+    monkeypatch.setattr("server.auth.aliases.canonical_subject", canonical_subject)
     monkeypatch.setattr(live_search.source_store, "connected_sources", connected_sources)
     monkeypatch.setattr(live_search.connected_accounts, "resolve", resolve)
     monkeypatch.setattr(mirror_latch, "ensure", ensure)
+    monkeypatch.setattr("server.auth.authz.row_reach", row_reach)
     monkeypatch.setattr(live_search.live_provider_search, "search", search)
     monkeypatch.setattr(live_search.live_provider_search, "revalidate", revalidate)
     return state
 
 
+@pytest.mark.asyncio(loop_scope="function")
 @pytest.mark.parametrize("missing", ["bag", "tail", "protection"])
-async def test_live_search_requires_real_request_privacy_ownership(native, missing):
+async def test_live_search_requires_real_request_privacy_ownership(native, idle_clock, missing):
     async with _request(
         native.auth, bag=missing != "bag", tail=missing != "tail", protected=missing != "protection"
     ):
-        assert await live_search.search("org", ["allowed"], "question", top_k=2) is None
+        refused = await live_search.search("org", ["allowed"], "question", top_k=2)
+    assert refused is not None and refused.hits == () and refused.reason != ""
     assert native.events == []
     assert not native.started.is_set()
 
 
+@pytest.mark.asyncio(loop_scope="function")
 @pytest.mark.parametrize("native", ["gdrive", "notion", "linear"], indirect=True)
 async def test_live_search_keeps_only_asker_connected_authorized_sources_and_original_authority(
-    native,
+    native, idle_clock
 ):
     base = vars(native.source)
     native.sources = [
@@ -206,6 +246,103 @@ async def test_live_search_keeps_only_asker_connected_authorized_sources_and_ori
         assert native.events.count("provider") == native.events.count("membership") == 1
 
 
+def _personal_agent_token(*, live_accounts: bool):
+    """The source owner's personal agent token: a service account's, made from their
+    sign-in session, reading as its creator."""
+    now = int(time.time())
+    return principal(
+        "viewer",
+        org="org",
+        namespaces=("allowed",),
+        subject="sa:laptop-ab12cd",
+        token_id="personal-token",
+        parents=("primary-token",),
+        parent_iats=(now - 20,),
+        issued_at=now,
+        creator="canonical@example.test",
+        reads_as_creator=True,
+        live_accounts=live_accounts,
+    )
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize("named", [False, True], ids=["unnamed", "named"])
+async def test_the_owners_personal_agent_token_searches_their_connected_sources_live(
+    native, monkeypatch, idle_clock, named
+):
+    """Fails when live search lists the caller's connected sources as `own_subject`, the
+    sign-in session's: the owner's personal agent token with `live_accounts` would then
+    search none of them, unnamed or named. Its creator's standing is checked with the
+    token's own lineage."""
+    from server.knowledge.app import connected_accounts
+
+    standing = []
+
+    async def in_standing(org, subject, since, keys):
+        standing.append((org, subject, keys))
+
+    async def no_session(actual):
+        raise connected_accounts.no_own_session()
+
+    monkeypatch.setattr(connected_accounts, "_standing", in_standing)
+    monkeypatch.setattr(connected_accounts, "own_subject", no_session)
+    selection = [("allowed", "personal")] if named else None
+    async with _request(_personal_agent_token(live_accounts=True), token_reach=True):
+        result = await live_search.search(
+            "org", ["allowed"], "question", top_k=2, selection=selection
+        )
+        assert result is not None
+        assert [r.state for r in result.legs] == ["searched"]
+        assert len(native.resolutions) == len(result.contributions) == 1
+    assert standing == [
+        ("org", "canonical@example.test", ("sa:laptop-ab12cd", "personal-token", "primary-token"))
+    ]
+    assert native.events[:3] == ["sources", "latch", "resolve"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_a_personal_agent_token_without_live_accounts_lists_no_connected_source(
+    native, idle_clock
+):
+    """Fails when the same token minted with live accounts off, which names no person, is
+    answered with an error rather than refused as not served: unified search would then
+    cancel the live section's service legs beside it. Nothing is listed or resolved."""
+    async with _request(_personal_agent_token(live_accounts=False), token_reach=True):
+        refused = await live_search.search("org", ["allowed"], "question", top_k=2)
+    assert refused is not None and refused.hits == () and refused.reason == "not_served"
+    assert native.events == [] and native.resolutions == []
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_a_connected_leg_audits_its_source_and_nothing_the_account_answered(
+    native, monkeypatch, idle_clock
+):
+    """Fails when a connected source's leg writes its state, hits, bytes or time to its
+    audit row, which every reader of the source's namespace lists: they say what the
+    person's own account answered."""
+    written = []
+
+    async def emit(event, org, namespace, actor, subjects, request_id=""):
+        written.extend((event, namespace, subject) for subject in subjects)
+
+    monkeypatch.setattr(live_search.broker, "_emit", emit)
+    async with _request(native.auth):
+        result = await live_search.search("org", ["allowed"], "question", top_k=2)
+    assert result is not None and len(result.hits) == 1
+    [(event, namespace, subject)] = written
+    assert (event, namespace) == ("live.leg", "allowed")
+    assert subject == {
+        "source_id": native.source.source_id,
+        "source_name": native.source.name,
+        "engine": "native",
+        "credential_mode": "connected",
+        "operation_id": "",
+        "digest": "",
+        "private": True,
+    }
+
+
+@pytest.mark.asyncio(loop_scope="function")
 @pytest.mark.parametrize(
     "project",
     [
@@ -214,7 +351,7 @@ async def test_live_search_keeps_only_asker_connected_authorized_sources_and_ori
     ],
 )
 async def test_linear_source_without_a_project_id_does_not_take_a_search_slot(
-    native, monkeypatch, project
+    native, monkeypatch, idle_clock, project
 ):
     monkeypatch.setattr(live_search.settings, "knowledge_live_search_max_sources", 1)
     ineligible = SimpleNamespace(
@@ -233,19 +370,24 @@ async def test_linear_source_without_a_project_id_does_not_take_a_search_slot(
     assert [resolved[2] for resolved in native.resolutions] == [native.source.source_id]
 
 
-async def test_live_search_expiry_joins_the_started_native_call(native, monkeypatch):
+@pytest.mark.asyncio(loop_scope="function")
+async def test_live_search_expiry_cuts_the_leg_and_joins_the_started_native_call(
+    native, monkeypatch, idle_clock
+):
     native.block = True
-    monkeypatch.setattr(live_search.settings, "knowledge_live_search_timeout_s", 0.4)
+    monkeypatch.setattr(live_search.settings, "knowledge_live_search_timeout_s", 1.0)
     async with _request(native.auth) as bag:
         task = asyncio.create_task(live_search.search("org", ["allowed"], "question", top_k=2))
         await asyncio.wait_for(native.started.wait(), 1)
-        assert await task is None
-        assert task.done()
+        result = await task
+        assert result is not None and result.hits == ()
+        assert [(r.state, r.reason) for r in result.legs] == [("cut_off", "deadline")]
         assert native.started.is_set() and native.closed.is_set()
         assert bag.mirror_marked
 
 
-async def test_final_response_publication_refuses_revoked_live_authority(native):
+@pytest.mark.asyncio(loop_scope="function")
+async def test_final_response_publication_refuses_revoked_live_authority(native, idle_clock):
     sent = []
 
     async def app(scope, receive, send):
@@ -281,32 +423,76 @@ def _indexed():
 
 @pytest.fixture
 def indexed(monkeypatch):
-    from server.auth import fanout
-    from server.memory.app.loom_search import handler
+    """`search.query`'s handler with every indexed section answering empty and no live
+    source registered, so the connected sources are the live section under test."""
+    from server.auth import fanout as auth_fanout
+    from server.knowledge.app import catalog_section
+    from server.knowledge.app.source_access import ReadPlan
+    from server.memory.api.models_search import MemorySearchOutput
+    from server.memory.app.loom_search import fanout, handler
     from server.observability import capture_consent
     from server.settings import settings
 
     monkeypatch.setattr(settings, "knowledge_gaps_enabled", False)
 
-    async def namespaces(*args):
+    async def namespaces(*args, **kwargs):
         return ["allowed"], []
+
+    async def knowledge_fanout(org, *args, **kwargs):
+        return auth_fanout.Fanout(org=org, namespaces=("allowed",), cap=1, named=True)
 
     async def nothing(*args, **kwargs):
         return None
 
-    async def sections(**kwargs):
-        return deepcopy(_indexed())
+    async def memory(inp, *, repo_namespace):
+        out = MemorySearchOutput(results=[], embedding_model="fake", term_leg="empty", abstain=True)
+        out._settled_input = inp
+        return out
 
-    monkeypatch.setattr(fanout, "namespaces_to_search", namespaces)
-    monkeypatch.setattr(handler, "repo_namespace_in_scope", nothing)
-    monkeypatch.setattr(handler, "prepare_tracker_search", nothing)
+    async def knowledge_scope(input, repo_namespace, _scope=None):
+        return "knowledge", ReadPlan(input.org)
+
+    async def knowledge(*args):
+        return "knowledge"
+
+    async def published(*args):
+        return fanout._Knowledge({"results": []}, None, CoverageNotes())
+
+    async def no_rows(*args, **kwargs):
+        return []
+
+    async def no_turns(*args, **kwargs):
+        return turns_found()
+
+    async def no_cards(*args, **kwargs):
+        return [], None
+
+    async def catalog_lines(org, namespaces):
+        return dict.fromkeys(namespaces, 1)
+
+    monkeypatch.setattr(auth_fanout, "namespaces_to_search", namespaces)
+    # The catalogue section resolves the knowledge scope itself: the `_prepare_knowledge`
+    # stub (`knowledge_scope`) hands it no resolved request.
+    monkeypatch.setattr(auth_fanout, "fanout_to_search", knowledge_fanout)
+    monkeypatch.setattr(catalog_section.catalog_store, "live_lines", catalog_lines)
+    monkeypatch.setattr(catalog_section, "search", no_cards)
+    monkeypatch.setattr("server.memory.app.loom_search.plan.repo_namespace_in_scope", nothing)
+    monkeypatch.setattr("server.memory.app.loom_search.plan.prepare_tracker_search", nothing)
     monkeypatch.setattr(capture_consent, "narrow_to", nothing)
-    monkeypatch.setattr(handler, "search_sections", sections)
+    monkeypatch.setattr(fanout, "memory_with_repo_decisions", memory)
+    monkeypatch.setattr(fanout, "drop_off_line_search_hits", nothing)
+    monkeypatch.setattr("server.memory.app.loom_search.plan._prepare_knowledge", knowledge_scope)
+    monkeypatch.setattr(fanout, "_run_knowledge", knowledge)
+    monkeypatch.setattr(fanout, "_published_knowledge", published)
+    monkeypatch.setattr(fanout, "search_profile", no_rows)
+    monkeypatch.setattr(fanout, "_conversation_leg", no_turns)
+    monkeypatch.setattr(fanout.search_ops.registrations, "rows", no_rows)
     return handler
 
 
+@pytest.mark.asyncio(loop_scope="function")
 async def test_delivered_live_answer_prevents_an_otherwise_recorded_gap(
-    native, indexed, monkeypatch
+    native, indexed, monkeypatch, budget_clock
 ):
     from server.knowledge.app import gaps
     from server.settings import settings
@@ -316,17 +502,72 @@ async def test_delivered_live_answer_prevents_an_otherwise_recorded_gap(
     monkeypatch.setattr(gaps, "reads_whole_namespace", lambda: True)
     monkeypatch.setattr(gaps, "record_miss", lambda **kwargs: misses.append(kwargs))
     request = SearchInput(org="org", namespace="allowed", query="question", top_k=2, live=True)
-    indexed._record_gap_miss(request, _indexed(), "")
+    indexed._record_gap_miss(plan_of(request), _indexed(), Coverage(complete=True, summary=""))
     assert len(misses) == 1
     async with _request(native.auth):
         output = await indexed.handle_search(request)
     assert output.live is not None and output.live.results[0].id == "private-id"
-    assert output.memory == _indexed()["memory"]
+    assert output.memory["results"] == [] and output.memory["abstain"] is True
     assert len(misses) == 1
 
 
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize(
+    ("change", "leg"),
+    [
+        ("none_connected", ("skipped", "not_configured")),
+        ("store_fails", ("unavailable", "BACKEND_UNAVAILABLE")),
+        ("provider_hangs", ("cut_off", "deadline")),
+        ("recheck_refuses", ("unavailable", None)),
+        ("recheck_hangs", ("cut_off", "deadline")),
+    ],
+)
+async def test_a_live_search_that_cannot_answer_says_why_in_coverage(
+    native, indexed, monkeypatch, budget_clock, change, leg
+):
+    """Fails when a live search with no connected source to search, one that failed or
+    ran out of time, or one whose hits failed or outlived their publication check is
+    reported searched, when it leaves the answer complete, or when the failure's text
+    reaches the answer."""
+
+    async def fails(*_args):
+        raise RuntimeError("store detail")
+
+    async def refuses(*_args, **_kwargs):
+        return False
+
+    async def hangs(*_args, **_kwargs):
+        await asyncio.Event().wait()
+
+    if change == "none_connected":
+        native.sources = []
+    elif change == "store_fails":
+        monkeypatch.setattr(live_search.source_store, "connected_sources", fails)
+    elif change.startswith("recheck"):
+        recheck = refuses if change == "recheck_refuses" else hangs
+        monkeypatch.setattr(live_search.live_provider_search, "revalidate", recheck)
+        monkeypatch.setattr(live_search.settings, "knowledge_live_search_timeout_s", 1.0)
+    else:
+        native.block = True
+        monkeypatch.setattr(live_search.settings, "knowledge_live_search_timeout_s", 1.0)
+    request = SearchInput(org="org", namespace="allowed", query="question", top_k=2, live=True)
+    async with _request(native.auth):
+        output = await indexed.handle_search(request)
+    legs = {one.leg: (one.state, one.reason) for one in output.coverage.legs}
+    assert legs["live"] == leg
+    if change in ("none_connected", "store_fails"):
+        # No source was searched, so none has a leg of its own.
+        assert not [name for name in legs if name.startswith("live:")]
+    else:
+        # The source's own leg says the same.
+        assert legs["live:personal"] == leg
+    assert output.live is None and not output.coverage.complete
+    assert "store detail" not in output.model_dump_json()
+
+
+@pytest.mark.asyncio(loop_scope="function")
 async def test_live_mcp_output_protects_the_sdk_before_automatic_capture(
-    native, indexed, tmp_path, monkeypatch
+    native, indexed, tmp_path, monkeypatch, budget_clock
 ):
     import httpx
     from loom.session_protection import AutomaticCaptureSuppressed, SessionProtection
@@ -335,21 +576,27 @@ async def test_live_mcp_output_protects_the_sdk_before_automatic_capture(
     from server.memory.app.served_reads import search_query_keys
     from server.operations.registry import OPERATIONS_BY_NAME
     from server.transport.mcp_outcome import _search_answer
+    from server.transport.next_render import mcp_listing
 
     request = SearchInput(org="org", namespace="allowed", query="question", top_k=2, live=True)
     call = SimpleNamespace(
         op=OPERATIONS_BY_NAME["search.query"],
+        toolset=None,
+        input_obj=request,
         arguments={"query": "question", "top_k": 2},
         rl_ns="allowed",
         auth=None,
         mcp_session_id="",
         request_id="req-live",
+        listing=lambda: mcp_listing(None, None),
+        reads_by_address=lambda: True,
+        fenced_structured=False,
     )
     family = SessionProtection.create(base=tmp_path / "protection")
     assert not family.protected
     async with _request(native.auth):
         output = await indexed.handle_search(request)
-        answer = _search_answer(call, output)
+        answer = await _search_answer(call, output)
     assert output.live is not None
     assert search_query_keys(request, output) == []
     assert json.loads(answer["content"][0]["text"]) == {"mirrored": True}
@@ -390,17 +637,32 @@ async def test_live_mcp_output_protects_the_sdk_before_automatic_capture(
         await transport.close()
 
 
-@pytest.mark.parametrize("outcome", ["indexed_failure", "caller_cancel"])
-async def test_handler_cancels_and_joins_started_live_work(native, indexed, monkeypatch, outcome):
+class _Deadline:
+    """A deadline `seconds` from its first reading of `clock`."""
+
+    def __init__(self, seconds: float, clock: Callable[[], float]) -> None:
+        self.seconds = seconds
+        self.clock = clock
+        self.at: float | None = None
+
+    def left(self) -> float:
+        if self.at is None:
+            self.at = self.clock() + self.seconds
+        return self.at - self.clock()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize("outcome", ["deadline", "caller_cancel"])
+async def test_handler_cancels_and_joins_started_live_work(
+    native, indexed, monkeypatch, idle_clock, outcome
+):
+    """A live call still running when the search's deadline passes, or when the caller
+    goes away, is cancelled and closed before the handler returns. Past the deadline the
+    other sections are served and the live leg is cut off. The deadline and the wait for
+    the call's start run on `idle_clock`, so the deadline passes only while the started
+    call waits."""
     native.block = True
-
-    async def sections(**kwargs):
-        await native.started.wait()
-        if outcome == "indexed_failure":
-            raise ValueError("indexed failed")
-        await asyncio.Event().wait()
-
-    monkeypatch.setattr(indexed, "search_sections", sections)
+    monkeypatch.setattr(indexed, "BudgetDeadline", lambda: _Deadline(0.3, idle_clock.monotonic))
     request = SearchInput(org="org", namespace="allowed", query="question", top_k=2, live=True)
     async with _request(native.auth):
         task = asyncio.create_task(indexed.handle_search(request))
@@ -410,8 +672,11 @@ async def test_handler_cancels_and_joins_started_live_work(native, indexed, monk
             with pytest.raises(asyncio.CancelledError):
                 await task
         else:
-            with pytest.raises(ValueError, match="indexed failed"):
-                await task
+            output = await task
+            assert output.live is None and output.memory["results"] == []
+            legs = {leg.leg: (leg.state, leg.reason) for leg in output.coverage.legs}
+            assert legs["live"] == ("cut_off", "deadline")
+            assert legs["memory"] == ("searched", None) and not output.coverage.complete
         assert task.done() and native.closed.is_set()
 
 
@@ -435,13 +700,19 @@ async def test_default_filtered_and_page_calls_do_not_start_live_work(native, in
     assert not native.started.is_set()
 
 
+@pytest.mark.asyncio(loop_scope="function")
 @pytest.mark.parametrize(
     ("second_times_out", "coarse_loop_clock"),
     [(False, False), (True, False), (True, True)],
 )
-async def test_live_search_rebalances_quota_and_publishes_earlier_hits(
-    native, indexed, monkeypatch, second_times_out, coarse_loop_clock
+async def test_live_search_splits_the_budget_and_cuts_only_the_late_source(
+    native, indexed, monkeypatch, idle_clock, second_times_out, coarse_loop_clock
 ):
+    """The loop, the leg's clock and the sections' deadline run on `idle_clock`, so the
+    late source's deadline passes only while it waits and the sections' deadline stays
+    ahead of it, whatever the host's load. With `coarse_loop_clock` the loop's timer
+    fires 0.1 s before the deadline on the leg's clock, and the source is cut as past
+    its deadline all the same."""
     source_two = SimpleNamespace(
         **{
             **vars(native.source),
@@ -482,13 +753,13 @@ async def test_live_search_rebalances_quota_and_publishes_earlier_hits(
                     await asyncio.Event().wait()
             finally:
                 if coarse_loop_clock:
-                    expired_before_deadline.append(time.monotonic() < deadline)
+                    expired_before_deadline.append(idle_clock.monotonic() < deadline)
                     loop.time = original_loop_time
                 second_closed.set()
-        return native.hits[source.source_id]
+        return live_search.live_provider_search.ProviderPage(native.hits[source.source_id])
 
     if second_times_out:
-        monkeypatch.setattr(live_search.settings, "knowledge_live_search_timeout_s", 0.5)
+        monkeypatch.setattr(live_search.settings, "knowledge_live_search_timeout_s", 1.0)
         revalidate = live_search.live_provider_search.revalidate
 
         async def delayed_revalidate(source, access, hit, *, deadline):
@@ -499,19 +770,38 @@ async def test_live_search_rebalances_quota_and_publishes_earlier_hits(
         monkeypatch.setattr(live_search.live_provider_search, "revalidate", delayed_revalidate)
 
     monkeypatch.setattr(live_search.live_provider_search, "search", two_source_search)
-    request = SearchInput(org="org", namespace="allowed", query="question", top_k=4, live=True)
+    # The handler's own deadline reads the host's clocks for the request's budget and for
+    # the start of its window (`BudgetDeadline`). This one stands in for it on the idle
+    # clock, at twice the live search's deadline: a live wait spends none of a request's
+    # budget.
+    sections_s = 2 * live_search.settings.knowledge_live_search_timeout_s
+    monkeypatch.setattr(
+        indexed, "BudgetDeadline", lambda: _Deadline(sections_s, idle_clock.monotonic)
+    )
+    request = SearchInput(
+        org="org", namespace="allowed", query="question", top_k=4, live=True, coverage="full"
+    )
     async with _request(native.auth):
         output = await indexed.handle_search(request)
 
     assert second_started.is_set() and second_closed.is_set()
     if coarse_loop_clock:
         assert expired_before_deadline == [True]
-    assert seen_top_k == [("original-source", 2), ("second-source", 3)]
+    # Both sources are asked at once, each for its share of the budget.
+    assert seen_top_k == [("original-source", 2), ("second-source", 2)]
     assert output.live is not None
-    expected = (
-        ["private-id"] if second_times_out else ["private-id", "hit-2-0", "hit-2-1", "hit-2-2"]
-    )
+    expected = ["private-id"] if second_times_out else ["private-id", "hit-2-0", "hit-2-1"]
     assert [hit.id for hit in output.live.results] == expected
+    # A source the deadline cut reads so on its own leg; the section is partly searched,
+    # and the answer incomplete.
+    legs = {leg.leg: (leg.state, leg.reason, leg.hits) for leg in output.coverage.legs}
+    cut = ("partial", None) if second_times_out else ("searched", None)
+    assert legs["live"] == (*cut, len(expected))
+    assert legs["live:personal"] == ("searched", None, 1)
+    assert legs["live:workspace"] == (
+        ("cut_off", "deadline", 0) if second_times_out else ("searched", None, 2)
+    )
+    assert output.coverage.complete is not second_times_out
 
 
 # --- named sources: `search(..., selection=[(namespace, name), ...])` ---
@@ -527,10 +817,11 @@ def _outcomes(result):
 def named(native, monkeypatch):
     """Several scripted sources on the `native` request. `add(name, hits=n, **change)`
     registers one; `listed=False` keeps it out of the caller's connected registrations,
-    so the leg reaches it by the point read. `answers[name]` is the hits a source
+    so the leg reaches it by the registry read. `answers[name]` is the hits a source
     returns, an exception it raises, or `_BLOCK` for one that never answers."""
     native.sources, native.registry, native.answers = [], {}, {}
-    native.asked, native.point_reads, native.valid = [], [], True
+    native.asked, native.registry_reads, native.registry_names = [], [], []
+    native.valid = True
     native.provider_calls = SimpleNamespace(started=0, closed=0)
 
     def add(name, *, hits=1, listed=True, **change):
@@ -554,15 +845,17 @@ def named(native, monkeypatch):
         async def run(self, callback):
             return await callback(native.access)
 
-    async def get_source(org, namespace, name):
-        native.events.append("point")
-        native.point_reads.append((org, namespace, name))
-        source = native.registry.get((namespace, name))
-        if isinstance(source, Exception):
-            raise source
-        return source if source is not None and source.active else None
+    async def selectable_sources_in(org, namespaces, *, names=(), kinds=()):
+        native.events.append("registry")
+        native.registry_reads.append((org, list(namespaces)))
+        native.registry_names.append(list(names))
+        found = [s for (ns, n), s in native.registry.items() if ns in namespaces and n in names]
+        if failed := next((s for s in found if isinstance(s, Exception)), None):
+            raise failed
+        return [s for s in found if s.active]
 
-    async def resolve(org, namespace, name, *, deadline, expected_source_id):
+    async def resolve(org, namespace, name, *, deadline, live_read, expected_source_id):
+        assert live_read is True
         native.events.append("resolve")
         source = native.registry[(namespace, name)]
         assert expected_source_id == source.source_id
@@ -579,14 +872,14 @@ def named(native, monkeypatch):
                 await asyncio.Event().wait()
             if isinstance(answer, Exception):
                 raise answer
-            return list(answer)
+            return live_search.live_provider_search.ProviderPage(list(answer))
         finally:
             native.provider_calls.closed += 1
 
     async def revalidate(selected, access, hit, *, deadline):
         return native.valid
 
-    monkeypatch.setattr(live_search.source_store, "get_source", get_source)
+    monkeypatch.setattr(live_search.source_store, "selectable_sources_in", selectable_sources_in)
     monkeypatch.setattr(live_search.connected_accounts, "resolve", resolve)
     monkeypatch.setattr(live_search.live_provider_search, "search", search)
     monkeypatch.setattr(live_search.live_provider_search, "revalidate", revalidate)
@@ -600,7 +893,8 @@ async def _named_search(names, *, top_k=10, query="question"):
     )
 
 
-async def test_named_sources_are_searched_in_the_order_given(named):
+@pytest.mark.asyncio(loop_scope="function")
+async def test_named_sources_are_searched_in_the_order_given(named, idle_clock):
     """Fails when the leg sorts the names or searches a source nobody named."""
     for name in ("alpha", "mid", "zeta", "unnamed"):
         named.add(name)
@@ -622,14 +916,16 @@ async def test_named_sources_are_searched_in_the_order_given(named):
         assert len(result.hits) == 3 and result.fresh()
 
 
-async def test_a_first_source_that_fills_the_budget_leaves_the_second_cut_off(named):
+@pytest.mark.asyncio(loop_scope="function")
+async def test_a_first_source_that_fills_the_budget_leaves_the_second_cut_off(named, idle_clock):
     named.add("first", hits=2)
     named.add("second")
     named.add("empty", hits=0)
     async with _request(named.auth):
         result = await _named_search(["first", "second"], top_k=2)
         assert _outcomes(result) == [("first", "searched", 2, ""), ("second", "cut_off", 0, "hits")]
-        assert [asked[0] for asked in named.asked] == ["first"]
+        # Every source is asked at once; the hits fill the budget in the request's order.
+        assert [asked[0] for asked in named.asked] == ["first", "second"]
         # A source that answers with nothing is searched, and spends none of the budget.
         result = await _named_search(["empty", "first", "second"], top_k=2)
         assert _outcomes(result) == [
@@ -639,7 +935,8 @@ async def test_a_first_source_that_fills_the_budget_leaves_the_second_cut_off(na
         ]
 
 
-async def test_a_missing_name_and_an_unread_namespace_answer_alike(named):
+@pytest.mark.asyncio(loop_scope="function")
+async def test_a_missing_name_and_an_unread_namespace_answer_alike(named, idle_clock):
     """Fails on any differing field: an unread namespace must not say whether it holds
     the name."""
     named.add("hidden", namespace="foreign")
@@ -658,11 +955,14 @@ async def test_a_missing_name_and_an_unread_namespace_answer_alike(named):
     assert [(o.namespace, o.name) for o in result.outcomes] == selection
     assert {(o.status, o.hits, o.reason) for o in result.outcomes} == {("not_found", 0, "")}
     # Only the namespace the request reads is looked into.
-    assert named.point_reads == [("org", "allowed", "absent")]
+    assert named.registry_reads == [("org", ["allowed"])]
     assert named.asked == [] and result.contributions == ()
 
 
-async def test_a_source_the_caller_can_list_but_not_search_is_skipped_with_kind_or_owner(named):
+@pytest.mark.asyncio(loop_scope="function")
+async def test_a_source_the_caller_can_list_but_not_search_is_skipped_with_kind_or_owner(
+    named, idle_clock
+):
     named.add("crawl", listed=False, kind="web", credential_mode="crawl")
     named.add("assigned", listed=False, credential_mode="worker", worker_subject="sa:worker")
     named.add("registered", listed=False, kind="mcp", worker_history=object())
@@ -677,10 +977,13 @@ async def test_a_source_the_caller_can_list_but_not_search_is_skipped_with_kind_
         ("theirs", "skipped", 0, "owner"),
         ("removed", "not_found", 0, ""),
     ]
-    assert named.asked == [] and len(named.point_reads) == 5
+    # The five names cost one read of the registry, of those names alone.
+    assert named.asked == [] and named.registry_reads == [("org", ["allowed"])]
+    assert named.registry_names == [["assigned", "crawl", "registered", "removed", "theirs"]]
 
 
-async def test_each_skip_predicate_has_its_reason(named, monkeypatch):
+@pytest.mark.asyncio(loop_scope="function")
+async def test_each_skip_predicate_has_its_reason(named, monkeypatch, idle_clock):
     monkeypatch.setattr(live_search.settings, "knowledge_live_search_max_sources", 1)
     named.add("inactive", active=False)
     named.add("shared-credential", credential_mode="shared")
@@ -700,11 +1003,34 @@ async def test_each_skip_predicate_has_its_reason(named, monkeypatch):
         ("searchable", "searched", 1, ""),
         ("past-the-ceiling", "skipped", 0, "limit"),
     ]
-    # Every one is the caller's registration: none costs a point read.
-    assert named.point_reads == [] and [asked[0] for asked in named.asked] == ["searchable"]
+    # Every one is the caller's registration: none costs a registry read.
+    assert named.registry_reads == [] and [asked[0] for asked in named.asked] == ["searchable"]
 
 
-async def test_one_failing_provider_is_unavailable_and_the_next_source_is_searched(named):
+@pytest.mark.asyncio(loop_scope="function")
+async def test_a_paused_source_is_asked_nothing_and_answers_unavailable_when_named(
+    named, idle_clock
+):
+    """Fails when a live search calls the upstream of a source its admin paused, answers
+    it as one the caller cannot search, or names it in a search that named no source."""
+    named.add("paused", paused=True)
+    named.add("running")
+    async with _request(named.auth):
+        result = await _named_search(["paused", "running"])
+        assert _outcomes(result) == [
+            ("paused", "unavailable", 0, ""),
+            ("running", "searched", 1, ""),
+        ]
+        unnamed = await live_search.search("org", ["allowed"], "question", top_k=2)
+    assert unnamed is not None and [hit.id for hit in unnamed.hits] == ["running-0"]
+    assert [r.source_name for r in unnamed.legs] == ["running"]
+    assert [asked[0] for asked in named.asked] == ["running", "running"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_one_failing_provider_is_unavailable_and_the_next_source_is_searched(
+    named, idle_clock
+):
     named.add("broken")
     named.add("unreadable", listed=False)
     named.add("next")
@@ -721,6 +1047,7 @@ async def test_one_failing_provider_is_unavailable_and_the_next_source_is_search
         assert await live_search.publish(result) is result and len(result.hits) == 1
 
 
+@pytest.mark.asyncio(loop_scope="function")
 @pytest.mark.parametrize(
     ("refused", "reason"),
     [
@@ -740,7 +1067,7 @@ async def test_one_failing_provider_is_unavailable_and_the_next_source_is_search
     ],
 )
 async def test_refused_gates_answer_unavailable_with_the_request_reason_and_read_no_store(
-    named, monkeypatch, refused, reason
+    named, monkeypatch, idle_clock, refused, reason
 ):
     """Fails when a store fake is called, when the request is marked, or when two
     refusing gates answer `not_declared`."""
@@ -782,11 +1109,14 @@ async def test_refused_gates_answer_unavailable_with_the_request_reason_and_read
         ("foreign", "second", "unavailable", 0, ""),
     ]
     assert result.reason == reason and result.contributions == ()
-    assert named.events == [] and named.point_reads == [] and named.asked == []
+    assert named.events == [] and named.registry_reads == [] and named.asked == []
 
 
+@pytest.mark.asyncio(loop_scope="function")
 @pytest.mark.parametrize("failure", ["owner_bound", "other_org", "admission"])
-async def test_a_failed_shared_read_answers_every_source_unavailable(named, monkeypatch, failure):
+async def test_a_failed_shared_read_answers_every_source_unavailable(
+    named, monkeypatch, idle_clock, failure
+):
     from server.core.errors import SessionProtectionRequiredError
 
     named.add("first")
@@ -817,23 +1147,105 @@ async def test_a_failed_shared_read_answers_every_source_unavailable(named, monk
         assert bag.mirror_marked
     assert [(o.status, o.hits, o.reason) for o in result.outcomes] == [("unavailable", 0, "")] * 3
     assert result.reason == "" and result.contributions == ()
-    assert named.point_reads == [] and named.asked == []
+    assert named.registry_reads == [] and named.asked == []
 
 
 @pytest_asyncio.fixture(loop_scope="function")
-async def idle_clock(monkeypatch):
-    """Loop time and the leg's clock move only while every task waits, so a deadline
-    passes exactly when a source never answers, whatever the host's load."""
-    from tests.unit.clock_fake import ManualClock, idle_time
+async def idle_clock(request, monkeypatch):
+    """Loop time and `time.monotonic` move only while every task waits, so a deadline
+    passes exactly when a source never answers, whatever the host's load. A name bound to
+    the host's `monotonic` at import keeps the host's clock. Every case that reaches
+    `live_search.search` takes this fixture, by name or through `budget_clock`: on the
+    host's clock a stalled process cuts a source that answers.
 
+    It drives the case's own loop, so a case that takes it is a coroutine function on a
+    function loop (`pytest.mark.asyncio(loop_scope="function")`): on the session loop, or
+    in a plain function under that mark, those clocks would never move, and a wait for a
+    timer there would never end."""
+    from tests.unit.clock_fake import ManualClock, idle_time, needs_function_loop
+
+    needs_function_loop(request)
     loop = asyncio.get_running_loop()
     with idle_time(loop, ManualClock(t=loop.time())) as clock, monkeypatch.context() as patch:
         patch.setattr(live_search.time, "monotonic", clock.monotonic)
         yield clock
 
 
+@pytest.fixture
+def budget_clock(idle_clock, indexed, monkeypatch):
+    """`search.query`'s latency budget on `idle_clock`: the clock a request's start, its
+    budget and its provider waits are read on (`time.perf_counter`), and the instant the
+    sections' deadline is made. Only a wait spends the budget then, and a wait the budget
+    leaves out spends none of it, whatever the host's load. A case that asserts
+    `search.query`'s answer with no source or section cut off takes this fixture, or puts
+    the sections' deadline on `idle_clock` itself (`_Deadline`): on the host's clocks a
+    stalled process cuts one."""
+    real = indexed.BudgetDeadline
+    monkeypatch.setattr(time, "perf_counter", idle_clock.monotonic)
+    monkeypatch.setattr(indexed, "BudgetDeadline", lambda: real(made=idle_clock.monotonic()))
+    return idle_clock
+
+
+# `idle_clock` in a fresh process, under this suite's loop scopes: an unmarked case there runs
+# on the session loop, as an unmarked case of this file does, and a plain function runs on no
+# loop, whatever mark it carries.
+_IDLE_CLOCK_INI = """
+[pytest]
+asyncio_mode = auto
+asyncio_default_fixture_loop_scope = session
+asyncio_default_test_loop_scope = session
+"""
+_IDLE_CLOCK_TESTS = """
+import asyncio
+import time
+
+import pytest
+
+
 @pytest.mark.asyncio(loop_scope="function")
-async def test_a_time_cut_leaves_no_hit_and_marks_answered_sources_cut_off(named, idle_clock):
+async def test_waiting_one_second_moves_the_clock_one_second(idle_clock):
+    start = idle_clock()
+    await asyncio.sleep(1)
+    now = start + 1
+    assert start > 0 and asyncio.get_running_loop().time() == idle_clock() == now
+    assert time.monotonic() == now
+
+
+async def test_on_the_session_loop(idle_clock):
+    pass
+
+
+@pytest.mark.asyncio(loop_scope="function")
+def test_a_plain_function_under_the_mark(idle_clock):
+    pass
+"""
+
+
+def test_idle_clock_drives_the_loop_and_refuses_a_case_off_the_function_loop(pytester, monkeypatch):
+    monkeypatch.setenv("PYTHONPATH", str(_REPO))
+    pytester.makeini(_IDLE_CLOCK_INI)
+    pytester.makeconftest(
+        "from tests.unit.test_live_source_search import idle_clock  # noqa: F401\n"
+    )
+    pytester.makepyfile(test_inner=_IDLE_CLOCK_TESTS)
+    result = pytester.runpytest_subprocess(
+        "-p", "no:randomly", "-p", "no:cacheprovider", timeout=INNER_TIMEOUT_S
+    )
+    # A conftest that fails at import ends the run with no summary line for the outcomes.
+    assert result.ret != pytest.ExitCode.USAGE_ERROR, result.stderr.str()
+    result.assert_outcomes(passed=1, errors=2)
+    result.stdout.fnmatch_lines(
+        [
+            "*ERROR at setup of test_on_the_session_loop*",
+            "*idle_clock needs pytest.mark.asyncio(loop_scope='function')*",
+            "*ERROR at setup of test_a_plain_function_under_the_mark*",
+            "*idle_clock needs an async test function, not a plain one under the mark*",
+        ]
+    )
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_a_source_that_never_answers_is_cut_alone(named, idle_clock):
     limit = live_search.settings.knowledge_live_search_timeout_s
     named.add("answered", hits=2)
     named.add("stuck")
@@ -845,23 +1257,24 @@ async def test_a_time_cut_leaves_no_hit_and_marks_answered_sources_cut_off(named
     began = idle_clock.monotonic()
     async with _request(named.auth):
         result = await _named_search(["broken", "answered", "theirs", "absent", "stuck"])
-        assert idle_clock.monotonic() - began == pytest.approx(limit)
-        # What was settled before the cut keeps its word; what answered loses its hits.
+        # The legs stop halfway to the deadline, which leaves the rest to renew the hits.
+        assert idle_clock.monotonic() - began == pytest.approx(limit / 2, abs=0.2)
         assert _outcomes(result) == [
             ("broken", "unavailable", 0, ""),
-            ("answered", "cut_off", 0, "time"),
+            ("answered", "searched", 2, ""),
             ("theirs", "skipped", 0, "owner"),
             ("absent", "not_found", 0, ""),
             ("stuck", "cut_off", 0, "time"),
         ]
-        assert result.contributions == () and result.hits == ()
+        assert [hit.id for hit in result.hits] == ["answered-0", "answered-1"]
         assert named.provider_calls.started == named.provider_calls.closed == 3
         assert await live_search.publish(result) is result
-        # A recheck the deadline cuts reads the same, a source the budget left unasked too.
+        assert len(result.hits) == 2
+        # A renewal the deadline cuts drops the hits it would have confirmed.
         result = await _named_search(["answered", "stuck", "unasked"], top_k=2)
         assert _outcomes(result) == [
             ("answered", "searched", 2, ""),
-            ("stuck", "cut_off", 0, "hits"),
+            ("stuck", "cut_off", 0, "time"),
             ("unasked", "cut_off", 0, "hits"),
         ]
         idle_clock.advance(limit)
@@ -869,12 +1282,13 @@ async def test_a_time_cut_leaves_no_hit_and_marks_answered_sources_cut_off(named
         assert _outcomes(result) == [
             ("answered", "cut_off", 0, "time"),
             ("stuck", "cut_off", 0, "time"),
-            ("unasked", "cut_off", 0, "time"),
+            ("unasked", "cut_off", 0, "hits"),
         ]
         assert result.hits == ()
 
 
-async def test_a_failed_recheck_drops_the_hits_and_marks_the_searched_sources_unavailable(named):
+@pytest.mark.asyncio(loop_scope="function")
+async def test_a_failed_recheck_drops_that_sources_hits_and_marks_it_unavailable(named, idle_clock):
     named.add("first")
     named.add("empty", hits=0)
     named.add("theirs", listed=False, owner_subject="other@example.test")
@@ -884,38 +1298,113 @@ async def test_a_failed_recheck_drops_the_hits_and_marks_the_searched_sources_un
         named.valid = False  # the hit left its source between the search and the answer
         assert await live_search.publish(result) is result
     assert result.contributions == () and result.hits == ()
+    # Only the source whose hit failed its renewal loses it; the other keeps its answer.
     assert _outcomes(result) == [
         ("first", "unavailable", 0, ""),
-        ("empty", "unavailable", 0, ""),
+        ("empty", "searched", 0, ""),
         ("theirs", "skipped", 0, "owner"),
         ("absent", "not_found", 0, ""),
     ]
+    assert [(r.source_name, r.state, r.rows) for r in result.legs] == [
+        ("first", "unavailable", 0),
+        ("empty", "searched", 0),
+    ]
 
 
-async def test_no_selection_answers_as_before(named):
-    """A call that names no source still answers None where it did, and takes the
-    caller's registrations in the registry's order."""
+@pytest.mark.asyncio(loop_scope="function")
+async def test_one_revoked_source_keeps_the_other_sources_hits(named, idle_clock):
+    named.add("first")
+    named.add("second")
+    revalidate = live_search.live_provider_search.revalidate
+
+    async def only_second(selected, access, hit, *, deadline):
+        return selected.name == "second" and await revalidate(
+            selected, access, hit, deadline=deadline
+        )
+
+    async with _request(named.auth):
+        result = await _named_search(["first", "second"])
+        live_search.live_provider_search.revalidate = only_second
+        try:
+            assert await live_search.publish(result) is result
+        finally:
+            live_search.live_provider_search.revalidate = revalidate
+    assert [hit.id for hit in result.hits] == ["second-0"]
+    assert _outcomes(result) == [("first", "unavailable", 0, ""), ("second", "searched", 1, "")]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_no_selection_tells_a_failure_from_nothing_to_search(named, idle_clock):
+    """Fails when a call that names no source answers a failed search, or sources that
+    found nothing, as having no source to search, when its failure carries a provider's
+    text, or when it leaves the registry's order of the caller's registrations."""
     async with _request(named.auth):
         assert await live_search.search("org", ["allowed"], "question", top_k=2) is None
         named.add("zeta")
         named.add("alpha")
         named.answers["zeta"] = RuntimeError("provider detail")
-        # One failing source still costs an unnamed search its whole section.
-        assert await live_search.search("org", ["allowed"], "question", top_k=2) is None
-        named.answers["zeta"] = []
+        # One failing source costs only its own leg, which names no provider text.
+        failed = await live_search.search("org", ["allowed"], "question", top_k=2)
+        assert failed is not None and [hit.id for hit in failed.hits] == ["alpha-0"]
+        assert [(r.source_name, r.state, r.reason) for r in failed.legs] == [
+            ("zeta", "unavailable", "upstream_error"),
+            ("alpha", "searched", None),
+        ]
+        assert "provider detail" not in repr(failed.legs)
+        alpha, named.answers["zeta"], named.answers["alpha"] = named.answers["alpha"], [], []
+        result = await live_search.search("org", ["allowed"], "question", top_k=2)
+        assert result is not None and result.hits == () and result.reason == ""
+        assert await live_search.publish(result) is result
+        named.answers["alpha"] = alpha
         result = await live_search.search("org", ["allowed"], "question", top_k=2)
         assert result is not None and result.outcomes is None and result.reason == ""
         assert [part.named for part in result.contributions] == [None]
         assert [hit.id for hit in result.hits] == ["alpha-0"]
-        assert named.point_reads == []
+        assert named.registry_reads == []
     async with _request(named.auth, protected=False):
-        assert await live_search.search("org", ["allowed"], "question", top_k=2) is None
+        refused = await live_search.search("org", ["allowed"], "question", top_k=2)
+        assert refused is not None and refused.hits == () and refused.reason == "not_declared"
 
 
 @pytest.mark.asyncio(loop_scope="function")
-async def test_fifty_requests_with_one_source_that_never_answers(named, idle_clock):
-    """Fails when a request does not answer at the deadline, when a result list is not
-    empty, when a task is left running, or when a request holds another's hits."""
+async def test_an_unnamed_search_notes_a_source_a_rate_limit_refused(named, idle_clock):
+    """Fails when a search that names no source, and so answers no outcome per source,
+    leaves a source a rate limit refused unnoted, or when a named search, whose outcome
+    reads rate_limited, notes it as well."""
+    named.add("zeta")
+    named.add("alpha")
+    named.answers["zeta"] = _vendor.RateLimited("live search", status=429)
+    async with _request(named.auth):
+        degradations.begin()
+        result = await live_search.search("org", ["allowed"], "question", top_k=2)
+        assert result is not None and [hit.id for hit in result.hits] == ["alpha-0"]
+        assert [(r.source_name, r.state) for r in result.legs] == [
+            ("zeta", "rate_limited"),
+            ("alpha", "searched"),
+        ]
+        assert degradations.current() == [
+            "knowledge: live_results_dropped",
+            "knowledge: live_rate_limited",
+        ]
+        degradations.begin()
+        result = await _named_search(["zeta", "alpha"])
+        assert _outcomes(result) == [("zeta", "rate_limited", 0, ""), ("alpha", "searched", 1, "")]
+        assert degradations.current() == ["knowledge: live_results_dropped"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_fifty_requests_with_one_source_that_never_answers(named, idle_clock, monkeypatch):
+    """Fails when a request does not answer at its legs' cut, when the stuck source is not
+    cut alone, when a task is left running, or when a request holds another's hits."""
+    # Every leg fits the org's share and its source's in-flight limit here; their own
+    # refusals are the broker's tests.
+    monkeypatch.setattr(live_search.settings, "live_legs_in_flight_per_org", 200)
+    registration = live_search._registration
+    monkeypatch.setattr(
+        live_search,
+        "_registration",
+        lambda source: replace(registration(source), limits=Limits(max_in_flight=200)),
+    )
     named.add("first")
     named.add("stuck")
     named.add("third")
@@ -929,20 +1418,415 @@ async def test_fifty_requests_with_one_source_that_never_answers(named, idle_clo
 
     results = await asyncio.gather(*(asyncio.create_task(one(n)) for n in range(50)))
     assert idle_clock.monotonic() - began == pytest.approx(
-        live_search.settings.knowledge_live_search_timeout_s
+        live_search.settings.knowledge_live_search_timeout_s / 2, abs=0.2
     )
     for result in results:
-        assert result.contributions == () and result.hits == ()
+        assert [hit.id for hit in result.hits] == ["first-0", "third-0"]
         assert _outcomes(result) == [
-            ("first", "cut_off", 0, "time"),
+            ("first", "searched", 1, ""),
             ("stuck", "cut_off", 0, "time"),
-            ("third", "cut_off", 0, "time"),
+            ("third", "searched", 1, ""),
         ]
-    # Each request asked its own first and second source once, and no third.
+    # Each request asked each of its sources once, with its own query.
     assert sorted(named.asked) == sorted(
-        (name, f"question {n}", top_k)
-        for n in range(50)
-        for name, top_k in (("first", 10), ("stuck", 9))
+        (name, f"question {n}", 10) for n in range(50) for name in ("first", "stuck", "third")
     )
-    assert named.provider_calls.started == named.provider_calls.closed == 100
+    assert named.provider_calls.started == named.provider_calls.closed == 150
     assert asyncio.all_tasks() - before == set()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_a_live_deadline_past_its_ceiling_is_served_at_it_and_named(
+    native, indexed, monkeypatch, budget_clock
+):
+    monkeypatch.setattr(live_search.settings, "knowledge_live_search_timeout_max_s", 30.0)
+    request = SearchInput(
+        org="org",
+        namespace="allowed",
+        query="question",
+        top_k=2,
+        live=True,
+        live_deadline_ms=120_000,
+    )
+    began = time.monotonic()
+    async with _request(native.auth):
+        output = await indexed.handle_search(request)
+    assert [(a.field, a.requested, a.served, a.setting) for a in output.applied] == [
+        ("live_deadline_ms", 120_000, 30_000, "knowledge_live_search_timeout_max_s")
+    ]
+    # The account is resolved until the clamped deadline.
+    assert began + 30 <= native.deadline <= time.monotonic() + 30
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_sources_past_the_limit_read_source_limit_and_are_not_asked(
+    named, monkeypatch, idle_clock
+):
+    monkeypatch.setattr(live_search.settings, "knowledge_live_search_max_sources", 2)
+    for name in ("one", "two", "three"):
+        named.add(name)
+    async with _request(named.auth):
+        result = await live_search.search("org", ["allowed"], "question", top_k=6)
+    assert [(r.source_name, r.state, r.reason) for r in result.legs] == [
+        ("one", "searched", None),
+        ("two", "searched", None),
+        ("three", "skipped", "source_limit"),
+    ]
+    # A leg not asked is built as an asked one is.
+    assert len({r.params_digest for r in result.legs}) == 1
+    assert [asked[0] for asked in named.asked] == ["one", "two"]
+    # Each searched source asks for its share of the budget.
+    assert {asked[2] for asked in named.asked} == {3}
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_sources_past_the_hit_budget_read_searched_and_leave_the_answer_complete(
+    named, indexed, budget_clock
+):
+    """Fails when a source that answered reads `cut_off` once the sources before it
+    filled the budget: its quota only shares out `top_k`, so the answer stays complete."""
+    for name in ("one", "two", "three"):
+        named.add(name)
+    request = SearchInput(
+        org="org", namespace="allowed", query="question", top_k=2, live=True, coverage="full"
+    )
+    async with _request(named.auth):
+        output = await indexed.handle_search(request)
+    assert output.live is not None
+    assert [hit.id for hit in output.live.results] == ["one-0", "two-0"]
+    legs = {leg.leg: (leg.state, leg.reason, leg.hits) for leg in output.coverage.legs}
+    assert legs["live"] == ("searched", None, 2)
+    assert [legs[f"live:{name}"] for name in ("one", "two", "three")] == [
+        ("searched", None, 1),
+        ("searched", None, 1),
+        ("searched", None, 0),
+    ]
+    assert output.coverage.complete
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_rows_outside_a_sources_scope_are_withheld_and_leave_the_answer_incomplete(
+    native, indexed, monkeypatch, budget_clock
+):
+    """Fails when a row the member check rejected is served, goes uncounted, or leaves the
+    answer complete: it took a place in the provider's one page, so the source may hold
+    matches that were not returned."""
+    found = native.hits[native.source.source_id]
+
+    async def search(selected, access, query, *, top_k, deadline):
+        return live_search.live_provider_search.ProviderPage(found, unplaceable=2)
+
+    monkeypatch.setattr(live_search.live_provider_search, "search", search)
+    request = SearchInput(
+        org="org", namespace="allowed", query="question", top_k=2, live=True, coverage="full"
+    )
+    async with _request(native.auth):
+        output = await indexed.handle_search(request)
+    assert output.live is not None and [hit.id for hit in output.live.results] == ["private-id"]
+    legs = {leg.leg: (leg.state, leg.hits) for leg in output.coverage.legs}
+    assert legs["live:personal"] == ("searched", 1)
+    assert output.coverage.withheld == {"unplaceable": 2}
+    assert not output.coverage.complete
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_a_cancelled_renewal_check_cancels_every_renewal(named, monkeypatch, idle_clock):
+    """Fails when a caller's cancellation during the renewal leaves a renewal running. The
+    waits for the renewals to start and to end are limited on `idle_clock`."""
+    named.add("first")
+    named.add("second")
+    started, cancelled = [], []
+    both_started, both_cancelled = asyncio.Event(), asyncio.Event()
+
+    async def revalidate(selected, access, hit, *, deadline):
+        started.append(selected.name)
+        if len(started) == 2:
+            both_started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.append(selected.name)
+            if len(cancelled) == 2:
+                both_cancelled.set()
+            raise
+        return True
+
+    monkeypatch.setattr(live_search.live_provider_search, "revalidate", revalidate)
+    async with _request(named.auth):
+        result = await live_search.search("org", ["allowed"], "question", top_k=4)
+        check = asyncio.create_task(result.check())
+        await asyncio.wait_for(both_started.wait(), 1)
+        check.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await check
+        await asyncio.wait_for(both_cancelled.wait(), 1)
+    assert sorted(cancelled) == ["first", "second"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_a_renewal_that_raises_cancels_the_rest_of_its_source(named, monkeypatch, idle_clock):
+    """Fails when a renewal that raises leaves the source's other renewals running, or
+    leaves the source anything but unavailable with no hits. The one that raises waits
+    until the other two are in their calls, since a renewal that has not started when
+    one raises is never started (`bounded_gather`)."""
+    named.add("wide", hits=3)
+    calling, cancelled = [], []
+    others_calling = asyncio.Event()
+
+    async def revalidate(selected, access, hit, *, deadline):
+        if hit.id == "wide-0":
+            await others_calling.wait()
+            raise RuntimeError("provider detail")
+        calling.append(hit.id)
+        if len(calling) == 2:
+            others_calling.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.append(hit.id)
+            raise
+        return True
+
+    monkeypatch.setattr(live_search.live_provider_search, "revalidate", revalidate)
+    async with _request(named.auth):
+        result = await live_search.search("org", ["allowed"], "question", top_k=3)
+        await result.check()
+    assert sorted(cancelled) == ["wide-1", "wide-2"]
+    assert result.contributions == ()
+    assert [(r.state, r.rows) for r in result.legs] == [("unavailable", 0)]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_one_hung_renewal_keeps_the_other_sources_hits(named, monkeypatch, idle_clock):
+    monkeypatch.setattr(live_search.settings, "knowledge_live_search_timeout_s", 1.0)
+    named.add("hung")
+    named.add("fine")
+
+    async def revalidate(selected, access, hit, *, deadline):
+        if selected.name == "hung":
+            await asyncio.Event().wait()
+        return True
+
+    monkeypatch.setattr(live_search.live_provider_search, "revalidate", revalidate)
+    async with _request(named.auth):
+        result = await live_search.search("org", ["allowed"], "question", top_k=4)
+        began = idle_clock.monotonic()
+        assert await live_search.publish(result) is result
+        # The check cuts the hung renewal at half the time left to the deadline.
+        assert idle_clock.monotonic() - began == pytest.approx((result.deadline - began) / 2)
+    assert [hit.id for hit in result.hits] == ["fine-0"]
+    assert [(r.source_name, r.state, r.reason, r.rows) for r in result.legs] == [
+        ("hung", "cut_off", "deadline", 0),
+        ("fine", "searched", None, 1),
+    ]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_a_hung_renewal_past_the_search_budget_is_dropped_alone(
+    named, indexed, monkeypatch, budget_clock
+):
+    """Fails when a renewal's wait on its provider counts against the search's latency
+    budget: under a live deadline longer than that budget, one hung renewal would run the
+    section out of time and cut every source's hits and legs with it. The budget, the
+    live deadline and the renewal's wait run on `budget_clock`."""
+    from server.observability import budgets
+
+    # A 600 ms budget cuts the sections after 0.5 s of Loom time; the renewals wait up to
+    # 1 s, half the 2 s live deadline.
+    monkeypatch.setattr(budgets, "judged_budget_ms", lambda op, declared: 600)
+    named.add("hung")
+    named.add("fine")
+
+    async def revalidate(selected, access, hit, *, deadline):
+        if selected.name == "hung":
+            await asyncio.Event().wait()
+        return True
+
+    monkeypatch.setattr(live_search.live_provider_search, "revalidate", revalidate)
+    request = SearchInput(
+        org="org",
+        namespace="allowed",
+        query="question",
+        top_k=4,
+        live=True,
+        live_deadline_ms=2_000,
+        coverage="full",
+    )
+    async with _request(named.auth):
+        # The 600 ms budget is in force: a search with no budget answers the same below.
+        assert budgets.request_time_left_s("search.query") == pytest.approx(0.6)
+        output = await indexed.handle_search(request)
+    assert output.live is not None
+    assert [hit.id for hit in output.live.results] == ["fine-0"]
+    legs = {leg.leg: (leg.state, leg.reason, leg.hits) for leg in output.coverage.legs}
+    assert legs["live"] == ("partial", None, 1)
+    assert legs["live:hung"] == ("cut_off", "deadline", 0)
+    assert legs["live:fine"] == ("searched", None, 1)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_a_leg_waiting_for_a_slot_past_the_search_budget_reads_budget(
+    named, indexed, monkeypatch, budget_clock
+):
+    """Fails when a leg's wait for a slot of its org's share counts against the search's
+    latency budget: under a live deadline longer than that budget, a leg waiting on the
+    org's other live calls would run the section out of time, and the section would read
+    `cut_off` with no leg of the source, instead of the source `skipped: budget`. The
+    budget, the live deadline and the leg's wait run on `budget_clock`."""
+    from server.live.app import broker
+    from server.observability import budgets
+    from tests.fixtures.live.registrations import leg, reach, registration
+
+    # A 600 ms budget cuts the sections after 0.5 s of Loom time; the leg waits for a slot
+    # until shortly before 1 s, half the 2 s live deadline.
+    monkeypatch.setattr(budgets, "judged_budget_ms", lambda op, declared: 600)
+    monkeypatch.setattr(live_search.settings, "live_legs_in_flight_per_org", 1)
+    named.add("waiting")
+    # Another request's leg holds the org's one slot and never answers.
+    holding = asyncio.Event()
+
+    async def hang(*_args):
+        holding.set()
+        await asyncio.Event().wait()
+
+    held = leg(registration("held", org="org"), hang)
+    other = asyncio.create_task(broker.run([held], time.monotonic() + 10, reach(org="org")))
+    await asyncio.wait_for(holding.wait(), 1)
+    request = SearchInput(
+        org="org",
+        namespace="allowed",
+        query="question",
+        top_k=4,
+        live=True,
+        live_deadline_ms=2_000,
+        coverage="full",
+    )
+    try:
+        async with _request(named.auth):
+            # The 600 ms budget is in force: a search with no budget answers the same below.
+            assert budgets.request_time_left_s("search.query") == pytest.approx(0.6)
+            output = await indexed.handle_search(request)
+    finally:
+        other.cancel()
+        await asyncio.gather(other, return_exceptions=True)
+    legs = {one.leg: (one.state, one.reason) for one in output.coverage.legs}
+    assert legs["live"] == ("skipped", "budget")
+    assert legs["live:waiting"] == ("skipped", "budget")
+    assert named.asked == []
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_the_summary_view_of_sixteen_searched_sources_fits_its_bound(
+    named, indexed, budget_clock
+):
+    """Fails when the default coverage view lists each searched source's leg, which at
+    `knowledge_live_search_max_sources` sources keeps the block above its bound; the full
+    view lists them all."""
+    names = [f"{f'team-{n:02d}-'.ljust(40, 'w')}" for n in range(16)]
+    for name in names:
+        named.add(name)
+    request = SearchInput(org="org", namespace="allowed", query="question", live=True)
+    async with _request(named.auth):
+        short = await indexed.handle_search(request)
+        full = await indexed.handle_search(request.model_copy(update={"coverage": "full"}))
+    assert len(json.dumps(short.coverage.model_dump(mode="json"))) <= SUMMARY_VIEW_MAX_CHARS
+    assert [one.leg for one in short.coverage.legs if one.leg.startswith("live")] == ["live"]
+    assert short.coverage.complete
+    assert [one.leg for one in full.coverage.legs if one.leg.startswith("live:")] == [
+        f"live:{name}" for name in names
+    ]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_one_sources_renewals_run_four_at_a_time(named, monkeypatch, idle_clock):
+    named.add("wide", hits=10)
+    running = peak = 0
+
+    async def revalidate(selected, access, hit, *, deadline):
+        nonlocal running, peak
+        running += 1
+        peak = max(peak, running)
+        await asyncio.sleep(0.1)
+        running -= 1
+        return True
+
+    monkeypatch.setattr(live_search.live_provider_search, "revalidate", revalidate)
+    async with _request(named.auth):
+        result = await live_search.search("org", ["allowed"], "question", top_k=10)
+        began = idle_clock.monotonic()
+        assert await live_search.publish(result) is result
+        assert idle_clock.monotonic() - began < 0.4
+    assert peak == 4 and len(result.hits) == 10
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_the_publication_recheck_is_strict(named, idle_clock):
+    named.add("first")
+    named.add("second")
+    async with _request(named.auth):
+        result = await live_search.search("org", ["allowed"], "question", top_k=4)
+        await result.check()
+        assert len(result.contributions) == 2
+        named.valid = False
+        with pytest.raises(RuntimeError):
+            await result.recheck()
+
+
+@pytest.mark.parametrize(
+    ("state", "reason", "words"),
+    [
+        ("searched", None, ("searched", "")),
+        ("partial", "hits", ("searched", "hits")),
+        ("cut_off", "deadline", ("cut_off", "time")),
+        ("cut_off", "hits", ("cut_off", "hits")),
+        ("skipped", "budget", ("skipped", "limit")),
+        ("skipped", "source_limit", ("skipped", "limit")),
+        ("skipped", "owner", ("skipped", "owner")),
+        ("skipped", "kind", ("skipped", "kind")),
+        ("unavailable", "breaker_open", ("unavailable", "")),
+        ("unavailable", "upstream_error", ("unavailable", "")),
+        ("rate_limited", None, ("rate_limited", "")),
+        ("not_found", None, ("not_found", "")),
+        ("skipped", "identity", ("unavailable", "")),
+    ],
+)
+def test_a_leg_outcome_keeps_the_named_search_words(state, reason, words):
+    from server.knowledge.api.models_live_search import LiveSourceOutcome
+    from server.live.domain import outcomes
+
+    status, why = outcomes.knowledge_outcome(state, reason)
+    assert (status, why) == words
+    LiveSourceOutcome(namespace="allowed", name="x", status=status, reason=why)
+
+
+def _summary(*legs):
+    from server.core.read_envelope import Coverage, coverage_add_leg, finish_coverage
+
+    cov = Coverage(complete=True, summary="")
+    for leg in legs:
+        coverage_add_leg(cov, leg)
+    return finish_coverage(cov, empty=False, view="full")
+
+
+def test_another_persons_source_is_listed_but_not_selected():
+    from server.core.read_envelope import REASON_WORDS, LegCoverage
+
+    out = _summary(
+        LegCoverage(leg="live:mine", state="searched", hits=1),
+        LegCoverage(leg="live:theirs", state="skipped", reason="owner"),
+    )
+    assert [leg.leg for leg in out.legs] == ["live:mine", "live:theirs"] and out.complete
+    skipped = out.summary.split("Skipped by the request:")[1]
+    assert REASON_WORDS["owner"] in skipped and "Not searched" not in out.summary
+
+
+def test_a_source_of_another_kind_is_not_searched_and_says_so_in_words():
+    from server.core.read_envelope import REASON_WORDS, LegCoverage
+
+    out = _summary(
+        LegCoverage(leg="live:mine", state="searched", hits=1),
+        LegCoverage(leg="live:recordings", state="skipped", reason="kind"),
+    )
+    assert not out.complete
+    missed = out.summary.split("Not searched:")[1]
+    assert REASON_WORDS["kind"] in missed and "(skipped: kind)" not in out.summary

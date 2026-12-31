@@ -11,7 +11,9 @@ from __future__ import annotations
 import ast
 import asyncio
 import json
-from datetime import datetime, timedelta
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -19,8 +21,20 @@ from unittest.mock import patch
 import pytest
 
 import server.core.ch as ch_core
+from server.code.app.call_identity import OwnPrincipals
 from server.core.errors import ValidationError
-from server.memory.domain.read_receipts import DOCUMENT, MEMORY
+from server.memory.domain.past_time import LadderVersion
+from server.memory.domain.read_receipts import (
+    CODE_CATCH_UP,
+    DOCUMENT,
+    LIST_ENTRY,
+    LIVE_ITEM,
+    LIVE_OP,
+    MEMORY,
+    SKILL,
+    SOURCE_COPY,
+)
+from server.operations.base import Role
 from server.tasks.api.models_run import RunCompleteInput, RunRelianceInput, RunRelianceOutput
 from server.tasks.domain.reliance import (
     Held,
@@ -61,6 +75,11 @@ def _served(
     namespace: str = "n",
 ) -> Served:
     return Served(namespace, kind, key, _triples(seen), at)
+
+
+def _listed(key_id: tuple[str, str, str, str], version: int, sha256: str) -> LadderVersion:
+    """A version the memory ladder lists, in the namespace, readable, live and active."""
+    return LadderVersion(key_id, version, sha256, "n", True, False, "active")
 
 
 def _triples(seen: list[tuple[str, int]]) -> list[tuple[str, int, bool]]:
@@ -446,7 +465,7 @@ def _memory_content(monkeypatch: pytest.MonkeyPatch, admit: Any) -> tuple[Any, l
         sent.append("barrier")
         await admit()
 
-    held = {"k": [(("writer-a", "-", "-", "k"), V1, H1)]}
+    held = {"k": [_listed(("writer-a", "-", "-", "k"), V1, H1)]}
     monkeypatch.setattr(pg_validation, "admit", barrier)
     monkeypatch.setattr(past_time, "request_scope", lambda: WHOLE_NAMESPACE)
     monkeypatch.setattr(store, "ladder", statement("ladder", (held, {})))
@@ -486,7 +505,7 @@ async def test_a_fenced_shared_copy_is_not_answered_by_another_version(
     async def admitted(*_a: Any, **_k: Any) -> None:
         return None
 
-    mine = [(("writer-a", "-", "-", "k"), V1, H1)]
+    mine = [_listed(("writer-a", "-", "-", "k"), V1, H1)]
     monkeypatch.setattr(past_time, "_admit", admitted)
     monkeypatch.setattr(past_time, "request_scope", lambda: WHOLE_NAMESPACE)
     monkeypatch.setattr(store, "ladder", statement("ladder", ({"k": mine}, {})))
@@ -545,8 +564,8 @@ async def test_a_version_below_a_cut_list_is_not_answered_by_a_neighbour(
         named.extend(asked)
         return {}
 
-    mine = (("writer-a", "-", "-", "k"), V1, H1)
-    theirs = (("writer-b", "-", "-", "k"), V3, H2)
+    mine = _listed(("writer-a", "-", "-", "k"), V1, H1)
+    theirs = _listed(("writer-b", "-", "-", "k"), V3, H2)
     if cut_list == "memory":
         ladder: Any = ({"k": [theirs, mine]}, {"k": V3})
         shared: Any = ({}, {})
@@ -585,8 +604,6 @@ async def test_a_key_no_revision_matched_is_judged_over_its_versions(
     row of today: its guards were judged over no version of the key, and the answer
     tells the key from one that never existed. Fails too when a version is read for
     its text, or when the key shows no row of today while no erasure is unfinished."""
-    from datetime import UTC
-
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
     from server.memory.app import past_time
     from server.memory.store import past_time as store
@@ -641,17 +658,21 @@ async def test_a_key_no_revision_matched_is_judged_over_its_versions(
         newest_sha256="",
         newest_status="active",
     )
-    heads = {holder: store.Head(V3, None, None, written)}
+    heads = {holder: {"n": store.Head(V3, None, None, written, "active")}}
     fence = past_time.Fence(users=frozenset({"erased-user"})) if erasure else past_time.Fence()
     monkeypatch.setattr(past_time, "_admit", statement(None))
     monkeypatch.setattr(past_time, "request_scope", lambda: WHOLE_NAMESPACE)
     monkeypatch.setattr(past_time.settings, "retention_memory_days", 0)
     monkeypatch.setattr(
-        store, "ladder", statement(({"k": [(holder, V3, H2), (holder, V2, H1)]}, {}))
+        store,
+        "ladder",
+        statement(({"k": [_listed(holder, V3, H2), _listed(holder, V2, H1)]}, {})),
     )
     monkeypatch.setattr(store, "shared_ladder", statement(({}, {})))
     monkeypatch.setattr(store, "versions_naming", versions_naming)
-    monkeypatch.setattr(store, "bounds_and_heads", statement(({holder: bounds}, heads, None)))
+    monkeypatch.setattr(
+        store, "bounds_and_heads", statement(({holder: {"n": bounds}}, heads, None))
+    )
     monkeypatch.setattr(past_time, "_fence_and_sizes", statement((fence, {})))
     monkeypatch.setattr(past_time, "_refused", statement(set()))
 
@@ -674,8 +695,6 @@ def test_a_key_the_guards_hide_shows_no_row_of_today() -> None:
     never held shows none. Fails when such a key shows today's version: the answer
     would then tell it from a key that never existed, before the erasure or the window
     removes its row."""
-    from datetime import UTC
-
     from server.memory.app.past_time import KeyAnswer, VersionsRead
     from server.memory.domain.past_time import Decision
     from server.memory.store.past_time import Head
@@ -683,11 +702,11 @@ def test_a_key_the_guards_hide_shows_no_row_of_today() -> None:
 
     holder = ("writer-a", "-", "-", "k")
     at = T0.replace(tzinfo=UTC)
-    head = Head(V2, None, None, at)
+    head = Head(V2, None, None, at, "active")
 
     def today(*answers: KeyAnswer) -> tuple[bool, str]:
         asked = {(holder, V1 + n): answer for n, answer in enumerate(answers)}
-        shown, _ = _item_now(holder, VersionsRead(asked, {holder: head}, {}, None), at)
+        shown, _ = _item_now(holder, VersionsRead(asked, {holder: {"n": head}}, {}, None), at)
         return shown.found, shown.version
 
     held = KeyAnswer(Decision("no_recorded_assertion"))
@@ -779,6 +798,161 @@ async def test_todays_text_of_many_identities_is_one_read(monkeypatch: pytest.Mo
     }
 
 
+# ------------------------------------------- passages under a hidden field class
+
+ONE = "doc://made-up/one"
+STORED = "Renewal call. ACME-7 asked for a second seat."
+SHOWN = "Renewal call. masked asked for a second seat."
+
+
+def _document_content(monkeypatch: pytest.MonkeyPatch, stored_in: str = "n") -> Any:
+    """A call that reads the content of one document item of namespace `n` whose receipt
+    names revision 3 and one passage, which the ingestion `V1`, the live one, stored under
+    `stored_in`, holds as `STORED`."""
+    from server.knowledge.app import past_time
+    from server.tasks.app import run_as_served
+
+    async def receipted(*_a: Any, **_k: Any) -> Any:
+        return {ONE: [(3, V1, 0)]}, False
+
+    async def as_served(org: str, namespace: str, named: Any) -> Any:
+        assert (org, namespace, named) == ("o", "n", {ONE: [(V1, 0)]})
+        return past_time.ServedPassages(
+            text={(ONE, V1, 0): STORED},
+            stored=frozenset({(ONE, V1)}),
+            live={ONE: (3, V1)},
+            retired={},
+            stored_in={(ONE, V1): stored_in},
+        )
+
+    monkeypatch.setattr(runs_store, "receipted_passages", receipted)
+    monkeypatch.setattr(past_time, "passages_as_served", as_served)
+    items = reliance([_served(ONE, [("", 3)], DOCUMENT)], [], "n")
+    label = runs_store.run_label("r1", (T0, T1))
+    return lambda: run_as_served.read_content("o", "n", items, label, None, started_s=0)
+
+
+def _class_declared() -> list[Any]:
+    from server.core.field_classes import Declaration
+
+    return [Declaration("n", "customer", "customer_id", "facet:plans/customer")]
+
+
+async def test_a_reliance_passage_of_the_shadow_is_masked_under_the_shadows_document(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The passage's ingestion is stored in the namespace's derived shadow, whose document
+    holds the value; the namespace's document at the address holds none. Fails when the
+    text is masked under the namespace's document, which leaves the shadow's value in
+    it."""
+    from tests.unit._field_class_world import classed_world
+
+    classed = classed_world(monkeypatch, _class_declared())
+    classed.value(ONE, "ACME-7", ns="n~derived")
+    read = _document_content(monkeypatch, stored_in="n~derived")
+
+    [masked] = (await read()).revisions[(DOCUMENT, ONE)]
+    assert masked.served is not None
+    assert [(p.chunk_idx, p.text) for p in masked.served.passages] == [(0, SHOWN)]
+    assert [items for items, _, _ in classed.reads] == [[("n~derived", ONE)]]
+
+
+async def test_a_reliance_passage_masks_the_values_of_a_class_the_request_does_not_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A passage's `text` is the stored chunk masked under its document, counted under
+    the surface `fetch`, and nothing else of the revision moves: its `match`, `version`
+    and `since` are those a request that reads the class is answered, with the stored
+    text and no values read. A class read while a role it rests on could not be still
+    masks."""
+    from server.core.field_classes import EVERY
+    from tests.unit._field_class_world import classed_world
+
+    classed = classed_world(monkeypatch, _class_declared())
+    classed.value(ONE, "ACME-7", ns="n")
+    read = _document_content(monkeypatch)
+
+    [masked] = (await read()).revisions[(DOCUMENT, ONE)]
+    assert masked.served is not None
+    assert [(p.chunk_idx, p.text) for p in masked.served.passages] == [(0, SHOWN)]
+    assert (masked.match, masked.served.version, masked.served.since) == ("version", "3", "current")
+    assert classed.counted == [("customer_id", "fetch", 1)]
+    assert [items for items, _, _ in classed.reads] == [[("n", ONE)]]
+    classed.unverified.add("n")
+    [unverified] = (await read()).revisions[(DOCUMENT, ONE)]
+    assert unverified == masked
+    classed.held["n"] = EVERY
+    [whole] = (await read()).revisions[(DOCUMENT, ONE)]
+    assert whole.served is not None
+    assert [(p.chunk_idx, p.text) for p in whole.served.passages] == [(0, STORED)]
+    passages = {"served": {"passages"}}
+    assert whole.model_dump(exclude=passages) == masked.model_dump(exclude=passages)
+    assert len(classed.reads) == len(classed.counted) == 2
+
+
+async def test_a_reliance_read_whose_classes_cannot_be_read_answers_503(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Declarations that cannot be read fail the content read with 503
+    `field_classes_unavailable` and a 5 s retry hint: no passage is answered."""
+    from server.knowledge.app import field_masking
+
+    async def unread(org: str) -> Any:
+        raise field_masking.FieldClassesUnavailable()
+
+    monkeypatch.setattr(field_masking, "org_classes", unread)
+    read = _document_content(monkeypatch)
+
+    with pytest.raises(field_masking.FieldClassesUnavailable) as refused:
+        await read()
+
+    e = refused.value
+    assert (e.status_code, e.extra["reason"]) == (503, "field_classes_unavailable")
+    assert e.extra["retry_after_s"] == 5 and "ACME-7" not in e.message
+
+
+async def test_a_reliance_read_through_another_party_masks_its_passages(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The classes a request reads are those every party of it reads: `read_content` masks
+    the passage for an admin of the namespace whose read runs through a bot or through a
+    trusted caller, and for an agent of a bot, where that party's grant lists no class.
+    The first request is the reach the audience step binds for `run.reliance`, which the
+    read-scope step refuses on a server: `read_content` masks under it all the same. The
+    same person alone reads the stored text, with no values read."""
+    from server.auth import reach
+    from server.knowledge.store import field_classes as store
+    from tests.unit._field_class_world import parties_world, requests_with_another_party
+    from tests.unit.principals import acting_as, principal
+
+    parties_world(monkeypatch, _class_declared())
+    reads: list[list[tuple[str, str]]] = []
+
+    async def item_values(org: str, items: Any, pairs: Any, *, limit: int, **_: Any) -> list[Any]:
+        reads.append(list(items))
+        return [store.ItemValue("n", ONE, "customer", "ACME-7", "keyword")]
+
+    monkeypatch.setattr(store, "item_values", item_values)
+    read = _document_content(monkeypatch)
+
+    async def served(auth: Any, bound: Any) -> str:
+        with acting_as(auth), reach.bound(bound, metered=False):
+            [revision] = (await read()).revisions[(DOCUMENT, ONE)]
+        assert revision.served is not None
+        return revision.served.passages[0].text
+
+    requests = await requests_with_another_party(
+        monkeypatch, "run.reliance", org="o", namespace="n"
+    )
+    assert len(requests) == 5
+    for auth, bound in requests:
+        assert await served(auth, bound) == SHOWN, auth
+    assert reads == [[("n", ONE)]] * 5
+    alone = principal("admin", org="o", namespaces=("n",), subject="u1", service_account=False)
+    assert await served(alone, reach.for_token(alone, "o")) == STORED
+    assert len(reads) == 5
+
+
 # ------------------------------------------------------- the handler and the read
 
 
@@ -834,15 +1008,25 @@ def _readable(h: Any, *names: str) -> Any:
     return patch.object(h, "readable_namespaces", readable)
 
 
-# `-` is the label of a read made outside a run; `run.begin` never stores a row under it.
-@pytest.mark.parametrize("run_id", ["zz", "-"])
-def test_an_unknown_run_reads_no_receipt(env, run_id: str) -> None:
+def test_an_unknown_run_reads_no_receipt(env) -> None:
     fake, h = env
 
-    out = _reliance(h, run_id)
+    out = _reliance(h, "zz")
 
     assert out.found is False and out.items == [] and out.truncated is False
     assert [kind for kind, _, _ in fake.calls] == ["one"]
+
+
+def test_the_label_of_a_read_made_outside_a_run_names_no_run(env) -> None:
+    """`-` labels a read made outside a run, and `run.begin` never stores a row under it:
+    the call is refused before the store is read, so those reads are never listed as a
+    run's."""
+    from pydantic import ValidationError as Invalid
+
+    fake, h = env
+
+    with pytest.raises(Invalid, match="send exactly one of run_id and request_id"):
+        _reliance(h, "-")
 
 
 def test_the_receipt_read_binds_the_addressed_org_namespace_and_run_id(env) -> None:
@@ -871,6 +1055,7 @@ def test_the_receipt_read_binds_the_addressed_org_namespace_and_run_id(env) -> N
         "reported": ["k1", "k2"],
         "named": [0, 0],
         "memory": MEMORY,
+        "recalled": [MEMORY, DOCUMENT, SKILL, CODE_CATCH_UP],
         "pairs": runs_store.RECEIPT_PAIRS + 1,
         "lim": runs_store.DERIVED_LIMIT + 1,
     }
@@ -1318,6 +1503,7 @@ def test_a_run_with_no_session_label_reads_one_label(env, metadata: str) -> None
         "reported",
         "named",
         "memory",
+        "recalled",
         "pairs",
         "lim",
     }
@@ -1370,12 +1556,14 @@ def _receipt(
     namespace: str = "n",
     version: int = 0,
     sha256: str = "",
+    kind: str = MEMORY,
 ) -> str:
-    """A receipt of memory `key`, stamped `second` whole seconds after the run's."""
+    """A receipt of `key` (a memory key by default), stamped `second` whole seconds after
+    the run's."""
     ts = (opened + timedelta(seconds=second)).isoformat(sep=" ", timespec="seconds")
     return (
         "INSERT INTO loom.read_receipts (ts, org, namespace, kind, item_key, version,"
-        f" content_sha256, operation, run_id) VALUES ('{ts}', 'o', '{namespace}', 'memory',"
+        f" content_sha256, operation, run_id) VALUES ('{ts}', 'o', '{namespace}', '{kind}',"
         f" '{key}', {version}, '{sha256}', 'memory.get', '{run_id}')"
     )
 
@@ -1536,6 +1724,26 @@ def test_a_session_read_inside_the_window_is_listed(tmp_path: Path) -> None:
 
 
 @needs_clickhouse
+def test_a_runs_list_reads_copies_and_live_legs_are_not_listed(tmp_path: Path) -> None:
+    """The list holds what the run's answers recalled and the catch-up positions it kept.
+    A list read leaves a receipt for each entry, a copy and a live leg one of their own
+    kind: listing them would name every key a listing showed as served."""
+    opened = _opened()
+    ch = _stored(
+        tmp_path,
+        _ledger_row(opened, {}),
+        _receipt(opened, 1, "recalled", "r1"),
+        _receipt(opened, 2, "prefix:src/", "r1", kind=CODE_CATCH_UP),
+        *(
+            _receipt(opened, 3, f"{kind}_row", "r1", kind=kind)
+            for kind in (LIST_ENTRY, SOURCE_COPY, LIVE_OP, LIVE_ITEM)
+        ),
+    )
+
+    assert _keys_listed(ch) == ["prefix:src/", "recalled"]
+
+
+@needs_clickhouse
 def test_an_open_runs_session_reads_are_listed_up_to_now(tmp_path: Path) -> None:
     opened = _opened()
     ch = _stored(
@@ -1634,18 +1842,271 @@ def test_the_two_label_statement_returns_the_union_of_the_two_single_label_reads
     assert [key for key in both] == ["both", "session_only", "own_only"]
 
 
+# ------------------------------------------------------------------ one request's reads
+
+ANA = "ana@example.com"
+BEN = "ben@example.com"
+
+
+def _request_receipt(
+    opened: datetime, second: int, key: str, actor: str, request_id: str = "q1"
+) -> str:
+    """A receipt of memory `key` in `o/n` that a read made with the token of subject
+    `actor` left under `request_id`, `second` whole seconds after `opened`."""
+    ts = (opened + timedelta(seconds=second)).isoformat(sep=" ", timespec="seconds")
+    return (
+        "INSERT INTO loom.read_receipts (ts, org, namespace, kind, item_key, operation,"
+        f" request_id, actor) VALUES ('{ts}', 'o', 'n', '{MEMORY}', '{key}', 'memory.get',"
+        f" '{request_id}', '{actor}')"
+    )
+
+
+@contextmanager
+def _calling_as(
+    subject: str, held: Role, *, theirs: frozenset[str] = frozenset()
+) -> Iterator[None]:
+    """A caller whose token has `subject` and holds `held` on every namespace: what the
+    grant check answers for it, and the subjects that are its own. `theirs`: the
+    namespaces that are another person's own place."""
+    from server.code.app import coding_session_reach
+    from server.insights.app import session_receipt
+
+    async def row_reach(org: str, ns: str, role: Role = Role.VIEWER) -> bool | None:
+        return held >= role
+
+    async def others_places(org: str, asked: Any) -> frozenset[str]:
+        return theirs.intersection(asked)
+
+    async def own_principals(org: str) -> OwnPrincipals:
+        return OwnPrincipals(subjects=[subject], actors=[f"human:{subject}"])
+
+    with (
+        patch.object(coding_session_reach, "row_reach", row_reach),
+        patch.object(coding_session_reach, "others_places", others_places),
+        patch.object(session_receipt, "own_principals", own_principals),
+    ):
+        yield
+
+
+def _request(h: Any, request_id: str = "q1", **body: Any) -> RunRelianceOutput:
+    """`run.reliance` of `o/n` by `request_id`, the instant its coverage names held
+    still: two answers then differ only in what was read."""
+    from server.tasks.app import run_as_served
+
+    with patch.object(run_as_served, "utc_now", return_value=T0.replace(tzinfo=UTC)):
+        return asyncio.run(
+            h.handle_run_reliance(
+                RunRelianceInput(org="o", namespace="n", request_id=request_id, **body)
+            )
+        )
+
+
+@needs_clickhouse
+def test_a_members_own_request_lists_its_items(tmp_path: Path) -> None:
+    """A request id is the caller's to choose, so two members' reads can stand under one
+    id. Fails when a member who does not administer the namespace is not listed its own
+    receipts, in whatever case a receipt holds its subject, or is listed another
+    member's under the same id."""
+    from server.tasks.app import run as h
+
+    opened = _opened()
+    ch = _stored(
+        tmp_path,
+        _request_receipt(opened, 1, "mine", "Ana@Example.com"),
+        _request_receipt(opened, 2, "theirs", BEN),
+        _request_receipt(opened, 3, "another_request", ANA, request_id="q2"),
+    )
+
+    with patch.object(h, "get_client", return_value=ch), _calling_as(ANA, Role.VIEWER):
+        out = _request(h)
+
+    assert out.found is True
+    assert [(item.key, item.state) for item in out.items] == [("mine", "returned")]
+
+
+@needs_clickhouse
+@pytest.mark.parametrize("held", [Role.VIEWER, Role.WRITER], ids=["viewer", "writer"])
+def test_another_members_request_answers_as_a_request_that_holds_no_receipt(
+    tmp_path: Path, held: Role
+) -> None:
+    """Fails when a caller who does not administer the namespace is told another
+    member's request apart from an id that holds no receipt: by an item, by `found`, by
+    the coverage or by an error, with or without the text."""
+    from server.tasks.app import run as h
+
+    ch = _stored(tmp_path, _request_receipt(_opened(), 1, "theirs", BEN))
+
+    with patch.object(h, "get_client", return_value=ch), _calling_as(ANA, held):
+        for body in ({}, {"include_content": True}):
+            theirs, never = _request(h, "q1", **body), _request(h, "never", **body)
+            assert theirs == never
+            assert (theirs.found, theirs.items) == (False, [])
+            assert theirs.coverage is not None and theirs.coverage.complete is False
+
+
+@needs_clickhouse
+def test_a_namespace_admin_lists_another_members_request(tmp_path: Path) -> None:
+    """Fails when the caller who administers the namespace is not listed every reader's
+    receipts of the request."""
+    from server.tasks.app import run as h
+
+    opened = _opened()
+    ch = _stored(
+        tmp_path,
+        _request_receipt(opened, 1, "theirs", BEN),
+        _request_receipt(opened, 2, "a_services", "sa:indexer"),
+    )
+
+    with patch.object(h, "get_client", return_value=ch), _calling_as(ANA, Role.ADMIN):
+        out = _request(h)
+
+    assert out.found is True
+    assert [item.key for item in out.items] == ["a_services", "theirs"]
+
+
+@needs_clickhouse
+def test_a_request_found_through_its_keys_is_the_callers_own(tmp_path: Path) -> None:
+    """A request whose items the named keys leave out is still found, by a second read
+    of the request with no key. Fails when that read finds another member's request for
+    a caller who does not administer the namespace, or misses the caller's own."""
+    from server.tasks.app import run as h
+
+    opened = _opened()
+    ch = _stored(
+        tmp_path,
+        _request_receipt(opened, 1, "theirs", BEN, request_id="q1"),
+        _request_receipt(opened, 2, "mine", ANA, request_id="q2"),
+    )
+
+    with patch.object(h, "get_client", return_value=ch), _calling_as(ANA, Role.WRITER):
+        theirs = _request(h, "q1", keys=["left_out"])
+        never = _request(h, "never", keys=["left_out"])
+        own = _request(h, "q2", keys=["left_out"])
+        named = _request(h, "q1", keys=["theirs"])
+
+    assert theirs == never == named and theirs.found is False
+    assert (own.found, own.items) == (True, [])
+
+
+def test_the_request_statement_binds_who_the_caller_is_and_a_runs_binds_neither(env) -> None:
+    """The reader term is the one a session's reads hold (`session_sql.seen`): the
+    caller's own subjects in lower case, and the namespace only where the caller
+    administers it. Fails when either read of a request sends another list, when the
+    second read (a request whose items the keys leave out) or the read of a document's
+    passages drops the term, or when a run's statement, whose receipts every viewer of
+    the namespace is listed, takes it."""
+    fake, h = env
+    term = (
+        "AND request_id = {req:String} AND (namespace IN {admin:Array(String)}"
+        " OR lowerUTF8(actor) IN {own_subjects:Array(String)})"
+    )
+
+    with _calling_as(ANA, Role.WRITER):
+        _request(h, keys=["k"])
+    with _calling_as(ANA, Role.ADMIN):
+        _request(h)
+    fake.one.append(_run_row())
+    _reliance(h)
+    own = runs_store.request_label("q1", admin=[], own_subjects=[ANA])
+    asyncio.run(runs_store.receipted_passages(fake, "o", "n", own, ["doc://a"]))
+
+    statements = [(sql, params) for kind, sql, params in fake.calls if kind == "all"]
+    (first, bound), (probe, probed), (admins, administered), (runs, a_runs), passages = statements
+    for sql, params in ((first, bound), (probe, probed), passages):
+        assert term in sql
+        assert (params["req"], params["admin"], params["own_subjects"]) == ("q1", [], [ANA])
+    assert "item_key IN {keys:Array(String)}" in first and "item_key IN" not in probe
+    assert term in admins
+    assert (administered["admin"], administered["own_subjects"]) == (["n"], [ANA])
+    assert "actor" not in runs and "{admin:" not in runs
+    assert not {"req", "admin", "own_subjects"} & set(a_runs)
+
+
+def test_an_administrator_lists_its_own_receipts_alone_in_another_persons_place(env) -> None:
+    """A namespace that is another person's own place is one its administrator is listed
+    no other reader's receipts in, as a session's reads hold (`session_reach`). Fails
+    when the statement takes the namespace from the admin check alone."""
+    fake, h = env
+
+    with _calling_as(ANA, Role.ADMIN, theirs=frozenset({"n"})):
+        _request(h)
+
+    (_, bound), *_ = [(sql, params) for kind, sql, params in fake.calls if kind == "all"]
+    assert (bound["req"], bound["admin"], bound["own_subjects"]) == ("q1", [], [ANA])
+
+
+def test_a_request_an_unverified_check_leaves_empty_is_the_servers(env) -> None:
+    """A check of the caller's grant that could not be verified counts as a refusal: the
+    request is read as a member's. Fails when such a check lists every reader's
+    receipts, when the answer it leaves empty is not marked the server's (an outage of
+    the grants is no missing request), or when an answer that still lists the caller's
+    own receipts is marked."""
+    from server.auth import fail_closed
+    from server.code.app import coding_session_reach
+    from server.core import request_work
+    from server.observability import degradations
+
+    fake, h = env
+
+    async def unread(org: str, ns: str, role: Role = Role.VIEWER) -> bool | None:
+        return True if role is Role.VIEWER else None
+
+    async def asked() -> tuple[RunRelianceOutput, bool, list[str]]:
+        degradations.begin()
+        request_work.begin()
+        out = await h.handle_run_reliance(RunRelianceInput(org="o", namespace="n", request_id="q1"))
+        return out, fail_closed.answered_unverified(), degradations.current()
+
+    with _calling_as(ANA, Role.ADMIN), patch.object(coding_session_reach, "row_reach", unread):
+        emptied, marked, noted = asyncio.run(asked())
+        fake.all.append([_receipts("mine", [(H1, V1)])])
+        listed, own_marked, _ = asyncio.run(asked())
+
+    assert emptied.found is False and marked
+    assert any("session_reach_unverified" in note for note in noted)
+    assert [params["admin"] for kind, _, params in fake.calls if kind == "all"] == [[], []]
+    assert [item.key for item in listed.items] == ["mine"] and not own_marked
+
+
+def test_with_authentication_off_a_request_lists_every_readers_receipts(env) -> None:
+    """With authentication off no caller has a subject and every check admits the one
+    user there is: the request is read as the namespace's administrator reads it, and
+    the caller's own subject is the empty one a receipt then holds. Fails when the
+    answer narrows to no receipt, or to the receipts that name a subject."""
+    from server.code.app import coding_session_reach
+    from server.settings import settings
+
+    fake, h = env
+    fake.all.append([_receipts("k", [(H1, V1)])])
+
+    async def admitted(org: str, ns: str, role: Role = Role.VIEWER) -> bool | None:
+        return True
+
+    with (
+        patch.object(type(settings), "auth_actually_required", lambda self: False),
+        patch.object(coding_session_reach, "row_reach", admitted),
+    ):
+        out = _request(h)
+
+    assert out.found is True and [item.key for item in out.items] == ["k"]
+    params = fake.calls[-1][2]
+    assert (params["admin"], params["own_subjects"]) == (["n"], [""])
+
+
 # ------------------------------------------------------------------ the contract
 
 _STATES = ("returned", "reported", "reported_and_served", "not_recorded")
 _DOMAIN = "server/tasks/domain/reliance.py"
 # The two names no other code has a reason to write as a whole string, and the files
 # that may: `not_recorded` is also a reason a read of the past gives for a gap, the
-# state of a proposal's source when its row holds no trace, and the worklist's word for
-# run numbers a deployment does not record.
+# state of a proposal's source when its row holds no trace, the worklist's word for
+# run numbers a deployment does not record, and the refusal reason of a bot approval
+# cut off after its link was spent.
 _SPELLED_IN = {
     "reported_and_served": {_DOMAIN},
     "not_recorded": {
         _DOMAIN,
+        "server/auth/consent.py",
         "server/core/past_time.py",
         "server/identity/api/models_worklist.py",
         "server/knowledge/app/past_time.py",

@@ -35,13 +35,13 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-import string
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from typing import Any
 
 from server.auth.sharing import PERSONAL_ALIAS, is_collection
+from server.core.ascii_case import ascii_lower
 from server.core.datetimes import as_aware_utc
 from server.core.naming import (
     NAMESPACE_MAX_LEN,
@@ -56,6 +56,7 @@ from server.core.principals import (
     AGENT,
     EVERYONE,
     GROUP,
+    PUBLIC,
     SERVICE_ACCOUNT,
     USER,
     end_user_revocation_subject,
@@ -89,8 +90,13 @@ class TargetOrg:
     landed: Mapping[tuple[str, str], str] = field(default_factory=dict)
     merged: frozenset[tuple[str, str]] = frozenset()  # (target namespace, source) merged into
     done: frozenset[tuple[str, str]] = frozenset()  # the landings an earlier run finished
-    # The landed names the target revoked outright, lower-cased: a revocation spans orgs.
+    # The names landed in this org that the target refuses outright, lower-cased: revoked in
+    # every org, or by this org's own SCIM token.
     revoked: frozenset[str] = frozenset()
+    # The deployment id and address of an absorb begun on the target and not landed that
+    # brings this org (`server.core.absorbs_here`): its passes delete the org's rows there
+    # as their own copies, an import's among them.
+    absorbing: tuple[str, str] | None = None
 
     def holds(self, name: str, key: str) -> bool:
         """Whether namespace `name` is still landing `key`'s: finished, or its row the one
@@ -133,6 +139,10 @@ class Plan:
     problems: list[str]
     proposals: dict[str, dict[str, Any]]  # map entries that would settle the problems
     sso_same_issuer: bool = False  # whether the accounts' single sign-on links land
+    mirrors: dict[str, str] = field(default_factory=dict)
+    defer_wider_access: bool = False
+    deferred: dict[tuple[str, str], set[str]] = field(default_factory=dict)
+    erasures: set[tuple[str, str]] = field(default_factory=set, repr=False)
 
     def subject_map(self) -> dict[tuple[str, str], str | None]:
         """(source org, subject) → target subject, None for a dropped one."""
@@ -152,19 +162,27 @@ class Plan:
                 "sso_same_issuer": self.sso_same_issuer,
                 "namespaces": [asdict(n) for n in self.namespaces],
                 "subjects": [asdict(s) for s in self.subjects],
+                **({"mirrors": self.mirrors} if self.mirrors else {}),
+                **({"erasures": sorted(self.erasures)} if self.erasures else {}),
+                **(
+                    {
+                        "deferred": [
+                            [*key, sorted(turns)] for key, turns in sorted(self.deferred.items())
+                        ]
+                    }
+                    if self.deferred
+                    else {}
+                ),
             },
             sort_keys=True,
         )
         return hashlib.sha256(body.encode()).hexdigest()[:16]
 
 
-_ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
-
-
 def gate_fold(subject: str) -> str:
     """A stored subject as the gate folds it to match a person's spelling, lowered by
     `str.lower()`: ClickHouse's `lower()`, which folds ASCII letters only."""
-    return subject.translate(_ASCII_LOWER)
+    return ascii_lower(subject)
 
 
 def gate_keys(name: str) -> set[str]:
@@ -212,18 +230,25 @@ def landed_row(row: Mapping[str, Any], created_at: Any) -> bool:
     )
 
 
-def revoked_subject(revoked: set[str] | frozenset[str], org: str, subject: str) -> bool:
-    """Whether the source revoked `subject` of `org` outright, by `revoked` (lower-cased):
-    under its own name, or an end user's under the key its tokens are revoked by."""
+# A deployment's refusals, as a bundle's `revoked` section and the target's reads carry
+# them (`instance_export.revocations`): (org, subject lower-cased) pairs, org '' for one
+# that holds in every org and an org's name for one that holds in that org alone (a
+# revocation there, or its own SCIM token's).
+Refusals = Collection[tuple[str, str]]
+
+
+def revoked_subject(revoked: Refusals, org: str, subject: str) -> bool:
+    """Whether `revoked` refuses `subject` of `org` outright: in every org under its own
+    name, or an end user's under the key its tokens are revoked by, or in `org` alone."""
     s = subject.lower()
-    return s in revoked or (
-        s.startswith(USER) and end_user_revocation_subject(org, s).lower() in revoked
-    )
+    if ("", s) in revoked or (org, s) in revoked:
+        return True
+    return s.startswith(USER) and ("", end_user_revocation_subject(org, s).lower()) in revoked
 
 
 def _collection_only(subject: str) -> bool:
     """A subject that holds grants on collections only, which do not move."""
-    return subject.startswith((GROUP, AGENT)) or subject == EVERYONE
+    return subject.startswith((GROUP, AGENT)) or subject in (EVERYONE, PUBLIC)
 
 
 def legacy_name(name: str, *, account: str = "") -> str:
@@ -277,10 +302,9 @@ class _Org:
     # it, across every source org: single sign-on refuses an email two accounts hold.
     emails: dict[str, str]
     shared: bool  # the target org serves others, or another source org lands in it
-    # The bundle's revocations, lower-cased: the source subjects revoked outright and the
-    # emails its single sign-on refuses, revoked or deactivated by SCIM
-    # (`instance_export.revocations`).
-    revoked: set[str]
+    # The bundle's refusals: the source subjects revoked outright and the emails its single
+    # sign-on refuses, revoked or deactivated by SCIM (`Refusals`).
+    revoked: Refusals
 
     def problem(self, text: str, key: str = "", section: str = "", fix: Any = None) -> None:
         self.plan.problems.append(f"{self.org}: {text}")
@@ -349,7 +373,7 @@ def _plan_account(o: _Org, name: str, row: Mapping[str, Any]) -> None:
     key = f"{o.org}/{name}"
     rule = o.rules.subjects.get(key)
     # Revoked on the source: it lands with no password, email or link, so none is checked.
-    revoked = name.lower() in o.revoked
+    revoked = revoked_subject(o.revoked, o.org, name)
     email = "" if revoked else str(row.get("contact_email") or "").strip().lower()
     sso = not row.get("password_hash")
     kind = "sso" if sso else "claim"
@@ -358,8 +382,7 @@ def _plan_account(o: _Org, name: str, row: Mapping[str, Any]) -> None:
         o.problem(
             f"account {name!r}: the source revoked it after an earlier bundle landed it, and "
             f"{o.target_org}/{held} still signs in on the target: revoke it there (`loom "
-            f"revoke-token --subject {held}`, which revokes {held!r} in every org of the "
-            "deployment), then plan again"
+            f"revoke-token --subject {held} --org {o.target_org}`), then plan again"
         )
         return
     # A claimed or dropped account's namespace goes with it; a mapped one's has its own rule.
@@ -396,8 +419,8 @@ def _plan_account(o: _Org, name: str, row: Mapping[str, Any]) -> None:
         return
     if email and (other := o.emails.get(email)):
         o.problem(
-            f"account {name!r}: its email is also {other!r}'s, which this bundle brings too, "
-            "and single sign-on refuses an email two accounts hold: drop one",
+            f"account {name!r}: its email is also the email of {other!r}, which this bundle "
+            "brings too, and single sign-on refuses an email two accounts hold: drop one",
             key,
             "subjects",
             "drop",
@@ -599,7 +622,7 @@ def _plan_subject(o: _Org, subject: str) -> None:
             )
         return
     if is_email(subject):
-        if subject.lower() in o.revoked:
+        if revoked_subject(o.revoked, o.org, subject):
             # Single sign-on on the source refuses the address; on the target nothing would.
             if action == "keep":
                 o.problem(
@@ -681,7 +704,9 @@ def _needs(d: NsDecision | None, kind: str) -> bool:
     whole, and the org-wide user erasures (namespace `''`) name their users in any case."""
     if d is None or d.action == "create":
         return True
-    return d.action == "merge" and (kind == "user" or (kind == "grant" and d.grants))
+    return d.action == "merge" and (
+        kind in {"user", "turn_writer"} or (kind == "grant" and d.grants)
+    )
 
 
 def plan(
@@ -692,7 +717,7 @@ def plan(
     namespace_rows: Iterable[Mapping[str, Any]],
     selected: Mapping[str, list[str]],
     subjects_by_namespace: Mapping[str, Mapping[str, Mapping[str, set[str]]]],
-    revoked: set[str],
+    revoked: Refusals,
     targets: Mapping[str, TargetOrg],
     signs_in: Mapping[str, list[tuple[str, str]]],
 ) -> Plan:
@@ -702,8 +727,8 @@ def plan(
     (`user:<id>`), and each `actor` that verified or locked a memory or wrote a policy or
     guide revision, each decided where the namespace needs it (`_needs`); `targets` the
     target state of each target org; `signs_in` whom each email signs in as on the
-    target; `revoked` the bundle's revocations, lower-cased: the source subjects revoked
-    outright and the emails its single sign-on refuses, revoked or deactivated by SCIM."""
+    target; `revoked` the bundle's refusals: the source subjects revoked outright and the
+    emails its single sign-on refuses, revoked or deactivated by SCIM (`Refusals`)."""
     p = Plan(
         bundle=bundle,
         orgs={},
@@ -754,6 +779,15 @@ def plan(
             revoked=revoked,
         )
         rows = o.rows
+        if target.absorbing is not None:
+            deployment, address = target.absorbing
+            o.problem(
+                f"orgs.{org}: an absorb begun on the target and not landed brings "
+                f"{target_org!r}, from deployment {deployment}"
+                + (f" ({address})" if address else "")
+                + ", and each of its passes deletes that org's rows there as its own copies: "
+                "map this org to another name, or let that absorb land first"
+            )
         # The rows an export writes, and no other: a checksum does not make a bundle's
         # content trusted. Another row is no landing, so neither it nor its subjects are
         # planned.

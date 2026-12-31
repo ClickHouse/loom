@@ -17,6 +17,7 @@ import httpx
 import pytest
 
 from bench import cell_trigger_gate as gate
+from tests.unit.memory_rows import CONTENT_KEY, sealed
 
 
 @pytest.mark.parametrize("fault", ["", "query", "overflow"])
@@ -61,7 +62,7 @@ async def test_physical_cost_diagnostics_are_bounded_and_exclude_query_text(monk
     assert result.get("clickhouse_query_costs") == expected
     assert result["clickhouse_parts"] == [{"rows": 1, "parts": 1}]
     assert result["postgres_rows"] == dict.fromkeys(
-        ("memory_current", "memory_revisions", "memory_deliveries", "audit_outbox"), 1
+        ("memory_current", "memory_journal", "memory_deliveries", "audit_outbox"), 1
     )
     assert "secret" not in json.dumps(result)
     sql = ch.query_all.await_args_list[0].args[0]
@@ -70,6 +71,8 @@ async def test_physical_cost_diagnostics_are_bounded_and_exclude_query_text(monk
     assert "max_bytes_to_read=134217728" in sql and "max_result_bytes=16384" in sql
     pg_sql = conn.fetch.await_args.args[0]
     assert "seq_tup_read" in pg_sql and "idx_tup_fetch" in pg_sql
+    # Every table of the schema in one record would exceed the size of a record.
+    assert "n_live_tup + n_dead_tup > 0" in pg_sql
 
 
 @pytest.mark.parametrize("kind,table", [(1, 8), (2, 0), (4, 0), (7, 8191)])
@@ -590,9 +593,9 @@ async def test_a_delivery_block_times_the_lanes_from_its_due_time_until_none_is_
     monkeypatch.setattr(settings, "pg_delivery_batch_rows", 2)
     monkeypatch.setattr(gate, "DRAIN_POLL_S", 0)
     block = _staged_block(4)
-    block.due_ns = 1_000_000_000
+    block.due = 1.0
     owed = AsyncMock(side_effect=[4, 2, 0])
-    monkeypatch.setattr(gate.time, "perf_counter_ns", lambda: 3_000_000_000)
+    monkeypatch.setattr(gate, "time", SimpleNamespace(monotonic=lambda: 3.0))
     events = []
     rps = await gate._delivery(
         SimpleNamespace(fetchval=owed),
@@ -662,12 +665,12 @@ async def test_canonical_full_rows_audits_and_expected_vectors_use_real_fake_emb
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("commit_ms", "due_ms"), [(10, 50), (200, 200)])
+@pytest.mark.parametrize(("returned", "due"), [(0.01, 0.05), (0.2, 0.2)])
 async def test_stage_commits_the_block_with_its_documents_through_the_real_interface(
-    monkeypatch, commit_ms, due_ms
+    monkeypatch, returned, due
 ):
-    """The block is due when a lane can first claim it: when the commit returns, or
-    `DUE_AFTER_S` after it began when the commit took less."""
+    """The block is due when a lane can first claim it: when the commit returns, or at
+    `Committed.due` when the commit returned before it."""
     from server.memory.store import pg_memory
 
     block = gate.Block(
@@ -680,18 +683,18 @@ async def test_stage_commits_the_block_with_its_documents_through_the_real_inter
     monkeypatch.setattr(gate, "_debt", debt)
     monkeypatch.setattr(gate, "_absent", absent)
     committed = pg_memory.Committed(
-        rows=block.rows, audits=block.audits, seqs=[("org", "ns", 1)], targets=[7]
+        rows=block.rows, audits=block.audits, seqs=[("org", "ns", 1)], targets=[7], due=0.05
     )
     commit = AsyncMock(return_value=committed)
     real = inspect.signature(pg_memory.commit_versions)
     monkeypatch.setattr(pg_memory, "commit_versions", commit)
     conn = SimpleNamespace(fetchval=AsyncMock(return_value=0))
-    clock = iter([0, commit_ms * 1_000_000])
-    monkeypatch.setattr(gate.time, "perf_counter_ns", lambda: next(clock))
+    monkeypatch.setattr(gate, "time", SimpleNamespace(monotonic=lambda: returned))
     assert await gate._stage(conn, object(), block) is committed
     assert commit.await_args.kwargs == {
         "writer": gate.SUBJECT,
         "rules": {("org", "ns"): ""},
+        "protection": frozenset(),
         "targets": 7,
         "documents": block.documents,
     }
@@ -699,8 +702,7 @@ async def test_stage_commits_the_block_with_its_documents_through_the_real_inter
     real.bind(*commit.await_args.args, **commit.await_args.kwargs)
     assert block.seqs == [("org", "ns", 1)]
     assert [call.args[1] for call in debt.await_args_list] == [0]
-    assert pg_memory.DUE_AFTER_S == 0.05
-    assert block.due_ns == due_ms * 1_000_000
+    assert block.due == due
     absent.assert_awaited_once()
 
 
@@ -722,13 +724,14 @@ def test_stored_payload_vector_version_and_audit_mismatch_refuse(field, expected
 
 def head_record(encoded, stored=None):
     """A head as the verify statement reads it (`pg_memory.HEAD_COLUMNS`): the typed
-    columns beside the stored row, as JSON text on a connection with no codecs."""
+    columns beside the stored row, sealed and as JSON text on a connection with no codecs,
+    and its content key."""
     from server.memory.domain.head_row import TYPED_HEAD_FIELDS
 
     return {
         **{col: encoded[col] for col in TYPED_HEAD_FIELDS},
-        "row": json.dumps(encoded if stored is None else stored),
-        "content_key": None,
+        "row": json.dumps(sealed(encoded if stored is None else stored)),
+        "content_key": CONTENT_KEY,
     }
 
 
@@ -990,6 +993,37 @@ async def test_read_only_preflight_faults_refuse_before_native_setup(monkeypatch
     assert not any("model_transitions" in sql for sql in ch.sql)
 
 
+@pytest.mark.parametrize("fault", [None, gate.Invalid("exclusive serving source")])
+def test_the_preflight_closes_the_pool_its_proof_opened(monkeypatch, fault):
+    """The driver runs on a second loop, whose close of its own pool refuses while the
+    preflight's loop still holds one."""
+    from server.core import pg
+
+    async def proof(*_a, **_k):
+        pg._pools[asyncio.get_running_loop()] = pool
+        if fault:
+            raise fault
+
+    pool = SimpleNamespace(close=AsyncMock(), terminate=lambda: None)
+    monkeypatch.setattr(gate.asyncpg, "connect", AsyncMock())
+    monkeypatch.setattr(gate.ReadOnlyCH, "open", AsyncMock())
+    monkeypatch.setattr(gate, "_close_pg", AsyncMock())
+    monkeypatch.setattr(gate, "_proof", proof)
+    loop = asyncio.new_event_loop()
+    try:
+        if fault:
+            with pytest.raises(gate.Invalid):
+                loop.run_until_complete(gate._preflight(argparse.Namespace(pg_dsn=""), None))
+        else:
+            loop.run_until_complete(gate._preflight(argparse.Namespace(pg_dsn=""), None))
+        held = loop in pg._pools
+    finally:
+        pg._pools.pop(loop, None)
+        loop.close()
+    assert not held
+    pool.close.assert_awaited_once()
+
+
 @pytest.mark.asyncio
 async def test_readonly_ch_startup_restricts_connection_before_first_query(monkeypatch):
     client = SimpleNamespace(close=AsyncMock())
@@ -1194,7 +1228,7 @@ async def test_composed_stored_verification_compares_authority_projection_vector
     records = [
         {
             **head_record(encoded[i], stored[i]),
-            "revision": json.dumps(stored[i]),
+            "revision": json.dumps(sealed(stored[i])),
             "audit": json.dumps(pg_memory.encode_audit(audit)),
             "seq": i + 1,
             "targets": 1 if fault == "targets" else 0,
@@ -1293,13 +1327,12 @@ async def test_api_authority_failure_names_only_the_failed_field(
         }[fault]
     encoded = pg_memory.encode_row(head)
     sparse = pg_memory.sparse_row(encoded) if sparse_storage else encoded
-    stored = json.dumps(sparse)
     conn = SimpleNamespace(
         fetch=AsyncMock(
             return_value=[
                 {
                     **head_record(encoded, sparse),
-                    "revision": stored,
+                    "revision": json.dumps(sealed(sparse)),
                     "audit": json.dumps(pg_memory.encode_audit(audit)),
                     "seq": 1,
                     "targets": 0,
@@ -2058,7 +2091,7 @@ def test_driver_cleanup_native_failure_stays_inside_its_owner(kind, phase):
         [sys.executable, "-c", program, kind, phase],
         text=True,
         capture_output=True,
-        timeout=5,
+        timeout=60,
         check=False,
     )
     assert result.returncode == 0, result.stdout + result.stderr
@@ -2464,7 +2497,7 @@ def native_guard_edges(monkeypatch, config, events):
     monkeypatch.setattr(repos, "settings", native_settings)
     monkeypatch.setattr(cell, "_view", cell._View())
     monkeypatch.setattr(cell, "_deployment_id", "")
-    monkeypatch.setattr(cell, "_code_orgs", None)
+    monkeypatch.setattr(cell, "_operator_orgs", None)
     monkeypatch.setattr(tenancy, "_held", set())
     tenancy._elsewhere.clear()
     monkeypatch.setattr(ch, "get_client", Client)

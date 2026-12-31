@@ -56,8 +56,7 @@ const ROWS = [
 ];
 
 const toolbar = () => screen.getByLabelText("Search and filters");
-// The record time and the date range wait behind the Dates button (the toolbar's, and a
-// phone's under it: jsdom draws both).
+// The record time and the date range wait behind the Dates button.
 const openDates = () => userEvent.click(screen.getAllByRole("button", { name: "Dates" })[0]);
 
 describe("Library list", () => {
@@ -93,8 +92,9 @@ describe("Library list", () => {
       "Replace content",
       "Edit details",
       "Move to…",
-      "Stewardship…",
+      "Owners & review dates…",
       "Copy URI",
+      "Copy for agent",
       "Delete",
     ]);
     await userEvent.click(within(menu).getByRole("menuitem", { name: "Download PDF, 1.8 MB" }));
@@ -105,6 +105,43 @@ describe("Library list", () => {
     );
   });
 
+  it.each([
+    ["col-handbook", "col-handbook"],
+    [undefined, "team"],
+  ])("copies only the address an agent needs for the row in %s", async (namespace, expected) => {
+    const user = userEvent.setup();
+    const write = vi.spyOn(navigator.clipboard, "writeText");
+    const uri = 'docs/"guide" & notes.md';
+    api.listKnowledge.mockResolvedValue({ rows: [{ ...ROWS[0], namespace, source_uri: uri }], next_cursor: null });
+    render(<Documents />);
+    await user.click(await screen.findByRole("button", { name: "Actions for Refund escalation" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Copy for agent" }));
+    expect(JSON.parse(write.mock.calls[0]![0])).toEqual({
+      name: "loom_fetch",
+      arguments: { namespace: expected, source_uri: uri },
+    });
+    write.mockRestore();
+  });
+
+  it.each(["catalog://support/handbook", "ENTITY:person/one", "entity:person/one"])(
+    "keeps only Copy URI when a fetch would resolve %s as another object",
+    async (source_uri) => {
+      api.listKnowledge.mockResolvedValue({ rows: [{ ...ROWS[0], source_uri }], next_cursor: null });
+      render(<Documents />);
+      await userEvent.click(await screen.findByRole("button", { name: "Actions for Refund escalation" }));
+      expect(screen.getByRole("menuitem", { name: "Copy URI" })).toBeVisible();
+      expect(screen.queryByRole("menuitem", { name: "Copy for agent" })).toBeNull();
+    },
+  );
+
+  it("does not represent a past document as the current one", async () => {
+    history.replaceState(null, "", "/documents?known_as_of=2025-01-01T00:00:00Z");
+    render(<Documents />);
+    await userEvent.click(await screen.findByRole("button", { name: "Actions for Refund escalation" }));
+    expect(screen.getByRole("menuitem", { name: "Copy URI" })).toBeVisible();
+    expect(screen.queryByRole("menuitem", { name: "Copy for agent" })).toBeNull();
+  });
+
   it("names a text-only document's download for the Markdown it saves", async () => {
     render(<Documents />);
     await screen.findByText("Ingest v2 spec");
@@ -112,13 +149,15 @@ describe("Library list", () => {
     expect(await screen.findByRole("menuitem", { name: "Download text (.md)" })).toBeInTheDocument();
   });
 
-  it("draws Superseded as a neutral badge and the row's chunks and time on its first line", async () => {
+  it("shows the document date and describes the chunk count on the preview button", async () => {
     render(<Documents />);
     const badge = await screen.findByText("Superseded");
     expect(badge.closest('[class*="state_neutral"]')).not.toBeNull();
     const row = screen.getByText("Refund escalation").closest("[data-doc-row]") as HTMLElement;
     expect(row.querySelector("time")).not.toBeNull();
-    expect(row).toHaveTextContent("48 chunks");
+    expect(within(row).getByRole("button", { name: "Preview Refund escalation" })).toHaveAccessibleDescription(
+      "48 chunks",
+    );
     // An untitled document falls back to its URI, as code.
     expect(screen.getByText("https://wiki.example/oncall").tagName).toBe("CODE");
   });
@@ -133,7 +172,7 @@ describe("Library list", () => {
   it("keeps the toolbar up while the first page loads", () => {
     api.listKnowledge.mockImplementation(() => new Promise(() => {}));
     render(<Documents />);
-    expect(screen.getByLabelText("Search library")).toBeInTheDocument();
+    expect(screen.getByLabelText("Search documents")).toBeInTheDocument();
     expect(screen.getByRole("status", { name: "Loading documents" })).toBeInTheDocument();
   });
 
@@ -144,7 +183,7 @@ describe("Library list", () => {
     render(<Documents />);
     expect(await screen.findByText("Couldn't load documents")).toBeInTheDocument();
     expect(screen.getByText("rid-7").tagName).toBe("CODE");
-    expect(screen.queryByText("Your library is empty")).toBeNull();
+    expect(screen.queryByText("No documents yet")).toBeNull();
     expect(toolbar()).not.toHaveTextContent(/\d/);
     await userEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(await screen.findByText("Refund escalation")).toBeInTheDocument();
@@ -153,9 +192,11 @@ describe("Library list", () => {
   it("shows one Add document while the library is empty: the empty state's", async () => {
     api.listKnowledge.mockResolvedValue({ rows: [], next_cursor: null });
     render(<Documents />);
-    expect(await screen.findByText("Your library is empty")).toBeInTheDocument();
+    expect(await screen.findByText("No documents yet")).toBeInTheDocument();
     expect(screen.getAllByRole("button", { name: /Add document/ })).toHaveLength(1);
-    expect(screen.getByText(/your agents search it, and you can download the original/)).toBeInTheDocument();
+    expect(
+      screen.getByText(/You and your agents can search the text. You can download the original/),
+    ).toBeInTheDocument();
     expect(screen.queryByText(/knowledge\.search/)).toBeNull();
   });
 
@@ -173,12 +214,12 @@ describe("Library list", () => {
   it("says a tag filter once, in the field, and a filter that matches nothing on one line", async () => {
     render(<Documents />);
     await screen.findByText("Refund escalation");
-    await userEvent.type(screen.getByLabelText("Search library"), "tag:billing");
+    await userEvent.type(screen.getByLabelText("Search documents"), "tag:billing");
     await waitFor(() => expect(screen.queryByText("Ingest v2 spec")).toBeNull());
     expect(toolbar()).toHaveTextContent("1 match");
     expect(within(toolbar()).queryByText("tag:billing")).toBeNull();
     expect(screen.queryByText(/Filtering:/)).toBeNull();
-    await userEvent.type(screen.getByLabelText("Search library"), " zzz");
+    await userEvent.type(screen.getByLabelText("Search documents"), " zzz");
     expect(await screen.findByText((_, el) => el?.textContent === "No documents match tag:billing zzz")).toBeVisible();
     await userEvent.click(screen.getAllByRole("button", { name: "Clear filters" }).at(-1) as HTMLElement);
     expect(await screen.findByText("Ingest v2 spec")).toBeInTheDocument();
@@ -206,9 +247,9 @@ describe("Library list", () => {
     api.listKnowledge.mockResolvedValue({ rows: ROWS, next_cursor: "c-2" });
     render(<Documents />);
     await screen.findByText("Refund escalation");
-    await userEvent.type(screen.getByLabelText("Search library"), "refund");
+    await userEvent.type(screen.getByLabelText("Search documents"), "refund");
     await waitFor(() => expect(toolbar()).toHaveTextContent("1 match in the first 3"));
-    await userEvent.type(screen.getByLabelText("Search library"), " zzz");
+    await userEvent.type(screen.getByLabelText("Search documents"), " zzz");
     expect(
       await screen.findByText((_, el) => el?.textContent === "No documents match refund zzz in the first 3 loaded"),
     ).toBeVisible();
@@ -243,9 +284,16 @@ describe("Library list", () => {
     await userEvent.click(item);
     return labels;
   };
+  it("shows each count next to its document when sorted by chunks", async () => {
+    render(<Documents />);
+    await screen.findByText("Refund escalation");
+    await pickSort("chunks");
+    for (const count of [48, 12, 3]) expect(await screen.findByText(`${count} chunks`)).not.toHaveClass("sr-only");
+  });
+
   const shownTitles = () =>
-    [...document.querySelectorAll<HTMLElement>("[data-doc-row] [data-row-open]")].map(
-      (el) => (el.textContent ?? "").split(/\d+ chunks/)[0],
+    [...document.querySelectorAll<HTMLElement>("[data-doc-row] [data-row-open]")].map((el) =>
+      el.getAttribute("aria-label")?.replace(/^Preview /, ""),
     );
 
   // The two orders by time are the server's: "Newest at the source" reads the list again by
@@ -350,7 +398,7 @@ describe("Library list", () => {
     });
     expect(shownTitles()).toEqual(["Written in March"]);
     // The Library owns both keys: a navigation to it, and the boot of a reload, keep them.
-    expect(navigationHref("knowledge")).toMatch(/^\/library\?(namespace=team&)?from=2026-03-01&to=2026-03-31$/);
+    expect(navigationHref("knowledge")).toMatch(/^\/documents\?(namespace=team&)?from=2026-03-01&to=2026-03-31$/);
 
     // The next page is read inside the same range.
     await userEvent.click(await screen.findByRole("button", { name: "Load more" }));
@@ -377,7 +425,7 @@ describe("Library list", () => {
     history.replaceState(null, "", "/?from=2031-01-01");
     render(<Documents />);
     expect(await screen.findByText(/No documents match the filters in force/)).toBeVisible();
-    expect(screen.queryByText("Your library is empty")).toBeNull();
+    expect(screen.queryByText("No documents yet")).toBeNull();
     // The passages are searched whatever the list's range holds.
     expect(screen.getAllByRole("button", { name: "Find a passage" })[0]).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Clear filters" }));

@@ -19,6 +19,7 @@ from tests.integration._consolidation import (
     caller,
     consolidated,
     merge_answer,
+    merge_namespace,
     process_stores,
     run_rows,
     written,
@@ -35,8 +36,10 @@ def org() -> str:
 
 
 @pytest.fixture
-def namespace() -> str:
-    return f"merge-{uuid.uuid4().hex[:8]}"
+async def namespace(call: Call) -> str:
+    name = f"merge-{uuid.uuid4().hex[:8]}"
+    await merge_namespace(call, name)
+    return name
 
 
 @pytest.fixture
@@ -91,6 +94,55 @@ async def test_both_storage_authorities_record_the_same_ids(
     assert run["output_memory_key"] == canonical_key
     ran_at = to_naive_utc_second(run["ran_at"])
     assert {to_naive_utc_second(at) for at in tombstoned.values()} == {ran_at}
+
+
+@pytest.mark.parametrize("canonical_key", ["k2", "summary"])
+async def test_a_disputed_summary_leaves_the_sources_and_records_no_retirements(
+    monkeypatch: pytest.MonkeyPatch,
+    call: Call,
+    stores: Any,
+    org: str,
+    namespace: str,
+    canonical_key: str,
+) -> None:
+    """A dispute opens after the last read, before the authority commits the tombstones."""
+    import server.memory.store as memory_repo
+    from server.memory.app.conflicts import mark_peers_conflicted
+    from server.memory.store import lifecycle
+
+    ids = await written(call, namespace, VALUES)
+    insert = lifecycle.insert_versions_over_heads
+    disputed = ""
+
+    async def dispute(rows: Any, *args: Any, **kwargs: Any) -> int:
+        nonlocal disputed
+        if not disputed and rows[0].get("tombstoned_at") is not None:
+            result = await call(
+                "memory.get", {"namespace": namespace, "agent": AGENT, "memory_key": canonical_key}
+            )
+            assert result.status_code == 200, result.text
+            disputed = result.json()["memory_id"]
+            peer = await written(call, namespace, {"other": "The plant never needs misting."})
+            assert (
+                await mark_peers_conflicted(
+                    org=org, namespace=namespace, new_memory_id=peer["other"], peer_ids=[disputed]
+                )
+                == "conflict"
+            )
+        return await insert(rows, *args, **kwargs)
+
+    monkeypatch.setattr(lifecycle, "insert_versions_over_heads", dispute)
+    out = await consolidated(
+        monkeypatch, stores, org, namespace, rows=3, answer=merge_answer(canonical_key)
+    )
+    assert disputed and [r.canonical_key for r in out.consolidated] == [canonical_key], out
+    [run] = await run_rows(stores, org, namespace)
+    assert run["output_memory_id"] == disputed
+    assert run["source_memory_ids"] == []
+    assert "merged rows left live" in run["failure_reason"]
+    live = {*ids.values(), disputed}
+    heads = await memory_repo.live_heads(org, sorted(live), [namespace], strong=True)
+    assert {h.memory_id for h in heads if h.tombstoned_at is None} == live
 
 
 async def test_consolidations_list_answers_the_ids(

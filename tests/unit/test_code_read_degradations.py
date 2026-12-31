@@ -4,15 +4,17 @@ and leaves provider health alone: the store's failure is no provider's."""
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Iterator
 from typing import Any
 
 import pytest
 
+from server.core.ttl_cache import TtlCache
 from server.observability import degradations, provider_health
 
 
 @pytest.fixture(autouse=True)
-def _clean():
+def _clean() -> Iterator[None]:
     degradations.begin()
     provider_health.reset()
     yield
@@ -46,8 +48,8 @@ async def test_a_failed_or_slow_enrichment_is_noted_and_a_budget_cut_is_not(
     """A read cut by the fixed `code_enrich_timeout_s` means the store answered slowly,
     and a failed read is a fallback; a cut by the `seconds` a caller passes is what is
     left of its budget, often nothing: the budget working."""
-    from server.code.app import enrich
     from server.code.app.enrich import bounded
+    from server.settings import settings
 
     async def _slow() -> list[int]:
         await asyncio.sleep(1)
@@ -58,7 +60,7 @@ async def test_a_failed_or_slow_enrichment_is_noted_and_a_budget_cut_is_not(
 
     assert await bounded(_slow(), [], seconds=0.001) == []
     assert degradations.current() == []
-    monkeypatch.setattr(enrich.settings, "code_enrich_timeout_s", 0.001)
+    monkeypatch.setattr(settings, "code_enrich_timeout_s", 0.001)
     assert await bounded(_slow(), []) == []
     assert await bounded(_boom(), []) == []
     assert degradations.current() == [
@@ -150,11 +152,9 @@ def test_a_later_page_of_a_degraded_search_names_the_first_pages_notes(
 ) -> None:
     """The pool is what the first page's fallbacks left (lexical only after a dropped
     vector leg): page 2, served from it in another request, says so too."""
-    from types import SimpleNamespace
-
     from server.code.api.models_search import CodeSearchInput
     from server.code.app import search, search_cursor
-    from server.code.app.search import handler
+    from server.code.app.search import CodeSearchResult, handler
     from server.code.domain.search_scope import build_scope
     from server.code.domain.units import CodeUnit
     from server.settings import settings
@@ -189,27 +189,24 @@ def test_a_later_page_of_a_degraded_search_names_the_first_pages_notes(
     monkeypatch.setattr(search_cursor, "get_pool", get_pool)
     monkeypatch.setattr(handler, "CodeRepo", lambda: repo)
     monkeypatch.setattr(handler, "index_as_of", as_of)
+    monkeypatch.setattr("server.code.app.common.index_as_of", as_of)
     monkeypatch.setattr(search, "search", no_retrieval)
     request = CodeSearchInput(query="q", top_k=1)
     pool = [CodeUnit(unit_id="L1", path="src/a.cpp"), CodeUnit(unit_id="L2", path="src/b.cpp")]
-    first = SimpleNamespace(
+    first = CodeSearchResult(
         pool=pool,
         units=pool[:1],
-        abstain=False,
-        failure_reason="",
         route="hybrid",
         retrieval_risk="low",
         retrieval_confidence=0.9,
         route_agreement=1.0,
-        calibration_explanation="",
         top_similarity=0.5,
-        score_explanation="",
     )
-    cursor = handler._issue_search_cursor(
+    cursor, _ = handler._issue_search_cursor(
         request,
         "o",
         "n",
-        first,  # type: ignore[arg-type]
+        first,
         run_id="run",
         embedding_model=model,
         indexed_commit="c" * 40,
@@ -250,6 +247,7 @@ async def test_a_later_grep_page_names_its_scans_notes(monkeypatch: pytest.Monke
     monkeypatch.setattr(grep, "_read_pool_settling", pool)
     monkeypatch.setattr(grep, "definitions_for", empty)
     monkeypatch.setattr(grep, "index_as_of", empty)
+    monkeypatch.setattr("server.code.app.common.index_as_of", empty)
     monkeypatch.setattr(grep, "schedule_code_trace", lambda **_: None)
     query = CodeGrepInput(pattern="target", include_body=False, limit=1)
     hits = [{"path": "a.py", "line": 1}, {"path": "b.py", "line": 2}]
@@ -272,10 +270,10 @@ async def test_a_later_grep_page_names_its_scans_notes(monkeypatch: pytest.Monke
         query.model_copy(update={"cursor": cursor}),
         "org",
         "ns",
-        None,
+        None,  # type: ignore[arg-type]  # The saved page needs no store.
         "grep",
         0,
-        scope=scope,  # type: ignore[arg-type]
+        scope=scope,
     )
     assert second is not None and second.matches == hits[1:]
     assert degradations.current() == ["code_index: pattern_scan_dropped (DatabaseError)"]
@@ -338,6 +336,7 @@ def test_a_later_page_reads_its_own_risk_block_and_names_only_its_own_failure(
     monkeypatch.setattr(search_cursor, "get_pool", get_pool)
     monkeypatch.setattr(handler, "CodeRepo", lambda: repo)
     monkeypatch.setattr(handler, "index_as_of", as_of)
+    monkeypatch.setattr("server.code.app.common.index_as_of", as_of)
     monkeypatch.setattr(handler, "resolve_code_thresholds", thresholds)
     monkeypatch.setattr(handler, "_annotate_served", annotate_failed)
     monkeypatch.setattr(search, "search", ranked)
@@ -400,6 +399,7 @@ def test_a_search_without_its_embedder_says_so_and_is_not_memoized(
     monkeypatch.setattr(embedder, "get_embedder", no_embedder)
     monkeypatch.setattr(handler, "CodeRepo", lambda: repo)
     monkeypatch.setattr(handler, "index_as_of", as_of)
+    monkeypatch.setattr("server.code.app.common.index_as_of", as_of)
     monkeypatch.setattr(handler, "resolve_code_thresholds", thresholds)
     monkeypatch.setattr(search, "search", ranked)
     monkeypatch.setattr(search_memo, "get", miss)
@@ -410,13 +410,24 @@ def test_a_search_without_its_embedder_says_so_and_is_not_memoized(
     assert kept == []
 
 
+class _NoEntries:
+    async def all_state(self, *_: Any) -> dict[str, Any]:
+        return {"git_head": {"value": "head"}}
+
+    async def live_paths_named(self, *_: Any, **__: Any) -> list[str]:
+        return []
+
+    async def list_files(self, *_: Any, **__: Any) -> tuple[list[Any], int]:
+        return [], 0
+
+
 @pytest.mark.asyncio
 async def test_a_map_without_its_hubs_says_so_and_is_not_kept(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from server.code.app import context, fan_in
 
-    class _Repo:
+    class _Repo(_NoEntries):
         async def get_state(self, *_: Any) -> str:
             return "head"
 
@@ -430,7 +441,7 @@ async def test_a_map_without_its_hubs_says_so_and_is_not_kept(
         raise ConnectionError("replica gone")
 
     monkeypatch.setattr(fan_in, "top_under", _boom)
-    monkeypatch.setattr(context, "_MAP_CACHE", context.TtlCache(900.0, name="code.map"))
+    monkeypatch.setattr(context, "_MAP_CACHE", TtlCache(900.0, name="code.map"))
     artifact = await context._render_map(_Repo(), "o", "n", "", 2000)  # type: ignore[arg-type]
     assert artifact.text.startswith("# Repo map")
     assert degradations.current() == [
@@ -448,7 +459,7 @@ async def test_a_map_attempt_left_behind_by_an_index_advance_names_nothing(
     whole: the served map is the second's, so the response names none of the first's."""
     from server.code.app import context, fan_in
 
-    class _Repo:
+    class _Repo(_NoEntries):
         heads = iter(["h1", "h2", "h2", "h2"])
 
         async def get_state(self, *_: Any) -> str:
@@ -469,7 +480,7 @@ async def test_a_map_attempt_left_behind_by_an_index_advance_names_nothing(
         return []
 
     monkeypatch.setattr(fan_in, "top_under", _first_fails)
-    monkeypatch.setattr(context, "_MAP_CACHE", context.TtlCache(900.0, name="code.map"))
+    monkeypatch.setattr(context, "_MAP_CACHE", TtlCache(900.0, name="code.map"))
     artifact = await context._render_map(_Repo(), "o", "n", "", 2000)  # type: ignore[arg-type]
     assert artifact.commit_sha == "h2" and len(calls) == 2
     assert degradations.current() == []
@@ -522,7 +533,8 @@ async def test_a_fallback_the_ops_own_field_reports_is_in_degraded_too() -> None
         [],
         max_nodes=5,
         virtual=False,
+        overlay=None,
     )
-    assert block.note == "candidate read failed; none listed"
+    assert block.note == "candidate read failed; no declined site listed"
     assert degradations.current() == ["code_index: candidate_sites_unread (ConnectionError)"]
     assert provider_health.status()["providers"] == {}

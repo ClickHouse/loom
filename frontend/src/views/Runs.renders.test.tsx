@@ -84,7 +84,7 @@ describe("Runs row renders", () => {
       screen.getByText(/A run is one session of an agent's work: what it read and what it wrote/),
     ).toBeInTheDocument();
     expect(screen.queryByText(/run\.begin|run_id|memory\.set|run\.complete/)).toBeNull();
-    expect(screen.queryByRole("heading", { name: "No runs with memory activity" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "No runs with reported memory use or writes" })).toBeNull();
     expect(screen.getByRole("button", { name: "Connect an agent" })).toBeInTheDocument();
     // One read of a single run, with no memory-activity filter, told the two apart.
     expect(unfoldedReads()).toHaveLength(1);
@@ -96,15 +96,21 @@ describe("Runs row renders", () => {
       o?.memoryActivity === "with" ? { runs: [], total: 0, paged: true } : { runs: [run(1)], total: 1, paged: true },
     );
     render(<Runs />);
-    expect(await screen.findByRole("heading", { name: "No runs with memory activity" })).toBeInTheDocument();
-    expect(screen.getByText(/No run with memory activity yet\. Runs without any are hidden\./)).toBeInTheDocument();
+    expect(
+      await screen.findByRole("heading", { name: "No runs with reported memory use or writes" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "A hidden run saved no memories and reported none as used. It may still have read a memory. Runs marked Off the record stay visible.",
+      ),
+    ).toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "No runs yet" })).toBeNull();
     expect(screen.getByRole("button", { name: "Connect an agent" })).toBeInTheDocument();
     expect(unfoldedReads()).toHaveLength(1);
-    fireEvent.click(screen.getByRole("button", { name: "Show runs with no memory activity" }));
+    fireEvent.click(screen.getByRole("button", { name: "Show hidden runs" }));
     expect(await screen.findByText("Triage lane 1")).toBeInTheDocument();
     // The unfold left with its state: focus is on the toolbar's toggle, now checked.
-    const toggle = screen.getByRole("checkbox", { name: "Show runs with no memory activity" });
+    const toggle = screen.getByRole("checkbox", { name: "Show runs with no reported memory use or writes" });
     expect(toggle).toHaveFocus();
     expect(toggle).toBeChecked();
   });
@@ -124,8 +130,10 @@ describe("Runs row renders", () => {
       o?.memoryActivity === "with" ? { runs: [], total: 0, paged: true } : { runs: [run(1)], total: 1, paged: true },
     );
     render(<Runs />);
-    expect(await screen.findByRole("heading", { name: "No runs with memory activity" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Show runs with no memory activity" })).toBeInTheDocument();
+    expect(
+      await screen.findByRole("heading", { name: "No runs with reported memory use or writes" }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Show hidden runs" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Connect an agent" })).toBeNull();
   });
 
@@ -142,9 +150,9 @@ describe("Runs row renders", () => {
       return within(row);
     };
     await screen.findByText("Triage lane 1");
-    // The run its agent completed keeps its badge; the one the sweep closed is not green.
-    expect(rowOf("Triage lane 2").getByText("Completed")).toBeInTheDocument();
-    expect(rowOf("Triage lane 1").queryByText("Completed")).toBeNull();
+    // The run its client completed reads as ended; the one the sweep closed says so.
+    expect(rowOf("Triage lane 2").getByText("Ended")).toBeInTheDocument();
+    expect(rowOf("Triage lane 1").queryByText("Ended")).toBeNull();
     const target = rowOf("Triage lane 1").getByText("Idle-closed").closest<HTMLElement>('[role="note"]');
     if (!target) throw new Error("the badge has no tooltip target");
     act(() => target.focus());
@@ -153,5 +161,42 @@ describe("Runs row renders", () => {
       "No request named this run for the idle window, so Loom closed it. The agent reported no outcome.",
     );
     expect(tip).not.toHaveTextContent(/inferred this run from a connection/);
+  });
+
+  // Fails when a run closed at its MCP session's end is said to have gone idle, a run its
+  // client completed with no outcome is drawn green, or a grade is not shown.
+  it("says how each run ended, green only for a pass grade, and shows each run's grade", async () => {
+    listRunsPage.mockResolvedValue({
+      runs: [
+        { ...run(1), metadata: { implicit: true, closed_by: "mcp_session_end" } },
+        { ...run(2), metadata: { implicit: true, closed_by: "mcp_idle" } },
+        run(3),
+        { ...run(4), grade: "pass" },
+        { ...run(5), grade: "fail" },
+        { ...run(6), agent: "loom-curator", run_id: "cur-1790000000" },
+      ],
+      total: 6,
+      paged: true,
+    });
+    render(<Runs />);
+    const rowOf = (goal: string) => within(screen.getByRole("button", { name: goal }).closest<HTMLElement>("tr")!);
+    await screen.findByText("Triage lane 1");
+    const target = rowOf("Triage lane 1").getByText("Session ended").closest<HTMLElement>('[role="note"]')!;
+    act(() => target.focus());
+    const tip = await screen.findByRole("tooltip");
+    expect(tip).toHaveTextContent("closed it when the session ended");
+    expect(tip).not.toHaveTextContent(/idle/);
+    act(() => target.blur());
+    expect(rowOf("Triage lane 1").queryByText("Idle-closed")).toBeNull();
+    expect(rowOf("Triage lane 2").getByText("Idle-closed")).toBeInTheDocument();
+    expect(rowOf("Triage lane 3").getByText("Ended")).toBeInTheDocument();
+    expect(rowOf("Triage lane 3").getByText("Ungraded")).toBeInTheDocument();
+    expect(rowOf("Triage lane 4").getByText("Completed")).toBeInTheDocument();
+    expect(rowOf("Triage lane 4").getByText("Pass")).toBeInTheDocument();
+    expect(rowOf("Triage lane 5").getByText("Ended")).toBeInTheDocument();
+    expect(rowOf("Triage lane 5").getByText("Fail")).toBeInTheDocument();
+    // A curator pass takes no grade, so it is not drawn as owed one.
+    expect(rowOf("Triage lane 6").queryByText("Ungraded")).toBeNull();
+    expect(screen.getByRole("columnheader", { name: "Grade" })).toBeInTheDocument();
   });
 });

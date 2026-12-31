@@ -27,6 +27,8 @@ from server.settings import settings
 from tests.unit.ch_fake import RecordingCH
 
 ORG, OWNER, EMAIL, SOURCE, TEAM = "acme", "alice", "alice@example.com", "notes", "team"
+# The alias read the fixture replaces: one case runs it over the accounts it gives.
+_VERIFIED_SPELLINGS = aliases.verified_spellings
 # The consent, to the microsecond as a save stores it, and its unix second.
 CONSENT, ISSUED = datetime(2031, 5, 7, 12, 0, 0, 250_000), 1935921600
 
@@ -45,8 +47,14 @@ class _Directory:
     def code_entry(self, org: str, namespace: str) -> None:
         return None
 
-    async def is_repository(self, org: str, namespace: str) -> bool:
+    async def is_repository(self, org: str, namespace: str, **_: bool) -> bool:
         return False
+
+    async def trunk_of(self, org: str, namespace: str) -> str:
+        return ""  # no branch takes a trunk's readers
+
+    def inheriting_branches(self, org: str, trunks: Any) -> dict[str, tuple[str, ...]]:
+        return {}
 
 
 @pytest.fixture
@@ -60,6 +68,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Any:
         granted_as=OWNER,
         spellings=[OWNER, EMAIL],
         cutoffs={},
+        revoked_in=[],
         deactivated=False,
         restricted=set(),
         directory_down=False,
@@ -86,7 +95,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Any:
         assert (org, subject) == (ORG, OWNER)
         return list(state.spellings)
 
-    async def cutoffs(subjects: list[str]) -> dict[str, int | None]:
+    async def cutoffs(subjects: list[str], *, org: str = "") -> dict[str, int | None]:
+        state.revoked_in.append(org)
         return {s: c for s, c in state.cutoffs.items() if s in subjects}
 
     async def refuses_auth(auth: AuthorizationClaims, *, org: str | None = None) -> bool:
@@ -159,7 +169,16 @@ async def test_a_revocation_of_an_unverified_spelling_reaches_the_owner(
     and an email's lower case included (`aliases.spellings`), so the read by the owner's
     verified spellings finds the row of her handle."""
 
-    async def rows(org: str, subject: str, ch: Any, *, verified: bool = True) -> list[Any]:
+    async def rows(
+        org: str,
+        subject: str,
+        ch: Any,
+        *,
+        verified: bool = True,
+        conn: Any = None,
+        with_aliases: bool = False,
+        whole: bool = False,
+    ) -> list[Any]:
         return [] if verified else [{"owner_email": OWNER, "contact_email": "al@example.com"}]
 
     monkeypatch.setattr(aliases, "_rows", rows)
@@ -202,6 +221,12 @@ async def test_a_revocation_after_the_consent_is_owner_revoked(world: Any) -> No
     for cutoffs in ({OWNER: ISSUED}, {EMAIL: ISSUED - 3600}, {"bob": None}):
         world.cutoffs = cutoffs
         assert await answer() == "ok", cutoffs
+
+
+async def test_the_owners_revocations_are_read_in_the_rules_org(world: Any) -> None:
+    """The org's own SCIM revocation of the owner counts as her own row there."""
+    assert await answer() == "ok"
+    assert world.revoked_in == [ORG]
 
 
 async def test_a_deactivated_owner_is_owner_revoked(world: Any) -> None:
@@ -250,6 +275,32 @@ async def test_a_failed_read_is_unverified_and_names_no_cause(
             assert await answer() == "unverified", name
             assert type(failure).__name__ in caplog.text and str(failure) not in caplog.text
     assert await answer() == "ok"
+
+
+@pytest.mark.parametrize(
+    ("others", "expected"),
+    [(aliases.TIE_ROWS - 2, "owner_revoked"), (aliases.TIE_ROWS, "unverified")],
+    ids=["every account read", "a read at its bound"],
+)
+async def test_a_read_that_may_leave_an_account_out_is_unverified(
+    world: Any, monkeypatch: pytest.MonkeyPatch, others: int, expected: str
+) -> None:
+    """Fails when the owner's standing is decided from a tie read that returned its
+    bound of accounts. The owner's email was cut off after the consent, and the
+    revocations are read under the spellings the read returns: the statement takes any
+    `TIE_ROWS` of the accounts that name the owner, here leaving out the owner's own,
+    which holds the email. A read of fewer accounts returns it and decides."""
+    own = {"owner_email": OWNER, "contact_email": EMAIL}
+    named = [{"owner_email": f"handle-{i}", "contact_email": OWNER} for i in range(others)]
+
+    async def stored(org: str, subject: str, ch: Any, **_kw: Any) -> list[dict[str, Any]]:
+        assert (org, subject) == (ORG, OWNER)
+        return [*named, own][: aliases.TIE_ROWS]
+
+    monkeypatch.setattr(aliases, "verified_spellings", _VERIFIED_SPELLINGS)
+    monkeypatch.setattr(aliases, "_rows_in_clickhouse", stored)
+    world.cutoffs = {EMAIL: ISSUED + 1}
+    assert await answer() == expected
 
 
 @pytest.mark.parametrize(

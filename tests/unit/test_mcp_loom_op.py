@@ -25,6 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import server.transport.mcp as mcp
 import server.transport.mcp_call as mcp_call
 from server.auth.jwt import mint_token
+from server.core.request_tail import RequestTailMiddleware
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
 from server.operations.toolsets import _MCP_HIDDEN_OPS
 from server.settings import settings
@@ -53,10 +54,14 @@ def _client(monkeypatch: pytest.MonkeyPatch, *, authed: bool) -> TestClient:
         monkeypatch.setattr(settings, "identity_provider", "single-user")
     app = FastAPI()
     mcp.attach(app)
+    app.add_middleware(RequestTailMiddleware)  # as the server mounts it: a marked call needs it
     return TestClient(app)
 
 
-@pytest.mark.parametrize("toolset", ["core", "coding", "tracker", "tasks", "atomic", "readonly"])
+@pytest.mark.parametrize(
+    "toolset",
+    ["core", "coding", "tracker", "tasks", "atomic", "readonly", "context", "core+context"],
+)
 def test_every_roster_lists_loom_op(toolset: str) -> None:
     names = {t["name"] for t in asyncio.run(_tools_descriptor(toolset=toolset))}
     assert "loom_op" in names, toolset
@@ -224,12 +229,36 @@ def test_knowledge_search_is_called_by_name_on_every_listing_and_listed_on_all_a
     assert "known_as_of" in row["optional"]
 
 
-def test_an_agent_settles_a_conflict_over_mcp_and_the_queues_own_views_stay_hidden(
+@pytest.mark.parametrize("toolset", ["coding", "readonly"])
+def test_an_agent_can_ask_for_suggestions_before_settling_a_conflict(toolset: str) -> None:
+    from server.transport.mcp_tools import _tool_annotations
+
+    name = "conflicts.propose_revision"
+    pair = {"namespace": "team", "memory_id": "left", "peer_id": "right"}
+    routed, error = mcp_op.route(_call(name, pair), toolset=toolset, auth=None)
+    assert error is None, error
+    assert routed["params"] == {"name": "loom_conflicts_propose_revision", "arguments": pair}
+    row = next(r for r in mcp_op.catalog(name, toolset=toolset)["ops"] if r["op"] == name)
+    assert "memory_id" in row["required"] and "peer_id" in row["optional"]
+    assert "suggestion" in row["purpose"] and "without" in row["purpose"]
+    assert all(term in row["purpose"] for term in ("peer_id", "sources", "dates"))
+    assert name in {r["op"] for r in mcp_op.catalog("conflict suggestion", toolset=toolset)["ops"]}
+    assert _tool_annotations(OPERATIONS_BY_NAME[name]) == {
+        "readOnlyHint": True,
+        "destructiveHint": False,
+        "idempotentHint": True,
+    }
+    for roster in (toolset, "all"):
+        listed = asyncio.run(_tools_descriptor(toolset=roster))
+        assert "loom_conflicts_propose_revision" not in {t["name"] for t in listed}
+
+
+def test_an_agent_settles_a_conflict_over_mcp_and_the_allowlist_stays_hidden(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """With auth on, the agent that owns the namespace runs conflicts.resolve through
     loom_op with its writer's token, and is refused once its owner grant is lowered.
-    The Review queue's suggestions and allowlist stay off MCP."""
+    The allowlist and bulk decisions stay off MCP."""
     import time
 
     from server.core import grant_cache
@@ -294,7 +323,11 @@ def test_an_agent_settles_a_conflict_over_mcp_and_the_queues_own_views_stay_hidd
     assert {"conflicts.list", "conflicts.resolve"} <= by_name
     listed = {t["name"] for t in asyncio.run(_tools_descriptor(toolset="all"))}
     assert {"loom_conflicts_list", "loom_conflicts_resolve"} <= listed
-    for hidden in ("conflicts.propose_revision", "conflicts.allowlist_remove"):
+    for hidden in (
+        "conflicts.allowlist_list",
+        "conflicts.allowlist_remove",
+        "conflicts.bulk_accept",
+    ):
         refused = post(hidden)
         assert refused["isError"] and refused["structuredContent"]["code"] == "OP_NOT_ON_MCP"
 
@@ -434,6 +467,10 @@ def test_a_readonly_connection_routes_reads_only() -> None:
         _call("tracker.flaky", {"test_name": "t"}), toolset="readonly", auth=None
     )
     assert early is None and rewritten["params"]["name"] == "loom_tracker_flaky"
+    # the refusal of a write says which connection routes it
+    _, early = mcp_op.route(_call("memory.set", {"value": "x"}), toolset="context", auth=None)
+    assert early is not None
+    assert "?toolset=core+context" in early["result"]["structuredContent"]["error"]
 
 
 def test_a_readonly_connection_routes_the_report_queue() -> None:
@@ -492,6 +529,8 @@ def test_help_names_the_arguments_the_listing_leaves_out() -> None:
     # A hidden field the table does not name stays out of the row.
     assert "known_as_of" in ask and "stated_dates_only" not in ask
     assert "revision" in row("knowledge.get")["optional"]
+    # Listed on most toolsets, not on `context`: the row names it on each.
+    assert "include_superseded" in row("search.query")["optional"]
     # The two other rows built the same way: a key beside `op` and `arguments`, and a
     # name no op answers to.
     _, early = mcp_op.route(_call("memory.list", {}, stray=True), toolset=None, auth=None)
@@ -566,7 +605,8 @@ def test_loom_op_text_is_built_for_its_listing(
 ) -> None:
     """The listed text is the one built for this listing: every op it names,
     the example call's included, is one the listing does not show and loom_op
-    routes on it."""
+    routes on it. A listing with a `context` part has its own text
+    (tests/unit/test_context_descriptions.py)."""
     monkeypatch.setattr(settings, "mcp_code_tools", True)
     tools = asyncio.run(_tools_descriptor(toolset=toolset))
     names = {d["name"] for d in tools}
@@ -692,3 +732,15 @@ def test_a_namespace_admin_places_lists_and_reads_holds_and_never_changes_one_ov
     listed = {r["op"] for r in mcp_op.catalog("legal hold", limit=1000)["ops"]}
     assert {"knowledge.legal_hold.place", "knowledge.legal_hold.list"} <= listed
     assert not listed & {"knowledge.legal_hold.update", "knowledge.legal_hold.release"}
+
+
+def test_a_help_row_names_the_contract_of_a_pinned_op() -> None:
+    """An agent learns from the help row which contract a pinned op answers; an op with no
+    contract has no such key."""
+
+    def row(name: str) -> dict[str, Any]:
+        return next(r for r in mcp_op.catalog(name, limit=1000)["ops"] if r["op"] == name)
+
+    assert row("knowledge.get")["contract"] == OPERATIONS_BY_NAME["knowledge.get"].contract == 1
+    assert row("search.query")["contract"] == 1
+    assert "contract" not in row("memory.get")

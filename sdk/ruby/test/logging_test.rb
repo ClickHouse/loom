@@ -317,12 +317,14 @@ class LoggingTest < LoomTest
   def with_redact_headers(double)
     logging = Loom::Logging.singleton_class
     logging.send(:alias_method, :redact_headers_of_the_module, :redact_headers)
-    logging.send(:define_method, :redact_headers, &double)
-    yield
-  ensure
-    logging.send(:remove_method, :redact_headers)
-    logging.send(:alias_method, :redact_headers, :redact_headers_of_the_module)
-    logging.send(:remove_method, :redact_headers_of_the_module)
+    begin
+      logging.send(:define_method, :redact_headers, &double)
+      yield
+    ensure
+      logging.send(:remove_method, :redact_headers)
+      logging.send(:alias_method, :redact_headers, :redact_headers_of_the_module)
+      logging.send(:remove_method, :redact_headers_of_the_module)
+    end
   end
 
   def test_the_header_copy_of_the_debug_line_is_not_built_without_a_logger_or_above_debug
@@ -370,17 +372,15 @@ class LoggingTest < LoomTest
     end
   end
 
-  def test_the_debug_line_drops_the_user_information_from_the_base_url
-    respond_json(200, {})
+  def test_a_base_url_with_user_information_builds_no_client_and_reaches_no_line
     url = @server.base_url.sub("://", "://loom-user:mock_password_0123456789@")
-    client(base_url: url, logger: @log, log_level: :debug).memory.get(memory_key: "k")
 
-    debug = @log.at(:debug).first
-    assert_match(%r{→ POST http://127\.0\.0\.1:\d+/v1/memory\.get attempt 1}, debug)
-    @log.lines.each do |_, text|
-      refute_includes text, "mock_password"
-      refute_includes text, "loom-user"
-    end
+    error = assert_raises(ArgumentError) { client(base_url: url, logger: @log, log_level: :debug) }
+
+    refute_includes error.message, "mock_password"
+    refute_includes error.message, "loom-user"
+    assert_empty @log.lines
+    assert_empty @server.requests
   end
 
   def test_the_debug_line_names_the_server_without_the_query_of_the_base_url
@@ -406,7 +406,9 @@ class LoggingTest < LoomTest
       "not a url" => "not a url",
       "https://loom.example/%40team" => "https://loom.example/%40team",
       "https://ci:made-up@LOOM.example:443/Base" => "https://LOOM.example:443/Base",
-      "HTTPS://ci:made-up@loom.example/base" => "HTTPS://loom.example/base" }.each do |given, shown|
+      "HTTPS://ci:made-up@loom.example/base" => "HTTPS://loom.example/base",
+      # A %40 inside the user information is cut with it.
+      "https://me%40corp:made-up@loom.example/base" => SHOWN }.each do |given, shown|
       assert_equal shown, Loom::Logging.server_shown(given), given
       assert_equal shown, Loom::Logging.server_shown(shown), "#{given}, applied twice"
     end
@@ -414,7 +416,10 @@ class LoggingTest < LoomTest
 
   def test_server_shown_is_the_placeholder_where_it_cannot_tell_an_address
     ["https://loom.example/@team", "https://ci:8443/made-up@loom.example", "https://ci:made-up@loom.example:port",
-     "ci:made-up@loom.example", "not a url?x", "https://me@corp:made-up@loom.example/base"].each do |given|
+     "ci:made-up@loom.example", "not a url?x", "https://me@corp:made-up@loom.example/base",
+     # A %40 in the host part reads as an "@" there.
+     "https://ci:made-up%40git.example", "https://ci%40git.example/acme",
+     "https://ci%40git.example/acme?key=word"].each do |given|
       assert_equal "<server-url>", Loom::Logging.server_shown(given), given
     end
     assert_equal "<server-url>", Loom::Logging.server_shown(Loom::Logging::SERVER_PLACEHOLDER)

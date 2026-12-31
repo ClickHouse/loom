@@ -56,15 +56,15 @@ _KID = f"rs-it-{uuid.uuid4().hex[:8]}"
 @pytest.fixture(scope="module")
 def rs256_server(keypair):
     """Spawn a fresh server process whose keyring signs with the RS256 key.
-    Its root secret is its own, so no other server of the suite can open the
-    key row, which is deleted on teardown."""
+    Its roots are its own, so no other server of the suite can open the key
+    row, which is deleted on teardown."""
     from server.core.secrets_at_rest import seal
     from server.settings import settings
 
     priv, pub = keypair
-    root = secrets.token_urlsafe(48)
+    root, sealing = secrets.token_urlsafe(48), secrets.token_urlsafe(48)
     with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(settings, "jwt_secret", root)
+        mp.setattr(settings, "sealing_secret", sealing)
         sealed = seal("signing_key", priv)
     now = datetime.now(UTC)  # aware: the driver reads naive as local
     ch = ch_client_from_env(settings={"async_insert": 0})
@@ -81,7 +81,8 @@ def rs256_server(keypair):
                 "activate_at",
             ],
         )
-        with loom_server("rs256", {"LOOM_JWT_SECRET": root}) as base_url:
+        env = {"LOOM_JWT_SECRET": root, "LOOM_SEALING_SECRET": sealing}
+        with loom_server("rs256", env) as base_url:
             yield base_url, priv, pub
     finally:
         ch.command(

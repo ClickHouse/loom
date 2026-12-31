@@ -11,7 +11,7 @@ import logging
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, cast
+from typing import TYPE_CHECKING, Any, Final, Literal, cast
 
 from server.core.ch_errors import error_code, error_line
 from server.core.ch_names import SCHEMA, TELEMETRY, NamedClient, quote, telemetry_database
@@ -23,16 +23,24 @@ from server.core.schema.replicated_mergetree import LedgerEngineError, resolve_r
 if TYPE_CHECKING:
     from clickhouse_connect.driver.client import Client
 
+    from server.core.repo_base import _CHClient
+
 
 # Telemetry Loom derives from its own tables (045_request_sli.sql). Only the
 # migrations write it: its refreshable view runs as the user that created it.
 TELEMETRY_GRANTS = "CREATE DATABASE, CREATE TABLE, CREATE VIEW, INSERT, SELECT"
-# The oldest server that applies every migration: 26.3 still gates stem() and
-# 25.12 the text index. CI tests the latest release and, for the integration cases
-# that depend on the release, the newest patch of this one: dev/clickhouse_release.sh
-# reads the line below as it is written (tests/unit/test_ci_clickhouse_pin.py).
-# Features of newer servers (the Quantized codec, aiEmbed) are probed where used.
-MIN_VERSION = (26, 4)
+# The oldest server Loom runs on: the 26.8 line from the patch whose per-shard vector
+# plans were verified. Every admitted server knows the Quantized codec and the
+# codes-first read setting, so neither is probed. CI tests the latest release and, for
+# the integration cases that depend on the release, the newest patch of this line:
+# dev/clickhouse_release.sh reads the line below as it is written
+# (tests/unit/test_ci_clickhouse_pin.py).
+MIN_VERSION = (26, 8)
+# The oldest patch admitted on a line whose early patches lack a fix Loom needs. A
+# later line not named here is admitted from its first patch.
+MIN_PATCH_BY_LINE: Final[dict[tuple[int, ...], tuple[int, ...]]] = {
+    (26, 8): (26, 8, 66, 20),
+}
 # The grants on loom.* each kind of process needs. Besides the migrations, a
 # server, whether it migrates or not, sets retention TTLs (ALTER TABLE),
 # compacts (OPTIMIZE), rebuilds provider tables (CREATE, TRUNCATE, DROP) and
@@ -60,8 +68,9 @@ RUNNER_SYSTEM_TABLES = (
     "settings",
     "tables",
 )
-# The ones Loom's telemetry and health views read; those fail soft, so a
-# refused one is a warning. clusterAllReplicas also needs REMOTE.
+# The ones Loom's telemetry and health views read, and the vector index part budget
+# (`parts`, `replicated_merge_tree_settings`); those fail soft, so a refused one is a
+# warning. clusterAllReplicas also needs REMOTE.
 TELEMETRY_SYSTEM_TABLES = (
     "asynchronous_inserts",
     "data_skipping_indices",
@@ -71,25 +80,38 @@ TELEMETRY_SYSTEM_TABLES = (
     "parts",
     "processes",
     "query_log",
+    "replicated_merge_tree_settings",
     "view_refreshes",
     "zookeeper_connection",
 )
 SYSTEM_TABLES = RUNNER_SYSTEM_TABLES + TELEMETRY_SYSTEM_TABLES
 
 
-def replica_versions_sql() -> str:
-    """Every replica's version, over LOOM_CH_CLUSTER (unset: this server alone); a
-    server without that cluster is one node. Every configured replica must answer:
-    one that does not is unverified, not absent. Set here, so a profile that skips
-    unavailable shards cannot."""
+def replicas_sql(
+    columns: str,
+    table: str = "system.one",
+    where: str = "",
+    *,
+    cluster: str | None = None,
+    reachable: bool = False,
+) -> str:
+    """`columns` of `table` on every replica of `cluster` (LOOM_CH_CLUSTER when None; none:
+    this server alone). Every configured replica must answer: one that does not is
+    unverified, not absent. With `reachable` the read answers for the replicas that did,
+    for a caller that asks what a replica able to run a statement would do. Set here, so
+    a profile that skips unavailable shards cannot decide it."""
     from server.settings import settings
 
-    if not settings.ch_cluster:
-        return "SELECT version()"
-    return (
-        f"SELECT version() FROM clusterAllReplicas('{settings.ch_cluster}', system.one) "
-        "SETTINGS skip_unavailable_shards = 0"
-    )
+    cluster = settings.ch_cluster if cluster is None else cluster
+    source = f"clusterAllReplicas('{cluster}', {table})" if cluster else table
+    sql = f"SELECT {columns} FROM {source}" + (f" WHERE {where}" if where else "")
+    return f"{sql} SETTINGS skip_unavailable_shards = {int(reachable)}" if cluster else sql
+
+
+def replica_versions_sql() -> str:
+    """Every replica's version (`replicas_sql`); a server without that cluster is one
+    node."""
+    return replicas_sql("version()")
 
 
 def _database_count(ch: Client) -> bool:
@@ -129,7 +151,7 @@ class Server:
     lightweight_updates: bool
     # False only when a check that may not create it found no `loom` database.
     database: bool = True
-    # Telemetry tables this user may not read: their views stay empty.
+    # TELEMETRY_SYSTEM_TABLES this user may not read: what reads them fails.
     unreadable: tuple[str, ...] = ()
     # A server that does not migrate and may not read loom_telemetry.*: the
     # schema status and the refresh gauges cannot see the SLI rollup.
@@ -141,6 +163,33 @@ class Server:
 
 def version_key(version: str) -> tuple[int, ...]:
     return tuple(int(part) for part in version.split(".") if part.isdigit())
+
+
+def floor_of(version: str) -> str:
+    """The floor that applies to `version`: its line's patch where `MIN_PATCH_BY_LINE`
+    names the line, else the floor line's patch."""
+    patch = MIN_PATCH_BY_LINE.get(version_key(version)[:2]) or MIN_PATCH_BY_LINE[MIN_VERSION]
+    return ".".join(map(str, patch))
+
+
+def admitted(version: str) -> bool:
+    """Whether Loom runs on ClickHouse `version`. A version with fewer numbers than its
+    line's patch (`26.8.66`) compares below it and is refused."""
+    key = version_key(version)
+    if key[:2] < MIN_VERSION:
+        return False
+    patch = MIN_PATCH_BY_LINE.get(key[:2])
+    return patch is None or key[:4] >= patch
+
+
+def floor_refusal(version: str) -> str:
+    """'' when `version` is admitted; else the sentence every refusal of it uses."""
+    if admitted(version):
+        return ""
+    return (
+        f"ClickHouse {version} is older than {floor_of(version)}, the oldest release Loom "
+        "runs on: upgrade ClickHouse"
+    )
 
 
 def _connect_failure(e: Exception) -> str:
@@ -285,6 +334,42 @@ def oldest_version(
                 gaps.append(refusal)
         versions = [str(ch.command("SELECT version()"))]
     return min(versions, key=version_key)
+
+
+async def replica_rows(
+    ch: _CHClient,
+    columns: str,
+    table: str = "system.one",
+    where: str = "",
+    params: dict[str, Any] | None = None,
+    *,
+    reachable: bool = False,
+) -> list[dict[str, Any]]:
+    """`replicas_sql`'s rows through the server's async client: every replica of the
+    LOOM_CH_CLUSTER cluster must answer, or with `reachable` those that do, and a server
+    without that cluster is one node. Raises when the replicas cannot be asked."""
+    try:
+        return await ch.query_all(replicas_sql(columns, table, where, reachable=reachable), params)
+    except Exception as e:  # a missing cluster is one node; any other error is raised
+        if error_code(e) != CLUSTER_DOESNT_EXIST:
+            raise
+    return await ch.query_all(replicas_sql(columns, table, where, cluster=""), params)
+
+
+async def oldest_replica_version(ch: _CHClient) -> str:
+    """`oldest_version` through the server's async client (`replica_rows`)."""
+    rows = await replica_rows(ch, "version()")
+    return min((str(value) for row in rows for value in row.values()), key=version_key)
+
+
+async def newest_replica_version(ch: _CHClient) -> str:
+    """The newest version among this server and its replicas that answer (`replica_rows`):
+    any of them may run a statement, so one a release refuses is refused once one of them
+    runs that release. A replica that does not answer runs none, and does not stop the
+    read; this server runs the statement whether or not the cluster lists it."""
+    rows = await replica_rows(ch, "version()", reachable=True)
+    rows = rows + await ch.query_all(replicas_sql("version()", cluster=""))
+    return max((str(value) for row in rows for value in row.values()), key=version_key)
 
 
 def _require(ch: Client, user: str, grants: str) -> None:
@@ -468,9 +553,8 @@ def check(
     migrating = migrates and (strict or not database or _migrations_pending(ch, journal))
     later: list[PreflightError] = []
     version = oldest_version(ch, strict=migrating, gaps=later if migrates else None)
-    if version_key(version)[:2] < MIN_VERSION:
-        floor = ".".join(map(str, MIN_VERSION))
-        raise PreflightError(f"ClickHouse {version} is older than {floor}: upgrade the server")
+    if refusal := floor_refusal(version):
+        raise PreflightError(refusal)
 
     _refuse_ambiguous_names()
     if need == "server":
@@ -538,15 +622,18 @@ def check(
 
 def warnings(server: Server) -> str:
     """What a passing check still warns of, as one line ('' for nothing): the
-    refusals the next migration will hit and the telemetry tables this user
-    may not read. Boot and `loom migrate` log it; the doctor shows it."""
+    refusals the next migration will hit and the fail-soft system tables this
+    user may not read. Boot and `loom migrate` log it; the doctor shows it."""
     parts = []
     if server.next_migration:
         reasons = " | ".join(gap.reason for gap in server.next_migration)
         parts.append(f"the next migration will refuse: {reasons}")
     if server.unreadable:
         tables = ", ".join(f"system.{t}" for t in server.unreadable)
-        parts.append(f"may not read {tables}, so the telemetry from these tables stays empty")
+        parts.append(
+            f"may not read {tables}, so the telemetry and the vector index part budget "
+            "that read them fail"
+        )
     if server.no_telemetry_read:
         parts.append(
             f"may not SELECT on {quote(telemetry_database())}.*, so /v1/admin/schema.status "
@@ -562,6 +649,15 @@ def warnings(server: Server) -> str:
     ):
         line += " (`loom ch-setup --print-sql` prints the SQL)"
     return line
+
+
+def read_oldest_version() -> str:
+    """`oldest_version` (strict) on a fresh connection, closed afterwards."""
+    ch = connect()
+    try:
+        return oldest_version(ch, strict=True)
+    finally:
+        ch.close()
 
 
 def require_ready(

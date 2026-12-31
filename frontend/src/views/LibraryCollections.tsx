@@ -1,8 +1,10 @@
 import { type CSSProperties, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Select } from "@clickhouse/click-ui/Select";
-import { deleteCollection, listCollections, type CollectionEntry } from "../api";
+import { deleteCollection, isAuthDisabled, type CollectionEntry } from "../api";
 import { RowMenu, type RowMenuItem } from "../components/ui/RowMenu";
+import { RoleChip } from "../components/RoleChip";
+import { CopyButton } from "../components/CopyButton";
 import { IconButton } from "../components/IconButton";
 import { Popover } from "@clickhouse/click-ui/Popover";
 import { PopoverTrigger } from "../components/ui/Menu";
@@ -13,7 +15,7 @@ import { MoveCollectionDialog } from "../flows/MoveCollectionDialog";
 import { CollectionBack, CollectionChips, CollectionPath, cycleStart } from "./LibraryHierarchy";
 import {
   COLLECTIONS_LISTED,
-  COLLECTIONS_PAGES,
+  OPEN_SERVER_READERS,
   canHold,
   collectionOrder,
   collectionsBelow,
@@ -28,14 +30,19 @@ import { useAbortableEffect } from "../lib/hooks";
 import { wait } from "../lib/wait";
 import { PHONE_QUERY, useMedia } from "../lib/useMedia";
 import { PLACE_PICKER_LABEL } from "../lib/useTreeFocusHandoff";
-import { invalidateSharedCollections, onCollectionsChanged } from "../lib/collectionPlaces";
+import { invalidateSharedCollections, onCollectionsChanged, readCollections } from "../lib/collectionPlaces";
 import { ALL_DOCUMENTS } from "../lib/libraryPlace";
 import { needsRole, NO_NAMESPACE_PICKED } from "../lib/namespaceRole";
 import { docsText } from "../lib/docsText";
-import { useStore } from "../lib/state";
+import { setViewParam, urlParam, useStore } from "../lib/state";
+import { oneOf } from "../lib/oneOf";
+import { SETTINGS_TABS, type SettingsTab } from "../flows/namespaceSettings/tabs";
 import { REGRESSION_SUITES } from "../lib/suiteCaseWords";
 import { suitesQuery } from "../lib/suitesPlace";
 
+const CollectionSettingsDialog = lazy(() =>
+  import("../flows/CollectionSettingsDialog").then((m) => ({ default: m.CollectionSettingsDialog })),
+);
 const CollectionBudgetDialog = lazy(() =>
   import("../flows/CollectionBudgetDialog").then((m) => ({ default: m.CollectionBudgetDialog })),
 );
@@ -175,18 +182,9 @@ export function useReadableCollections(org: string, showing: string | null = nul
       setError(null);
       void (async () => {
         for (let attempt = 0; ; attempt++) {
-          // Pages read from replicas that disagree can list a collection twice: once here.
-          const byName = new Map<string, CollectionEntry>();
-          let cursor: string | null = null;
-          for (let page = 0; page < COLLECTIONS_PAGES; page++) {
-            const r = await listCollections(org, { cursor, signal, includeDocumentCounts: true });
-            for (const c of r.collections) if (!byName.has(c.namespace)) byName.set(c.namespace, c);
-            cursor = r.next_cursor;
-            if (!cursor) break;
-          }
-          const rows = [...byName.values()];
-          const caughtUp = [expected, hold].every((name) => !name || byName.has(name));
-          if (caughtUp || attempt >= REFRESH_TRIES - 1) return { rows, truncated: !!cursor };
+          const read = await readCollections(org, { signal, includeDocumentCounts: true });
+          const caughtUp = [expected, hold].every((name) => !name || read.rows.some((c) => c.namespace === name));
+          if (caughtUp || attempt >= REFRESH_TRIES - 1) return read;
           await wait(REFRESH_WAIT_MS, signal);
         }
       })()
@@ -285,10 +283,14 @@ export function LibraryCollections({
 }) {
   const all = place === ALL_DOCUMENTS;
   const navigate = useStore((s) => s.navigate);
+  const whoami = useStore((s) => s.whoami);
   // The namespace the header picked: the `namespace` prop is also null on a code or a
   // tracker namespace, where the Regression suites page opens.
   const picked = useStore((s) => s.identity?.namespace);
   const [moving, setMoving] = useState<CollectionEntry | null>(null);
+  const [setting, setSetting] = useState<CollectionEntry | null>(null);
+  // The tab a link opened the settings on (`?settings_tab=`); none from the menu.
+  const [settingTab, setSettingTab] = useState<SettingsTab | undefined>(undefined);
   const [budgeting, setBudgeting] = useState<CollectionEntry | null>(null);
   const [ruling, setRuling] = useState<CollectionEntry | null>(null);
   const [protecting, setProtecting] = useState<CollectionEntry | null>(null);
@@ -299,28 +301,39 @@ export function LibraryCollections({
   useEffect(() => {
     setCreating(false);
     setMoving(null);
+    setSetting(null);
     setBudgeting(null);
     setRuling(null);
     setProtecting(null);
   }, [place]);
   useEffect(() => {
+    setSetting(null);
     setBudgeting(null);
     setRuling(null);
     setProtecting(null);
   }, [org, current?.namespace, current?.role]);
+  // Why the collection's settings stay shut: they open for its admin.
+  const settingsReason = (c: CollectionEntry) =>
+    c.role === "admin" ? null : needsRole("admin", collectionTitle(c), whoami, c.role);
+  // A link's `?settings_tab=` opens the shown collection's settings on that tab, once the
+  // list confirms the collection. My files, which has no settings, and a collection whose
+  // settings stay shut drop the key, so a later move opens none unasked; the shut one says why.
+  useEffect(() => {
+    const linked = oneOf(SETTINGS_TABS, urlParam("settings_tab"));
+    if (!linked || !current) return;
+    const reason = current.personal ? null : settingsReason(current);
+    if (current.personal || reason) {
+      setViewParam("settings_tab", null);
+      if (reason) toast(reason, "info");
+      return;
+    }
+    setSettingTab(linked);
+    setSetting(current);
+  }, [current?.namespace]);
   // The select's order; beside the tree there is no select.
   const ordered = useMemo(() => (besideTree ? [] : treeOrder(rows ?? [])), [rows, besideTree]);
   // A phone gets the path as one back button in the select's row, and no chips.
   const phone = useMedia(PHONE_QUERY);
-  // Above the top of a collection's path: the header's namespace, else the user's own files,
-  // the places that list the top-level collections.
-  const own = (rows ?? []).find((c) => c.personal);
-  const home =
-    namespace !== null
-      ? { label: namespaceLabel(namespace), collection: null, open: () => onPick(null) }
-      : own
-        ? { label: collectionTitle(own), collection: own.namespace, open: () => onPick(own.namespace) }
-        : undefined;
   const parents = useMemo(() => (rows ?? []).filter(canHold), [rows]);
 
   const onDelete = async (c: CollectionEntry) => {
@@ -336,7 +349,7 @@ export function LibraryCollections({
       // The titles and places other pages show come from one shared read.
       invalidateSharedCollections();
       if (r.erasure_status && r.erasure_status !== "completed") {
-        // `in_progress`: another run of the erasure is still at work, and nothing failed.
+        // `in_progress`: another run is at work, or the recovery worker resumes this one.
         const erasing = r.erasure_status === "in_progress" ? "is still running" : "is being retried";
         toast(`Deleted ${collectionTitle(c)}; erasing what it held ${erasing}`, "info", {
           detail: `erasure ${r.erasure_id}`,
@@ -359,13 +372,16 @@ export function LibraryCollections({
   };
   // What the place shown is, behind the info button on the place line (and the role, which
   // a phone has no room to print).
+  const address = all || opening ? null : (current?.namespace ?? namespace);
   const about = all
-    ? "The documents of every place you read, each saying where it lives."
-    : current
-      ? current.personal
-        ? "Your own files: no one else's grants reach them."
-        : `${roleLabel(current.role)} of a collection: only its members read it${current.parent ? `, with everyone who reaches ${parentShown(current.parent)}` : ""}. Agents search it at its address ${current.namespace}.`
-      : `${namespace === null ? "" : "The namespace picked at the top. "}A collection is a shelf of documents that only its members read; agents search the ones they can read.`;
+    ? "Browse the selected namespace and your readable collections together. Open one to manage its sources or sharing."
+    : isAuthDisabled()
+      ? OPEN_SERVER_READERS
+      : current
+        ? current.personal
+          ? "My files is your private collection. To share a document, move it to a shared collection."
+          : `Your role is ${roleLabel(current.role)}. Members can read this collection.${current.parent ? ` All grants on ${parentShown(current.parent)} carry over here except public access.` : ""}`
+        : "A collection groups documents for people who need the same access. Create one to share a set of documents separately.";
   const shownRef = useRef<string | null>(null);
   shownRef.current = current?.namespace ?? null;
   // My files and the namespace have no path; beside the tree no select names them either, so
@@ -378,20 +394,37 @@ export function LibraryCollections({
     return namespaceLabel(namespace);
   };
   const lineName = placeName();
+  const namespaceRole = !current && !all && !opening && namespace ? <RoleChip namespace={namespace} /> : null;
   // Whether rows are still drawn (the tree keeps the last answer through a reload too; the
   // select's rows go with it): a failure then is a failed refresh.
   const rowsDrawn = !!(besideTree ? collections.kept : rows);
   // The collection shown, not My files: it has a path, members and a menu.
   const collection = current && !current.personal ? current : null;
+  // A shut item names `collection.role`: the server's answer for this token, capped as the
+  // gate caps it, so a scoped or delegated token reads the role it acts as (`needsRole`).
   const items: RowMenuItem[] = [];
   if (collection) {
+    if (phone && makes) {
+      items.push({ label: "New collection", icon: "plus", onSelect: () => setCreating(true) });
+    }
     if (onTakeUp && collection.in_sessions === false && !takenUp?.has(collection.namespace)) {
       items.push({ label: docsText("ui.sessions.take_up"), icon: "check", onSelect: () => onTakeUp(collection) });
     }
+    // Its settings' tabs: for its admin.
+    items.push({
+      label: "Settings…",
+      icon: "gear",
+      reason: settingsReason(collection),
+      onSelect: () => {
+        setSettingTab(undefined);
+        setSetting(collection);
+      },
+    });
     items.push({
       label: "Budget…",
       icon: "pie-chart",
-      reason: collection.role === "admin" ? null : needsRole("admin", collectionTitle(collection)),
+      reason:
+        collection.role === "admin" ? null : needsRole("admin", collectionTitle(collection), whoami, collection.role),
       onSelect: () => setBudgeting(collection),
     });
     // A shared collection's suites open from here: the sidebar's entry opens the picked
@@ -401,18 +434,34 @@ export function LibraryCollections({
       icon: "double-check",
       reason:
         collection.role !== "admin"
-          ? needsRole("admin", collectionTitle(collection))
+          ? needsRole("admin", collectionTitle(collection), whoami, collection.role)
           : picked
             ? null
             : NO_NAMESPACE_PICKED,
       onSelect: () => navigate("admin:suites", { query: suitesQuery(collection.namespace) }),
+    });
+    // Its decision sample's labelling, on the same page: for a writer of the collection.
+    items.push({
+      label: "Decision labelling",
+      icon: "pencil",
+      reason:
+        collection.role !== "admin" && collection.role !== "writer"
+          ? needsRole("writer", collectionTitle(collection), whoami, collection.role)
+          : picked
+            ? null
+            : NO_NAMESPACE_PICKED,
+      onSelect: () =>
+        navigate("admin:suites", {
+          query: suitesQuery(collection.namespace, { suites_tab: "decision_labelling" }),
+        }),
     });
     // Every member reads the rules; only an admin who is a person changes them.
     items.push({ label: docsText("ui.review.menu_rules"), icon: "lock", onSelect: () => setRuling(collection) });
     items.push({
       label: docsText("ui.review.menu_protect_all"),
       icon: "lock",
-      reason: collection.role === "admin" ? null : needsRole("admin", collectionTitle(collection)),
+      reason:
+        collection.role === "admin" ? null : needsRole("admin", collectionTitle(collection), whoami, collection.role),
       onSelect: () => setProtecting(collection),
     });
     if (collection.role === "admin") {
@@ -427,7 +476,7 @@ export function LibraryCollections({
   }
 
   return (
-    <div className="mb-2 space-y-2 sm:mb-4">
+    <div className="mb-1 sm:mb-2 space-y-2">
       {/* One row at the widths the list budget measures, so the documents start where the list
           rules want them: the path leads it (on a phone, one back button). Narrower, it wraps. */}
       <div className="flex flex-wrap items-center gap-2">
@@ -437,20 +486,13 @@ export function LibraryCollections({
             byName={byName}
             repeated={repeated}
             truncated={collections.truncated}
-            home={home}
             onPick={onPick}
             named={besideTree}
           />
         )}
-        {lineName && <span className="text-sm">{lineName}</span>}
+        {lineName && <span className="min-w-0 truncate font-semibold text-sm">{lineName}</span>}
         {phone && collection && (
-          <CollectionBack
-            current={collection}
-            byName={byName}
-            truncated={collections.truncated}
-            home={home}
-            onPick={onPick}
-          />
+          <CollectionBack current={collection} byName={byName} truncated={collections.truncated} onPick={onPick} />
         )}
         {!besideTree && (
           <Select
@@ -481,6 +523,7 @@ export function LibraryCollections({
             ))}
           </Select>
         )}
+        {!phone && namespaceRole}
         {current && (
           <span className="hidden shrink-0 text-sm text-text-muted sm:inline">{roleLabel(current.role)}</span>
         )}
@@ -490,7 +533,15 @@ export function LibraryCollections({
             <IconButton icon="info-in-circle" size="xs" label="About this place" />
           </PopoverTrigger>
           <Popover.Content align="end" className="w-[min(320px,90vw)] text-sm">
-            {about}
+            {phone && namespaceRole}
+            <p className="wrap-anywhere">{about}</p>
+            {address && (
+              <div className="mt-3 space-y-2">
+                <p className="text-xs text-text-muted">Use this namespace in the CLI, API or SDK.</p>
+                <code className="block wrap-anywhere">{address}</code>
+                <CopyButton key={address} label="Copy namespace" text={address} />
+              </div>
+            )}
           </Popover.Content>
         </Popover>
         {collection && items.length > 0 && <RowMenu name={collectionTitle(collection)} items={items} />}
@@ -505,8 +556,8 @@ export function LibraryCollections({
             onPick={onPick}
           />
         )}
-        {/* Its words only where there is room; a phone shows the plus. */}
-        {!besideTree && makes && (
+        {/* On a phone the collection menu takes this action when there is one. */}
+        {!besideTree && makes && !(phone && collection) && (
           <Button
             type="secondary"
             htmlType="button"
@@ -536,6 +587,22 @@ export function LibraryCollections({
             Load collections again
           </Button>
         </p>
+      )}
+      {setting && (
+        <Suspense fallback={null}>
+          <CollectionSettingsDialog
+            key={`${org}/${setting.namespace}`}
+            org={org}
+            collection={setting}
+            open
+            initialTab={settingTab}
+            onOpenChange={(open) => {
+              if (open) return;
+              setSetting(null);
+              setViewParam("settings_tab", null);
+            }}
+          />
+        </Suspense>
       )}
       {budgeting && (
         <Suspense fallback={null}>

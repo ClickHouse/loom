@@ -17,9 +17,11 @@ import socket
 import subprocess
 import sys
 import time
+import urllib.error
 import zipfile
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
+from email.message import Message
 from pathlib import Path
 from typing import Any
 
@@ -30,9 +32,10 @@ from server.cli._apply import APPLY_HINT
 from server.cli._ingest_http import ledger_mark, ledger_reader
 from server.cli._ingest_off_record import (
     LEDGER_ONLY,
-    LEDGER_UNREADABLE,
+    LEDGER_UNNAMED,
     NOT_DURABLE,
     LedgerMark,
+    LedgerUnread,
     ledger_scope,
 )
 from server.cli._ingest_sessions import (
@@ -44,6 +47,7 @@ from server.cli._ingest_sessions import (
     recording_off_line,
     undo_line,
 )
+from server.cli._transcript_exports import ExportTurn
 from server.cli._transcripts import opencode
 from server.cli._transcripts.model import SessionInfo, format_bytes
 from server.cli._transcripts.sqlite_read import StoreTooLarge, read_store
@@ -52,7 +56,7 @@ from server.cli.dispatch import dry_run_hint
 from tests.unit.cli_commands import session_of
 from tests.unit.cli_notes import NOTED, carrying, in_calls, run_notes_of
 from tests.unit.login_session import bearer_server, empty_home, jwt, refreshes, sign_in
-from tests.unit.transcript_fakes import Server, http_error
+from tests.unit.transcript_fakes import Resp, Server, http_error
 from tests.unit.transcript_source_fixtures import (
     clean_client_env,
     copilot_events,
@@ -306,7 +310,7 @@ def test_dry_run_lists_sessions_per_project_with_size_date_and_target(
     g1_day = _day(now - timedelta(hours=2, seconds=-1))
     c1_day = _day(now - timedelta(hours=3, seconds=-1))
     assert _out(capsys) == [
-        "target: namespace n: your own namespace: only you read these sessions",
+        "target: namespace n: your own namespace: you, anyone you gave access to it and the organisation's admins can read these sessions",
         "off-the-record marks: run ledgers of n and coding (where the coding-agent plugin records)",
         "/work/lib  (1 sessions)",
         f"  codex  x1  {x1_day}  2 turns  {format_bytes(x1.stat().st_size)}",
@@ -327,7 +331,8 @@ def test_who_reads_own_namespace(
     write_claude_session(home, "c1", TURNS)
     assert _run("--discover", *LISTED) == 0
     assert (
-        _out(capsys)[0] == "target: namespace n: your own namespace: only you read these sessions"
+        _out(capsys)[0]
+        == "target: namespace n: your own namespace: you, anyone you gave access to it and the organisation's admins can read these sessions"
     )
     assert srv.posted("grants.list") == []
 
@@ -1069,7 +1074,8 @@ def test_ledger_unreadable_skips_plugin_sessions(
     write_claude_session(home, "s1", FOUR)
     _with_gemini(home)
     srv.run_list_refused = {"n"}
-    _assert_skipped_whole(srv, capsys, LEDGER_UNREADABLE)
+    unread = "the run ledger of namespace 'n' could not be read to check for off-the-record marks"
+    _assert_skipped_whole(srv, capsys, unread)
 
 
 def test_ledger_waits_out_a_429(
@@ -1112,6 +1118,8 @@ def test_plugin_namespace_unreadable_skips_plugin_sessions(
     monkeypatch: pytest.MonkeyPatch,
     cause: str,
 ) -> None:
+    """Fails when a session whose plugin ledger cannot be read is imported, or its skip
+    does not name the namespace it could not read, or why no namespace was read."""
     src = write_claude_session(home, "s1", FOUR)
     _with_gemini(home)
     if cause == "refused":
@@ -1124,7 +1132,12 @@ def test_plugin_namespace_unreadable_skips_plugin_sessions(
         )
     assert _run("--discover", *APPLY) == 0
     out = capsys.readouterr().out
-    assert f"claude-code s1: skipped: {LEDGER_UNREADABLE}" in out
+    why = {
+        "refused": "the run ledger of namespace 'coding' could not be read to check for "
+        "off-the-record marks",
+        "project_scope_unknown": LEDGER_UNNAMED,
+    }[cause]
+    assert f"claude-code s1: skipped: {why}" in out
     assert {b["thread_id"] for b in srv.posted("conversation.import")} == {"g1"}
 
 
@@ -1142,6 +1155,7 @@ def test_plugin_namespace_unreadable_skips_plugin_sessions(
         ({}, {}, {"namespaces": ["*", "c"]}, "", ("t", "c")),
         ({}, {}, {}, "", ("t", "coding")),
         ({"LOOM_PROJECT_SCOPE": "namespace"}, {}, {}, "/work/app/sub", ("t", "sub")),
+        ({"LOOM_PROJECT_SCOPE": "namespace"}, {}, {}, "/work/My_Sub", ("t", "my-sub", "My_Sub")),
         ({"LOOM_PROJECT_SCOPE": "namespace"}, {}, {}, "", None),
         ({"LOOM_NAMESPACE": "t"}, {}, {}, "", ("t",)),
     ],
@@ -1151,6 +1165,7 @@ def test_plugin_namespace_unreadable_skips_plugin_sessions(
         "claim",
         "coding",
         "project_scope",
+        "project_scope_slug",
         "project_scope_unknown",
         "same_as_target",
     ],
@@ -1172,6 +1187,38 @@ def test_ledger_namespaces_follow_the_plugin_resolution(
     if env.get("LOOM_PROJECT_SCOPE"):
         scope = ledger_scope("t", home=home, env=named, claims=claims)
         assert scope.namespaces(project) == ("t", "named")
+        # The plugin writes to a name it is given as given.
+        spaced = {**env, "LOOM_PROJECT_NAME": "My App"}
+        scope = ledger_scope("t", home=home, env=spaced, claims=claims)
+        assert scope.namespaces(project) == ("t", "My App")
+
+
+@pytest.mark.parametrize(
+    ("folder", "want"),
+    [("My_App", "my-app"), ("app", "app"), ("日本", "p-cf2abf0c5b"), ("--", "p-d8156bae0c")]
+    # The cut comes after the trim, so it may end on a hyphen, as the plugin's does.
+    + [("a" * 127 + "_x", "a" * 127 + "-")],
+)
+def test_a_project_folder_names_a_namespace_of_the_rule(folder: str, want: str) -> None:
+    """The plugin's `projectNamespace` gives the same: a folder name with no ASCII letter or
+    digit takes a hash of itself, so two of them do not share one namespace."""
+    from server.cli._ingest_off_record import project_namespace
+
+    assert project_namespace(folder) == want
+
+
+def test_a_session_recorded_under_the_folders_own_name_is_still_checked(
+    home: Path, srv: Server, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A session the plugin recorded under the folder's name as given, before it slugged
+    the name, is still checked against that ledger."""
+    monkeypatch.setenv("LOOM_PROJECT_SCOPE", "namespace")
+    write_claude_session(home, "s1", FOUR, cwd="/work/My_App")
+    srv.runs = {"My_App": {"s1": [{"metadata": {"off_record": True, "off_record_spans": 1}}]}}
+    assert _run("--discover", "--namespace", "history", "--token", TOKEN, "--apply") == 0
+    assert f"[1/1] claude-code s1: skipped: {LEDGER_ONLY}" in _out(capsys)
+    assert srv.posted("conversation.import") == []
+    assert [b["namespace"] for b in srv.posted("run.list")] == ["history", "my-app", "My_App"]
 
 
 def test_ledger_scope_is_resolved_once_and_named_as_checked(
@@ -1225,7 +1272,16 @@ def test_ledger_with_no_runs_is_not_off(srv: Server) -> None:
     read = ledger_reader("http://x", "o", ("n", "m"), {})
     srv.runs["m"] = {"s1": [{"metadata": {"off_record_spans": 5}}]}
     assert read("s1") == LedgerMark(off=True, spans=5)
-    assert ledger_reader("http://x", "o", None, {})("s1") is None
+    assert ledger_reader("http://x", "o", None, {})("s1") == LedgerUnread("")
+
+
+def test_the_ledger_reader_names_the_namespace_it_could_not_read(srv: Server) -> None:
+    """Fails when an unread ledger reads as a mark, or names another namespace than the
+    first one that could not be read."""
+    srv.runs = {"n": {"s1": [{"metadata": {"off_record_spans": 1}}]}}
+    srv.run_list_refused = {"My App", "m"}
+    read = ledger_reader("http://x", "o", ("n", "My App", "m"), {})
+    assert read("s1") == LedgerUnread("My App")
 
 
 def test_ledger_full_page_bad_value_or_wildcard_session_is_unreadable(srv: Server) -> None:
@@ -1427,7 +1483,7 @@ def test_a_window_carries_the_plugins_project_and_repo_tags(
     it the facts are tied to no repository, and the kept turns carry no
     `metadata.repo` for session search to keep to). A folder that is gone gets
     neither."""
-    from server.code.domain.index.remote import repo_tag
+    from server.code.domain.index.remote import reference_tag
 
     checkout, local, plain = tmp_path / "app", tmp_path / "local", tmp_path / "notes"
     (checkout / "src").mkdir(parents=True)
@@ -1445,11 +1501,80 @@ def test_a_window_carries_the_plugins_project_and_repo_tags(
     batch = srv.posted("conversation.import")[0]["metadata"]["import_batch"]
     tags = {b["session_id"]: b["extra_tags"] for b in _queued(srv)}
     assert tags == {
-        "s1": ["source:claude-code", "project:app", repo_tag(remote), f"import-batch:{batch}"],
+        "s1": ["source:claude-code", "project:app", reference_tag(remote), f"import-batch:{batch}"],
         "s2": ["source:claude-code", "project:local", f"import-batch:{batch}"],
         "s3": ["source:claude-code", "project:notes", f"import-batch:{batch}"],
         "x1": ["source:codex", f"import-batch:{batch}"],
     }
+
+
+@pytest.mark.parametrize(
+    "remote",
+    [
+        "ci:made/up/more@git.example/acme/api",
+        "/srv/git/acme/api.git",
+        "ssh://ci%2Fteam@git.example/acme/api.git",
+        "[2001:db8::1]@git.example:acme/api.git",
+    ],
+)
+def test_a_window_from_a_checkout_whose_remote_names_no_repository_carries_its_project_tag_alone(
+    home: Path, srv: Server, tmp_path: Path, remote: str
+) -> None:
+    """Fails when an imported window carries a `repo:<id>` for a checkout whose remote
+    reduces with an `@` in a part, is a path on the machine, or holds a `/` or a square
+    bracket in the text before its host: such a remote names no host/owner/name, so the
+    window is tagged as one from a checkout with no remote."""
+    checkout = tmp_path / "api"
+    checkout.mkdir()
+    for argv in (["init", "-q"], ["remote", "add", "origin", remote]):
+        subprocess.run(["git", *argv], cwd=checkout, check=True, capture_output=True)
+    write_claude_session(home, "s1", _said(4), cwd=str(checkout))
+    assert _run("--discover", *EXTRACT) == 0
+    batch = srv.posted("conversation.import")[0]["metadata"]["import_batch"]
+    tags = {b["session_id"]: b["extra_tags"] for b in _queued(srv)}
+    assert tags == {"s1": ["source:claude-code", "project:api", f"import-batch:{batch}"]}
+
+
+def test_a_window_whose_shell_names_a_remote_with_a_bracket_before_its_host_carries_its_project_tag_alone(
+    home: Path, srv: Server, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an imported window carries a `repo:<id>` from a `LOOM_REPO_REMOTE`
+    that holds a square bracket in the text before its host, over a checkout whose
+    origin names a repository: the value names none, and the origin is not read in its
+    place."""
+    checkout = tmp_path / "api"
+    checkout.mkdir()
+    for argv in (["init", "-q"], ["remote", "add", "origin", "git@git.example:acme/api.git"]):
+        subprocess.run(["git", *argv], cwd=checkout, check=True, capture_output=True)
+    write_claude_session(home, "s1", _said(4), cwd=str(checkout))
+    monkeypatch.setenv("LOOM_REPO_REMOTE", "ssh://[2001:db8::1]@git.example:2222/acme/api.git")
+    monkeypatch.chdir(checkout)
+    assert _run("--discover", *EXTRACT) == 0
+    batch = srv.posted("conversation.import")[0]["metadata"]["import_batch"]
+    tags = {b["session_id"]: b["extra_tags"] for b in _queued(srv)}
+    assert tags == {"s1": ["source:claude-code", "project:api", f"import-batch:{batch}"]}
+
+
+def test_the_import_reads_no_other_remote_in_the_place_of_one_that_names_no_repository(
+    tmp_path: Path,
+) -> None:
+    """Fails when the import, in a checkout whose `upstream` holds a percent-encoded
+    `/` in the text before its host, takes the `repo:<id>` of the `origin` that follows
+    it, or of the host after the `@` of the `upstream`: the first remote with a URL is
+    the one read, and it names no repository."""
+    from server.cli import native_memory
+
+    for argv in (
+        ["init", "-q"],
+        ["remote", "add", "origin", "git@git.example:acme/api.git"],
+        ["remote", "add", "upstream", "ssh://ci%2Fteam@git.example/acme/api.git"],
+    ):
+        subprocess.run(["git", *argv], cwd=tmp_path, check=True, capture_output=True)
+    assert native_memory.checkout_remote(tmp_path, {}) == ""
+    subprocess.run(
+        ["git", "remote", "remove", "upstream"], cwd=tmp_path, check=True, capture_output=True
+    )
+    assert native_memory.checkout_remote(tmp_path, {}) == "git@git.example:acme/api.git"
 
 
 def test_the_import_reads_a_checkouts_remote_without_the_user_info_of_its_url(
@@ -1485,7 +1610,7 @@ def test_a_window_from_a_checkout_whose_remote_holds_user_info_carries_the_repos
     with its user info: for a user name that holds `@` that is another id than the one
     the plugins stamp on a capture from the same checkout
     (integrations/claude-code-plugin/tests/repo-identity.test.mjs holds the same id)."""
-    from server.code.domain.index.remote import repo_tag
+    from server.code.domain.index.remote import reference_tag
 
     checkout = tmp_path / "api"
     checkout.mkdir()
@@ -1495,7 +1620,7 @@ def test_a_window_from_a_checkout_whose_remote_holds_user_info_carries_the_repos
     write_claude_session(home, "s1", _said(4), cwd=str(checkout))
     assert _run("--discover", *EXTRACT) == 0
     tags = {b["session_id"]: b["extra_tags"][1:3] for b in _queued(srv)}
-    assert repo_tag("https://git.example/acme/api.git") == "repo:f838eeb29e"
+    assert reference_tag("https://git.example/acme/api.git") == "repo:f838eeb29e"
     assert tags == {"s1": ["project:api", "repo:f838eeb29e"]}
 
 
@@ -1506,7 +1631,7 @@ def test_the_shells_project_name_and_repo_remote_name_the_checkout_the_run_start
     checkout it is in (direnv), tags the windows of every project a `--discover` run
     takes, or of a repository nested inside that checkout: their memories would be tied
     to that one project and repository. A subfolder of the checkout takes them."""
-    from server.code.domain.index.remote import repo_tag
+    from server.code.domain.index.remote import reference_tag
 
     remotes = {
         "here": "git@github.com:acme/here.git",
@@ -1527,10 +1652,10 @@ def test_the_shells_project_name_and_repo_remote_name_the_checkout_the_run_start
     assert _run("--discover", *EXTRACT) == 0
     tags = {b["session_id"]: b["extra_tags"][1:3] for b in _queued(srv)}
     assert tags == {
-        "here": ["project:renamed", repo_tag(override)],
-        "src": ["project:renamed", repo_tag(override)],
-        "there": ["project:there", repo_tag(remotes["there"])],
-        "lib": ["project:lib", repo_tag(remotes["here/vendor/lib"])],
+        "here": ["project:renamed", reference_tag(override)],
+        "src": ["project:renamed", reference_tag(override)],
+        "there": ["project:there", reference_tag(remotes["there"])],
+        "lib": ["project:lib", reference_tag(remotes["here/vendor/lib"])],
     }
 
 
@@ -2853,8 +2978,13 @@ def test_nothing_in_a_tool_directory_changes(home: Path, srv: Server) -> None:
     assert _state(home) == before
 
 
-def _session_send(sender: str, base: str, headers: dict[str, str]) -> tuple[int, dict[str, Any]]:
-    """Send one call through `post_op` or `post_turn`: (its exit code, the answer)."""
+# What `post_turn` answers after its exit code and the answer, for a request it built.
+_BUILT: dict[str, tuple[bool, ...]] = {"post_op": (), "post_turn": (True,)}
+
+
+def _session_send(sender: str, base: str, headers: dict[str, str]) -> tuple[Any, ...]:
+    """Send one call through `post_op` or `post_turn`: (its exit code, the answer), and
+    for `post_turn` whether a request was built."""
     if sender == "post_op":
         reply = _ingest_http.post_op(base, headers, "run.list", {}, timeout=1)
         return reply.rc, reply.body
@@ -2867,8 +2997,8 @@ def test_a_call_that_fails_names_the_server_without_a_credential(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Fails when the line of a call that got no answer, or of a server that lacks an
-    op, holds the `user:password@`, the query or the fragment of the server's address."""
-    base = "https://robot:s3cret@loom.example/base?key=word#frag"
+    op, holds the query or the fragment of the server's address."""
+    base = "https://loom.example/base?key=word#frag"
     headers = {"Content-Type": "application/json"}
 
     def urlopen(req: Any, timeout: float = 0) -> Any:
@@ -2881,7 +3011,7 @@ def test_a_call_that_fails_names_the_server_without_a_credential(
     monkeypatch.setattr(_client, "open_request", urlopen)
     reply = _ingest_http.post_op(base, headers, "run.list", {}, timeout=1)
     assert reply.error == "no answer from https://loom.example/base within 1 s (TimeoutError)"
-    assert _session_send("post_turn", base, headers) == (1, {})
+    assert _session_send("post_turn", base, headers) == (1, {}, True)
     assert _ingest_http.checked_ops(base, headers, "run.list", "listing runs") == (4, {})
     assert capsys.readouterr().err.splitlines() == [
         "ERROR: thread t turn 0: no answer from https://loom.example/base "
@@ -2904,13 +3034,56 @@ def test_a_call_no_request_is_built_for_names_its_reason_by_class_alone(
 
     monkeypatch.setattr(socket, "getaddrinfo", refuse)
     monkeypatch.setattr(socket, "create_connection", refuse)
-    base = "https://robot:s3cret@loom.example"
+    base = "http://loom.example/a b"
     headers = {"Content-Type": "application/json"}
     reason = "no request can be sent to this address (InvalidURL)"
     reply = _ingest_http.post_op(base, headers, "run.list", {}, timeout=1)
     assert (reply.status, reply.body, reply.error, reply.rc) == (0, {}, reason, 7)
-    assert _session_send("post_turn", base, headers) == (7, {})
+    assert _session_send("post_turn", base, headers) == (7, {}, False)
     assert capsys.readouterr().err == f"ERROR: thread t turn 0: {reason}\n"
+
+
+def test_a_call_to_an_address_with_a_credential_is_refused_before_a_request_is_built(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a call to an address that holds a `user:password@` reaches the
+    opener, or ends other than with the refusal, which holds no part of the credential."""
+
+    def opened(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("the call reached the opener")
+
+    monkeypatch.setattr(_client, "open_request", opened)
+    base = "https://robot:s3cret@loom.example/base"
+    headers = {"Content-Type": "application/json"}
+    refusal = "https://loom.example/base: give the server's address alone, without user:password@"
+    reply = _ingest_http.post_op(base, headers, "run.list", {}, timeout=1)
+    assert (reply.status, reply.body, reply.error, reply.rc) == (0, {}, refusal, 7)
+    assert _session_send("post_turn", base, headers) == (7, {}, False)
+    assert capsys.readouterr().err == f"ERROR: thread t turn 0: {refusal}\n"
+
+
+def test_an_import_stopped_by_a_network_error_prints_the_undo_line(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when an import whose post was built and then met a network error ends
+    without the undo line: a connection can break after the server stored the turn."""
+
+    def broken(req: Any, timeout: float = 0) -> Any:
+        raise urllib.error.URLError("connection reset")
+
+    monkeypatch.setattr(_client, "open_request", broken)
+    target = _ingest_sessions.ImportTarget(
+        "https://loom.example", {}, "acme", "docs", "bot", "imp_0123456789abcdef"
+    )
+    tally = _ingest_sessions.Tally()
+    turn = ExportTurn("user", "hello", "m1", None)
+    _ingest_sessions.import_turns(
+        target, thread_id="t", turns=[turn], source="", use_import=True, tally=tally
+    )
+    assert (tally.rc, tally.maybe_stored, tally.written) == (7, True, 0)
+    assert _ingest_sessions.finish_import(target, tally, "done", use_import=True) == 7
+    out = capsys.readouterr().out.splitlines()
+    assert len(out) == 1 and out[0].startswith("undo: loom ingest-transcript --undo imp_")
 
 
 @pytest.mark.parametrize("sender", ["post_op", "post_turn"])
@@ -2925,9 +3098,9 @@ def test_a_sessions_401_is_refreshed_once_and_the_headers_keep_the_new_token(
     asked = refreshes(monkeypatch)
     seen = bearer_server(monkeypatch, {"T2"}, b'{"stored": 1}')
     headers = {"Content-Type": "application/json", "Authorization": f"Bearer {token}"}
-    assert _session_send(sender, args.server_url, headers) == (0, {"stored": 1})
+    assert _session_send(sender, args.server_url, headers) == (0, {"stored": 1}, *_BUILT[sender])
     assert headers["Authorization"] == "Bearer T2"
-    assert _session_send(sender, args.server_url, headers) == (0, {"stored": 1})
+    assert _session_send(sender, args.server_url, headers) == (0, {"stored": 1}, *_BUILT[sender])
     assert [bearer for _url, bearer in seen] == ["T1", "T2", "T2"] and len(asked) == 1
 
 
@@ -2944,13 +3117,77 @@ def test_a_second_401_after_the_refresh_is_exit_code_six(
     asked = refreshes(monkeypatch)
     seen = bearer_server(monkeypatch, set())
     headers = {"Content-Type": "application/json", "Authorization": f"Bearer {token}"}
-    assert _session_send(sender, args.server_url, headers) == (6, {})
+    assert _session_send(sender, args.server_url, headers) == (6, {}, *_BUILT[sender])
     assert [bearer for _url, bearer in seen] == ["T1", "T2"] and len(asked) == 1
     # A token that is no session's is sent once, as it was.
     minted = {"Content-Type": "application/json", "Authorization": "Bearer minted"}
-    assert _session_send(sender, args.server_url, minted) == (6, {})
+    assert _session_send(sender, args.server_url, minted) == (6, {}, *_BUILT[sender])
     assert minted["Authorization"] == "Bearer minted" and len(seen) == 3 and len(asked) == 1
     capsys.readouterr()
+
+
+def _refused(code: str, **detail: Any) -> urllib.error.HTTPError:
+    """A 429 that names its `code` and `detail` in Loom's error envelope."""
+    body = json.dumps({"detail": {"code": code, "message": "retry shortly", **detail}})
+    return urllib.error.HTTPError(
+        "https://loom.example", 429, "Too Many Requests", Message(), io.BytesIO(body.encode())
+    )
+
+
+def _answering(monkeypatch: pytest.MonkeyPatch, *answers: Any) -> list[str]:
+    """Answer each call with the next of `answers`, raising an exception; the URLs sent."""
+    queue, sent = list(answers), []
+
+    def urlopen(req: Any, timeout: float = 0) -> Any:
+        sent.append(req.full_url)
+        answer = queue.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(_client, "open_request", urlopen)
+    return sent
+
+
+# A request pool's refusal of a batch call before the pool is full.
+_SHED = {"reason": "requests", "criticality": "batch", "retry_after_s": 3}
+
+
+@pytest.mark.parametrize("sender", ["post_op", "post_turn"])
+def test_a_call_the_request_pool_refused_is_sent_once_more_after_its_wait(
+    monkeypatch: pytest.MonkeyPatch, sleeps: list[float], sender: str
+) -> None:
+    """Fails when a turn the server's request pool refused before it ran (a 429
+    `SERVER_BUSY` that names its `criticality`, which `conversation.import` meets once
+    the pool holds the batch share) stops the import, or is sent again before the wait
+    the refusal names."""
+    sent = _answering(monkeypatch, _refused("SERVER_BUSY", **_SHED), Resp({"stored": 1}))
+    headers = {"Content-Type": "application/json"}
+    reply = _session_send(sender, "https://loom.example", headers)
+    assert reply == (0, {"stored": 1}, *_BUILT[sender])
+    assert sleeps == [3.0] and len(sent) == 2
+
+
+def test_a_second_refusal_and_a_rate_limit_are_the_callers(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], sleeps: list[float]
+) -> None:
+    """Fails when a turn the request pool refuses twice is sent a third time, or when a
+    429 that names no `criticality` (a rate limit, which `ledger_mark` waits out on its
+    own) is sent again by the opener, or reaches its caller without its envelope."""
+    base, headers = "https://loom.example", {"Content-Type": "application/json"}
+    sent = _answering(
+        monkeypatch,
+        _refused("SERVER_BUSY", **_SHED),
+        _refused("SERVER_BUSY", **_SHED),
+        _refused("RATE_LIMITED", retry_after_s=3),
+    )
+    assert _session_send("post_turn", base, headers) == (6, {}, True)
+    limited = _ingest_http.post_op(base, headers, "run.list", {}, timeout=1)
+    assert (limited.status, limited.error) == (429, "HTTP 429 RATE_LIMITED: retry shortly")
+    assert sleeps == [3.0] and len(sent) == 3
+    assert capsys.readouterr().err == (
+        "ERROR: thread t turn 0 failed: HTTP 429 SERVER_BUSY: retry shortly\n"
+    )
 
 
 # ---- the notes of a run's answers ---------------------------------------------------------
@@ -3072,3 +3309,26 @@ def test_an_interrupted_import_ends_with_the_notes_of_the_turns_it_sent(
     assert noted[:2] == (rc, out)
     assert carrying(noted[3], "degraded", "zz_part") == 3
     assert noted[2] == run_notes_of(noted[3])
+
+
+def test_capabilities_follow_a_cut_catalogue_to_its_last_page(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the ops a catalogue cut to its budget left out are not read through its
+    `next_cursor`, or when a page whose cursor does not read on is followed."""
+    pages = {
+        None: {"ops": [{"name": "a.one", "request_fields": ["x"]}], "next_cursor": "a.one"},
+        "a.one": {"ops": [{"name": "b.two", "request_fields": ["y"]}], "next_cursor": "a.one"},
+    }
+    sent: list[str | None] = []
+
+    def post_op(
+        base: str, headers: dict[str, str], op: str, body: dict[str, Any], *, timeout: float
+    ) -> _ingest_http.OpReply:
+        sent.append(body.get("cursor"))
+        return _ingest_http.OpReply(200, pages[body.get("cursor")], "", 0)
+
+    monkeypatch.setattr(_ingest_http, "post_op", post_op)
+    fields, r = _ingest_http.capabilities("http://loom.example.com", {})
+    assert fields == {"a.one": {"x"}, "b.two": {"y"}} and r.rc == 0
+    assert sent == [None, "a.one"]

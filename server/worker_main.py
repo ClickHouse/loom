@@ -1,14 +1,20 @@
 """The workers child's composition root, as `server/main.py` is the serving
-process's: `python -m server.worker_main --lease-fd N --alive-fd M`, started by
+process's: `python -P -m server.worker_main --lease-fd N --alive-fd M`, started by
 `server.workers.child.ChildWorkers`.
 
 It runs the supervisor and only what the workers use: the ClickHouse client,
 the provider configuration (and the participant row a provider transition
 waits for), the event emitter, the tracker and repository registries, the
-provisioned source workers' directory and the similarity gates, and, with `LOOM_CELL`
-set, the cell's own rows (its passes verify tokens) and its cell heartbeat
-(`instances.start_cell_heartbeat`). No port, no instance row, no migrations, no token
-state.
+provisioned source workers' directory, the similarity gates, the revocation list and the
+signing keyring (the reminder pass tells from the list who can act, a crawl turn judges
+its registration's signing authority on the keyring, and the security canary signs its
+round's tokens with it), with `LOOM_CELL` set the
+cell's own rows (its passes verify tokens), and under the Postgres authority its cell
+heartbeat (`instances.start_cell_heartbeat`), whatever `LOOM_CELL` says: the row carries its
+provider participant id, by which the `loom cell` commands count it as writing from this
+Postgres. It reads the live replicas every heartbeat interval (`instances.start_live_reads`),
+which its passes ask before they write what an older build cannot erase. No port, no
+instance row, no migrations, no grant watermark, no label scope loader.
 """
 
 from __future__ import annotations
@@ -22,7 +28,7 @@ import threading
 from typing import Any
 
 from server import boot
-from server.core import instances, retirement
+from server.core import instances, pg, retirement
 from server.knowledge.app.mcp_worker_runtime import source_worker_runtime
 from server.settings import settings
 from server.workers import child, leader
@@ -45,7 +51,7 @@ async def _start_services(ch: Any) -> list[asyncio.Task[None]]:
     from server.core.background import register_buffer_drainer
     from server.core.ch import query_tag, set_query_tag
     from server.core.model_work_gate import get_model_work_gate
-    from server.insights.app.provider_runtime import load_active_configuration, refresh_loop
+    from server.live.app import egress_hosts
     from server.observability import get_emitter
     from server.tracker.app import registry_sources
 
@@ -58,16 +64,23 @@ async def _start_services(ch: Any) -> list[asyncio.Task[None]]:
     # `with`, not set_query_tag: the supervisor and the shutdown run in this context after.
     with query_tag("boot.workers_child"):
         register_buffer_drainer("boot-writes", boot.drain_writes)
-        await load_active_configuration()
+        track = retirement.get_gate().track
+        tasks = await boot.open_sealed_values()
         await get_emitter().start()
         await registry_sources.refresh_db_sources(force=True, ch=ch)
+        # The reminder pass tells who can act from this process's revocation list, a crawl
+        # turn judges its registration's signing authority on its signing keyring, and the
+        # security canary signs with that keyring: the child reads both before a pass
+        # starts and keeps both current.
+        tasks += [track(task) for task in await boot.start_token_snapshots()]
         if not get_model_work_gate().closed:
             await boot.calibrate_similarity_gates()
-        track = retirement.get_gate().track
-        tasks = [
-            track(asyncio.create_task(refresh_loop(), name="provider-configuration-refresh")),
+        tasks += [
+            track(boot.start_configuration_refresh()),
             track(asyncio.create_task(_trackers(), name="loom-tracker-sources-refresh")),
             track(await repo_registry.start_refresher(ch)),
+            # The live source re-check vets the hosts the org's approved specs list.
+            track(await egress_hosts.start_refresher(ch)),
             # The workers read LIVE settings too: their passes see the deployment's overrides.
             track(boot.start_runtime_overrides()),
         ]
@@ -164,7 +177,12 @@ async def _serve(fd: int, alive_fd: int) -> None:
             # The passes verify tokens and judge the gate as the parent does: the child
             # reads the cell's rows itself.
             services += await boot.start_cell_state()
-            services.append(retirement.get_gate().track(await instances.start_cell_heartbeat()))
+        if pg.enabled():
+            # Outside a cell a failed first write is only logged, as later ones are.
+            heartbeat = await instances.start_cell_heartbeat(required=bool(settings.cell))
+            services.append(retirement.get_gate().track(heartbeat))
+        live = await instances.start_live_reads(ch)
+        services.append(retirement.get_gate().track(live))
         services += await _start_services(ch)
         supervisor = get_supervisor()
         # The source sync's worker copies read through the provisioned source workers; their

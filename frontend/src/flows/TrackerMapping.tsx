@@ -33,10 +33,10 @@ import {
 
 const TYPE_VALUES = [
   "fixes",
-  "related_to",
+  "references",
   "duplicate_of",
   "caused_by",
-  "backports",
+  "backport_of",
   "reverts",
   "github_pr",
   "github_issue",

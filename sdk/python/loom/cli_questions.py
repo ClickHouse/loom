@@ -10,7 +10,7 @@ them, read one, answer it or dismiss it.
   loom questions dismiss 1a2b3c4d --reason "Settled in the design review."
 
 The namespaces read are every namespace you can read that can hold questions, at most
-20: your token's first namespace, then the rest by name. `--namespace`, which repeats,
+20: your token's default namespace, then the rest by name. `--namespace`, which repeats,
 names them instead.
 
 `list`, the default, prints the open questions for you and for anyone, oldest first:
@@ -26,9 +26,10 @@ reaches a question answered a moment ago. An older question, or one closed in an
 inbox, needs its full id.
 
 `show` prints the question, its context, its options numbered with the recommended one
-marked, why it is recommended, its links and precedents, whom it is for, its status and
-its answer. While it is open, it says what an answer does and how to give one; in an
-agent's shell, that an answer from there is recorded as the agent's.
+marked, why it is recommended, its links and precedents, whom it is for, where it is kept
+when it is kept for you, its status and its answer. While it is open, it says what an
+answer does and how to give one; in an agent's shell, that an answer from there is
+recorded as the agent's.
 
 `answer` takes an option's id, the option's number as `show` prints it, `recommended`,
 or `other` with `--text` in your own words; `--note` is recorded as the decision's
@@ -82,6 +83,7 @@ from loom.cli_person import (
     table,
     terminal_width,
 )
+from loom.credentials import SERVER_HELP
 from loom.errors import AuthInsufficient, LoomError, NotAppliedError, NotFound
 from loom.fleet import Fleet, read_fleet
 from loom.questions import (
@@ -148,6 +150,15 @@ TEXT: Mapping[str, str] = {
     "run_ended": "Asking run ended",
     "pick": "Pick 1 to {n}, an option id, recommended or other.",
     "answered": "Answered {id}: {label}. Recorded as decision {key} in {namespace}.",
+    "answered_kept": "Answered {id}: {label}. Kept in your own scope; no decision was recorded.",
+    "answered_held": (
+        "Answered {id}: {label}. Kept with the question, for its readers; no decision was recorded."
+    ),
+    "answered_privately": "Answered privately: the answer holds something you may not read.",
+    "question_kept": (
+        "Kept in your own scope: you, the agents that act for you and the agent that asked read"
+        " this question."
+    ),
     "dismissed_now": "Dismissed {id}.",
     "was_dismissed": "This question was dismissed.",
     "closed": "This question is already {status}.",
@@ -175,7 +186,7 @@ def _session_options(p: argparse.ArgumentParser, *, on_subcommand: bool) -> None
     p.add_argument("--org", help="its org (default: the token's)", **keywords)
     p.add_argument(
         "--server",
-        help="server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+        help=SERVER_HELP,
         **keywords,
     )
     p.add_argument(
@@ -254,16 +265,18 @@ Action = Callable[[argparse.Namespace, "Agent", Fleet], Awaitable[int]]
 
 
 async def _run(args: argparse.Namespace, base_url: str | None, act: Action) -> int:
-    # The session's namespace is the token's first: `--namespace` names what is read.
+    # The session's namespace is the token's default: `--namespace` names what is read.
     session = argparse.Namespace(**{**vars(args), "namespace": None})
     try:
-        async with person_session(session, base_url, consumer=answer_consumer()) as agent:
+        async with person_session(
+            session, base_url, consumer=answer_consumer(), quiet=True
+        ) as agent:
             if (code := await require_op(agent, CMD, ANSWER_OP)) is not None:
                 return code
             fleet = await read_fleet(agent, agent.namespace, only=args.namespace or ())
             if fleet.namespaces and not args.namespace:
                 # Each read is sent from a namespace the membership list holds: the
-                # token's first when the rule keeps it. A `--namespace` value is
+                # token's default when the rule keeps it. A `--namespace` value is
                 # unchecked, so reads then stay on the token's, and the count leaves out
                 # a named namespace the caller cannot read.
                 agent.namespace = fleet.namespaces[0]
@@ -615,11 +628,17 @@ def _answer_line(question: Mapping[str, Any]) -> list[str]:
     answer = question["answer"]
     if not answer:
         return []
+    if answer.get("answered_privately"):
+        return [TEXT["answered_privately"]]
     decision = f"decision {answer['decision_key']} in {answer['decision_namespace']}"
     if question["status"] == "settled_by_precedent":
         return [_escaped(f"Settled by {decision}.")]
     via = answered_via_words(answer["answered_via"])
     said = ", ".join(part for part in (answer["label"] or answer["choice"], via) if part)
+    if not answer["decision_key"]:
+        # An answer drawn from per-item reads, kept with the question.
+        kept = "Kept in your own scope." if answer.get("kept") else "Kept with the question."
+        return [_escaped(f"Answer: {said}. {kept}")]
     return [_escaped(f"Answer: {said}. Recorded as {decision}.")]
 
 
@@ -633,9 +652,10 @@ def render_question(
     repeated: Sequence[str],
 ) -> list[str]:
     """One question as lines: its text and context, its options numbered, why the
-    recommended one, links, precedents, whom it is for, status, its answer, whether the
-    asking run ended, and while it is open what an answer does and how to give one. In an
-    agent's shell (`by_agent`), the note says an answer from there is the agent's."""
+    recommended one, links, precedents, whom it is for, where it is kept when it is kept
+    for the reader, status, its answer, whether the asking run ended, and while it is open
+    what an answer does and how to give one. In an agent's shell (`by_agent`), the note
+    says an answer from there is the agent's."""
     out = [_escaped(text) for text in str(question["question"]).splitlines()]
     out += [_escaped(text) for text in str(question["context"]).splitlines()]
     out += _option_lines(question)
@@ -645,6 +665,8 @@ def render_question(
     out += _precedent_line(precedents)
     mine = (question["question_id"],) if for_me else ()
     out.append(_escaped(for_whom(question, mine)))
+    if question.get("kept_for_you"):
+        out.append(TEXT["question_kept"])
     status = question["status"].replace("_", " ")
     asked = f"asked {ago(question['asked_at'])} in {question['inbox']}"
     out.append(_escaped(f"Status: {status}, {asked}"))
@@ -703,9 +725,15 @@ async def _answer(args: argparse.Namespace, agent: Agent, fleet: Fleet) -> int:
         _json(answer)
     else:
         given = answer.get("answer") or {}
+        withheld = answer.get("withheld") or {}
+        said = "answered"
+        if withheld.get("kept_in"):
+            said = "answered_kept"
+        elif not given.get("decision_key"):
+            said = "answered_held"
         print(
             line(
-                TEXT["answered"].format(
+                TEXT[said].format(
                     id=question_id[:8],
                     label=given.get("label") or choice,
                     key=given.get("decision_key") or "",
@@ -738,9 +766,11 @@ def answer_refused(
     in a `namespace` the caller does not write. Any other refusal is the server's,
     exit 2."""
     if err.code == "QUESTION_ANSWERED":
+        # An answer kept on its question recorded no decision, so it names none.
         key, decided_in = err.detail.get("decision_key"), err.detail.get("decision_namespace")
+        where = f": decision {key} in {decided_in}" if key else ""
         print(
-            _escaped(f"Already answered: decision {key} in {decided_in}. ")
+            _escaped(f"Already answered{where}. ")
             + f"loom questions show {question_id[:8]}{session_tail(repeated)} prints the answer.",
             file=sys.stderr,
         )

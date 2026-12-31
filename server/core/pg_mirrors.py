@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import functools
 import logging
 import operator
 import re
@@ -29,6 +28,7 @@ from server.core import ch_errors, ch_names, org_registry, pg, pg_lease
 from server.core.ch_writes import partition_blocks
 from server.core.error_summary import error_summary
 from server.core.errors import LoomServerError
+from server.core.schema import table_rebuild
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -118,24 +118,17 @@ def mirrored(table: str) -> bool:
 # -- which statements name a mirror -----------------------------------------------------
 
 
-def _spellings(name: str) -> str:
-    e = re.escape(name)
-    return f'(?:{e}|`{e}`|"{e}")'
-
-
-@functools.lru_cache(maxsize=64)
-def _table_pattern(table: str, database: str) -> re.Pattern[str]:
+def _names_table(sql: str, table: str, database: str) -> bool:
     alias, name = table.split(".", 1)
-    databases = "|".join(_spellings(d) for d in dict.fromkeys((alias, database)))
-    return re.compile(rf'(?<![\w.`"])(?:{databases})\s*\.\s*{_spellings(name)}(?![\w`"])')
+    if name not in sql:
+        return False
+    return ch_names.table_pattern((alias, database), (name,)).search(sql) is not None
 
 
 def named(sql: str) -> list[str]:
     """The registered mirror tables `sql` names as a whole identifier."""
     database = ch_names.database()
-    return [
-        t for t in _mirrors if t.split(".", 1)[1] in sql and _table_pattern(t, database).search(sql)
-    ]
+    return [t for t in _mirrors if _names_table(sql, t, database)]
 
 
 # A statement's leading whitespace and comments. ClickHouse takes `#` as a comment only
@@ -152,10 +145,12 @@ _INSERT_INTO = re.compile(
     r'([\w`"]+(?:\s*\.\s*[\w`"]+)?)',
     re.IGNORECASE,
 )
-# Statements that neither read nor change the rows of the tables they name. Not OPTIMIZE:
-# its DEDUPLICATE BY removes rows.
+# Statements that neither read nor change the rows of the tables they name, and BACKUP,
+# which copies a mirror's parts as they stand and changes no row: a restore of it is
+# reconciled from Postgres (`loom reconcile`). Not OPTIMIZE: its DEDUPLICATE BY removes
+# rows.
 _NO_ROWS = re.compile(
-    _LEAD + r"(?:CHECK|DESC|DESCRIBE|EXISTS|EXPLAIN|SHOW|SYSTEM)\b", re.IGNORECASE
+    _LEAD + r"(?:BACKUP|CHECK|DESC|DESCRIBE|EXISTS|EXPLAIN|SHOW|SYSTEM)\b", re.IGNORECASE
 )
 
 
@@ -227,19 +222,24 @@ def reading(scope: Scope) -> Iterator[None]:
 
 def source_read() -> contextlib.AbstractContextManager[None]:
     """A read of a mirror's ClickHouse rows as they stand, with no barrier: the boot
-    copy's read of the table it copies to its head, and the held-bytes meter's row count,
-    which a stale row does not change. Only the modules the census lists in
-    SOURCE_READERS enter it (tests/unit/test_mirror_system_tables.py)."""
+    copy's read of the table it copies to its head (`server.core.pg_registry.copy_step`),
+    and the held-bytes meter's row count, which a stale row does not change. Only the
+    modules the census lists in SOURCE_READERS enter it
+    (tests/unit/test_mirror_system_tables.py)."""
     return reading(Scope("source"))
 
 
 @contextlib.contextmanager
 def publishing() -> Iterator[None]:
     """The writes in this block may reach a mirror: the sender's, org deletion's and the
-    restore rebuild's."""
+    restore rebuild's. A mirror holds the rows its Postgres head committed, whose writer
+    journalled them (`governance_journal.governed_write`)."""
+    from server.core import governance_journal
+
     token = _publishing.set(True)
     try:
-        yield
+        with governance_journal.ungoverned("a mirror of a Postgres head"):
+            yield
     finally:
         _publishing.reset(token)
 
@@ -358,11 +358,22 @@ async def behind(names: Sequence[str], params: dict[str, Any]) -> str:
     return org_registry.ch_refused_sql(scope.column, owing, params, BEHIND_PARAM)
 
 
+# The modules a mirror read passes through on its way from its site.
+_NOT_SITES = (
+    "server.core.ch",
+    "server.core.pg_mirrors",
+    "server.core.pg_registry",
+    "contextlib",
+    "asyncio",
+)
+
+
 def _site() -> str:
-    """`<module>.<function>` of the nearest caller outside the client and this module."""
+    """`<module>.<function>` of the nearest caller outside the client, this module and the
+    registry's helpers."""
     frame = sys._getframe(1)
     while frame.f_back is not None and str(frame.f_globals.get("__name__", "")).startswith(
-        ("server.core.ch", "server.core.pg_mirrors", "contextlib", "asyncio")
+        _NOT_SITES
     ):
         frame = frame.f_back
     module = str(frame.f_globals.get("__name__", "?")).removeprefix("server.")
@@ -405,6 +416,48 @@ async def landed(org: str, seqs: Sequence[int]) -> None:
         if time.monotonic() >= until:
             raise pg_lease.PublicationPending()
         await asyncio.sleep(POLL_S)
+
+
+# not a setting: head rows a page of a rebuild reads and sends
+_REBUILD_PAGE = 1000
+
+
+async def rebuild(
+    ch: Any,
+    mirror: Mirror,
+    columns: Sequence[str],
+    convert: Callable[[Any], dict[str, Any]],
+    *,
+    left_out: Sequence[str] = (),
+) -> int:
+    """Make `mirror` equal its Postgres head of the same name, with every process stopped,
+    and return the rows sent: the head rows' `columns` (`*`: every one), each through
+    `convert`, into a twin made from the live table less its `left_out` columns, exchanged
+    for it, the old table dropped, and then every delivery of the table, which the rebuild
+    satisfied, deleted."""
+    twin = mirror.table + table_rebuild.TWIN_SUFFIX
+    key = ("org", *mirror.key)
+    marks = ", ".join(f"${i}" for i in range(1, len(key) + 1))
+    sql = (
+        f"SELECT {', '.join(columns)} FROM {mirror.table} WHERE ({', '.join(key)}) > ({marks}) "
+        f"ORDER BY {', '.join(key)} LIMIT ${len(key) + 1}"
+    )
+    sent = 0
+    after = [""] * len(key)
+    # The twin's CREATE names the mirror, and the EXCHANGE writes it.
+    with publishing():
+        await ch.execute(f"DROP TABLE IF EXISTS {twin} SYNC")
+        await ch.execute(f"CREATE TABLE {twin} AS {mirror.table}")
+        for column in left_out:
+            await ch.execute(f"ALTER TABLE {twin} DROP COLUMN IF EXISTS {column}")
+        while rows := await pg.fetch(sql, *after, _REBUILD_PAGE):
+            await ch.insert(twin, [convert(r) for r in rows], settings={"async_insert": 0})
+            sent += len(rows)
+            after = [str(rows[-1][c]) for c in key]
+        await ch.execute(f"EXCHANGE TABLES {mirror.table} AND {twin}")
+        await ch.execute(f"DROP TABLE IF EXISTS {twin} SYNC")
+    await pg.execute("DELETE FROM loom.mirror_deliveries WHERE tbl = $1", mirror.table)
+    return sent
 
 
 # -- the sender -------------------------------------------------------------------------
@@ -578,21 +631,15 @@ async def _send_block(
         )
 
 
-_REPLICAS = (
-    "SELECT max(total_replicas) AS n FROM system.replicas "
-    "WHERE database = {db:String} AND table = {table:String}"
-)
-
-
 async def _quorum(table: str) -> int:
     """The insert quorum of a send into `table`: a majority of its replicas, or 1 (no
     quorum) for a table that is not Replicated or has one replica. A quorum of one is
     never asked for: on one replica, `insert_quorum = 'auto'` can leave its quorum
     status open for good, and every later quorum insert then answers 286."""
-    from server.core.ch import get_client
+    from server.core.ch import TOTAL_REPLICAS, get_client
 
     params = {"db": ch_names.database(), "table": table.split(".", 1)[1]}
-    row = await get_client().query_one(_REPLICAS, params)
+    row = await get_client().query_one(TOTAL_REPLICAS, params)
     replicas = int(row["n"]) if row else 0
     return replicas // 2 + 1 if replicas > 1 else 1
 

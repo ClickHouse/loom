@@ -5,24 +5,31 @@ hash of a change that lets something run, release, the erasure mark and get's pa
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
+import json
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from datetime import timedelta
 from typing import Any
 
+import pydantic
 import pytest
 
+from server.auth import machines, reach
+from server.code.domain.index.repo_documents import address, repo_id
 from server.core.ch import sequential_reads_active
 from server.core.cursors import encode_bound_key
 from server.core.errors import (
     BadConfigError,
     HoldsUnreadableError,
+    LegalHoldError,
+    LoomServerError,
     NotFoundError,
     OverloadedError,
     PreconditionFailedError,
     ValidationError,
     error_class,
 )
+from server.core.field_classes import MASKED, Declaration, OrgClasses
 from server.erasure.domain.scopes import HOLD_WAITS_MIGRATION
 from server.identity.api.models import NamespaceRegisterInput
 from server.knowledge.api.models_legal_holds import (
@@ -34,16 +41,23 @@ from server.knowledge.api.models_legal_holds import (
     KnowledgeLegalHoldUpdateInput,
     WouldRun,
 )
-from server.knowledge.app import legal_holds
+from server.knowledge.app import field_masking, legal_holds
 from server.knowledge.domain.legal_holds import (
+    HOLD_TARGETS_MIGRATION,
     LEGAL_HOLDS_MIGRATION,
+    Hold,
     Target,
     target_key,
     would_run_sha256,
 )
+from server.observability import degradations
+from server.observability.event_args import bounded_error
 from server.settings import settings
+from server.transport._common import validation_errors, validation_note
+from tests.unit._field_class_world import parties_world, requests_with_another_party
 from tests.unit.legal_holds_fake import ADMIN, NS, ORG, PLACED, HoldsWorld
 from tests.unit.legal_holds_fake import world as world  # the fixture
+from tests.unit.principals import acting_as, principal
 
 
 def _src(name: str) -> HoldTargetInput:
@@ -54,6 +68,15 @@ def _doc(uri: str) -> HoldTargetInput:
     return HoldTargetInput(kind="document", value=uri)
 
 
+def _repo(value: str) -> HoldTargetInput:
+    return HoldTargetInput(kind="repository", value=value)
+
+
+REMOTE = "https://git.example/acme/handbook.git"
+RID = repo_id(REMOTE, "acme/handbook")
+MIRROR = "acl-" + "0f" * 12
+
+
 def place(*targets: HoldTargetInput, dry_run: bool = False, ns: str = NS) -> Any:
     body = KnowledgeLegalHoldPlaceInput(
         org=ORG, namespace=ns, reason="Matter 2026-14", targets=list(targets), dry_run=dry_run
@@ -61,13 +84,13 @@ def place(*targets: HoldTargetInput, dry_run: bool = False, ns: str = NS) -> Any
     return asyncio.run(legal_holds.handle_knowledge_legal_hold_place(body))
 
 
-def update(hold_id: str = "H-7", **kw: Any) -> Any:
-    body = KnowledgeLegalHoldUpdateInput(org=ORG, namespace=NS, hold_id=hold_id, **kw)
+def update(hold_id: str = "H-7", *, ns: str = NS, **kw: Any) -> Any:
+    body = KnowledgeLegalHoldUpdateInput(org=ORG, namespace=ns, hold_id=hold_id, **kw)
     return asyncio.run(legal_holds.handle_knowledge_legal_hold_update(body))
 
 
-def release(hold_id: str = "H-7", **kw: Any) -> Any:
-    body = KnowledgeLegalHoldReleaseInput(org=ORG, namespace=NS, hold_id=hold_id, **kw)
+def release(hold_id: str = "H-7", *, ns: str = NS, **kw: Any) -> Any:
+    body = KnowledgeLegalHoldReleaseInput(org=ORG, namespace=ns, hold_id=hold_id, **kw)
     return asyncio.run(legal_holds.handle_knowledge_legal_hold_release(body))
 
 
@@ -202,7 +225,8 @@ def test_501_targets_are_refused(corpus: HoldsWorld) -> None:
     ],
 )
 def test_targets_are_checked(corpus: HoldsWorld, target: HoldTargetInput, reason: str) -> None:
-    corpus.source("mirror", access="mirrored")
+    # Mirrored, but not by the sync (`mirror_synced`): a shared Notion source.
+    corpus.source("mirror", access="mirrored", kind="notion")
     corpus.source("worker", mode="worker")
     with pytest.raises(BadConfigError) as e:
         place(target, dry_run=True)
@@ -260,6 +284,59 @@ def test_a_retention_set_while_place_waited_is_seen_under_the_directory_row(
     assert e.value.extra["reason"] == "table_ttl" and corpus.writes == []
 
 
+def test_a_hold_waits_out_a_content_erasure_between_its_hold_read_and_its_keys(
+    corpus: HoldsWorld, placing: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under the Postgres authority a namespace erasure reads the holds, then deletes the
+    source keys a hold would keep: a placement in between answers ERASURE_RUNNING, read
+    under the directory row. ClickHouse-only has no content namespace and reads nothing."""
+    from server.core import pg
+    from server.core.errors import ErasureRunningError
+    from server.knowledge.store import pg_legal_holds
+
+    asked: list[tuple[str, str]] = []
+
+    async def in_key_step(org: str, ns: str) -> bool:
+        asked.append((org, ns))
+        return True
+
+    monkeypatch.setattr(pg_legal_holds, "in_key_step", in_key_step)
+    assert place(_src("a")).placed and asked == []
+    written = len(corpus.writes)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    with pytest.raises(ErasureRunningError):
+        place(_src("b"))
+    assert asked == [(ORG, NS)] and len(corpus.writes) == written
+
+
+def test_an_update_that_adds_targets_waits_out_a_content_erasure_as_a_placement_does(
+    corpus: HoldsWorld, placing: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Added targets keep documents the erasure's hold read did not see: under the Postgres
+    authority the update writes under the directory row and answers ERASURE_RUNNING while a
+    content erasure is between its hold read and its key deletion."""
+    from server.core import pg
+    from server.core.errors import ErasureRunningError
+    from server.knowledge.store import pg_legal_holds
+
+    hold_id = place(_src("a")).hold.hold_id
+    asked: list[tuple[str, str]] = []
+
+    async def in_key_step(org: str, ns: str) -> bool:
+        asked.append((org, ns))
+        return True
+
+    monkeypatch.setattr(pg_legal_holds, "in_key_step", in_key_step)
+    written = len(corpus.writes)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    with pytest.raises(ErasureRunningError):
+        update(hold_id, add_targets=[_src("b")])
+    assert asked == [(ORG, NS)] and len(corpus.writes) == written
+    # ClickHouse-only has no content namespace: the update writes and asks nothing.
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    assert update(hold_id, add_targets=[_src("b")]).changed and asked == [(ORG, NS)]
+
+
 def test_an_org_default_never_reaches_documents_or_chunks(monkeypatch: pytest.MonkeyPatch) -> None:
     """org.set_retention has no hold check: its default exists only under Postgres, where
     a retention reaches neither table."""
@@ -300,11 +377,11 @@ def directory(monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr(h, "_applies_by", no_estimate)
 
     def register(*, stored: int, days: int) -> tuple[Any, list[Any]]:
-        ch = _CH(_existing(retention_days=stored, warm_days=0, active=True))
+        # The stored owner is sent back, as a settings change sends it.
+        owner = "ana@acme.com"
+        ch = _CH(_existing(retention_days=stored, warm_days=0, active=True, owner_email=owner))
         monkeypatch.setattr(h, "get_client", lambda: ch)
-        body = NamespaceRegisterInput(
-            org=ORG, namespace=NS, owner_email="ana@acme.com", retention_days=days
-        )
+        body = NamespaceRegisterInput(org=ORG, namespace=NS, owner_email=owner, retention_days=days)
         return asyncio.run(h.handle_namespace_register(body)), ch.inserts
 
     return register
@@ -461,6 +538,400 @@ def test_a_document_target_is_stored_and_covered_by_address(
     assert out.hold.targets[0].title == "Acme MSA"
 
 
+# ---- mirrored sources and repository document sets ----
+
+
+@pytest.fixture
+def held_elsewhere(corpus: HoldsWorld) -> HoldsWorld:
+    """A folder source synced into the namespace's mirror, and a repository's document
+    set beside a source's document that only links the repository."""
+    corpus.source("drive", access="mirrored", kind="gdrive")
+    corpus.mirrors[MIRROR] = NS
+    corpus.doc("drive://f/1", "drive", ns=MIRROR)
+    for path in ("README.md", "docs/a.md"):
+        corpus.doc(address(RID, path), title=path)
+    corpus.doc("docs://linked", "a", title="links the repository")
+    return corpus
+
+
+def test_a_mirrored_source_is_held_with_its_copies_uncounted(
+    held_elsewhere: HoldsWorld, placing: None
+) -> None:
+    out = place(_src("drive"), _src("a"))
+    assert held_elsewhere.writes[0]["targets"] == [
+        ("source", "drive", "id-drive"),
+        ("source", "a", "id-a"),
+    ]
+    cov = {c.target: (c.documents, c.mirrored) for c in out.hold.coverage}
+    assert cov == {"source:drive": (0, True), "source:a": (32, False)}
+    assert out.hold.documents == 32  # the mirror's copy is kept, not counted
+    assert out.hold.targets[0].source_state == "live"
+
+
+@pytest.mark.parametrize("kind", ["slack", "linear", "recording"])
+def test_a_shared_chat_tracker_or_recording_source_is_held_in_its_mirror(
+    corpus: HoldsWorld, placing: None, kind: str
+) -> None:
+    """A chat, tracker or recording source with its own credential syncs its private
+    channels, teams or participants' meetings into the namespace's mirror, so its hold
+    covers the mirror's copies."""
+    corpus.source("feed", access="mirrored", kind=kind)
+    corpus.mirrors[MIRROR] = NS
+    out = place(_src("feed"))
+    assert corpus.writes[0]["targets"] == [("source", "feed", "id-feed")]
+    assert [(c.target, c.documents, c.mirrored) for c in out.hold.coverage] == [
+        ("source:feed", 0, True)
+    ]
+    held = asyncio.run(legal_holds.held_set(ORG, MIRROR))
+    assert held.sources == {"feed": (1,)} and not held.docs
+    assert out.hold.documents == 0
+
+
+@pytest.mark.parametrize("value", [REMOTE, f"repo:{RID}", RID])
+def test_a_repository_target_is_stored_by_id_and_counts_its_document_set(
+    held_elsewhere: HoldsWorld, placing: None, value: str
+) -> None:
+    inside = address(RID, "docs/a.md")
+    out = place(_repo(value), _doc(inside))
+    assert held_elsewhere.writes[0]["targets"] == [
+        ("repository", RID, ""),
+        ("document", inside, ""),
+    ]
+    assert [(t.kind, t.value, t.title) for t in out.hold.targets][0] == ("repository", RID, "")
+    cov = {c.target: c.documents for c in out.hold.coverage}
+    assert cov == {f"repository:{RID}": 2, f"document:{inside}": 1}
+    assert out.hold.documents == 2  # the address inside the set is counted once
+
+
+def test_get_names_the_target_that_covers_each_document(held_elsewhere: HoldsWorld) -> None:
+    """A held document's target is its source tag the hold names, else its address, else
+    the repository whose document set holds it."""
+    inside = address(RID, "docs/a.md")
+    held_elsewhere.seed(7, ("source", "b"), ("repository", RID), ("document", inside))
+    out = _get(documents=True)
+    assert {d.source_uri: d.target for d in out.documents} == {
+        "docs://b/0": "source:b",
+        inside: f"document:{inside}",
+        address(RID, "README.md"): f"repository:{RID}",
+    }
+
+
+def test_a_repository_with_no_documents_in_the_namespace_is_refused(
+    held_elsewhere: HoldsWorld,
+) -> None:
+    with pytest.raises(BadConfigError) as e:
+        place(_repo(REMOTE), _repo("repo:0123456789"), dry_run=True)
+    assert e.value.extra["reason"] == "unknown_repository"
+    assert "repo:0123456789" in e.value.message
+    assert held_elsewhere.statements.count("repository_counts") == 1  # one read for all
+    with pytest.raises(ValidationError):
+        place(_repo("repo:xyz"), dry_run=True)
+
+
+def test_a_remote_that_names_no_repository_is_refused_naming_no_user_info(
+    world: HoldsWorld,
+) -> None:
+    """Fails when the refusal of a repository target holds the user info of the remote it
+    was sent, on a dry run or a write, or when a store or source read is sent before it."""
+    for dry_run in (True, False):
+        with pytest.raises(ValidationError) as e:
+            place(_repo("https://ci:made-up@git.example/api.git"), dry_run=dry_run)
+        assert e.value.message == (
+            "target repository: 'git.example/api' names no repository; "
+            "name one by its remote (host/owner/name) or its repo:<id> tag"
+        )
+    assert world.statements == [] and world.writes == []
+
+
+# ---- a refusal names a target's value as a quoted name ----
+
+ADDRESS = "https://ci:made-up@git.example/acme/api"
+BOTH_QUOTE_MARKS = "team'\"" + ADDRESS
+LONGEST = "https://ci:made-up@git.example/" + "a" * 2017  # the 2,048 characters a value may hold
+
+
+def _refused(via: str, target: HoldTargetInput) -> BadConfigError:
+    """The refusal of `target` sent as place's `targets`, update's `add_targets` or
+    `remove_targets`, or get's `if_removed`."""
+    with pytest.raises(BadConfigError) as e:
+        if via == "targets":
+            place(target, dry_run=True)
+        elif via == "add_targets":
+            update(add_targets=[target], dry_run=True)
+        elif via == "remove_targets":
+            update(remove_targets=[target])
+        else:
+            _get(if_removed=[target])
+    return e.value
+
+
+@pytest.mark.parametrize(
+    ("target", "noun"), [(_src, "source"), (_doc, "document")], ids=["source", "document"]
+)
+@pytest.mark.parametrize(
+    ("value", "written"),
+    [(ADDRESS, ADDRESS), (BOTH_QUOTE_MARKS, r"team\x27\x22" + ADDRESS)],
+    ids=["address", "both quote marks"],
+)
+def test_an_unknown_source_or_document_is_refused_as_a_quoted_name(
+    corpus: HoldsWorld,
+    target: Callable[[str], HoldTargetInput],
+    noun: str,
+    value: str,
+    written: str,
+) -> None:
+    """Fails when the refusal of a source or a document the namespace does not have writes
+    anything but the value as a quoted name, whole with each quote mark as its escape, and
+    the namespace after it."""
+    refusal = _refused("targets", target(value))
+    assert refusal.message == f"no {noun} '{written}' in '{NS}'"
+    assert refusal.extra["reason"] == f"unknown_{noun}"
+
+
+@pytest.mark.parametrize("via", ["remove_targets", "if_removed"])
+@pytest.mark.parametrize("target", [_doc(ADDRESS), _src(ADDRESS)], ids=["document", "source"])
+def test_a_target_the_hold_does_not_name_is_refused_as_a_quoted_name(
+    corpus: HoldsWorld, via: str, target: HoldTargetInput
+) -> None:
+    """Fails when the refusal of a target the hold does not name writes the target's value
+    outside the quotes of a quoted name."""
+    corpus.seed(7, ("source", "a"))
+    refusal = _refused(via, target)
+    assert refusal.message == f"{target.kind} '{ADDRESS}' is not a target of H-7"
+    assert refusal.extra["reason"] == "unknown_target"
+    kept = f"{target.kind} '…' is not a target of H-7"
+    assert bounded_error(refusal) == ("BadConfigError", kept)
+    assert corpus.writes == []
+
+
+@pytest.mark.parametrize(
+    ("via", "target", "line"),
+    [
+        ("targets", _src, "no source {} in '…'"),
+        ("targets", _doc, "no document {} in '…'"),
+        ("add_targets", _doc, "no document {} in '…'"),
+        ("remove_targets", _doc, "document {} is not a target of H-7"),
+        ("if_removed", _doc, "document {} is not a target of H-7"),
+    ],
+    ids=["place source", "place document", "add document", "remove document", "if removed"],
+)
+@pytest.mark.parametrize(
+    ("value", "named"),
+    [(ADDRESS, "'…'"), (BOTH_QUOTE_MARKS, "'…'"), (LONGEST, "(name not shown)")],
+    ids=["address", "both quote marks", "longest"],
+)
+def test_the_first_line_of_a_hold_refusal_holds_no_part_of_a_targets_value(
+    corpus: HoldsWorld,
+    via: str,
+    target: Callable[[str], HoldTargetInput],
+    line: str,
+    value: str,
+    named: str,
+) -> None:
+    """Fails when the first line the request ledger keeps of a refusal that names a
+    target's value holds a part of that value: the value stands whole inside one quoted
+    span, or the refusal says `(name not shown)`."""
+    corpus.seed(7, ("source", "a"))
+    refusal = _refused(via, target(value))
+    assert bounded_error(refusal) == ("BadConfigError", line.format(named))
+
+
+def test_a_repository_the_hold_does_not_name_is_refused_by_its_id(corpus: HoldsWorld) -> None:
+    """Fails when the refusal of a repository the hold does not name writes anything but
+    the repository's id as a quoted name."""
+    corpus.seed(7, ("source", "a"))
+    for sent in (REMOTE, f"repo:{RID}"):
+        refusal = _refused("remove_targets", _repo(sent))
+        assert refusal.message == f"repository '{RID}' is not a target of H-7"
+        assert refusal.extra["reason"] == "unknown_target"
+
+
+# ---- a refusal names the namespace as a quoted name, and a hold id that is not
+# H-<number> is refused in fixed words ----
+
+# A namespace and the quoted name a refusal writes for it.
+_NAMESPACES = pytest.mark.parametrize(
+    ("ns", "written"),
+    [
+        (NS, f"'{NS}'"),
+        ("team'\"api", r"'team\x27\x22api'"),
+        ("team\u200bapi", "'team\\u200bapi'"),
+        ("a" * 2048, "(name not shown)"),
+    ],
+    ids=["plain", "both quote marks", "zero-width character", "2048 characters"],
+)
+
+
+def _refused_in(path: str, ns: str) -> LoomServerError:
+    """The refusal of a source, a document or the hold H-7 that namespace `ns` does not
+    have: place's for the first two, get's for the hold."""
+    with pytest.raises((BadConfigError, NotFoundError)) as e:
+        if path == "source":
+            place(_src("team"), dry_run=True, ns=ns)
+        elif path == "document":
+            place(_doc("https://git.example/acme/api"), dry_run=True, ns=ns)
+        else:
+            asyncio.run(
+                legal_holds.handle_knowledge_legal_hold_get(
+                    KnowledgeLegalHoldGetInput(org=ORG, namespace=ns, hold_id="H-7")
+                )
+            )
+    return e.value
+
+
+@pytest.mark.parametrize(
+    ("path", "error", "text", "line"),
+    [
+        ("source", "BadConfigError", "no source 'team' in {}", "no source '…' in {}"),
+        (
+            "document",
+            "BadConfigError",
+            "no document 'https://git.example/acme/api' in {}",
+            "no document '…' in {}",
+        ),
+        ("hold", "NotFoundError", "no legal hold H-7 in {}", "no legal hold H-7 in {}"),
+    ],
+    ids=["place source", "place document", "get"],
+)
+@_NAMESPACES
+def test_a_hold_refusal_writes_the_namespace_as_a_quoted_name(
+    corpus: HoldsWorld, path: str, error: str, text: str, line: str, ns: str, written: str
+) -> None:
+    """Fails when a hold refusal that names the namespace writes it as anything but a
+    quoted name (whole between single quotes with its escapes, or `(name not shown)` for a
+    name that cannot be listed), or when the first line the request ledger keeps of the
+    refusal holds a part of the name."""
+    refusal = _refused_in(path, ns)
+    assert refusal.message == text.format(written)
+    kept = "'…'" if written.startswith("'") else written
+    assert bounded_error(refusal) == (error, line.format(kept))
+
+
+@pytest.mark.parametrize(
+    "call",
+    [lambda ns: update("H-7", ns=ns, reason="Matter 2026-15"), lambda ns: release("H-7", ns=ns)],
+    ids=["update", "release"],
+)
+@_NAMESPACES
+def test_update_and_release_name_the_namespace_of_a_missing_hold_as_a_quoted_name(
+    corpus: HoldsWorld, call: Callable[[str], Any], ns: str, written: str
+) -> None:
+    """Fails when update or release answers a hold the namespace does not have with any
+    text but the hold's id and the namespace as a quoted name, or when the first line the
+    request ledger keeps of the refusal holds a part of the name."""
+    with pytest.raises(NotFoundError) as e:
+        call(ns)
+    assert e.value.message == f"no legal hold H-7 in {written}"
+    kept = "'…'" if written.startswith("'") else written
+    assert bounded_error(e.value) == ("NotFoundError", f"no legal hold H-7 in {kept}")
+
+
+@pytest.mark.parametrize(
+    "model",
+    [KnowledgeLegalHoldGetInput, KnowledgeLegalHoldUpdateInput, KnowledgeLegalHoldReleaseInput],
+    ids=["get", "update", "release"],
+)
+@pytest.mark.parametrize(
+    "sent",
+    ["7", ADDRESS, BOTH_QUOTE_MARKS, "https://ci:made-up@git.example/" + "team/" * 2000],
+    ids=["digits", "address", "both quote marks", "10031 characters"],
+)
+def test_a_hold_id_that_is_not_h_number_is_refused_in_fixed_words(
+    model: type[pydantic.BaseModel], sent: str
+) -> None:
+    """Fails when the refusal of a `hold_id` that is not `H-<number>` is anything but one
+    error under `hold_id` with the fixed words, or when the first line the request ledger
+    keeps of it holds a part of the value sent."""
+    with pytest.raises(pydantic.ValidationError) as e:
+        model(org=ORG, namespace=NS, hold_id=sent)
+    listed = validation_errors(e.value)
+    words = (
+        "a legal hold id is H-<number>, where the number is at least 1, has no leading zero "
+        "and has at most nine digits"
+    )
+    assert [(error["loc"], error["msg"]) for error in listed] == [(["hold_id"], words)]
+    assert bounded_error(validation_note(listed)) == ("ValidationError", f"hold_id: {words}")
+
+
+@pytest.mark.parametrize("sent", ["H-7", "h-7", " h-7 "])
+def test_a_hold_id_is_read_in_either_case_with_spaces_around_it(sent: str) -> None:
+    """Fails when a hold id written in lower case or with spaces around it is not read
+    as the hold's id."""
+    for model in (
+        KnowledgeLegalHoldGetInput,
+        KnowledgeLegalHoldUpdateInput,
+        KnowledgeLegalHoldReleaseInput,
+    ):
+        assert model(org=ORG, namespace=NS, hold_id=sent).hold_id == "H-7"
+
+
+def test_a_repository_holds_waiting_erasures_are_the_rows_in_its_document_set(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an erasure waiting on documents of a held repository's set, whose rows
+    record no source, is listed under no hold, or under a hold that names neither the
+    repository nor the source."""
+    by = "human:ana@acme.com"
+
+    def hold(no: int, *targets: Target) -> Hold:
+        return Hold(ORG, NS, no, "active", "M", targets, by, PLACED, by, PLACED, "", None, None, 1)
+
+    by_repo, by_source = hold(3, Target("repository", RID)), hold(4, Target("source", "a"))
+
+    async def counts(org: str, namespaces: list[str], **_: Any) -> list[tuple[Any, ...]]:
+        return [
+            (NS, "e1", "R-1", "", "", RID, 2, 1),
+            (NS, "e1", "R-1", "", "", "", 5, 0),  # in no target's set
+            (NS, "e2", "R-2", "a", "", "", 1, 0),
+        ]
+
+    monkeypatch.setattr(legal_holds.store, "waiting_erasure_counts", counts)
+    out = asyncio.run(legal_holds.waiting_by_hold(ORG, [by_repo, by_source]))
+    assert out is not None
+    assert [(w.erasure_id, w.documents, w.turns) for w in out[(NS, 3)]] == [("e1", 2, 1)]
+    assert [(w.erasure_id, w.documents) for w in out[(NS, 4)]] == [("e2", 1)]
+
+
+def test_the_new_kinds_wait_for_every_server_while_a_served_source_does_not(
+    held_elsewhere: HoldsWorld, placing: None
+) -> None:
+    held_elsewhere.fleet_short = {HOLD_TARGETS_MIGRATION}
+    for target in (_src("drive"), _repo(REMOTE)):
+        place(target, dry_run=True)  # a preview is answered
+        with pytest.raises(OverloadedError) as e:
+            place(target)
+        assert e.value.extra == {"retry_after_s": 30, "reason": "rollout_incomplete"}
+        assert e.value.message == machines.ROLLOUT_INCOMPLETE
+    assert held_elsewhere.writes == []
+    assert place(_src("a")).placed
+    with pytest.raises(OverloadedError) as e:
+        update("H-1", add_targets=[_repo(REMOTE)])
+    assert e.value.extra["reason"] == "rollout_incomplete"
+    held_elsewhere.fleet_short = set()
+    assert update("H-1", add_targets=[_repo(REMOTE), _src("drive")]).changed
+
+
+def test_a_delete_in_the_mirror_is_refused_naming_no_hold(held_elsewhere: HoldsWorld) -> None:
+    held_elsewhere.seed(3, ("source", "drive"), ("document", "drive://f/1"))
+    with pytest.raises(LegalHoldError) as e:
+        asyncio.run(
+            legal_holds.assert_not_held(
+                ORG, MIRROR, ["drive://f/1"], verb="delete", caller_is_admin=True
+            )
+        )
+    assert e.value.extra["held"] == ["drive://f/1"] and "hold_ids" not in e.value.extra
+    assert "H-3" not in e.value.message
+    # The namespace's document target names its own address, never the mirror's copy.
+    held = asyncio.run(legal_holds.held_set(ORG, MIRROR))
+    assert held.sources == {"drive": (3,)} and not held.docs
+
+
+def test_a_mirrors_hold_reads_are_its_namespaces(held_elsewhere: HoldsWorld) -> None:
+    held_elsewhere.seed(3, ("repository", RID))
+    assert asyncio.run(legal_holds.held_set(ORG, MIRROR)).empty()
+    assert asyncio.run(legal_holds.held_set(ORG, NS)).covers(None, address(RID, "x.md")) == (3,)
+
+
 # ---- confirm and hash ----
 
 _WAITING = WouldRun(deferred_deletions={"retention": 3}, documents_let_go=31)
@@ -570,6 +1041,27 @@ def test_a_second_release_writes_nothing(corpus: HoldsWorld) -> None:
     assert len(corpus.writes) == 1
 
 
+def test_a_repeated_release_and_an_unchanged_update_record_the_stored_row(
+    corpus: HoldsWorld,
+) -> None:
+    """Fails when the repeat of a call whose record write failed records nothing: the
+    hold's ClickHouse row is then one version ahead of its record until its next change.
+    A dry run records nothing."""
+    corpus.seed(7, ("source", "a"), version=5)
+    corpus.seed(8, ("source", "b"), state="released", version=9)
+    active, released = (dict(r) for r in corpus.rows)
+
+    assert not update(reason="Matter 2026-14", dry_run=True).changed
+    assert not release("H-8", dry_run=True).released
+    assert corpus.recorded == []
+
+    assert not update(reason="Matter 2026-14").changed
+    assert corpus.recorded == [active]
+    assert not release("H-8").released
+    assert corpus.recorded == [active, released]
+    assert corpus.writes == []  # neither writes a hold row
+
+
 def test_target_titles(corpus: HoldsWorld) -> None:
     corpus.doc("docs://untitled")
     corpus.seed(
@@ -579,6 +1071,191 @@ def test_target_titles(corpus: HoldsWorld) -> None:
     hold = release(dry_run=True).hold
     assert [t.title for t in hold.targets] == ["", "Acme MSA", ""]
     assert release("H-8", dry_run=True).hold.targets[0].title is None
+
+
+ONE, TWO = "doc://made-up/one", "doc://made-up/two"
+UNTITLED, ABSENT, ELSEWHERE = (
+    "doc://made-up/untitled",
+    "doc://made-up/absent",
+    "doc://made-up/three",
+)
+_H7 = {"org": ORG, "namespace": NS, "hold_id": "H-7"}
+
+
+def _place_body(**kw: Any) -> KnowledgeLegalHoldPlaceInput:
+    return KnowledgeLegalHoldPlaceInput(
+        org=ORG, namespace=NS, reason="Matter 2026-14", targets=[_doc(ONE)], **kw
+    )
+
+
+async def _hold_answers() -> dict[str, Any]:
+    """What each read and dry run of the hold ops answers for H-7, and a list over two
+    namespaces, as the wire carries them."""
+    answers = {
+        "get": await legal_holds.handle_knowledge_legal_hold_get(KnowledgeLegalHoldGetInput(**_H7)),
+        "documents": await legal_holds.handle_knowledge_legal_hold_get(
+            KnowledgeLegalHoldGetInput(**_H7, documents=True)
+        ),
+        "list": await legal_holds.handle_knowledge_legal_hold_list(
+            KnowledgeLegalHoldListInput(org=ORG, namespace=NS, namespaces=[NS, "other"])
+        ),
+        "place": await legal_holds.handle_knowledge_legal_hold_place(_place_body(dry_run=True)),
+        "update": await legal_holds.handle_knowledge_legal_hold_update(
+            KnowledgeLegalHoldUpdateInput(**_H7, reason="Matter 2026-15", dry_run=True)
+        ),
+        "release": await legal_holds.handle_knowledge_legal_hold_release(
+            KnowledgeLegalHoldReleaseInput(**_H7, dry_run=True)
+        ),
+    }
+    return {name: out.model_dump(mode="json") for name, out in answers.items()}
+
+
+def _target_titles(answer: dict[str, Any]) -> list[str | None]:
+    return [t["title"] for t in answer["hold"]["targets"]]
+
+
+async def test_a_hold_names_a_document_by_address_alone_where_a_field_class_is_hidden_from_the_request(
+    world: HoldsWorld, placing: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an answer of a hold op (get, its document list, list, or a dry run of
+    place, update or release) names a document by its title for a request a field class
+    of the hold's namespace is hidden from: an admin under an audience, an agent of a bot,
+    a person whose call runs through a bot, or a person or a bot on a call a trusted
+    caller carries; or when it withholds an address, a target, a count or a state, the
+    title of a hold in a namespace that declares no class, or a title from the admin
+    alone; or reads an untitled document or a missing one as masked; or when a place
+    such a request stores names the title, or says the classes were not read."""
+    call, notes = "Call with ci@git.example", "Notes on ci@git.example"
+    world.source("a")
+    world.doc(ONE, title=call)
+    world.doc(TWO, "a", title=notes)
+    world.doc(UNTITLED)
+    world.seed(7, ("document", ONE), ("source", "a"), ("document", UNTITLED), ("document", ABSENT))
+    world.doc(ELSEWHERE, title="Plan of record", ns="other")
+    world.seed(3, ("document", ELSEWHERE), ns="other")
+    parties_world(monkeypatch, [Declaration(NS, "customer", "contact", "facet:a/customer")])
+
+    alone = principal("admin", org=ORG, namespaces=(NS,), subject="ci", service_account=False)
+    with acting_as(alone):
+        own = await _hold_answers()
+    for name in ("get", "documents", "update", "release"):
+        assert _target_titles(own[name]) == [call, "", "", None], name
+    assert _target_titles(own["place"]) == [call]
+    assert [_target_titles({"hold": h}) for h in own["list"]["holds"]] == [
+        [call, "", "", None],
+        ["Plan of record"],
+    ]
+    assert [(d["source_uri"], d["title"]) for d in own["documents"]["documents"]] == [
+        (ONE, call),
+        (TWO, notes),
+        (UNTITLED, ""),
+    ]
+    # Every other field of each answer is the admin's own: the addresses, the targets,
+    # `documents`, `coverage`, `deferred_deletions`, `waiting_erasures`, `conflicts`.
+    masked = json.loads(
+        json.dumps(own)
+        .replace(json.dumps(call), f'"{MASKED}"')
+        .replace(json.dumps(notes), f'"{MASKED}"')
+    )
+
+    # The first request is under an audience, which the gate refuses for a hold op before
+    # its handler; the handler answers it as the others.
+    requests = await requests_with_another_party(
+        monkeypatch, "knowledge.legal_hold.get", org=ORG, namespace=NS
+    )
+    for auth, bound in requests:
+        with acting_as(auth), reach.bound(bound):
+            seen = await _hold_answers()
+        assert "ci@git.example" not in json.dumps(seen)
+        assert _target_titles(seen["get"]) == [MASKED, "", "", None]
+        # A list decides each hold by its own namespace: `other` declares no class.
+        assert [_target_titles({"hold": h}) for h in seen["list"]["holds"]] == [
+            [MASKED, "", "", None],
+            ["Plan of record"],
+        ]
+        assert [(d["title"], d["target"]) for d in seen["documents"]["documents"]] == [
+            (MASKED, f"document:{ONE}"),
+            (MASKED, "source:a"),
+            ("", f"document:{UNTITLED}"),
+        ]
+        assert seen == masked
+    assert world.writes == []
+
+    # A place stored for the first request that runs through a bot answers as its dry run
+    # does. The classes were read, so `degraded` names nothing.
+    auth, bound = next((a, b) for a, b in requests if b.bot)
+    degradations.begin()
+    with acting_as(auth), reach.bound(bound):
+        stored = await legal_holds.handle_knowledge_legal_hold_place(_place_body())
+    assert (stored.placed, stored.hold.hold_id) == (True, "H-8")
+    assert [(t.value, t.title) for t in stored.hold.targets] == [(ONE, MASKED)]
+    assert "ci@git.example" not in stored.model_dump_json()
+    assert [(w["hold_no"], w["state"]) for w in world.writes] == [(8, "active")]
+    assert not any("field_classes_unread" in note for note in degradations.current())
+
+
+async def test_a_stored_hold_answers_with_its_titles_masked_when_the_classes_cannot_be_read(
+    world: HoldsWorld, placing: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a read or a dry run of a hold answers while the field classes of its
+    namespace cannot be read; or when a place, an update or a release that stored its
+    change is refused for them, names a document's title, or leaves `degraded` without
+    `field_classes_unread`."""
+    world.doc(ONE, title="Call with ci@git.example")
+    world.seed(7, ("document", ONE))
+
+    async def unread(org: str) -> OrgClasses:
+        raise field_masking.FieldClassesUnavailable()
+
+    monkeypatch.setattr(field_masking, "org_classes", unread)
+    for handler, body in (
+        (legal_holds.handle_knowledge_legal_hold_get, KnowledgeLegalHoldGetInput(**_H7)),
+        (
+            legal_holds.handle_knowledge_legal_hold_list,
+            KnowledgeLegalHoldListInput(org=ORG, namespace=NS),
+        ),
+        (legal_holds.handle_knowledge_legal_hold_place, _place_body(dry_run=True)),
+        (
+            legal_holds.handle_knowledge_legal_hold_update,
+            KnowledgeLegalHoldUpdateInput(**_H7, reason="Matter 2026-15", dry_run=True),
+        ),
+        (
+            legal_holds.handle_knowledge_legal_hold_release,
+            KnowledgeLegalHoldReleaseInput(**_H7, dry_run=True),
+        ),
+    ):
+        with pytest.raises(field_masking.FieldClassesUnavailable):
+            await handler(body)
+    assert world.writes == []
+    assert not any("field_classes_unread" in note for note in degradations.current())
+
+    out = await legal_holds.handle_knowledge_legal_hold_place(_place_body())
+
+    assert (out.placed, out.hold.hold_id) == (True, "H-8")
+    assert [(t.value, t.title) for t in out.hold.targets] == [(ONE, MASKED)]
+    assert "ci@git.example" not in out.model_dump_json()
+    assert [(w["hold_no"], w["state"]) for w in world.writes] == [(8, "active")]
+    assert any("field_classes_unread" in note for note in degradations.current())
+
+    # An update and a release that stored their change answer as the place does; each
+    # starts from an empty note list, so the note it reads is its own.
+    degradations.begin()
+    changed = await legal_holds.handle_knowledge_legal_hold_update(
+        KnowledgeLegalHoldUpdateInput(**_H7, reason="Matter 2026-15")
+    )
+    assert changed.changed and [t.title for t in changed.hold.targets] == [MASKED]
+    assert any("field_classes_unread" in note for note in degradations.current())
+    degradations.begin()
+    released = await legal_holds.handle_knowledge_legal_hold_release(
+        KnowledgeLegalHoldReleaseInput(**_H7)
+    )
+    assert released.released and [t.title for t in released.hold.targets] == [MASKED]
+    assert any("field_classes_unread" in note for note in degradations.current())
+    assert [(w["hold_no"], w["state"]) for w in world.writes] == [
+        (8, "active"),
+        (7, "active"),
+        (7, "released"),
+    ]
 
 
 def test_a_marked_hold_is_released_scrubbed(corpus: HoldsWorld) -> None:
@@ -677,7 +1354,7 @@ def test_get_and_list_read_a_stored_holds_coverage_alike(
 
 
 class _SeenClient:
-    """A ClickHouse client that notes, per statement, whether it read past every cache."""
+    """A ClickHouse client that notes, per statement, whether it read sequentially."""
 
     def __init__(self) -> None:
         self.sequential: list[bool] = []
@@ -691,7 +1368,7 @@ class _SeenClient:
 
 
 @pytest.mark.legal_holds  # the real store reads, not the autouse stubs
-def test_a_read_of_stored_holds_targets_reads_past_every_cache() -> None:
+def test_a_read_of_stored_holds_targets_reads_sequentially() -> None:
     """get, a release's preview and list read a hold's row sequentially: the statements
     that read its targets inside do too, so a lagging replica never answers what an older
     version covered beside the current row."""
@@ -753,7 +1430,7 @@ def org_view(monkeypatch: pytest.MonkeyPatch, corpus: HoldsWorld) -> dict[str, A
         return SimpleNamespace(parent=view["tree"])
 
     monkeypatch.setattr(auth_context, "current_auth", lambda: SimpleNamespace(org=ORG))
-    monkeypatch.setattr(authz, "org_wide_admin", lambda auth, org: view["org_admin"])
+    monkeypatch.setattr(authz, "org_reach", lambda auth, org: view["org_admin"])
     monkeypatch.setattr(auth_context, "every_namespace_scope", scope)
     monkeypatch.setattr(sharing, "tree", tree)
     return view
@@ -763,6 +1440,30 @@ def test_listing_every_namespace_needs_an_org_admin(org_view: dict[str, Any]) ->
     from server.core.errors import AuthInsufficientError
 
     org_view["org_admin"] = False
+    with pytest.raises(AuthInsufficientError):
+        _list(namespaces=["*"])
+
+
+def test_an_org_admin_token_of_every_org_lists_no_hold_across_namespaces(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An org admin's token whose org is `*` holds no org-wide view (`authz.org_reach`):
+    the gate gives its role no reach past its claim and grants, so a list of every
+    namespace's holds is refused before any read."""
+    from server.auth import context as auth_context
+    from server.auth.jwt import AuthInfo
+    from server.core.errors import AuthInsufficientError
+    from server.operations.base import Role
+
+    star = AuthInfo(
+        subject="ops", org="*", namespaces=("*",), roles=(Role.ORG_ADMIN,), is_service_account=False
+    )
+
+    async def unread(org: str) -> Any:
+        raise AssertionError("refused before any read")
+
+    monkeypatch.setattr(auth_context, "current_auth", lambda: star)
+    monkeypatch.setattr(auth_context, "every_namespace_scope", unread)
     with pytest.raises(AuthInsufficientError):
         _list(namespaces=["*"])
 

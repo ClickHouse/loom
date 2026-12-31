@@ -1,6 +1,6 @@
 """Settling a memory.search request before retrieval: recipe and namespace
-defaults, role tags, read scope, the top_k ceiling and the large-k body and
-explanation tiers."""
+defaults, role tags, read scope and the top_k ceiling; and the explanation
+default its hits are served with."""
 
 from __future__ import annotations
 
@@ -52,45 +52,10 @@ async def _apply_search_defaults(input: Any) -> tuple[Any, bool]:
 _EXPLAIN_FIELDS: tuple[str, ...] = ("explanation", "score_components")
 
 
-def _excerpt_bodies_k() -> int:
-    """The top_k above which an unpinned request serves the
-    excerpt body tier and no per-hit explanation. 0 = never."""
-    from server.settings import settings as _s
-
-    return int(_s.memory_search_excerpt_bodies_k)
-
-
-def _above_excerpt_k(input: Any) -> bool:
-    k_max = _excerpt_bodies_k()
-    return k_max > 0 and int(getattr(input, "top_k", 0) or 0) > k_max
-
-
-def _apply_large_k_body_default(input: Any) -> Any:
-    """A request above `memory_search_excerpt_bodies_k` that
-    pinned no `bodies` reads the excerpt tier — keys, types and scores are
-    the same, the clip is memory_search_excerpt_chars long, and a decision or
-    constraint keeps its stored clip (`_apply_bodies`). A caller that
-    pinned any tier (full included), a recipe that set one, and every
-    in-process reader that passes `bodies` are untouched; so is every k at
-    or below the threshold. Applied once: the copy marks `bodies` as set."""
-    if _field_was_set(input, "bodies") or not _above_excerpt_k(input):
-        return input
-    return input.model_copy(update={"bodies": "excerpt"})
-
-
-def _apply_k_defaults(input: Any) -> tuple[Any, int]:
-    """The role ceiling on top_k and then, on the k actually served, the large-k body tier."""
-    input, ceiling = _apply_top_k_ceiling(input)
-    return _apply_large_k_body_default(input), ceiling
-
-
 def apply_explain_default(hits: list[Any], input: Any) -> None:
-    """Above the excerpt k, `explanation` and
-    `score_components` leave the wire unless the caller pinned
-    `explain: true`; `explain: false` drops them at any k. In-process readers
-    keep the attributes — only serialization elides them."""
-    explain = getattr(input, "explain", None)
-    if explain is True or (explain is None and not _above_excerpt_k(input)):
+    """`explanation` and `score_components` ride the wire only under `explain: true`.
+    In-process readers keep the attributes: only serialization elides them."""
+    if getattr(input, "explain", None) is True:
         return
     for h in hits:
         try:
@@ -99,15 +64,20 @@ def apply_explain_default(hits: list[Any], input: Any) -> None:
             continue
 
 
-def _apply_top_k_ceiling(input: Any) -> tuple[Any, int]:
+async def _apply_top_k_ceiling(input: Any) -> tuple[Any, int]:
     """Cap top_k by the caller's role on the namespace.
 
     Scoped tokens carry a per-namespace role; unscoped tokens the highest of
-    their roles. Viewer and writer each have a configurable ceiling (0 = none);
+    their roles. A delegated token (it carries `creator`) acts at no more than its
+    creator's live grant there, as the gate admits it (`delegation.creator_role`): the
+    lower of the two, and viewer where the creator holds none (an org-readable
+    repository), which takes that role's ceiling. That grant is read only when a ceiling
+    could lower `top_k`. Viewer and writer each have a configurable ceiling (0 = none);
     admin and above are uncapped, and so is a request with no token (dev
     mode). Returns the input (copied when lowered) and the ceiling applied,
     0 when none."""
     from server.auth.context import current_auth
+    from server.auth.delegation import creator_role
     from server.operations.base import Role
     from server.settings import settings
 
@@ -116,14 +86,26 @@ def _apply_top_k_ceiling(input: Any) -> tuple[Any, int]:
         return input, 0
     role = auth.effective_role(input.org, input.namespace)
     if role is None:
-        role = max(auth.wielded_roles, default=None)
-    if role is None or role >= Role.ADMIN:
+        role = max(auth.tenant_roles, default=None)
+    if role is None:
         return input, 0
-    if role >= Role.WRITER:
-        ceiling = int(settings.memory_search_top_k_ceiling_writer)
-    else:
-        ceiling = int(settings.memory_search_top_k_ceiling_viewer)
-    if ceiling <= 0 or int(getattr(input, "top_k", 0) or 0) <= ceiling:
+    top_k = int(getattr(input, "top_k", 0) or 0)
+    viewer = int(settings.memory_search_top_k_ceiling_viewer)
+    writer = int(settings.memory_search_top_k_ceiling_writer)
+
+    def lowers(ceiling: int) -> bool:
+        return 0 < ceiling < top_k
+
+    # Held to its creator's grant, the token takes that role's ceiling, as a token of
+    # that role would (0: none). The grant is read only where some ceiling cuts `top_k`:
+    # otherwise no role's does.
+    if auth.creator and role > Role.VIEWER and (lowers(viewer) or lowers(writer)):
+        held = await creator_role(input.org, input.namespace, auth.creator)
+        role = min(role, held or Role.VIEWER)
+    if role >= Role.ADMIN:
+        return input, 0
+    ceiling = writer if role >= Role.WRITER else viewer
+    if not lowers(ceiling):
         return input, 0
     return input.model_copy(update={"top_k": ceiling}), ceiling
 
@@ -144,6 +126,16 @@ def _settle_scope(input: MemorySearchInput) -> MemorySearchInput:
     if scope == "taken_up" and default == "all_mine":
         scope = "all_mine"
     return input.model_copy(update={"namespace_scope": scope, "_scope_settled": True})
+
+
+def pin_search_filters(input: MemorySearchInput) -> MemorySearchInput:
+    """Pin the reader and normalize the run for the initial search and for
+    a later page that can read a source passage on its own."""
+    from server.auth.context import current_auth
+    from server.identity.domain.read_scope import pin_read_filters
+
+    input, _ = pin_read_filters(input, current_auth())
+    return input.model_copy(update={"run_id": named(input.run_id)})
 
 
 async def _resolve_search_input(
@@ -181,16 +173,8 @@ async def _resolve_search_input(
     # Downstream code compares the settled namespace_scope only.
     input = _settle_scope(input)
 
-    # Read scope: resolve the request's read_scope against the token's claim and turn it into
-    # the user/session predicates every leg's WHERE carries. Runs before the fan-out so the
-    # recursive passes (the iterative retry, the read-your-writes rereads) inherit the narrowed
-    # input.
-    from server.auth.context import current_auth
-    from server.identity.domain.read_scope import pin_read_filters
-
-    input, _ = pin_read_filters(input, current_auth())
-    input = input.model_copy(update={"run_id": named(input.run_id)})
-    input, _top_k_ceiling = _apply_k_defaults(input)
+    input = pin_search_filters(input)
+    input, _top_k_ceiling = await _apply_top_k_ceiling(input)
 
     # One budget object bounds the whole recursive fallback cascade; minted
     # on the top-level call and re-attached so recursive calls share the

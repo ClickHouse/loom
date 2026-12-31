@@ -1,54 +1,167 @@
-"""The codec setting rides on the SETTINGS fragment only when
-the server knows it, so a pre-26.7 ClickHouse never sees an unknown name."""
+"""The SETTINGS fragment of a vector-ranked read: the concurrent-read threshold while its
+setting is above 0, and the codes-first setting while the deployment switch is on, with a
+shortlist of at least the floor."""
 
 from __future__ import annotations
 
-import asyncio
 import struct
 
 import pytest
 
-from server.core.vectors import quantized_setting
 from server.core.vectors import search_settings as search_sql
 from server.settings import settings
 from tests.unit import clickhouse_local
 
 _NAME = "vector_search_use_quantized_codes"
+_CONCURRENT = "merge_tree_min_rows_for_concurrent_read"
+_DOCS = "loom.chunks"
 
 
-@pytest.fixture(autouse=True)
-def _reset_probe():
-    quantized_setting.set_quantized_codes_supported(None)
-    yield
-    quantized_setting.set_quantized_codes_supported(None)
+@pytest.fixture
+def no_concurrency(settings_override) -> None:
+    """The codes part of the fragment alone."""
+    settings_override(vector_scan_concurrent_read_min_rows=0)
 
 
-def test_unprobed_server_gets_no_codec_setting() -> None:
-    assert search_sql.vector_search_settings(limit=60) == ""
+def test_the_switch_off_sends_no_codes_setting(monkeypatch, no_concurrency) -> None:
+    monkeypatch.setattr(settings, "vector_search_quantized_codes", False)
+    assert search_sql.vector_search_settings(limit=60, table=_DOCS) == ""
+    assert search_sql.vector_search_settings(limit=60, table=_DOCS, quantized=True) == ""
 
 
-def test_probed_support_adds_the_setting_once_after_the_multiplier(monkeypatch) -> None:
-    quantized_setting.set_quantized_codes_supported(True)
+def test_the_switch_on_adds_the_setting_once_after_the_multiplier(
+    monkeypatch, no_concurrency
+) -> None:
     monkeypatch.setattr(settings, "vector_search_quantized_codes", True)
-    frag = search_sql.vector_search_settings(limit=60, fetch_multiplier=3.0)
+    frag = search_sql.vector_search_settings(limit=60, table=_DOCS, fetch_multiplier=3.0)
     assert frag == f"SETTINGS vector_search_index_fetch_multiplier = 3.0, {_NAME} = 1"
 
 
-def test_quantized_reads_use_their_own_smaller_multiplier(monkeypatch) -> None:
-    """The codes-first scan keeps LIMIT x the codes multiplier; with codes off
-    the read carries no settings; an explicit caller value still wins."""
-    quantized_setting.set_quantized_codes_supported(True)
+def test_the_concurrent_read_threshold_leads_with_codes_on_and_off(settings_override) -> None:
+    """Above 0 the threshold is sent first, whether the codes apply or not; at 0 nothing
+    is, and the fragment is the codes part alone."""
+    settings_override(vector_search_quantized_codes=True, vector_scan_concurrent_read_min_rows=1024)
+    fragment = search_sql.vector_search_settings
+    assert fragment(limit=60, table=_DOCS, fetch_multiplier=5.0) == (
+        f"SETTINGS {_CONCURRENT} = 1024, vector_search_index_fetch_multiplier = 5.0, {_NAME} = 1"
+    )
+    assert fragment(limit=60, table=_DOCS, quantized=False) == f"SETTINGS {_CONCURRENT} = 1024"
+    settings_override(vector_scan_concurrent_read_min_rows=0)
+    assert fragment(limit=60, table=_DOCS, quantized=False) == ""
+    assert fragment(limit=60, table=_DOCS, fetch_multiplier=5.0) == (
+        f"SETTINGS vector_search_index_fetch_multiplier = 5.0, {_NAME} = 1"
+    )
+    assert type(settings).model_fields["vector_scan_concurrent_read_min_rows"].default == 1024
+
+
+@pytest.mark.parametrize("deployment", [True, False])
+@pytest.mark.parametrize("quantized", [None, True, False])
+@pytest.mark.parametrize("table", ["loom.chunks", "loom.code_summaries"])
+@pytest.mark.parametrize("patches", [0, 1])
+def test_codes_first_applies_is_the_fragments_decision(
+    settings_override, deployment: bool, quantized: bool | None, table: str, patches: int
+) -> None:
+    """Whether the fragment carries the codes flag, on every branch of the deployment
+    switch, the caller's `quantized`, a coded or plain table and its patch parts."""
+    from server.core.vectors import codes_state, patch_parts
+
+    settings_override(vector_search_quantized_codes=deployment)
+    codes_state.set_coded({"loom.chunks.embedding"})
+    patch_parts.set_reading(patches, "loom.chunks")
+    applies = search_sql.codes_first_applies(quantized=quantized, table=table)
+    assert applies == (
+        _NAME in search_sql.vector_search_settings(limit=60, quantized=quantized, table=table)
+    )
+    coded = table != "loom.code_summaries" and not patches
+    assert applies == (deployment and quantized is not False and (quantized or coded))
+
+
+def test_a_document_read_takes_the_documents_multiplier_and_a_caller_value_wins(
+    monkeypatch, no_concurrency
+) -> None:
+    """The codes-first scan keeps LIMIT x the codes multiplier: a read of `loom.chunks`
+    takes the documents class's; with codes off the read carries no settings; an
+    explicit caller value still wins."""
     monkeypatch.setattr(settings, "vector_search_quantized_codes", True)
-    monkeypatch.setattr(settings, "vector_search_quantized_fetch_multiplier", 3.0)
+    monkeypatch.setattr(settings, "vector_codes_first_multiplier_documents", 3.0)
     assert "vector_search_index_fetch_multiplier = 3.0" in search_sql.vector_search_settings(
-        limit=60
+        limit=60, table=_DOCS
     )
     monkeypatch.setattr(settings, "vector_search_quantized_codes", False)
-    assert search_sql.vector_search_settings(limit=60) == ""
+    assert search_sql.vector_search_settings(limit=60, table=_DOCS) == ""
     monkeypatch.setattr(settings, "vector_search_quantized_codes", True)
     assert "vector_search_index_fetch_multiplier = 7.0" in search_sql.vector_search_settings(
-        limit=60, fetch_multiplier=7.0
+        limit=60, table=_DOCS, fetch_multiplier=7.0
     )
+
+
+# The multiplier of each vector class, by its setting.
+_MULTIPLIERS = (
+    "vector_codes_first_multiplier_documents",
+    "vector_codes_first_multiplier_memory",
+    "vector_codes_first_multiplier_code",
+    "vector_codes_first_multiplier_conversations",
+    "vector_codes_first_multiplier_entities",
+    "vector_codes_first_multiplier_tracker",
+    "vector_codes_first_multiplier_other",
+)
+
+
+@pytest.mark.parametrize(
+    ("table", "column", "setting"),
+    [
+        ("loom.chunks", "embedding", "vector_codes_first_multiplier_documents"),
+        ("loom.memory_embeddings", "embedding", "vector_codes_first_multiplier_memory"),
+        ("loom.memory_chunks", "embedding", "vector_codes_first_multiplier_memory"),
+        ("loom.code_summaries", "embedding", "vector_codes_first_multiplier_code"),
+        ("loom.code_answers", "question_embedding", "vector_codes_first_multiplier_code"),
+        (
+            "loom.session_summaries",
+            "summary_embedding",
+            "vector_codes_first_multiplier_conversations",
+        ),
+        (
+            "loom.conversation_embeddings",
+            "embedding",
+            "vector_codes_first_multiplier_conversations",
+        ),
+        ("loom.entity_vectors", "entity_embedding", "vector_codes_first_multiplier_entities"),
+        ("loom.entity_summaries", "summary_embedding", "vector_codes_first_multiplier_entities"),
+        ("loom.qa_item_embeddings", "embedding", "vector_codes_first_multiplier_tracker"),
+        ("loom.categories", "embedding", "vector_codes_first_multiplier_other"),
+    ],
+)
+def test_each_table_reads_the_multiplier_of_its_class(
+    monkeypatch: pytest.MonkeyPatch, no_concurrency: None, table: str, column: str, setting: str
+) -> None:
+    """A read that names its table and passes no multiplier takes the
+    `vector_codes_first_multiplier_<class>` of its column's class, above the floor."""
+    from server.core.vectors import codes_state
+
+    monkeypatch.setattr(settings, "vector_search_quantized_codes", True)
+    monkeypatch.setattr(codes_state, "codes_apply", lambda *_: True)
+    for other in _MULTIPLIERS:
+        monkeypatch.setattr(settings, other, 2.0)
+    monkeypatch.setattr(settings, setting, 6.0)
+    frag = search_sql.vector_search_settings(limit=60, table=table, column=column)
+    assert frag == f"SETTINGS vector_search_index_fetch_multiplier = 6.0, {_NAME} = 1"
+    # Under the floor the shortlist is raised to it, whatever the class's multiplier.
+    monkeypatch.setattr(settings, "vector_search_quantized_min_shortlist", 900)
+    frag = search_sql.vector_search_settings(limit=60, table=table, column=column)
+    sent = search_sql.shortlist_multiplier(60, 6.0)
+    assert sent > 6.0 and f"vector_search_index_fetch_multiplier = {sent}," in frag
+
+
+def test_an_exact_read_sends_no_codes_setting(
+    monkeypatch: pytest.MonkeyPatch, no_concurrency: None
+) -> None:
+    """`quantized=False`, the exact method's scan, carries no codes setting whatever the
+    deployment and the column say."""
+    from server.core.vectors import codes_state
+
+    monkeypatch.setattr(settings, "vector_search_quantized_codes", True)
+    monkeypatch.setattr(codes_state, "codes_apply", lambda *_: True)
+    assert search_sql.vector_search_settings(limit=60, quantized=False, table="loom.chunks") == ""
 
 
 def _rescored(limit: int, multiplier: float) -> int:
@@ -58,14 +171,14 @@ def _rescored(limit: int, multiplier: float) -> int:
     return int(limit * as_float32)
 
 
-def test_a_short_limit_shortlists_at_least_the_floor(settings_override) -> None:
+def test_a_short_limit_shortlists_at_least_the_floor(settings_override, no_concurrency) -> None:
     """A codes-first read rescores max(LIMIT x multiplier, the floor) rows: LIMIT 10 at
     x4 would rescore 40, too few to keep the exact top hits."""
-    quantized_setting.set_quantized_codes_supported(True)
     settings_override(vector_search_quantized_codes=True, vector_search_quantized_min_shortlist=90)
-    frag = search_sql.vector_search_settings(limit=10, fetch_multiplier=4.0)
+    frag = search_sql.vector_search_settings(limit=10, table=_DOCS, fetch_multiplier=4.0)
     assert frag == f"SETTINGS vector_search_index_fetch_multiplier = 9.05, {_NAME} = 1"
-    assert "multiplier = 4.0," in search_sql.vector_search_settings(limit=50, fetch_multiplier=4.0)
+    wide = search_sql.vector_search_settings(limit=50, table=_DOCS, fetch_multiplier=4.0)
+    assert "multiplier = 4.0," in wide
     assert search_sql.shortlist_multiplier(0, 3.0) == 90.5
     # 39 x (90 / 39) and 50 x 1.8 shortlist 89 rows in ClickHouse; LIMIT 1 at a floor of
     # 1000 sends 1000, ClickHouse's largest multiplier
@@ -79,19 +192,23 @@ def test_a_short_limit_shortlists_at_least_the_floor(settings_override) -> None:
                 assert _rescored(limit, sent) == rows, (floor, limit, multiplier)
     settings_override(vector_search_quantized_min_shortlist=0)
     assert search_sql.shortlist_multiplier(10, 4.0) == 4.0
+    # The rule at another floor than the deployment's, as a harness reads a server's.
+    assert search_sql.shortlist_multiplier_at(10, 4.0, 90) == 9.05
+    assert search_sql.shortlist_multiplier_at(10, 4.0, 30) == 4.0
 
 
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
 def test_clickhouse_plans_the_floor_at_every_short_limit(settings_override) -> None:
     """The shortlist size in ClickHouse's own plan of the coded read, at every LIMIT up
     to the floor and where LIMIT x multiplier lands on the floor."""
-    quantized_setting.set_quantized_codes_supported(True)
     settings_override(vector_search_quantized_codes=True, vector_search_quantized_min_shortlist=90)
     reads = [(limit, 1.0) for limit in range(1, 91)] + [(50, 1.8), (30, 3.0)]
     explains = [
         "EXPLAIN actions = 1 SELECT memory_key FROM loom.memory_embeddings"
         f" ORDER BY cosineDistance(embedding, {{q:Array(Float32)}}) ASC LIMIT {limit} "
-        + search_sql.vector_search_settings(limit=limit, fetch_multiplier=multiplier)
+        + search_sql.vector_search_settings(
+            limit=limit, table="loom.memory_embeddings", fetch_multiplier=multiplier
+        )
         for limit, multiplier in reads
     ]
     row = (
@@ -111,78 +228,9 @@ def test_clickhouse_plans_the_floor_at_every_short_limit(settings_override) -> N
     assert shortlists == [90] * 92
 
 
-def test_default_is_on_but_gated_by_the_replica_probe() -> None:
-    """On by default (every vector table is coded); a mixed 26.7/26.6
-    cluster's failure is prevented by the per-replica probe,
-    which keeps the name off the fragment until every replica knows it."""
+def test_default_is_on_and_a_caller_can_keep_it_out(no_concurrency) -> None:
+    """On by default (every vector table is coded); `quantized=False` keeps the flag out
+    of one statement whatever the deployment says."""
     assert settings.vector_search_quantized_codes is True
-    quantized_setting.set_quantized_codes_supported(False)
-    assert _NAME not in search_sql.vector_search_settings(limit=60)
-    quantized_setting.set_quantized_codes_supported(True)
-    assert _NAME in search_sql.vector_search_settings(limit=60)
-
-
-class _CH:
-    """Answers the clusterAllReplicas probe with (replicas, with_setting), or
-    raises on it so the local system.settings fallback runs."""
-
-    def __init__(
-        self,
-        replicas: int | None = None,
-        with_setting: int = 0,
-        local_rows=None,
-        cluster_error: Exception | None = None,
-        local_error: Exception | None = None,
-    ) -> None:
-        self.replicas, self.with_setting = replicas, with_setting
-        self.local_rows, self.cluster_error, self.local_error = (
-            local_rows or [],
-            cluster_error,
-            local_error,
-        )
-        self.calls: list[str] = []
-
-    async def query_all(self, sql, params=None):
-        self.calls.append(sql)
-        assert params == {"n": _NAME}
-        if "clusterAllReplicas" in sql:
-            if self.cluster_error:
-                raise self.cluster_error
-            return [{"replicas": self.replicas, "with_setting": self.with_setting}]
-        if self.local_error:
-            raise self.local_error
-        return self.local_rows
-
-
-def _probe(ch: _CH) -> bool:
-    return asyncio.run(quantized_setting.probe_vector_search_settings(ch))
-
-
-def test_probe_needs_every_replica_to_know_the_setting() -> None:
-    assert _probe(_CH(replicas=3, with_setting=3)) is True
-    assert quantized_setting.quantized_codes_supported() is True
-
-
-def test_probe_mixed_cluster_stays_off() -> None:
-    """Two replicas on 26.7, one on 26.6: unsupported."""
-    ch = _CH(replicas=3, with_setting=2)
-    assert _probe(ch) is False
-    assert not quantized_setting.quantized_codes_supported()
-    assert len(ch.calls) == 1, "a mixed answer is final; no local fallback"
-
-
-def test_probe_falls_back_to_the_local_server_without_a_cluster() -> None:
-    ch = _CH(
-        cluster_error=RuntimeError("Requested cluster 'default' not found"),
-        local_rows=[{"name": _NAME}],
-    )
-    assert _probe(ch) is True
-    assert "system.settings" in ch.calls[1] and "clusterAllReplicas" not in ch.calls[1]
-    ch = _CH(cluster_error=RuntimeError("x"), local_rows=[])
-    assert _probe(ch) is False
-
-
-def test_probe_on_error_stays_unsupported() -> None:
-    assert _probe(_CH(cluster_error=RuntimeError("x"), local_error=RuntimeError("y"))) is False
-    assert not quantized_setting.quantized_codes_supported()
-    assert _probe(_CH(replicas=0, with_setting=0)) is False
+    assert _NAME in search_sql.vector_search_settings(limit=60, table=_DOCS)
+    assert search_sql.vector_search_settings(limit=60, table=_DOCS, quantized=False) == ""

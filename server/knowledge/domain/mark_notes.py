@@ -18,19 +18,20 @@ from __future__ import annotations
 import re
 import shlex
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
 
 from server.core.invisible_chars import json_literal
+from server.core.principals import HUMAN_PREFIX, PROCESS_PREFIX
 from server.erasure.domain.scopes import ERASED
 from server.knowledge.domain import marks as marks_domain
 from server.knowledge.domain.decision_links import DECISIONS_MAX, ChangeKind, parse_ref
-from server.knowledge.domain.document_links import REPLACES_MAX, UNVERIFIED
+from server.knowledge.domain.document_links import UNVERIFIED
 from server.knowledge.domain.frontmatter import MULTILINE, PROPERTY
 from server.knowledge.domain.sections import ALT_SEPARATOR
 from server.knowledge.domain.sources import SOURCE_METADATA_OWNERS
-from server.memory.domain import code_change, review_policy, trust
+from server.memory.domain import code_change, prompt_fence, review_policy
 from server.memory.domain.decision_schema import Stage
 
 if TYPE_CHECKING:
@@ -582,6 +583,14 @@ TEMPLATES: dict[str, str] = {
         "everyone who reads {repo}, and makes Loom's copies read-only (you edit the file and "
         "commit)."
     ),
+    # As `documents_enable_effects`, for an option that writes the documents into a
+    # collection: its readers find them, and no file hook shows them. {readers} is the
+    # collection's name, or `documents_enable_effects.unnamed` for a person not told it.
+    "documents_enable_effects.collection": (
+        "Turning it on {also}puts {poss_repo} Markdown in loom_search for everyone who reads "
+        "{readers}, and makes Loom's copies read-only (you edit the file and commit)."
+    ),
+    "documents_enable_effects.unnamed": "the collection the documents go to",
     "documents_off_notice": (
         "Loom can mark docs in {repo} when the code they describe changes. {effects} "
     ),
@@ -623,6 +632,13 @@ REFUSALS: dict[str, str] = {
         "Not written: {uri} has no revision number yet, so expected_revision cannot name "
         "it. Read it again (knowledge.get), redo your edit on it and send it without "
         "expected_revision."
+    ),
+    # A guarded write whose revision is the one a read serves, at an address whose head
+    # ClickHouse does not hold (`write_outcome.Settled.unpublished`).
+    "conflict_unpublished": (
+        "Not written: {uri} has a newer version that a read of the document does not "
+        "serve until an operator's reconcile publishes or deletes it. Reading it again "
+        "and sending this write again changes nothing until then."
     ),
     # A text write to a repository's document by anyone but the mirror (423).
     "mirrored_from_repository": (
@@ -700,11 +716,6 @@ REFUSALS: dict[str, str] = {
     "hidden_visible_person_only": (
         "Only a person can choose which hidden passages agents read. Tell the user."
     ),
-    # A write every live replica must understand, before every replica runs its migration
-    # (503, retried after 30 s).
-    "rollout_incomplete": (
-        "Not every replica runs this version yet. Finish the rollout, then retry."
-    ),
     # A `hidden_visible` entry that is not a passage the document holds now (422).
     "hidden_passage_unknown": (
         "Entry {index} of hidden_visible names no hidden passage this document holds now; "
@@ -743,6 +754,17 @@ REFUSALS: dict[str, str] = {
     # cannot write, malformed, the document itself or named twice (422); `{field}` is the
     # entry's field path. One text for every case.
     "replaces_unknown": "Not written: {field} names no document you can write.",
+    # A `derived_from` list longer than knowledge_derived_from_max (422); `{field}` is the
+    # list's path (`derived_from`, `entries[2].derived_from`).
+    "derived_from_limit": (
+        "Not written: {field} names {n} sources; a write may name at most {max} "
+        "(setting knowledge_derived_from_max)."
+    ),
+    # A `replaces` list longer than knowledge_replaces_max (422); `{field}` as above.
+    "replaces_limit": (
+        "Not written: {field} names {n} documents; a write may replace at most {max} "
+        "(setting knowledge_replaces_max)."
+    ),
     # A built-from confirm whose `seen_source` is not the source's live revision (or its
     # last one, deleted); nothing of the call was written.
     "confirm_source_moved_on": (
@@ -833,7 +855,7 @@ REFUSALS: dict[str, str] = {
     "review_required": (
         "{op} refused: agent changes to published documents in {ns} need a person's review; "
         "only text edits can be held as drafts. Leave it and tell the user; a person can do "
-        "it in the Library. Don't do it yourself another way."
+        "it on the Documents page. Don't do it yourself another way."
     ),
     # An agent token, or any call not over HTTP, setting protection or protected prefixes
     # (403).
@@ -842,10 +864,67 @@ REFUSALS: dict[str, str] = {
     "policy_person_only": "Only a person can change document review. Tell the user.",
     # The same, changing a collection's document rules.
     "rules_person_only": "Only a person can change a collection's document rules. Tell the user.",
+    # The same, drawing or labelling extractor link samples, which show stored item text.
+    "link_audit_person_only": (
+        "Only a person can draw or label extractor link samples. Tell the user; a namespace "
+        "admin does it on Review queue → Link audits."
+    ),
+    # The same, confirming an agent's finding (knowledge.links.confirm).
+    "link_confirm_person_only": (
+        "Only a person confirms an agent's finding, in the document's Links section or with "
+        "`loom call knowledge.links.confirm`. Tell the user."
+    ),
+    # A record write whose record is stored while another write of its finding holds the
+    # finding's lease (503).
+    "finding_busy_stored": (
+        "The record is stored; its finding link was not written because another write of "
+        "this finding is in progress. Write the record again to link it."
+    ),
+    # A confirmation while another write of the finding holds its lease (503).
+    "finding_busy_confirm": (
+        "Another write of this finding is in progress; nothing was confirmed. Try again in a "
+        "second."
+    ),
+    # A record write whose record is stored and whose link the link store failed or
+    # refused (503).
+    "finding_unlinked": (
+        "The record is stored; its finding link was not written. Write the record again to "
+        "link it, or to read why the link is refused."
+    ),
+    # The same, attesting a mail source's mailbox or acknowledging its wide credential.
+    "attestation_person_only": (
+        "Only a person admin can attest a mailbox or acknowledge a wide credential, over "
+        "HTTP, with `--attest-mailbox MAILBOX PURPOSE OWNER` or "
+        "`--acknowledge-wide-credential`: on `loom knowledge source update --namespace <ns> "
+        "--name <source>` for a registered source, and on `loom knowledge source assign` or "
+        "in the dashboard (Add a source, then a worker subject's connection, then Mailbox or "
+        "list archive) for a new one. Tell the user."
+    ),
+    # The same, acknowledging what a source read by its whole collection exposes.
+    "acknowledgement_person_only": (
+        "Only a person admin acknowledges what a source read by its whole collection "
+        "exposes, over HTTP: Renew on the source card in the dashboard (Library, Sources, "
+        "the source's Access section), or `loom call knowledge.source.update` with "
+        "dry_run=true, then the same call with collection_wide_ack=<ack_hash>. Tell the user."
+    ),
+    # The same, declaring a worker source's upstream rights.
+    "declaration_person_only": (
+        "Only a person admin makes this declaration of a worker source's upstream rights, "
+        "over HTTP: the source's Edit assignment in the dashboard (Library, Sources), or "
+        "`loom knowledge source update --namespace <ns> --name <source> --upstream-rights "
+        "<value>`. Tell the user."
+    ),
+    # The same, consolidating duplicate registrations of one upstream.
+    "consolidation_person_only": (
+        "Only a person org admin consolidates registrations of one upstream, over HTTP: "
+        "Consolidate on Health, Sources, Duplicates in the dashboard, or `loom call "
+        "knowledge.source.consolidate` with dry_run=true, then the same call with "
+        "dry_run=false and its preview_sha256. Tell the user."
+    ),
     # The same, publishing or rejecting a document draft.
     "draft_person_only": (
         "Document drafts are published or rejected by a person. Tell the user; a person can "
-        "do it in the Library. Don't do it yourself another way."
+        "do it on the Documents page. Don't do it yourself another way."
     ),
     # A publish whose approved_sha256 is not the hash of the draft's title and text (409).
     "approved_sha256": (
@@ -877,20 +956,20 @@ REFUSALS: dict[str, str] = {
         "{ns}'s review settings changed while this write was prepared; nothing was written. "
         "Send it again."
     ),
-    # An agent's text write held as a draft (200 outcome draft); `{link}` opens it in the
-    # Library.
+    # An agent's text write held as a draft (200 outcome draft); `{link}` opens it on the
+    # Documents page.
     "draft_stored": (
         "Held as a draft for review; readers still get revision {revision}. Your next write "
         "to this document must build on this draft (expected_draft_sha256: {hash}). A person "
-        "with writer role on {ns} publishes it in the Library: tell the user a draft waits: "
-        "{link}."
+        "with writer role on {ns} publishes it on the Documents page: tell the user a draft "
+        "waits: {link}."
     ),
     # `draft_stored` of a new document's draft, with nothing live at its address.
     "draft_stored_new": (
         "Held as a draft for review; readers find no document at {uri} yet. Your next write "
         "to this document must build on this draft (expected_draft_sha256: {hash}). A person "
-        "with writer role on {ns} publishes it in the Library: tell the user a draft waits: "
-        "{link}."
+        "with writer role on {ns} publishes it on the Documents page: tell the user a draft "
+        "waits: {link}."
     ),
     "draft_stored_replaces": " Publishing creates {uri} and marks {old_uri} replaced.",
     "draft_stored_source": " The next sync overwrites a published edit; fix it in {source_name}.",
@@ -938,6 +1017,58 @@ REFUSALS: dict[str, str] = {
         "Agent drafts in {ns} do not hold its writes. Use a coding-agent token (Settings › "
         "Tokens) so they apply."
     ),
+    # An agent token, or any call not over HTTP, approving a composite read (403).
+    "composite_person_only": (
+        "Only a person approves a composite read, on the Catalogue tab or with `loom call "
+        "knowledge.composite.approve`. Tell the user."
+    ),
+    # A declared composite read part that its op's input model refuses (422 invalid_part).
+    "composite_invalid_part": (
+        "Part {part} does not fit its op's input at {field}; run with dry_run for every "
+        "part's errors."
+    ),
+    # An approval of a version whose description, a parameter's description or a string
+    # default the card lint refuses (422 description_lint); `field` names the text.
+    "composite_description_lint": (
+        "The composite's {field} cannot be published: {rule} ({detail}). Edit it and set "
+        "the composite again."
+    ),
+    # A change to one composite read while another holds its lease, or one that brings a
+    # name into service while another holds the namespace's (503).
+    "composite_busy": "Another change to this namespace's composite reads is in progress; retry.",
+    # A new composite read name in a namespace that holds the most (422).
+    "too_many_composites": (
+        "This namespace already holds {limit} composite reads; remove one first."
+    ),
+    # A declaration with more parts than knowledge_composite_max_parts (422 too_many_parts).
+    "composite_too_many_parts": (
+        "Not stored: the composite declares {sent} parts and knowledge_composite_max_parts "
+        "allows {limit}; remove parts or split it."
+    ),
+    # A binding of a parameter the declaration does not declare (422 undeclared_parameter).
+    "composite_undeclared_parameter": (
+        "Not stored: part {part}, bindings[{binding}], binds parameter {param}, which the "
+        "composite does not declare; add it to params."
+    ),
+    # A binding of a part the declaration does not declare (422 unknown_part).
+    "composite_unknown_part": (
+        "Not stored: part {part}, bindings[{binding}], reads part {names}, which the "
+        "composite does not declare."
+    ),
+    # A binding of the part itself or a later one (422 forward_reference).
+    "composite_forward_reference": (
+        "Not stored: part {part}, bindings[{binding}], reads part {names}, which is this "
+        "part or a later one; a binding reads only an earlier part."
+    ),
+    # A live part that calls a composite read (422 nested_composite).
+    "composite_nested": (
+        "Not stored: part {part} calls another composite read; a live part calls a "
+        "registration's named operation."
+    ),
+    # A discard of a version that is not pending (404 composite_not_pending).
+    "composite_not_pending": (
+        "No pending version {digest12} of {name} in this namespace; nothing was discarded."
+    ),
 }
 
 _WORKER_PREFIX = "worker:"
@@ -956,8 +1087,8 @@ def actor_label(actor: str) -> str:
     if actor.startswith(_WORKER_PREFIX):
         return TEMPLATES["actor.worker"].format(name=actor.removeprefix(_WORKER_PREFIX))
     if review_policy.is_person(actor):
-        return TEMPLATES["actor.person"].format(name=actor.removeprefix(trust.HUMAN_PREFIX))
-    return TEMPLATES["actor.agent"].format(name=actor.removeprefix(trust.PROCESS_PREFIX))
+        return TEMPLATES["actor.person"].format(name=actor.removeprefix(HUMAN_PREFIX))
+    return TEMPLATES["actor.agent"].format(name=actor.removeprefix(PROCESS_PREFIX))
 
 
 def written_when(at: datetime | None) -> str:
@@ -1083,10 +1214,13 @@ def replaced_line(replacer: ServedReplacer) -> str:
     return TEMPLATES["replaced.readable"].format(named=named)
 
 
-def link_warning_text(w: LinkWarning) -> str:
-    """Why a frontmatter replaces entry was stored but not linked, in one sentence."""
+def link_warning_text(w: LinkWarning, *, replaces_max: int) -> str:
+    """Why a frontmatter replaces entry was stored but not linked, in one sentence. A
+    `limit_exceeded` warning names `replaces_max`, the setting as it is now, which may
+    differ from the one in force when the warning was stored; its `detail` keeps the
+    count it was raised on."""
     if w.code == "limit_exceeded":
-        return TEMPLATES["link_warning.limit_exceeded"].format(max=REPLACES_MAX)
+        return TEMPLATES["link_warning.limit_exceeded"].format(max=replaces_max)
     if w.code == "replaces_unknown" and w.detail == UNVERIFIED:
         return TEMPLATES["link_warning.replaces_unverified"].format(key=w.key, declared=w.declared)
     return TEMPLATES[f"link_warning.{w.code}"].format(
@@ -1628,6 +1762,42 @@ def decision_note(
 def _decisions_of(mark: ServedMark) -> list[ServedDecision]:
     """The open parts' decisions of a decision mark, a part served with none unreadable."""
     return [p.decision or UNREADABLE_DECISION for p in mark.open_parts]
+
+
+def fenced_decisions(mark: ServedMark) -> ServedMark:
+    """`mark` with what its parts' decisions quote (`_decision_lead`: the scenario, the
+    outcome and the realized one, the successor's scenario and outcome) fenced as data on
+    the line (`prompt_fence.fenced_line`), for lines a client pastes into a prompt as
+    served: a mark reads a decision's text from its record without the record's class,
+    and any of it may be copied, so its text is fenced whatever the class, as the answer's
+    `decision` fields are (`prompt_fence.UNTRUSTED_ANY_CLASS_FIELDS_UNDER`).
+    `UNREADABLE_SCENARIO` is Loom's and stays. The same mark when no part quotes any."""
+    parts = tuple(_fenced_part(p) for p in mark.parts)
+    if all(a is b for a, b in zip(parts, mark.parts, strict=True)):
+        return mark
+    return replace(mark, parts=parts)
+
+
+def _quoted(label: str, text: str) -> str:
+    """A decision's `text` as a note quotes it on a fenced line."""
+    if not text or text == UNREADABLE_SCENARIO:
+        return text
+    return prompt_fence.fenced_line(label, text)
+
+
+def _fenced_part(p: ServedPart) -> ServedPart:
+    d = p.decision
+    if d is None:
+        return p
+    fenced = replace(
+        d,
+        scenario=_quoted("scenario", d.scenario),
+        outcome=_quoted("outcome", d.outcome),
+        realized_outcome=_quoted("realized_outcome", d.realized_outcome),
+        successor_scenario=_quoted("successor_scenario", d.successor_scenario),
+        successor_outcome=_quoted("successor_outcome", d.successor_outcome),
+    )
+    return p if fenced == d else replace(p, decision=fenced)
 
 
 def _decision_clause(
@@ -2180,18 +2350,31 @@ def _documents_fields(repo: str, *, also: str = "") -> dict[str, str]:
     return {"repo": repo, "poss_repo": poss, "repo_arg": shlex.quote(repo), "also": also}
 
 
-def documents_enable_effects(repo: str) -> str:
+def documents_enable_effects(repo: str, *, collection: str = "", named: bool = True) -> str:
     """What turning on the repository's own Markdown files as documents does, for the
-    person who decides."""
-    return TEMPLATES["documents_enable_effects"].format_map(_documents_fields(repo))
+    person who decides: who reads them, the readers of `repo`, or of the `collection` the
+    option writes them into, named only when `named`."""
+    return _effects(_documents_fields(repo), collection, named=named)
 
 
-def documents_off_notice(repo: str, *, can_enable: bool) -> str:
+def _effects(fields: dict[str, str], collection: str, *, named: bool) -> str:
+    if not collection:
+        return TEMPLATES["documents_enable_effects"].format_map(fields)
+    readers = collection if named else TEMPLATES["documents_enable_effects.unnamed"]
+    return TEMPLATES["documents_enable_effects.collection"].format_map(
+        {**fields, "readers": readers}
+    )
+
+
+def documents_off_notice(
+    repo: str, *, can_enable: bool, collection: str = "", named: bool = True
+) -> str:
     """What a person is told once of a repository whose Markdown files are not
     documents: the same text for every client, with no instruction to an agent
-    (`DOCUMENTS_OFF_AGENT` is served apart). `repo` is the display name."""
+    (`DOCUMENTS_OFF_AGENT` is served apart). `repo` is the display name; `collection` and
+    `named` word who reads them as `documents_enable_effects` does."""
     fields = _documents_fields(repo, also="also ")
-    effects = TEMPLATES["documents_enable_effects"].format_map(fields)
+    effects = _effects(fields, collection, named=named)
     tail = "documents_off.can_enable" if can_enable else "documents_off.ask_admin"
     notice = TEMPLATES["documents_off_notice"].format(repo=repo, effects=effects)
     return notice + TEMPLATES[tail].format_map(fields)

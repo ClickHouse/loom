@@ -330,7 +330,7 @@ namespace gets the refusal every operation gives.
 ## In the dashboard
 
 The dashboard shows a check beside the content it was written for, in a **Schema
-check** section in two places: a document's preview in the Library, and the drawer of a
+check** section in two places: a document's preview on the Documents page, and the drawer of a
 memory the whole namespace shares. One user's or one session's memory and a sensitive
 memory show no section, as no check binds them.
 
@@ -375,7 +375,7 @@ caller below admin sees it unavailable with the role it needs.
   (`knowledge.query_history.list`) and offers them by name, with one that serves checks
   only marked as such. Each row declares one column: a database picked from the chosen
   registration's allowlist, a table, a column and an optional type. A namespace with no
-  registration gets a line that points to the Library's Query history panel and no form,
+  registration gets a line that points to the Documents page's Query history panel and no form,
   and a stored source that is no longer registered is said, with none selected. The
   dialog checks only that a source is chosen and that every row names its database, table
   and column: the name pattern, the limits and the allowlist are the server's.
@@ -592,8 +592,11 @@ and the newest results are read there with sequential consistency.
   namespace's and the org's, the second shared, and both end with it. A set that finds
   either held answers 503 with a one-second retry and has written nothing. Under the
   locks an attach reads whether an erasure of the namespace or of the caller started
-  since the call began, and refuses with 422 if one did. A detach reads no erasure: it
-  writes nothing an erasure would have to reach.
+  since the call began, and refuses with 422 if one did. It reads the ledger, and while
+  a user erasure is open the caller's spellings in the directory, on the transaction's
+  connection, so a set holds one pooled connection; a ledger or directory it cannot read
+  refuses the set with 422 too. A detach reads no erasure: it writes nothing an erasure
+  would have to reach.
 - Text Postgres cannot store, a NUL character or a lone surrogate, is refused with 422
   on a set: in the row's key, the source and the actor before any read, in the objects
   once the registration and the target's head are read. A read that names it finds no
@@ -602,7 +605,9 @@ and the newest results are read there with sequential consistency.
   erased user as `actor`, holding the org's lock exclusive, so a set commits wholly
   before it or reads the erasure after it. It runs after `schema_checks.delete` and
   `schema_checks.scrub`, which still reach the results, and a Postgres restore runs it
-  again from the erasure ledger.
+  again from the erasure ledger. The residue census and `loom reconcile` count a user's
+  definitions as the step finds them, by the user's spellings as `actor` whatever the
+  user id, through a bitmap read of the index on `(org, actor)`.
 - The first boot copies each attached target's newest ClickHouse definition into
   Postgres before the process serves, a page of 1,000 rows at a time read with
   sequential reads (step `heads_copied:knowledge_schema_checks`,
@@ -739,6 +744,10 @@ no decimal family. The account holds `SELECT` on both views and on `src`.
 | `start_of_hour` | `toStartOfHour(ts)`                            | `DateTime`       | `DateTime`         | as declared |
 | `yyyymm`        | `toYYYYMM(ts)`                                 | `UInt`           | `UInt32`           | as declared |
 | `date_diff`     | `dateDiff('day', ts, now())`                   | `Int`            | `Int64`            | as declared |
+
+Where `optimize_if_transform_const_strings_to_lowcardinality` is on, ClickHouse's default
+from 26.12, `multi_if` reads `LowCardinality(String)`. The comparison ignores the
+wrapper, so its finding is the same.
 
 ### Counts
 

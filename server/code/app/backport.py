@@ -49,8 +49,10 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from server.code.api.models_history import CodeBackportGapOutput
+from server.code.app import shipments
 from server.code.app.common import (
-    index_as_of,
+    as_of_watch,
+    fan_out_blocks,
     new_trace_run_id,
     require_code_intel,
     resolve_code_identity,
@@ -261,10 +263,13 @@ async def _symbol_presence(
 ) -> dict[str, dict[str, tuple[str, str]]]:
     """symbol → namespace → (verdict, reason) with `code.symbol`'s presence verdicts
     (present / absent under a watermark / unknown), from ONE name-keyed read per namespace
-    for every symbol beside that namespace's `index_as_of`, all under one deadline. Every
-    namespace is authorized first, fail closed (the same read gate `code.symbol` presence
-    uses). A namespace still running at the deadline is `unknown(deadline)` for every
-    symbol."""
+    for every symbol, with that namespace's `as_of` block across it (for the namespaces
+    another Loom instance indexes, one state read before all the reads and one after,
+    `shipments.fan_out_round`), all under one deadline. Every namespace is
+    authorized first, fail closed (the same read gate `code.symbol` presence uses). A
+    namespace still running at the deadline is `unknown(deadline)` for every symbol, and
+    one whose rows were, or may have been, read while a shipped index was half applied is
+    `unknown(shipment_unfinished)`."""
     from server.code.app import presence as code_presence
     from server.code.app import search_fanout as fanout
 
@@ -274,14 +279,15 @@ async def _symbol_presence(
     code_presence.check_cap("code.backport_gap", namespaces)
 
     async def one(ns: str) -> tuple[dict[str, list[str]], dict[str, Any]]:
-        hits, as_of = await asyncio.gather(
-            repo.symbol_names_present(org, ns, symbols),
-            index_as_of(repo, org, ns),
-        )
-        return hits, dict(as_of or {})
+        across = await as_of_watch(repo, org, ns, beside=True)
+        hits = await repo.symbol_names_present(org, ns, symbols)
+        return hits, await across.after()
 
-    tasks = {ns: asyncio.ensure_future(one(ns)) for ns in namespaces}
-    pending = await _settle(tasks.values(), wall_ms)
+    async with shipments.fan_out_round(repo, org, namespaces) as rnd:
+        tasks = {ns: asyncio.ensure_future(one(ns)) for ns in namespaces}
+        pending = await _settle(tasks.values(), wall_ms)
+        answered = [ns for ns, t in tasks.items() if _answered(t, pending)]
+        blocks = await fan_out_blocks(rnd, answered)
     result: dict[str, dict[str, tuple[str, str]]] = {s: {} for s in symbols}
     for ns, t in tasks.items():
         if t in pending or t.cancelled():
@@ -298,6 +304,15 @@ async def _symbol_presence(
                 result[s][ns] = ("unknown", f"error:{type(err).__name__}")
             continue
         hits, as_of = t.result()
+        as_of = blocks.get(ns, as_of)
+        if as_of.get("stale_reason") == shipments.SHIPMENT_UNFINISHED:
+            # read while a shipped index was, or may have been, half applied: neither
+            # verdict holds
+            unfinished = shipments.SHIPMENT_UNFINISHED
+            degradations.partial("code_index", "symbol_presence_unread", unfinished)
+            for s in symbols:
+                result[s][ns] = ("unknown", shipments.SHIPMENT_UNFINISHED)
+            continue
         indexed = bool(as_of.get("commit"))
         for s in symbols:
             if s in hits:
@@ -309,35 +324,95 @@ async def _symbol_presence(
     return result
 
 
-async def _file_presence(
-    repo: CodeRepo, org: str, ns: str, files: list[str]
+def _answered(t: asyncio.Future[Any], pending: set[asyncio.Future[Any]]) -> bool:
+    return t not in pending and not t.cancelled() and t.exception() is None
+
+
+async def _files_presence(
+    repo: CodeRepo, org: str, namespaces: list[str], files: list[str]
+) -> list[tuple[list[str], list[str], bool]]:
+    """`_file_presence` on every branch at once; for the branches another Loom instance
+    indexes, one state read before all the reads and one after
+    (`shipments.fan_out_round`)."""
+    async with shipments.fan_out_round(repo, org, namespaces) as rnd:
+        read = await asyncio.gather(*(_file_presence(repo, org, b, files) for b in namespaces))
+        blocks = await fan_out_blocks(rnd, [b for b, r in zip(namespaces, read, strict=True) if r])
+    return [
+        _presence_of(files, r[0], blocks.get(b, r[1])) if r else ([], [], False)
+        for b, r in zip(namespaces, read, strict=True)
+    ]
+
+
+def _presence_of(
+    files: list[str], present: set[str], as_of: dict[str, Any]
 ) -> tuple[list[str], list[str], bool]:
-    """(present, absent, indexed) for the fix's source files on one branch."""
-    if not files:
-        return [], [], False
-    try:
-        present, as_of = await asyncio.gather(
-            repo.live_paths_present(org, ns, files),
-            index_as_of(repo, org, ns),
-        )
-    except Exception as e:  # noqa: BLE001 — one branch's read, disclosed as unknown
-        degradations.partial("code_index", "file_presence_unread", e)
-        logger.debug("backport_gap: file presence failed on %s: %s", ns, e)
+    """(present, absent, indexed) of the fix's source files on one branch; nothing is known
+    of a branch whose rows were, or may have been, read while a shipped index was half
+    applied."""
+    if as_of.get("stale_reason") == shipments.SHIPMENT_UNFINISHED:
+        degradations.partial("code_index", "file_presence_unread", shipments.SHIPMENT_UNFINISHED)
         return [], [], False
     return (
         [f for f in files if f in present],
         [f for f in files if f not in present],
-        bool(dict(as_of or {}).get("commit")),
+        bool(as_of.get("commit")),
     )
 
 
-async def _ledger_backports(repo: CodeRepo, org: str, ns: str, number: int) -> list[dict[str, Any]]:
+async def _file_presence(
+    repo: CodeRepo, org: str, ns: str, files: list[str]
+) -> tuple[set[str], dict[str, Any]] | None:
+    """The fix's source files the branch holds, and the branch's block; None when there are
+    no files or the read failed."""
+    if not files:
+        return None
     try:
-        rows = await repo.backport_prs_titled(org, ns, number)
+        across = await as_of_watch(repo, org, ns, beside=True)
+        present = await repo.live_paths_present(org, ns, files)
+        as_of = await across.after()
+    except Exception as e:  # noqa: BLE001 — one branch's read, disclosed as unknown
+        degradations.partial("code_index", "file_presence_unread", e)
+        logger.debug("backport_gap: file presence failed on %s: %s", ns, e)
+        return None
+    return set(present), as_of
+
+
+# branch namespace -> fix number -> the branch ledger's titled backports of the fix
+LedgerBackports = dict[str, dict[int, list[dict[str, Any]]]]
+
+
+async def _read_branch_backports(
+    repo: CodeRepo, org: str, ns: str, number: int
+) -> list[dict[str, Any]]:
+    try:
+        rows = (await repo.backport_prs_titled(org, ns, [number])).get(number, [])
     except Exception as e:  # noqa: BLE001 — the ledger leg is a second opinion
         degradations.partial("code_index", "backport_ledger_dropped", e)
         logger.debug("backport_gap: ledger read failed on %s: %s", ns, e)
         return []
+    return _ledger_rows(rows)
+
+
+async def read_ledger_backports(
+    repo: CodeRepo, org: str, branch_ns: list[str], numbers: list[int]
+) -> LedgerBackports:
+    """The branches' titled backports of `numbers`, one read a branch: what the nightly
+    worker reads for its pass and hands each fix's read
+    (`BackportGapRequest.ledger_backports`). Every number has an entry, [] when the branch
+    backported none. A branch whose read failed is left out: each fix reads it alone, and a
+    failure of that read is noted (`backport_ledger_dropped`)."""
+    out: LedgerBackports = {}
+    for ns in branch_ns:
+        try:
+            rows = await repo.backport_prs_titled(org, ns, numbers)
+        except Exception as e:  # noqa: BLE001 — each fix reads the branch alone instead
+            logger.warning("backport_gap: ledger read of %s for the pass failed: %s", ns, e)
+            continue
+        out[ns] = {n: _ledger_rows(rows.get(n, [])) for n in numbers}
+    return out
+
+
+def _ledger_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [
         {
             "pr_number": int(r.get("pr_number") or 0),
@@ -425,10 +500,10 @@ def _patch_summary(groups: list[pp.HunkGroup], sections: list[str]) -> dict[str,
 
 @dataclass
 class BackportGapRequest:
-    """The composed read's arguments, after the gate: the handler builds one
-    from the wire input; the nightly `code_backport_gaps` worker builds one per labelled fix
-    with `exact` and `history` set and `trace` off (a pass writes no code_search_trace
-    row per fix)."""
+    """The composed read's arguments, after the gate: the handler builds one from the wire
+    input; the nightly `code_backport_gaps` worker builds one per labelled fix with `exact`
+    and `history` set, `trace` off (a pass writes no code_search_trace row per fix) and the
+    branch ledgers' titled backports the pass holds."""
 
     org: str
     namespace: str
@@ -442,6 +517,9 @@ class BackportGapRequest:
     agent: str = "-"
     user_id: str = "-"
     trace: bool = True
+    # the branches' titled backports as the worker holds them for its pass, each branch
+    # still at the head bound it was read under; a branch or number it lacks is read here
+    ledger_backports: LedgerBackports | None = None
 
 
 @dataclass
@@ -483,7 +561,7 @@ async def _issue_stage(
         if not st.number:
             st.number = _pick_fix(st.fixes)
         if not st.number:
-            st.fix_candidate = await lk.fix_candidate(org, tracker_ns, issue_number)
+            st.fix_candidate = await lk.fix_candidate(source, org, tracker_ns, issue_number)
             st.number = int(st.fix_candidate["pr_number"]) if st.fix_candidate else 0
     except TrackerUnavailable as e:
         logger.info("backport_gap: issue read unavailable (%s)", e)
@@ -532,20 +610,25 @@ async def _fix_stage(
             logger.debug("backport_gap: ledger fix read failed: %s", e)
             return None
 
-    ledgers = asyncio.gather(*(_ledger_backports(repo, req.org, b, number) for b in branch_ns))
+    async def _branch_ledger(b: str) -> list[dict[str, Any]]:
+        held = (req.ledger_backports or {}).get(b, {})
+        if number in held:
+            return held[number]
+        return await _read_branch_backports(repo, req.org, b, number)
+
+    fix_read = asyncio.create_task(_ledger_fix())
+    ledgers = asyncio.gather(*(_branch_ledger(b) for b in branch_ns))
     try:
         (st.change, st.tracker_backports, st.sections), st.ledger, rows = await asyncio.gather(
             _tracker_change(),
-            _ledger_fix(),
+            fix_read,
             ledgers,
         )
     except TrackerUnavailable as e:
         logger.info("backport_gap: qa unavailable (%s)", e)
         st.qa_ok = False
-        st.ledger, rows = await asyncio.gather(
-            _ledger_fix(),
-            asyncio.gather(*(_ledger_backports(repo, req.org, b, number) for b in branch_ns)),
-        )
+        # the ledger reads go on after the record's failure: their answers stand
+        st.ledger, rows = await asyncio.gather(fix_read, ledgers)
     st.ledger_rows = list(rows)
     return st
 
@@ -700,9 +783,7 @@ async def run_backport_gap(req: BackportGapRequest) -> Any:  # noqa: PLR0915 —
                 from server.code.app import search_fanout as fanout
 
                 await fanout.authorize(org, branch_ns, op="code.backport_gap")
-                file_rows = list(
-                    await asyncio.gather(*(_file_presence(repo, org, b, files) for b in branch_ns))
-                )
+                file_rows = await _files_presence(repo, org, branch_ns, files)
     stage_ms["presence"] = int((time.monotonic() - started) * 1000) - stage_ms["fix"]
     # stage 2b (on request): the fix's lines on every branch at once
     patch_rows: dict[str, pp.PatchPresence] = {}

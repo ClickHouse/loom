@@ -36,6 +36,8 @@ def world(monkeypatch):
             "namespace": "team",
             "source_uri": uri,
             "title": uri,
+            # A copy a sync wrote stores `imported`, a writer's own document `asserted`.
+            "source_class": "imported" if uri.startswith("gdrive:") else "asserted",
             "description": uri + " description",
             "tags": [],
             "ingested_at": now + timedelta(seconds=stamp),
@@ -179,11 +181,12 @@ async def test_recipe_snapshots_inputs_and_executes_its_resolved_scope_without_r
     app.readable_namespaces.side_effect = AssertionError("scope already resolved")
     result = await app.run_checked_list(recipe, plan)
     assert recipe.namespaces == ("team",) and recipe.input.fields == ["title"]
-    # Where the text is changed rides whatever `fields` names.
+    # Where the text is changed, and its class, ride whatever `fields` names.
     assert set(result.output.model_dump()["rows"][0]) == {
         "namespace",
         "source_uri",
         "title",
+        "source_class",
         "text_owner",
     }
     source_access.prepare.assert_not_awaited()
@@ -199,7 +202,8 @@ async def test_a_list_without_living_fields_reads_no_marks(world, monkeypatch):
     monkeypatch.setattr(list_living, "read_living", read_living)
     recipe = await app.resolve_list(request(fields=["title"]))
     result = await app.run_checked_list(recipe, plan, living=False)
-    assert set(result.output.model_dump()["rows"][0]) == {"namespace", "source_uri", "title"}
+    named = {"namespace", "source_uri", "title", "source_class"}
+    assert set(result.output.model_dump()["rows"][0]) == named
     assert result.output.checked == []
 
 

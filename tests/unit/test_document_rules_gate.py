@@ -126,7 +126,9 @@ async def test_an_agents_write_to_a_protected_document_is_refused(rules: _Rules)
         "prefix": None,  # as knowledge.get's protected_prefix: no prefix covers it
     }
     assert "protected by dana (person)" in refused.value.message
-    assert "Library" not in refused.value.message  # no person's tool is named to an agent
+    # No person's tool is named to an agent, by either wording the page goes by.
+    assert "Documents page" not in refused.value.message
+    assert "in Documents" not in refused.value.message
     assert rules.reads == [[NS]]
 
 
@@ -508,6 +510,41 @@ _PERSON_REFUSALS = [
     ("policy", {"reason": "person_only", "refused_action": "policy"}, "policy_person_only"),
     ("draft", {"reason": "person_only", "refused_action": "draft"}, "draft_person_only"),
     ("rules", {"reason": "person_only", "refused_action": "rules"}, "rules_person_only"),
+    (
+        "link_audit",
+        {"reason": "person_only", "refused_action": "link_audit"},
+        "link_audit_person_only",
+    ),
+    (
+        "composite",
+        {"reason": "person_only", "refused_action": "composite"},
+        "composite_person_only",
+    ),
+    (
+        "link_confirm",
+        {"reason": "person_only", "refused_action": "link_confirm"},
+        "link_confirm_person_only",
+    ),
+    (
+        "mailbox_attestation",
+        {"reason": "person_only", "refused_action": "mailbox_attestation"},
+        "attestation_person_only",
+    ),
+    (
+        "collection_wide_ack",
+        {"reason": "person_only", "refused_action": "collection_wide_ack"},
+        "acknowledgement_person_only",
+    ),
+    (
+        "consolidation",
+        {"reason": "person_only", "refused_action": "consolidation"},
+        "consolidation_person_only",
+    ),
+    (
+        "upstream_rights",
+        {"reason": "person_only", "refused_action": "upstream_rights"},
+        "declaration_person_only",
+    ),
 ]
 
 

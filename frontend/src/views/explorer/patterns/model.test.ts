@@ -280,7 +280,7 @@ describe("trackerGraphFrom: the selected issue's typed, directed neighbourhood",
     line: "",
   });
 
-  it("draws caused_by to the seed as the named culprit and fixed_by as fixes", () => {
+  it("draws caused_by to the seed as a recorded cause edge and fixed_by as fixes", () => {
     const items = new Map<number, TrackerItem>([
       [
         97288,
@@ -303,7 +303,7 @@ describe("trackerGraphFrom: the selected issue's typed, directed neighbourhood",
     expect(cause).toMatchObject({
       kind: "pr",
       role: "cause",
-      namedByGraph: true,
+      causedByEdge: true,
       known: true,
       title: "Show schema for parameterized_view",
     });
@@ -337,13 +337,13 @@ describe("trackerGraphFrom: the selected issue's typed, directed neighbourhood",
         rel_type: "duplicate_of",
         direction: "out",
       }),
-      // 119601 → 116490 is `related_to`
+      // a `references` row is a linked issue, never a duplicate
       duplicateFrom({
         source_id: "ClickHouse/ClickHouse#4",
         title: "rel",
         severity: "low",
         url: "",
-        rel_type: "related_to",
+        rel_type: "references",
         direction: "out",
       }),
       duplicateFrom({
@@ -364,7 +364,7 @@ describe("trackerGraphFrom: the selected issue's typed, directed neighbourhood",
     expect(g.edges.map((e) => [e.from, e.to, e.rel, e.label])).toEqual([
       ["2", "1", "duplicate_of", "duplicate of"],
       ["1", "3", "duplicate_of", "duplicate of"],
-      ["1", "4", "related_to", "related to"],
+      ["1", "4", "references", "references"],
     ]);
   });
 

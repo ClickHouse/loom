@@ -22,6 +22,7 @@ from typing import Any
 import pytest
 
 from server.core import ch as ch_mod
+from server.identity.domain.relation_map import IDENTITY
 from server.memory.api.models_facts import FactsTraverseInput, FactsTraverseOutput
 from server.memory.app import after_write
 from server.memory.app import facts as facts_handler
@@ -116,7 +117,9 @@ def server(monkeypatch: pytest.MonkeyPatch):
 def _walk_counter(monkeypatch: pytest.MonkeyPatch, server: _Server) -> dict[str, Any]:
     state: dict[str, Any] = {"walks": 0, "sequential": [], "graph": ["alice"], "read_at": []}
 
-    async def fake_walk(inp: FactsTraverseInput) -> FactsTraverseOutput:
+    async def fake_walk(
+        inp: FactsTraverseInput, *, follow: Any, rmap: Any, types: Any
+    ) -> FactsTraverseOutput:
         state["walks"] += 1
         state["sequential"].append(ch_mod.sequential_reads_active())
         state["read_at"].append(server.now())
@@ -170,7 +173,9 @@ async def test_another_processs_write_retires_the_memo_whatever_this_hosts_clock
     server.skew_s = 60.0
     state = _walk_counter(monkeypatch, server)
     await facts_handler.handle_facts_traverse(_walk())
-    kept = facts_handler._walks.get(facts_handler._traverse_key(_walk()))
+    kept = facts_handler._walks.get(
+        facts_handler._traverse_key(_walk(), follow=None, rmap=IDENTITY)
+    )
     assert kept is not None
     stamp = kept.started
     assert stamp <= state["read_at"][0]  # stamped before the graph was read
@@ -393,6 +398,28 @@ async def test_a_projection_waited_out_once_is_not_waited_on_again(server: _Serv
 
 
 @pytest.mark.asyncio
+async def test_the_erasure_wait_waits_on_a_projection_a_walk_gave_up_on(server: _Server) -> None:
+    """The user erasure's prune waits on every projection in flight, even one a walk of
+    this process waited out, and reads nothing once its time is spent."""
+    token = server.another_process()
+    await gwm.last_write("o", "n", wait_s=0.1)  # the walk gives up on it
+
+    async def it_ends() -> None:
+        await asyncio.sleep(0.15)
+        del server.busy[token]
+
+    ending = asyncio.create_task(it_ends())
+    t0 = time.monotonic()
+    await gwm.wait_projections("o", "n", wait_s=2.0)
+    await ending
+    assert 0.1 <= time.monotonic() - t0 < 1.0
+    reads = server.reads
+    server.another_process()
+    await gwm.wait_projections("o", "n", wait_s=0)
+    assert server.reads == reads
+
+
+@pytest.mark.asyncio
 @pytest.mark.usefixtures("no_window")
 async def test_no_walk_is_remembered_while_a_waited_out_projection_is_recorded(
     monkeypatch: pytest.MonkeyPatch, server: _Server
@@ -524,6 +551,35 @@ async def test_one_flush_at_a_time_and_writes_meanwhile_go_with_the_next(
 
 
 @pytest.mark.asyncio
+async def test_the_timers_flush_counts_under_dash_whichever_write_armed_it(
+    server: _Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The flush records the writes of every request since the last in one statement, so
+    it counts under the `-` tenant key with no quota key, though its timer runs in the
+    context of the write that armed it. Fails when the flush keeps that write's keys:
+    every org's writes would then count against that one org."""
+    from server.core import tenant_pool
+
+    seen: list[tuple[str, str]] = []
+    real = server.note_writes
+
+    async def note_writes(keys: list[tuple[str, str]], **kw: Any) -> None:
+        seen.append((tenant_pool.current_key(), ch_mod.quota_key_var.get()))
+        await real(keys, **kw)
+
+    monkeypatch.setattr(gp, "note_writes", note_writes)
+
+    async def write() -> None:
+        tenant_pool.set_key("o")
+        ch_mod.set_quota_key("o:alice")
+        gwm.note_write("o", "n")
+
+    await asyncio.create_task(write())
+    await asyncio.sleep(0.2)
+    assert seen == [("-", "")] and gwm._unrecorded == set()
+
+
+@pytest.mark.asyncio
 async def test_a_failed_flush_is_retried(server: _Server, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(gwm, "_RETRY_S", 0.05)
     server.fail_writes = 1
@@ -613,6 +669,44 @@ async def test_a_projections_end_is_attributed_in_the_query_log(
     await gwm.track("o", "n", None)
     await gwm.drain(timeout_s=2.0)
     assert tags == [gwm.END_QUERY_TAG]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("projected", [False, True], ids=["no_projection", "projection"])
+async def test_a_projections_end_counts_under_the_writers_tenant_and_quota_keys(
+    server: _Server, monkeypatch: pytest.MonkeyPatch, projected: bool
+) -> None:
+    """The end runs in a task with none of the write's context but its keys, whether the
+    write ends it or its projection's end does: its statements count in the pools' tenant
+    reserve under the writer's org and against the writer's quota. Fails when they count
+    under `-`: the ends of every org's writes would then share the slots the tenant
+    reserve leaves one key."""
+    from server.core import tenant_pool
+
+    seen: list[tuple[str, str]] = []
+
+    async def _end(*_: Any, **__: Any) -> None:
+        seen.append((tenant_pool.current_key(), ch_mod.quota_key_var.get()))
+
+    monkeypatch.setattr(gp, "end", _end)
+
+    async def write() -> None:
+        tenant_pool.set_key("o")
+        ch_mod.set_quota_key("o:alice")
+        landed = asyncio.Event()
+
+        async def projection() -> None:
+            await landed.wait()
+
+        task = after_write.schedule(projection(), name="t-projection") if projected else None
+        await gwm.track("o", "n", task)
+        landed.set()
+        if task is not None:
+            await task
+
+    await asyncio.create_task(write())
+    await gwm.drain(timeout_s=2.0)
+    assert seen == [("o", "o:alice")]
 
 
 def test_a_path_waits_for_the_projections_in_flight_like_a_walk(monkeypatch) -> None:
@@ -807,7 +901,9 @@ def counted(monkeypatch: pytest.MonkeyPatch, server: _Server) -> _Server:
 
 def _kept() -> Any:
     """The walk `_walk()` remembered, or None."""
-    return facts_handler._walks.get(facts_handler._traverse_key(_walk()))
+    return facts_handler._walks.get(
+        facts_handler._traverse_key(_walk(), follow=None, rmap=IDENTITY)
+    )
 
 
 @pytest.mark.asyncio

@@ -18,7 +18,7 @@ the code its section describes:
 | Field                | What it holds                                                                                                                                                                                               |
 | -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `code_state`         | The worst state of the section's code: `fresh`, `moved`, `changed`, `unresolved`, `missing`, or `unknown` when Loom could not check its repository or read its marks; empty when the section tracks no code |
-| `code_changed_since` | The commit that put `code_state` at `changed`, `unresolved` or `missing`                                                                                                                                    |
+| `code_changed_since` | The newest commit that changed or removed the code, when `code_state` is `changed`, `unresolved` or `missing`; for code that changes again while marked, the newest commit that changed its file            |
 | `code_rev`           | The commit the worst anchor was anchored at                                                                                                                                                                 |
 | `code_moved`         | The anchors whose code is now at another path or name                                                                                                                                                       |
 | `stale_anchors`      | Every anchor of the section that left fresh: `declared`, `channel`, `state`, `change_kind` (`signature` or `body`), commits, author, and where the code is now (`place`)                                    |
@@ -122,7 +122,9 @@ document's own text. A section anchored in two repositories shows the parts of t
 the caller reads in full and the other's redacted, and the mark's commits only to a
 caller who reads both. Where a sentence names a repository to such a caller, it names it
 as the document declares it (its `loom-repo:` value or its tag), never by an id the
-document does not hold.
+document does not hold. Under the default of a namespace, it names the repository by
+the name the administrator used for it, when the code registry holds that name for the
+repository, else as `this namespace's default repository`.
 
 ## When Loom cannot check a repository
 
@@ -252,6 +254,14 @@ its state and reason alone.
   edit docs/billing.md in code-billing and commit; if you are not working in that repository, tell the user
   ```
 
+  Over MCP the file of a repository's document, which Loom mirrors as copied text, is
+  named by its field instead, and the reply serves the path fenced in
+  `text_owner.repo_path` ([copied text](./provenance.md#copied-text-reaching-a-model)):
+
+  ```text
+  edit the file `text_owner.repo_path` names in code-billing and commit; if you are not working in that repository, tell the user
+  ```
+
 - `stale_sections`, every open mark of the document, the document level first, then in
   section order. Each names its `section` and `section_path`, its `state`, whether it
   ranks the section lower (`demotes`), its `parts` (each as in `stale_anchors`), the
@@ -265,6 +275,8 @@ its state and reason alone.
   frontmatter names them, each in its state ([the Rests on list](#the-rests-on-list)).
   Empty when it names none, null when its marks or its links were not read (the answer's
   `degraded` names `marks_unread` or `links_unread`) or Loom has not parsed its text yet.
+  When the text the answer serves leaves part of the frontmatter out, only the decisions
+  the rest of it names, as for [`properties`](knowledge.md#frontmatter-properties).
 
 These fields are null on a read with `known_as_of` or `revision`: they describe the
 document now.
@@ -335,10 +347,12 @@ record `mcp`.
 
 `loom docs stale` and `loom docs confirm` run with the session `loom login` stored, from
 any terminal. They print the server's notes as served. A `loom docs` command that takes
-the repository from the checkout names it by the URL of the checkout's `origin` remote,
-and sends and prints that URL without the user info (`user@` or `user:password@`) of a
-URL with a scheme; an origin in the `user@host:path` form is sent and printed as git
-prints it. A URL given with `--repo` is sent and printed the same way.
+the repository from the checkout reads the URL of the checkout's `origin` remote, and a
+URL given with `--repo`, by
+[one rule](code-index/repositories.md#how-loom-reads-a-repository-reference): it sends
+and prints the host and path the URL names (a lookup asks `code.repos` by them), or
+the URL without its user info where that host and path holds a `:` after its host, and
+nothing of one that names no `host/owner/name`.
 
 ```bash
 loom docs stale                         # the repository of this checkout's origin remote
@@ -376,7 +390,7 @@ listing printed as text is saved, readable by you only, for `confirm --row`; `--
 removes the saved one, since its rows are not numbered. It exits 0 when it listed,
 empty or not, and 2 for a repository the server does not know or you cannot read; with
 neither `--repo` nor `--namespace`, a checkout whose repository the server does not
-index, or indexes with no document address (its remote names no host, owner and name),
+index, or indexes with no document address (its entry names no host, owner and name),
 lists the session's namespace.
 
 `confirm` takes one of four forms, each with a `--note`:
@@ -459,7 +473,8 @@ the mark's class (`[possibly stale]`, `[code changed (body)]`, `[code moved]`,
 cover it than `--limit` (default 10, at most 50) a last line gives the command that lists
 more, or under `--limit 50` says `the nearest 50 of N covering sections are listed`. A path
 that exists where you run it is read from the checkout's root; `--in` reads other namespaces
-or collections too.
+or collections too, as do the names after the first of a comma-separated `--namespace`
+(`--namespace docs,docs-internal`), whose first name is the namespace the command acts in.
 
 `--changed` checks every tracked file the branch changes since it forked from the base
 (default the trunk, `origin/HEAD`), committed, staged or modified (a new file once you
@@ -485,6 +500,20 @@ author. Each part carries its own `closed`. `interrupted` marks an episode a wri
 off before it recorded the mark's state; a later state of the section holds. Code
 details are redacted as on every read.
 
+A labelled document's marks are stored with it in the namespace's derived shadow, so a
+person's kept version and the shared one each show the anchors, open marks and edges
+stored under the name that holds it
+([labels](../architecture/labels.md#reading-a-shadow)). The shadow can hold, at one
+address, a document you read and earlier a document you cannot, so each episode there,
+open or closed, is shown only to the readers of the document version it belongs to. An
+episode of a version of another label that a later write closed or carried, and one raised
+from the replaced version before the new version's sections were read, are shown to
+nobody: not on a page, in the history, in a `stale` list, whose order, dates and counts
+take only the open marks you are shown, or in the answer of a write, and a move or a
+declassification does not carry them where the document goes. When a write moved the
+document between the namespace and its shadow, its history also lists the episodes it left
+under the other name, and none of the open marks left there.
+
 `knowledge.outline` serves each section's open mark on its entry (`mark`), and the marks
 of the document level and of sections no entry lists in `document_marks`.
 
@@ -492,8 +521,10 @@ of the document level and of sections no entry lists in `document_marks`.
 
 A page made from other documents, such as a summary or an FAQ, names them in
 `derived_from` on `knowledge.add`, `knowledge.upsert` or a `knowledge.bulk_add` entry: up
-to 50 sources, each with the revision the text was made from. `namespace` names a source
-in another namespace you can read (`@me` for your personal one); omitted, the page's own.
+to `knowledge_derived_from_max` sources (50 by default), each with the revision the text
+was made from. A longer list is refused with 422, reason `derived_from_limit`, before
+any source is read. `namespace` names a source in another namespace you can read (`@me`
+for your personal one); omitted, the page's own.
 
 ```json
 {
@@ -508,11 +539,18 @@ in another namespace you can read (`@me` for your personal one); omitted, the pa
 ```
 
 Sending the field replaces the stored list and stores the text as `derived`; omitting it
-keeps the list; `[]` ends every link. A source that is missing, that you cannot read,
-that is named at a revision above its live one, the page itself or one named twice is
-refused with one 422, reason `derived_from_unknown`, whose text names only the entry
+keeps the list; `[]` ends every link. A write that keeps the text of a live document
+stored `imported` or `external`, or with no class, keeps that class whatever list it
+sends ([provenance](provenance.md#fields)). A source that is missing, that you cannot
+read, that is named at a revision above its live one, the page itself or one named twice
+is refused with one 422, reason `derived_from_unknown`, whose text names only the entry
 (`derived_from[1]`, `entries[2].derived_from[0]`), so it never says which. A revision
 older than the live one is accepted, and the page is marked at once.
+
+A recording source with `summaries` on writes the meeting store's summary of a meeting
+the same way: machine-authored, `derived`, and `derived_from` the meeting's transcript at
+the revision it was written after, sent again built from each later revision of the
+transcript ([a recording source](knowledge.md#a-recording-source)).
 
 The recipe for a page Loom keeps fresh:
 
@@ -640,7 +678,7 @@ A write links a decision its writer can read. A key Loom cannot find and a key i
 namespace the writer cannot read get the same warning. A repository's document and a
 copy of a synced source link only decisions in their own namespace, since their text is
 changed outside Loom. Decisions link only from text written with `knowledge.add` or
-`knowledge.upsert` (the Library's Paste text, or Replace… with text), or from the
+`knowledge.upsert` (the Documents page's Paste text, or Replace… with text), or from the
 `decisions` argument with `content`: an uploaded file's frontmatter is stored as text
 and links nothing. Links start once every server can read them (every replica holds the
 links migration); until then each key is stored `not_linked_yet`, and the reconcile pass
@@ -691,7 +729,9 @@ Decision superseded: this document rests on "Retry delay for failed upload parts
 
 The fix follows where the text is changed ([where the text is fixed](#where-the-text-is-fixed)):
 `fix docs/upload.md in acme/shop: in decisions:, replace ... and commit` for a
-repository's document, `fix it in <source>: in decisions:, replace ...` for a synced one.
+repository's document (over MCP ``fix the file `text_owner.repo_path` names in acme/shop: ...``,
+the path served fenced in that field), `fix it in <source>: in decisions:, replace ...` for
+a synced one.
 An outcome is quoted up to 100 characters, and a decision Loom holds no text for is named
 by its key alone. With several changed decisions the note leads with two, counts the rest
 (`+2 more decisions changed`) and ends with one fix listing every swap and deletion.
@@ -806,13 +846,14 @@ $ loom docs stale --namespace team-arch --cause decision
 ## Replaces and renames
 
 A document that supersedes others names them in `replaces` on `knowledge.add`,
-`knowledge.upsert`, a `knowledge.bulk_add` entry or `knowledge.update_metadata`: up to 10
-addresses. A plain `source_uri` names a document in the same namespace;
-`knowledge:<namespace>/<source_uri>` names one in another namespace, which you must be able
-to write. A repository's own document may name another file of its repository by its path,
-relative to its own (`../api/old.md`) or to the repository's root (`/docs/old.md`). The
-frontmatter keys `replaces` and `supersedes` declare the same links in the text, as a list
-or as one comma-separated value:
+`knowledge.upsert`, a `knowledge.bulk_add` entry or `knowledge.update_metadata`: up to
+`knowledge_replaces_max` addresses (10 by default); a longer list is refused with 422,
+reason `replaces_limit`, before any replaced document is read. A plain `source_uri` names
+a document in the same namespace; `knowledge:<namespace>/<source_uri>` names one in
+another namespace, which you must be able to write. A repository's own document may name
+another file of its repository by its path, relative to its own (`../api/old.md`) or to
+the repository's root (`/docs/old.md`). The frontmatter keys `replaces` and `supersedes`
+declare the same links in the text, as a list or as one comma-separated value:
 
 ```markdown
 ---
@@ -822,16 +863,19 @@ replaces: [docs/billing-v1.md, knowledge:support/billing-faq.md]
 
 Sending the field replaces the list the field declared; omitting it keeps it; `[]` ends
 every link it declared. A link declared in both places is kept while either declares it.
-An entry that names a missing document, one in a namespace you cannot write, a malformed
-address, the document itself or the same address twice is refused with one 422, reason
-`replaces_unknown`, whose text names only the entry (`replaces[1]`,
-`entries[2].replaces[0]`). A frontmatter entry never refuses the write: the document is
-stored and the answer's `link_warnings` says why the entry is not linked, each with its
-`message`:
+An entry that names a missing document, a live source's schema card, one in a namespace
+you cannot write, a malformed address, the document itself or the same address twice is
+refused with one 422, reason `replaces_unknown`, whose text names only the entry
+(`replaces[1]`, `entries[2].replaces[0]`). A frontmatter entry never refuses the write:
+the document is stored and the answer's `link_warnings` says why the entry is not linked,
+each with its `message`:
 
 ```text
 Stored; supersedes: docs/old.md is not linked: it names no document you can write.
 ```
+
+Only the first `knowledge_replaces_max` frontmatter entries are linked; one
+`limit_exceeded` warning counts the entries.
 
 A frontmatter entry in another namespace that a sync or a worker wrote is linked by the
 next save from a person or an agent, whose write grant can be checked.
@@ -851,7 +895,9 @@ replaces it:
   ```
 
 - `knowledge.get` answers `replaced_by`, and `replaces`: each document this one replaces,
-  who declared it (`field` or `frontmatter`) and whether it is still `live`.
+  who declared it (`field` or `frontmatter`) and whether it is still `live`. When the text
+  it serves leaves part of the frontmatter out, `replaces` lists the `field` ones and the
+  `frontmatter` ones the rest of it names.
 - A `knowledge.list` row carries `replaced_by`; `exclude_replaced: true` leaves those rows
   out.
 
@@ -859,8 +905,8 @@ To rename a document, write it at the new address with `replaces` naming the old
 delete the old one. A get of the old address then answers `found: false` with
 `replaced_by`, and `loom docs cat` of it names the new address. The link stays through
 the new document's later saves while they still declare it. A replacer you cannot read
-is named by `readable: false` alone. Deleting the replacer ends its links, and the
-replaced document reads as before.
+is named by `readable: false` alone, and one a label hides from you is not named at all.
+Deleting the replacer ends its links, and the replaced document reads as before.
 
 ## Repository documents are edited in their file
 
@@ -936,7 +982,7 @@ you took up, of the kinds a knowledge search spans (`LOOM_KNOWLEDGE_SEARCH_FANOU
 first you cannot read). Those rows say `not_taken_up`: the coding plugins' file hook reads
 the first three places only.
 
-A collection is taken up by a visit: **Take it up** in the Library (the collection's
+A collection is taken up by a visit: **Take it up** on the Documents page (the collection's
 header or its menu), or `namespace.mark_seen`. A grant someone sent counts once you opened
 the collection after it. Your own personal collection (**My files**) is always taken up,
 so the hook reads its documents wherever the knowledge search spans personal collections.
@@ -953,7 +999,8 @@ only by a glob with no literal directory, such as `**/*.ts` (`glob_without_prefi
 
 `memory.for_file` with `include_documents: true` also answers the sections that cover the
 file, in the repository the request names (the trunk of an `extra_namespaces` entry, else
-the first `repo:` tag), and `rendered` ends with them after a blank line:
+the first `repo:` tag, else the `namespace` itself when it is a code namespace), and
+`rendered` ends with them after a blank line:
 
 ```text
 Docs covering src/auth/token.ts (Loom):
@@ -976,6 +1023,16 @@ A mark your branch already fixes clears at the merge: don't confirm it.
   its text); the nearest row then prints where to read it, and the text shown in its
   place says so. A section written by an agent names it on its line
   (`, by ci-bot (agent)`).
+- A document copied from outside Loom, as every repository document Loom mirrors is,
+  prints on every transport as an MCP reply prints it, since the hook prints the lines as
+  served ([copied text](provenance.md#copied-text-reaching-a-model)). Each line of a
+  covering section and each edit line names a repository document's file by its field,
+  ``the file `text_owner.repo_path` names``, followed by the path, fenced; the marks of
+  the file read name it as the request sent it. The row line of another copied document
+  leaves its title out and is followed by it, fenced. The text shown is fenced whole.
+  When a row kept fences, the sentence that says what the markers mean leads the
+  sections' header, after the marks of the file read when they print. Over MCP,
+  `rendered` leaves that sentence out when the memory rows before it print one.
 - `document_token_budget` (0-2,000, default 300) caps the part; the line that names the
   sections left out, the pointer and the branch sentence print outside it. The marks and
   the sections each print, with their line naming the ones left out, only when the budget
@@ -1036,7 +1093,7 @@ The dashboard shows the same marks, notes and check states as the ops above. It 
 the server's notes (a mark's `note` and `cannot_check_note`, a check's `note` and
 `reason_text`) as served and composes no wording of its own for them.
 
-### Library
+### Documents page
 
 - **Trust word.** A row shows its open marks counted by class, worst first: **Possibly
   stale (n)**, **Code changed (body) (n)** for a body change its repository labels, and
@@ -1045,15 +1102,15 @@ the server's notes (a mark's `note` and `cannot_check_note`, a check's `note` an
   its stewardship state, and any other document shows nothing. A mark whose code came
   back to its anchored text is counted in no word.
 - **Filters.** **Possibly stale** lists with `stale: true, order: "stale_since"`, and
-  **Mine to act on** with `mine: true`, alone or together. They show where they can
+  **Assigned to me** with `mine: true` (the documents the person stewards), alone or together. They show where they can
   apply: a listed document with a word or a tracked repository, or a filter already on.
   Above the stale list, each repository's check state is a line, with **Turn on repository
-  documents** where the repository's documents are off, its remote names a host, owner and
+  documents** where the repository's documents are off, its entry names a host, owner and
   name, and `code.repos` says the caller can turn them on (`can_enable`); it asks with the
   repository's `enable_effects` as served, and a server that serves none offers no Turn on.
   **Confirm all back to anchored text (n)** follows per commit for the sections whose code
   came back and whose change the caller reads, where n counts the sections the caller may
-  write. An empty **Mine to act on** says nothing listed is yours and opens the namespace's
+  write. An empty **Assigned to me** says nothing listed is assigned to the person and opens the namespace's
   **Stewardship…**. Once a loaded row has a [frontmatter
   property](knowledge.md#frontmatter-properties) or a replacement, property filters and
   **Hide replaced** show too: a filter picks a key of the loaded rows' properties
@@ -1077,7 +1134,7 @@ the server's notes (a mark's `note` and `cannot_check_note`, a check's `note` an
   server fills the template. **Fix in …** opens where the text is owned: the repository
   file, the source page, **Upload a new revision**, or **Replace…** with the current text,
   stored only over the revision it was read at
-  ([Library writes](./dashboard.md#library-writes-and-the-revision-you-opened)). When an
+  ([document writes](./dashboard.md#document-writes-and-the-revision-you-opened)). When an
   open draft clears the section, **Review the draft** comes first and opens its
   [review](#reviewing-drafts), and the **Replace…** dialog of a document with open drafts
   says the new revision outdates them, with **Review the draft**. Each
@@ -1089,7 +1146,7 @@ the server's notes (a mark's `note` and `cannot_check_note`, a check's `note` an
   as its scenario and change (`· superseded by <scenario>`, `· revised`,
   `· outcome recorded: it worked`, `· withdrawn`, `· expired`), cut at 40 characters with
   the whole line as its tooltip and its screen-reader text, and **Open decision:
-  <scenario>**, which opens the decision in the Memories drawer. It shows two and **Show
+  `<scenario>`**, which opens the decision in the Memories drawer. It shows two and **Show
   all** for the rest, and counts the decisions the caller cannot read
   (`1 decision you can't read changed.`) with the mark's `cannot_check_note`, naming none
   of them or how they changed.
@@ -1103,7 +1160,7 @@ the server's notes (a mark's `note` and `cannot_check_note`, a check's `note` an
   mark's `mark_id` when a source is no longer available. When the section's code changed
   again, the dialog shows the server's note and **Reload the document**; when the
   document was written after the revision read, it says what is live now and offers
-  **Reload**, as a Library write does. When every open part is missing or unresolved,
+  **Reload**, as a write on the Documents page does. When every open part is missing or unresolved,
   **Ignore the missing anchors** takes its place and lists the anchors it mutes. A caller
   who cannot read the change sees the mark's `cannot_check_note` instead. A known viewer
   of the namespace sees these controls disabled with the writer role they need. On a
@@ -1120,8 +1177,9 @@ the server's notes (a mark's `note` and `cannot_check_note`, a check's `note` an
 - **Panels.** Under the text, **Open outdated reports (n)** lists the first 20 of the
   document's open `outdated` reports, each linking to the Review queue, and counts them
   as 20+ when more are open (**Your open outdated reports** for someone who does not
-  administer the namespace, who sees only their own). **Rests on**, read-only, lists each
-  decision the frontmatter names with its key, its scenario when the caller reads it,
+  administer the namespace, who sees only their own). **Rests on**, read-only and drawn
+  only when the frontmatter names a decision, lists each decision with its key, its
+  scenario when the caller reads it,
   **Undecided** for one not yet chosen, and its state as
   [the Rests on list](#the-rests-on-list) words it; a changed one ends with **see Possibly
   stale**, which moves the focus to the decision mark's callout, and a decision the caller
@@ -1135,10 +1193,11 @@ the server's notes (a mark's `note` and `cannot_check_note`, a check's `note` an
   document**, which sends `auto_anchors` with `knowledge.update_metadata` at the revision
   read and reads the outline again; a document written since says what is live now and
   offers **Reload**. A known viewer sees it disabled with the writer role they need.
-  **Built from** lists each source with the revision used and its state (**Current**,
+  **Built from**, drawn only for a page built from other documents, lists each source
+  with the revision used and its state (**Current**,
   **Revised to n**, **Deleted**, **No longer available**, **Back to the text used**), a
   source the caller cannot read as **A source you can't read** with no name, and opens a
-  source in the Library. **Built into**, read when it first opens (`knowledge.inspect`),
+  source on the Documents page. **Built into**, read when it first opens (`knowledge.inspect`),
   lists the pages built from the document that the caller reads, with **and more** past
   the first hundred, or says they could not be read. **Stale history** lists every
   episode: its anchors, or the sources the caller reads for a page built from others,
@@ -1146,13 +1205,15 @@ the server's notes (a mark's `note` and `cannot_check_note`, a check's `note` an
   open episode carries a trust word. A history the server did not serve is said to be
   unread, never shown as empty. Built into and Stale history opened together share one
   `knowledge.inspect` read. **Properties** lists the frontmatter properties
-  `knowledge.get` serves; a copy of a source serves none and shows no panel.
+  `knowledge.get` serves; a document without any, and a copy of a source, which serves
+  none, show no panel.
 - **Replaces….** The document view's **Replaces…** lists what the document's frontmatter
   declares it replaces, read-only, and edits the list its `replaces` field holds: a
   document of the namespace picked by its address, or any address typed as
-  `knowledge:<namespace>/<address>`, up to ten. A listed document a rename deleted is
-  marked **deleted**. Save sends `replaces`, stored only over the revision read; an entry
-  the server refuses is marked in the list. A list holding a document the person cannot
+  `knowledge:<namespace>/<address>`. A listed document a rename deleted is marked
+  **deleted**. Save sends `replaces`, stored only over the revision read; an entry the
+  server refuses is marked in the list, and a list longer than `knowledge_replaces_max`
+  shows the server's refusal. A list holding a document the person cannot
   read is shown read-only and not saved, as sending it without that document would end
   its link.
 - **Writes.** After a text write through **Add document** or **Replace…**, the anchor,
@@ -1165,7 +1226,7 @@ the server's notes (a mark's `note` and `cannot_check_note`, a check's `note` an
 ### Elsewhere in the dashboard
 
 - **Assistant worklist.** A `stale_section` entry is listed as **Possibly stale
-  sections** and opens its document in the Library at the section's callout.
+  sections** and opens its document on the Documents page at the section's callout.
 - **Stewardship.** On the Review queue's Stewardship tab, a document's row shows **Open
   marks: n** when its `open_marks` is above 0, and **n drafts waiting** when its
   `open_drafts` is.
@@ -1208,7 +1269,7 @@ another, naming no revision.
 With the documents off, it shows what turning them on does, the repository's
 `enable_effects` as served. A maintainer turns them on with **Turn on repository
 documents**, which asks with that sentence and keeps the stored paths and link template,
-and anyone else is told to ask an admin. A repository whose remote names no host, owner
+and anyone else is told to ask an admin. A repository whose entry names no host, owner
 and name cannot have them on and shows neither. A namespace's settings, and a collection's
 **Document rules…**, hold **Automatic anchors** and **Documents here describe repository**
 for its own documents, with the chosen repository's exclusions shown read-only.
@@ -1277,6 +1338,8 @@ text when their stored text matches, hidden passages included.
 The full report compares up to 5,000 sections and otherwise skips the rule, saying so;
 `finding: near_duplicate_sections` compares up to 20,000, and past that `skipped` names
 the documents left out. A report of one document lists only that document's sections.
+A person's kept version of a document and the shared one are compared apart, never with
+each other, and a place names their address.
 `skipped` also says when more than 2,000 sections were candidates or more than 10,000
 texts are each in several documents; the count is then a floor.
 
@@ -1369,14 +1432,14 @@ With only the SDK installed, the command is `python -m loom docs check`:
 
 ### In the dashboard
 
-The Library's **Checks** button opens the document check of the namespace shown: links
+The Documents page's **Checks** button opens the document check of the namespace shown: links
 and anchors, the repositories' flag precision, and the content checks. Each finding lists
 its places, each opening its document, and **Load more** pages the rest. A check that did
 not run says `Not checked:` with the reason, never clean, and shared boilerplate is
 listed apart and not counted. **Leave out of content checks**, on each place of a content
 finding and in a document's preview, sends `check: false` for that document. A
 repository's card has **Check documents**, which runs the check of its trunk code
-namespace when pressed and links to the Library's Checks of that namespace.
+namespace when pressed and links to the Documents page's Checks of that namespace.
 
 ### Counted by the curator
 
@@ -1473,11 +1536,14 @@ Only a person sets or removes a document's protection or a namespace's prefixes:
 over HTTP with a person's token. An agent's token, and any call over MCP whatever its
 token, answers 403 `AUTH_INSUFFICIENT` with `reason: "person_only"`
 (`Only a person can change protection. Tell the user.`). Both fields are hidden from MCP
-tools.
+tools. A labelled document stored in its namespace's derived shadow is protected in that
+namespace: an admin of the namespace removes the protection, and a refusal names the
+namespace.
 
 | Case                                                                     | Answer                                                                                              |
 | ------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------- |
 | `protected: false` from neither protector nor admin, both checks read    | 403, `reason: "protection_owner"`, with `can_remove`                                                |
+| `protected` on a document the caller's labels hide                       | 404 `NOT_FOUND`, as for no document, before any check of who may change it; nothing is written      |
 | `protected: false` when a check cannot be read and none allows it        | 503 `BACKEND_UNAVAILABLE`, `retry_after_s: 1`; nothing is written                                   |
 | `protected: true` on a repository's document                             | 409 `PRECONDITION_FAILED`, `reason: "mirrored_from_repository"`: protect the file in the repository |
 | Turning protection on where the server does not require sign-in          | 422, `reason: "signed_out"`; on a single-user server, the user's own call is accepted               |
@@ -1500,22 +1566,25 @@ acts as the user's agent.
 under a protected prefix of their namespace, a mirrored source's copies under a prefix
 included: an agent lists what it must not write and tells the user what should change.
 It reads the namespaces' prefixes first, and answers 503 `rules_unread` when it cannot;
-it does not combine with `delimiter`. The dashboard's Library shows a lock on each
+it does not combine with `delimiter`. The dashboard's Documents page shows a lock on each
 protected document, and its **Protected only** filter sends this
 ([dashboard](./dashboard.md#document-rules-and-protection)).
 
 ### What protection does not stop
 
 Loom tells a person from an agent by the token alone: signing in, `loom login` and
-`--user-token` tokens are people; Standard and My coding agent tokens are agents. An
-agent that can run commands as you, in a shell holding your `loom login` session, acts
-as you, and neither protection nor Agent drafts stops it. Give agents their own tokens.
+`--user-token` tokens are people; Standard and My coding agent tokens are agents, and so
+is the token of a bot that reads as a person. An agent that can run commands as you, in a
+shell holding your `loom login` session, acts as you, and neither protection nor Agent
+drafts stops it. Give agents their own tokens.
 `namespace.get` says so in `document_rules_note` when the caller's token writes as a
 person in a namespace with a protected prefix or document, or with Agent drafts on.
 `loom call` sends a protection change, a change of Agent drafts, a draft decision, a
 choice of the hidden passages agents read (`hidden_visible`), or a confirm of a protected
-document or one under Agent drafts, and `loom namespace set` a prefix change, only after
-asking at a terminal: from a shell with no terminal they send nothing and exit 2.
+document or one under Agent drafts, and `loom namespace set` a change of the protected
+prefixes or of Agent drafts, only after asking at a terminal: from a shell with no
+terminal they send nothing and exit 2
+([every act the command asks about](../reference/cli.md#calling-an-operation)).
 
 A document's frontmatter `replaces` and `supersedes` are judged as its `replaces` field
 is: an agent's write whose frontmatter names a protected document answers 423 with
@@ -1543,7 +1612,7 @@ serving the live revision, and no draft reaches them. The answer is `outcome: "d
 a note for the user:
 
 ```text
-Held as a draft for review; readers still get revision 4. Your next write to this document must build on this draft (expected_draft_sha256: 9f2c…). A person with writer role on docs publishes it in the Library: tell the user a draft waits: https://loom.example.com/library?namespace=docs&doc=doc%3A%2F%2Fbilling.md&draft=…
+Held as a draft for review; readers still get revision 4. Your next write to this document must build on this draft (expected_draft_sha256: 9f2c…). A person with writer role on docs publishes it on the Documents page: tell the user a draft waits: https://loom.example.com/library?namespace=docs&doc=doc%3A%2F%2Fbilling.md&draft=…
 ```
 
 An agent's new document publishes as before, unless its `replaces`, or its frontmatter
@@ -1584,7 +1653,7 @@ promotion onto a live `learning://` document) cannot be held as drafts and answe
 `AUTH_INSUFFICIENT`, `reason: "review_required"`:
 
 ```text
-knowledge.delete refused: agent changes to published documents in docs need a person's review; only text edits can be held as drafts. Leave it and tell the user; a person can do it in the Library. Don't do it yourself another way.
+knowledge.delete refused: agent changes to published documents in docs need a person's review; only text edits can be held as drafts. Leave it and tell the user; a person can do it on the Documents page. Don't do it yourself another way.
 ```
 
 An agent's `ingest` over a live document fails with that refusal rather than storing a
@@ -1675,7 +1744,7 @@ the drafts in `drafts`, and neither combines with `delimiter`.
 
 A draft waits where a person who can publish it looks:
 
-- **The Library.** A row with an open draft shows **Draft waiting**, and **Has draft**
+- **The Documents page.** A row with an open draft shows **Draft waiting**, and **Has draft**
   lists only those rows, above them each new document whose first draft waits (**New
   document, draft waiting**), whose **Review** opens that draft. A document's preview
   lists its drafts of the last 30 days, outdated and decided ones included, and
@@ -1722,7 +1791,8 @@ a writer of the namespace reads:
 Every character that displays as nothing (zero-width, bidirectional and tag characters,
 variation selectors and fillers) in the draft, its diff and its change note is shown as
 `⟨U+XXXX⟩`, and a draft that adds any says how many above **Publish**. **Publish** takes
-an optional note and **Reject** a required one; an outdated draft offers only **Reject**,
+an optional note and asks first, since a publish is not undone; **Reject** takes a required
+note; an outdated draft offers only **Reject**,
 and a decided one shows its decision. A publish a required regression suite holds names
 the suite and leaves the draft open.
 
@@ -1744,7 +1814,7 @@ loom docs review-policy agent_drafts --apply
 `drafts` lists the open drafts of `--namespace`'s documents (`--mine`: your own, open
 and decided), then those outdated or decided in the last 30 days, and saves the listing
 for `--row`; a new document's draft reads `a new document replacing <addresses>`. `diff`
-prints the same lines as the Library's review and a unified diff of the published
+prints the same lines as the Documents page's review and a unified diff of the published
 revision and the draft, with the same escapes and count. A draft id, whole or its first
 characters, finds its document through `--uri`, which matches it against the document's
 drafts of the last 30 days, else through the saved drafts or `loom docs stale`
@@ -1771,7 +1841,11 @@ the `loom-code` and `loom-mentor` skills point an agent at them when the user as
 module's document. Each write is a draft by Loom's code drafter at the caller's request,
 whatever the namespace's review policy, the first version included, and counts against
 the caller's drafts caps. Its metadata carries `loom_code_doc`: the digest of the inputs
-it was drafted from, the commit, the hash of the drafted text and the scope it covers.
+it was drafted from, the commit, the hash of the drafted text and the scope it covers,
+with the first sentence of the purpose it prints and, in `purpose_from`, where that
+purpose came from, as the call's row for the document names it: `docstring` or `readme`
+for one quoted from the repository, `model` for one a model wrote from the facts, and
+`none` for a draft that prints none.
 
 A redraft compares the new digest before it asks a model or writes anything:
 

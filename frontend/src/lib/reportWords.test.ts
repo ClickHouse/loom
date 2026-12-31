@@ -2,10 +2,12 @@ import { describe, expect, it } from "vitest";
 import { generatedOpsText } from "../test/opNames";
 import type { ReportDetail } from "../api/reports";
 import {
+  HOLD_COPIES_CLAUSE,
   KIND_LABEL,
   kindLabel,
   OPEN_STATES,
   removalAsk,
+  reportName,
   requesterOutcome,
   STATE_LABEL,
   stateLabel,
@@ -40,6 +42,22 @@ describe("the report words", () => {
   });
 });
 
+describe("a report where another surface names it", () => {
+  // Fails when a report is named by anything but its kind and the item its row names, or a
+  // report with no target, or about a document the caller may not know of, names an item.
+  it("says its kind and its item", () => {
+    const row = { kind: "incorrect" as const, target_kind: "memory" as const, target_key: "policy/refund-window" };
+    expect(reportName(row)).toBe("Incorrect: policy/refund-window");
+    expect(reportName({ kind: "missing", target_kind: "", target_key: "" })).toBe("Missing");
+    expect(reportName({ kind: "outdated", target_kind: "document", target_key: "" })).toBe(
+      "Outdated: A document that is not shown to you",
+    );
+    expect(
+      reportName({ kind: "remove", target_kind: "document", target_key: "slack://c/1", remove_what: "item" }),
+    ).toBe("Removal request: remove this thread · slack://c/1");
+  });
+});
+
 describe("what a removal request's requester reads", () => {
   const request = (over: Partial<ReportDetail>) =>
     ({
@@ -47,15 +65,17 @@ describe("what a removal request's requester reads", () => {
       state: "taken",
       target_kind: "document",
       target_key: "zoom://acme/weekly",
+      removal_item: "meeting",
       updated_at: "2026-12-03T10:00:00Z",
       remove_what: "item",
       resolution_action: null,
       ...over,
     }) as ReportDetail;
-  const thread = { target_key: "slack://T1/C1/1700000000.000100" };
+  const thread = { target_key: "slack://T1/C1/1700000000.000100", removal_item: "" as const };
 
   // Fails when a line says "removed" before Loom removed the item, says it of an exclusion,
-  // names a hold, or calls a Slack thread a meeting.
+  // names a hold where no erasure resolved the request, calls a Slack thread a meeting, or
+  // an erasure's resolved line does not end with the hold copies clause.
   it("says what was done and when, by the version that did it", () => {
     const lines = [
       request({ resolution_action: { kind: "rule_added", ref: "r_3" } }),
@@ -74,11 +94,12 @@ describe("what a removal request's requester reads", () => {
       "Done: this meeting was removed from Loom and won't be read again (Dec 3, 2026).",
       "Done: this meeting is out of Loom's search and agents (Dec 3, 2026).",
       "Your words are being removed (started Dec 3, 2026).",
-      "Your words were removed from Loom.",
+      "Your words were removed from Loom. Copies a legal hold keeps in the namespaces this erasure covered are removed when the hold is released.",
       "Declined: kept for the audit",
     ]);
     expect(lines[4]).not.toMatch(/removed/);
-    expect(lines.join(" ")).not.toMatch(/hold/i);
+    expect(lines[6]?.endsWith(` ${HOLD_COPIES_CLAUSE}`)).toBe(true);
+    expect(lines.filter((l) => l !== lines[6]).join(" ")).not.toMatch(/hold/i);
     expect(requesterOutcome(request({ ...thread, resolution_action: { kind: "excluded" }, state: "resolved" }))).toBe(
       "Done: this thread is out of Loom's search and agents (Dec 3, 2026).",
     );
@@ -97,11 +118,38 @@ describe("what a removal request's requester reads", () => {
     expect(removalAsk(request({ remove_what: "my_words" }))).toBe("remove my words");
     expect(removalAsk(request({}))).toBe("remove this meeting");
     expect(removalAsk(request(thread))).toBe("remove this thread");
-    const decision = { target_kind: "memory" as const, target_key: "export-date" };
+    const decision = { target_kind: "memory" as const, target_key: "export-date", removal_item: "" as const };
     expect(removalAsk(request(decision))).toBe("remove this meeting or thread");
     expect(removalAsk(request({ ...decision, cited_document: thread.target_key }))).toBe("remove this thread");
     expect(requesterOutcome(request({ ...decision, state: "resolved", resolution_action: { kind: "excluded" } }))).toBe(
       "Done: this meeting or thread is out of Loom's search and agents (Dec 3, 2026).",
+    );
+  });
+
+  // Fails when an issue, which Ask to remove names a thread, is named a meeting by its
+  // address, or an item the server no longer describes is named either one alone.
+  it("names an issue a thread, as the server says of its document", () => {
+    const issue = request({
+      target_key: "https://tracker.example.com/acme/billing/issues/12",
+      removal_item: "chat",
+    });
+    expect(removalAsk(issue)).toBe("remove this thread");
+    expect(requesterOutcome({ ...issue, state: "resolved", resolution_action: { kind: "deleted_for_good" } })).toBe(
+      "Done: this thread was removed from Loom on Dec 3, 2026.",
+    );
+    const gone = request({ target_key: issue.target_key, removal_item: "" });
+    expect(removalAsk(gone)).toBe("remove this meeting or thread");
+    // A server one release behind serves no kind.
+    expect(removalAsk(request({ removal_item: undefined }))).toBe("remove this meeting or thread");
+  });
+
+  // Fails when a page that names who wrote its blocks, which Ask to remove names a page, is
+  // named a meeting or thread.
+  it("names a page a page", () => {
+    const page = request({ target_key: "https://wiki.example.com/acme/Launch-plan-0123", removal_item: "page" });
+    expect(removalAsk(page)).toBe("remove this page");
+    expect(requesterOutcome({ ...page, state: "resolved", resolution_action: { kind: "excluded" } })).toBe(
+      "Done: this page is out of Loom's search and agents (Dec 3, 2026).",
     );
   });
 });

@@ -109,7 +109,12 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         effects["writes"].append(("begin_erasure", a))
         raise AssertionError("the refused request reached the saga")
 
+    async def _no_plan(org: str, names: Any) -> str:
+        return ""
+
     monkeypatch.setattr(erasure, "begin_erasure", _begin)
+    # No label namespace's rows to reach: the request reads no label state.
+    monkeypatch.setattr(erasure.label_reach, "plan_detail", _no_plan)
     yield effects
     set_current_auth(None)
 

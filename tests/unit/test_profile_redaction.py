@@ -8,9 +8,10 @@ versions match, the named version and the profile versions are scrubbed in one
 statement per version table, and the cached answers and precedents whose window
 held a scrubbed profile key are deleted. A retry after a failure reaches the
 same profile keys. The answers whose window held a shared copy's key are deleted
-too, and the namespace's write mark moves. A version that does not exist scrubs
-nothing. The memory and each profile key it scrubbed are announced as
-`memory.redacted`.
+too, and the namespace's write mark moves. The requests agents made on the
+memory's key or a scrubbed profile key, and the decisions on them, are deleted. A
+version that does not exist scrubs nothing. The memory and each profile key it
+scrubbed are announced as `memory.redacted`.
 """
 
 from __future__ import annotations
@@ -46,7 +47,11 @@ class _StatefulLocalCH:
         self.executed: list[str] = []
         self.bound: list[str] = []
 
-    async def execute(self, sql: str, params: dict[str, Any] | None = None) -> None:
+    async def execute(
+        self, sql: str, params: dict[str, Any] | None = None, *, settings: Any = None
+    ) -> None:
+        # `settings` are a replicated table's (`select_sequential_consistency`): one local
+        # process has no replica to wait for.
         self.setup += [*_set_params(params), sql]
         self.executed.append(sql)
         self.bound += [format_bind_value(v) for v in (params or {}).values()]
@@ -77,6 +82,8 @@ _PROFILE_TABLES = (
     ddl("memory_chunks"),
     ddl("memory_code_links"),
     *SHARED,
+    # the memory index state a purge request writes
+    ddl("memory_vector_state"),
 )
 
 
@@ -162,6 +169,18 @@ async def test_redact_scrubs_every_profile_version_built_from_the_memory(monkeyp
     # A retried redaction reaches the same profile key.
     keys = await memory_repo.profile_keys_built_from("o", "n", "u1", _SECRET)
     assert [(r["memory_key"], int(r["newest"])) for r in keys] == [("structured_profile", 3)]
+    # A request on the memory's key or its profile key may quote the text: it goes with
+    # the decisions on it, by key whatever its memory id, under the namespace and its
+    # derived shadow; another key and another namespace stay.
+    requests = await ch.query_all(
+        "SELECT namespace, memory_key FROM loom.memory_change_requests "
+        "ORDER BY namespace, memory_key"
+    )
+    assert [(r["namespace"], r["memory_key"]) for r in requests] == [
+        ("n", "user_name"),
+        ("other", "user_timezone"),
+        ("other~derived", "user_timezone"),
+    ]
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -192,7 +211,7 @@ async def test_redact_scrubs_more_profile_versions_than_one_parameter_holds(monk
     async def head(*_a: Any, **_k: Any) -> _NewestHead:
         return _NewestHead()
 
-    monkeypatch.setattr("server.memory.store.get_by_key", head)
+    monkeypatch.setattr("server.memory.store.get_by_key_for_write", head)
 
     out = await curation.handle_memory_redact(
         MemoryRedactInput(org="o", memory_id=_SECRET, version=1, reason="pii")
@@ -230,7 +249,7 @@ async def test_a_locked_profile_refuses_the_redact_before_any_scrub(monkeypatch,
         raise AssertionError("nothing is scrubbed under a lock")
 
     monkeypatch.setattr(memory_repo, "profile_keys_built_from", versions)
-    monkeypatch.setattr(memory_repo, "get_by_key", head)
+    monkeypatch.setattr(memory_repo, "get_by_key_for_write", head)
     monkeypatch.setattr(memory_repo, "redact_versions", no_scrub)
     with pytest.raises(HTTPException) as e:
         await curation._profiles_built_from("o", HistoryTarget(**_TARGET_KW), _SECRET)
@@ -246,25 +265,65 @@ _SECRET_VERSION = (
 )
 
 
+# The requests agents made to change the secret memory's key: under its id, under an
+# earlier id of the key, under the namespace's derived shadow, which holds the key's
+# labelled versions, and in another namespace and its shadow; a request on its profile
+# key; and a request on another key.
+_CHANGE_REQUESTS = (
+    "INSERT INTO loom.memory_change_requests (org, namespace, memory_id, fingerprint, "
+    "requester, memory_key, agent, user_id, session_id, action, suggested_value, asked_at, "
+    "version) VALUES "
+    f"('o', 'n', '{_SECRET}', '{'f' * 64}', 'r', 'user_timezone', 'a', 'u1', '-', 'text', "
+    "'\"secret place\"', now64(3), 1), "
+    f"('o', 'n~derived', '{_SECRET}', '{'f' * 64}', 'r', 'user_timezone', 'a', 'u1', '-', "
+    "'text', '\"secret place\"', now64(3), 1), "
+    f"('o', 'other~derived', '{_SECRET}', '{'f' * 64}', 'r', 'user_timezone', 'a', 'u1', "
+    "'-', 'text', '\"secret place\"', now64(3), 1), "
+    f"('o', 'n', '{_OTHER}', '{'f' * 64}', 'r', 'user_timezone', 'a', 'u1', '-', 'text', "
+    "'\"secret place\"', now64(3), 1), "
+    f"('o', 'other', '{_SECRET}', '{'f' * 64}', 'r', 'user_timezone', 'a', 'u1', '-', "
+    "'text', '\"secret place\"', now64(3), 1), "
+    f"('o', 'n', '{_PROFILE}', '{'f' * 64}', 'r', 'structured_profile', '-', 'u1', '-', "
+    "'text', '{\"timezone\":\"secret place\"}', now64(3), 1), "
+    f"('o', 'n', '{_OTHER}', '{'e' * 64}', 'r', 'user_name', 'a', 'u1', '-', 'delete', '', "
+    "now64(3), 1)"
+)
+
+# A person's decision on the profile key's request, as `change_requests.decision_row`
+# writes it: requester '', no text, a decided state, its decider and its time.
+_CHANGE_DECISION = (
+    "INSERT INTO loom.memory_change_requests (org, namespace, memory_id, fingerprint, "
+    "requester, memory_key, agent, user_id, session_id, action, suggested_value, reason, "
+    "asked_at, state, decided_by, decided_at, version) VALUES "
+    f"('o', 'n', '{_PROFILE}', '{'f' * 64}', '', 'structured_profile', '-', 'u1', '-', "
+    "'text', '', '', now64(3), 'rejected', 'p', now64(3), 2)"
+)
+
+
 def _redact_setup(monkeypatch: pytest.MonkeyPatch) -> _StatefulLocalCH:
     """The secret memory, the profile versions built from it, one cached answer, one
-    cached code.ask answer and one precedent whose window held the profile key;
+    cached code.ask answer, one precedent whose window held the profile key, and the
+    change requests and decision of `_CHANGE_REQUESTS` and `_CHANGE_DECISION`;
     memory.redact's lookups other than the version reads are stubbed."""
     import server.auth.authz as authz
     import server.memory.store as memory_repo
     from server.memory.app import curation
-    from server.memory.store import history, redaction
+    from server.memory.store import change_requests, history, link_suggestions, redaction
 
     ch = _StatefulLocalCH(
         *_PROFILE_TABLES,
+        ddl("memory_suggestions"),
         ddl("llm_response_cache"),
         ddl("memory_ask_precedents"),
         ddl("code_answers"),
+        ddl("memory_change_requests"),
         _SECRET_VERSION,
+        _CHANGE_REQUESTS,
+        _CHANGE_DECISION,
         *_profile_rows('{"timezone":"secret place"}', '{"timezone":null}'),
-        "INSERT INTO loom.llm_response_cache (model, key, org, text, window_keys) VALUES "
-        "('m', 'k1', 'o', 'secret place', ['structured_profile']), "
-        "('m', 'k2', 'o', 'other', ['user_name'])",
+        "INSERT INTO loom.llm_response_cache (model, key, org, namespace, text, window_keys) "
+        "VALUES ('m', 'k1', 'o', 'n', 'secret place', ['structured_profile']), "
+        "('m', 'k2', 'o', 'n', 'other', ['user_name'])",
         "INSERT INTO loom.code_answers (org, namespace, question_id, question_embedding, "
         "answer, memory_namespace, memory_keys) VALUES "
         "('o', 'code', generateUUIDv4(), arrayWithConstant(3072, toBFloat16(0)), "
@@ -277,6 +336,8 @@ def _redact_setup(monkeypatch: pytest.MonkeyPatch) -> _StatefulLocalCH:
     )
     monkeypatch.setattr(redaction, "_default_client", lambda: ch)
     monkeypatch.setattr(history, "_default_client", lambda: ch)
+    monkeypatch.setattr(link_suggestions, "_default_client", lambda: ch)
+    monkeypatch.setattr(change_requests, "_default_client", lambda: ch)
 
     async def in_scope(*_a: Any, **_k: Any) -> bool:
         return True
@@ -284,11 +345,15 @@ def _redact_setup(monkeypatch: pytest.MonkeyPatch) -> _StatefulLocalCH:
     async def head(*_a: Any, **_k: Any) -> _Head:
         return _Head()
 
+    async def no_heads(*_a: Any, **_k: Any) -> list[Any]:
+        return []  # the secret memory's key holds no live head under either name
+
     async def no_links(*_a: Any) -> str:
         return ""
 
     monkeypatch.setattr(authz, "row_in_scope", in_scope)
-    monkeypatch.setattr(memory_repo, "get_by_key", head)
+    monkeypatch.setattr(memory_repo, "live_heads_of_key", no_heads)
+    monkeypatch.setattr(memory_repo, "get_by_key_for_write", head)
     monkeypatch.setattr(curation, "_live_link_inputs", no_links)
     return ch
 
@@ -317,6 +382,102 @@ async def test_redact_deletes_the_answers_whose_window_held_a_scrubbed_profile(
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 @pytest.mark.asyncio
+async def test_redact_counts_the_answers_and_precedents_of_its_own_namespace(monkeypatch) -> None:
+    """An ask of another namespace, a precedent stored for one and a code.ask answer
+    written from another namespace's memory listed the profile key too. The redact deletes
+    them with the namespace's own, and its reply counts the namespace's own alone. Fails
+    when a count covers the org: the reply then says how many answers namespaces the
+    caller may not read hold about the key."""
+    from server.memory.api.models_crud import MemoryRedactInput
+    from server.memory.app import curation
+
+    ch = _redact_setup(monkeypatch)
+    ch.setup += [
+        "INSERT INTO loom.llm_response_cache (model, key, org, namespace, text, window_keys) "
+        "VALUES ('m', 'k3', 'o', 'other', 'elsewhere', ['structured_profile'])",
+        "INSERT INTO loom.code_answers (org, namespace, question_id, question_embedding, "
+        "answer, memory_namespace, memory_keys) VALUES "
+        "('o', 'code', generateUUIDv4(), arrayWithConstant(3072, toBFloat16(0)), "
+        "'elsewhere', 'other', ['structured_profile'])",
+        "INSERT INTO loom.memory_ask_precedents (org, namespace, precedent_key, question, "
+        f"answer, window_keys) VALUES ('o', 'other', '{'q' * 64}', 'where?', 'elsewhere', "
+        "['structured_profile'])",
+    ]
+
+    out = await curation.handle_memory_redact(
+        MemoryRedactInput(org="o", memory_id=_SECRET, version=1, reason="pii")
+    )
+
+    assert out.redacted and (out.cache_rows_deleted, out.precedent_rows_deleted) == (2, 1)
+    cached = await ch.query_all("SELECT key FROM loom.llm_response_cache")
+    assert [r["key"] for r in cached] == ["k2"]
+    code = await ch.query_all("SELECT answer FROM loom.code_answers")
+    assert [r["answer"] for r in code] == ["other"]
+    assert await ch.query_all("SELECT answer FROM loom.memory_ask_precedents") == []
+
+
+# A labelled memory: its versions are stored in the derived shadow of the namespace `n`.
+_LABELLED = "00000000-0000-0000-0000-00000000000c"
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reads_label", [True, False], ids=["reads_label", "label_hidden"])
+async def test_redact_of_a_labelled_memory_counts_the_answers_of_its_target(
+    monkeypatch, reads_label: bool
+) -> None:
+    """A labelled memory is stored in the derived shadow of its namespace, and an ask
+    names that namespace by its target, so the answers and the precedent that listed the
+    memory's key are stored under the target's name. The redact deletes them whoever
+    calls it, and counts them for a caller who reads the label; one who does not is
+    answered as for a missing version, `redacted=false` with nothing counted. Fails when
+    the count reads the rows stored under the shadow's name: no ask stores one there, so
+    the reply says nothing was deleted while the answers went; or when the answer to a
+    caller who does not read the label tells it the version exists."""
+    from server.core import label_scope
+    from server.memory.api.models_crud import MemoryRedactInput
+    from server.memory.app import curation
+
+    ch = _redact_setup(monkeypatch)
+
+    async def reads_the_label(*_a: Any) -> bool:
+        return reads_label
+
+    monkeypatch.setattr(label_scope, "admits_row", reads_the_label)
+    ch.setup += [
+        "INSERT INTO loom.memory_versions (org, namespace, agent, user_id, session_id, "
+        "memory_key, memory_type, value, memory_id, content_sha256, version) VALUES "
+        f"('o', 'n~derived', 'a', 'u1', '-', 'user_salary', 'fact', '\"secret pay\"', "
+        f"'{_LABELLED}', '{'c' * 64}', 1)",
+        "INSERT INTO loom.llm_response_cache (model, key, org, namespace, text, window_keys) "
+        "VALUES ('m', 'k4', 'o', 'n', 'secret pay', ['user_salary'])",
+        "INSERT INTO loom.code_answers (org, namespace, question_id, question_embedding, "
+        "answer, memory_namespace, memory_keys) VALUES "
+        "('o', 'code', generateUUIDv4(), arrayWithConstant(3072, toBFloat16(0)), "
+        "'secret pay', 'n', ['user_salary'])",
+        "INSERT INTO loom.memory_ask_precedents (org, namespace, precedent_key, question, "
+        f"answer, window_keys) VALUES ('o', 'n', '{'r' * 64}', 'how much?', 'secret pay', "
+        "['user_salary'])",
+    ]
+
+    out = await curation.handle_memory_redact(
+        MemoryRedactInput(org="o", memory_id=_LABELLED, version=1, reason="pii")
+    )
+
+    counted = (out.redacted, out.cache_rows_deleted, out.precedent_rows_deleted)
+    assert counted == ((True, 2, 1) if reads_label else (False, 0, 0))
+    cached = await ch.query_all("SELECT key FROM loom.llm_response_cache ORDER BY key")
+    assert [r["key"] for r in cached] == ["k1", "k2"]
+    (left,) = await ch.query_all(
+        "SELECT (SELECT count() FROM loom.memory_ask_precedents "
+        "WHERE has(window_keys, 'user_salary')) AS precedents, "
+        "(SELECT count() FROM loom.code_answers WHERE has(memory_keys, 'user_salary')) AS answers"
+    )
+    assert (int(left["precedents"]), int(left["answers"])) == (0, 0)
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
 async def test_redact_deletes_the_answers_whose_window_held_a_shared_copy(monkeypatch) -> None:
     """A copy an earlier redact scrubbed, under another key: the answers that quoted it
     go, and the namespace's write mark moves."""
@@ -330,8 +491,8 @@ async def test_redact_deletes_the_answers_whose_window_held_a_shared_copy(monkey
         "promoted_from, promotion_event, promoted_by, reversible_until, version) VALUES "
         "('o', 'n', 'renamed', '\"[REDACTED]\"', 'fact', 1, ['o/n/a/u1/-/user_timezone'], "
         "generateUUIDv4(), 'sa:p', now(), 1)",
-        "INSERT INTO loom.llm_response_cache (model, key, org, text, window_keys) VALUES "
-        "('m', 'k3', 'o', 'secret place', ['renamed'])",
+        "INSERT INTO loom.llm_response_cache (model, key, org, namespace, text, window_keys) "
+        "VALUES ('m', 'k3', 'o', 'n', 'secret place', ['renamed'])",
     ]
 
     bumps: list[tuple[str, str, str]] = []
@@ -405,7 +566,7 @@ async def test_redact_announces_the_memory_and_each_profile_key_it_scrubbed(monk
     _redact_setup(monkeypatch)
     outbox = RecordingCH()
     monkeypatch.setattr(webhook_store, "_default_client", lambda: outbox)
-    hooks = {("o", "n"): (("wh1", frozenset({"memory.redacted"})),)}
+    hooks = {("o", "n"): (webhooks.Subscription("wh1", frozenset({"memory.redacted"})),)}
     webhooks._registry._reset_for_tests(hooks, read_age_s=0.0, due_in_s=float("inf"))
     try:
         await curation.handle_memory_redact(
@@ -491,7 +652,7 @@ async def test_a_redacted_profile_head_leaves_render_and_profile_search(
     from server.memory.api.models_profile import ProfileRenderInput
     from server.memory.app import curation
     from server.memory.app.profile import handle_profile_render
-    from server.memory.app.profile_search import PROFILE_FETCH_SQL
+    from server.memory.app.profile_search import profile_fetch_sql
     from server.memory.store import redaction
     from server.memory.store.history import HistoryTarget
 
@@ -517,15 +678,17 @@ async def test_a_redacted_profile_head_leaves_render_and_profile_search(
         return ""
 
     monkeypatch.setattr(memory_repo, "get_by_key", head)
+    monkeypatch.setattr(memory_repo, "get_by_key_for_write", head)
     monkeypatch.setattr(curation, "_live_link_inputs", no_links)
 
     render_input = ProfileRenderInput(
         org="o", namespace="n", agent="a", user_id="u1", read_scope="own_user"
     )
     search_params = {"org": "o", "keys": [("n", "-", "u1", "-", "structured_profile")]}
+    fetch_sql = profile_fetch_sql()
     # Before the redact, both reads serve the section.
     assert (await handle_profile_render(render_input)).labels == ["structured_profile"]
-    assert len(await ch.query_all(PROFILE_FETCH_SQL, search_params)) == 1
+    assert len(await ch.query_all(fetch_sql, search_params)) == 1
 
     target = HistoryTarget(**_TARGET_KW)
     profiles = await curation._profiles_built_from("o", target, _SECRET)
@@ -543,7 +706,7 @@ async def test_a_redacted_profile_head_leaves_render_and_profile_search(
     rendered = await handle_profile_render(render_input)
     assert rendered.labels == [] and rendered.section_count == 0
     assert "REDACTED" not in rendered.rendered
-    assert await ch.query_all(PROFILE_FETCH_SQL, search_params) == []
+    assert await ch.query_all(fetch_sql, search_params) == []
 
 
 def _version(

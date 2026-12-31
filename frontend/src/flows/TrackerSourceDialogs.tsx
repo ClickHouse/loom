@@ -25,6 +25,7 @@ import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { Icon, type IconName } from "@clickhouse/click-ui/Icon";
 import { PasswordField } from "@clickhouse/click-ui/PasswordField";
 import { Table } from "@clickhouse/click-ui/Table";
+import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import {
   addTrackerSource,
@@ -33,33 +34,63 @@ import {
   inspectTrackerSource,
   removeTrackerSource,
   rotateTrackerSource,
+  setTrackerAudience,
   setTrackerMapping,
+  setTrackerStore,
 } from "../api";
 import { ApiError } from "../lib/errors";
 import { humanizeError } from "../lib/errorWords";
 import { docsUrl } from "../lib/docsLinks";
+import { useStore } from "../lib/state";
 import {
+  acceptedRepos,
+  advancedSpecFields,
+  advancedText,
+  audienceOf,
   CAPABILITY_LABEL,
   contractRows,
+  danglingLine,
   defaultNamespaceFor,
   FILLS_DOCS_ANCHOR,
   FILLS_DOCS_PAGE,
   FILLS_LINK,
   FILLS_NOTE,
   formFingerprint,
+  healthLines,
+  idBasisLine,
+  idsFollowWarning,
+  keptSpecFields,
+  loomAddBody,
   mappingProblems,
+  NO_EXTERNAL_TO_SWITCH,
+  notProvidedRows,
   parseClickHouseUrl,
+  readNamespaceChoices,
+  samplesLine,
   sourceAddBody,
   sourceFormProblems,
+  STORE_SPEC_ADVANCED,
+  storeSpecBody,
+  switchedLine,
   templatesFile,
+  templatesLine,
   type SourceMapping,
+  type StoreSpecAdvancedField,
+  type TrackerSource,
+  type TrackerStore,
+  type TrackerStoreSpec,
+  type TrackerStoreSwitchResult,
   type TrackerInspectResult,
   type ContractTable,
   type ContractTableRow,
   type TrackerContractCatalogue,
+  type TrackerAudienceCheck,
   type TrackerContractReport,
   type TrackerSourceAddResult,
+  type TrackerSourceCheckResult,
   type TrackerSourceForm,
+  type TrackerSourceNamespace,
+  type TemplateReadiness,
 } from "../lib/trackerSources";
 import { CopyButton } from "../components/CopyButton";
 import { IconButton } from "../components/IconButton";
@@ -102,17 +133,31 @@ const STATE_ICON: Record<ContractTableRow["state"], { icon: IconName; color: str
   unknown: { icon: "info-in-circle", color: MUTED, word: "unknown" },
 };
 
-/** The schema check, one row per table, and a copyable fix per failing table. */
+/** The schema check, one row per table, and a copyable fix per failing table; with the
+ *  check's `readiness`, the answer templates and parts the source does not provide, and a
+ *  source's check adds what its item ids follow and its dangling edges (`ids`). */
 export function ContractReportView({
   report,
   templates,
+  audiences,
+  readiness,
+  ids,
+  store,
 }: {
   report: TrackerContractReport;
   templates?: Record<string, string>;
+  audiences?: TrackerAudienceCheck[];
+  readiness?: TemplateReadiness[];
+  ids?: Pick<TrackerSourceCheckResult, "id_basis" | "id_note" | "dangling_edges">;
+  /** A check's store: on Loom's store, what the tracker holds under the caller's reach. */
+  store?: Pick<TrackerSourceCheckResult, "store" | "health">;
 }) {
   const rows = contractRows(report);
   const drafts = Object.entries(templates ?? {});
   const all = drafts.map(([, sql]) => sql).join("\n\n");
+  const basis = ids ? idBasisLine(ids) : null;
+  const dangling = ids?.dangling_edges;
+  const health = store?.store === "loom" && store.health ? store.health : null;
   return (
     <div className="space-y-3">
       <ul className="space-y-1" aria-label="Views, table by table">
@@ -131,6 +176,15 @@ export function ContractReportView({
           );
         })}
       </ul>
+      <FeatureList report={report} />
+      {health && (
+        <ul className="space-y-0.5 text-xs text-text-muted" aria-label="What it holds">
+          {healthLines(health).map((line) => (
+            <li key={line}>{line}</li>
+          ))}
+        </ul>
+      )}
+      {readiness?.some((r) => r.status !== "unchecked") && <ReadinessList rows={readiness} />}
       {drafts.length > 0 && (
         <div className="space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -146,7 +200,122 @@ export function ContractReportView({
           ))}
         </div>
       )}
+      {(basis || dangling) && (
+        <ul className="space-y-0.5 text-xs text-text-muted" aria-label="Item ids">
+          {basis && <li>{basis}</li>}
+          {dangling && <li className={dangling.dangling > 0 ? "text-warn" : undefined}>{danglingLine(dangling)}</li>}
+        </ul>
+      )}
+      {audiences && audiences.length > 0 && <AudienceChecks checks={audiences} />}
     </div>
+  );
+}
+
+const BASIS_WORD: Record<string, string> = {
+  containers: "by container",
+  values: "by audience value",
+  "containers+values": "by container and audience value",
+  "configured container": "whole, through the incident repository",
+  "not covered": "not read",
+};
+
+/** Each private namespace's audience: whether it serves, what admits each private table's
+ *  rows, the declared containers no row carries, and what could not be checked. */
+export function AudienceChecks({ checks }: { checks: TrackerAudienceCheck[] }) {
+  return (
+    <ul className="space-y-2" aria-label="Private namespaces' audiences">
+      {checks.map((c) => (
+        <li key={c.namespace} className="text-xs space-y-0.5">
+          <div className="flex items-start gap-2">
+            <Icon
+              name={c.ok ? "check-in-circle" : "cross"}
+              size="xs"
+              color={c.ok ? SUCCESS : DANGER}
+              aria-hidden="true"
+              className="shrink-0 mt-0.5"
+            />
+            <span className="font-mono text-text shrink-0">{c.namespace}</span>
+            {c.ok ? (
+              <span className="text-text-muted">
+                {c.containers} {c.containers === 1 ? "container" : "containers"}, {c.values}{" "}
+                {c.values === 1 ? "value" : "values"}
+              </span>
+            ) : (
+              <span className="text-danger min-w-0 break-words">{c.problem}</span>
+            )}
+          </div>
+          {Object.keys(c.tables).length > 0 && (
+            <p className="pl-5 text-text-muted break-words">
+              {Object.entries(c.tables)
+                .map(([t, basis]) => `${t}: ${BASIS_WORD[basis] ?? basis}`)
+                .join(" · ")}
+            </p>
+          )}
+          {c.unmatched_count > 0 && (
+            <p className="pl-5 text-warn break-words">
+              {c.unmatched_containers.length
+                ? `No row carries: ${c.unmatched_containers.join(", ")}`
+                : `${c.unmatched_count} declared ${c.unmatched_count === 1 ? "container" : "containers"} no row carries`}
+            </p>
+          )}
+          {c.notes.map((n) => (
+            <p key={n} className="pl-5 text-text-muted break-words">
+              {n}
+            </p>
+          ))}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** Each feature, advertised or not, with what the sample of each of its tables held. */
+function FeatureList({ report }: { report: TrackerContractReport }) {
+  const features = Object.entries(report.features ?? {});
+  if (features.length === 0) return null;
+  return (
+    <ul className="flex flex-wrap gap-x-4 gap-y-1 text-xs" aria-label="Feature columns">
+      {features.map(([name, on]) => {
+        const held = samplesLine(report.feature_samples?.[name]);
+        return (
+          <li key={name} className={`flex items-center gap-1.5 min-w-0 ${on ? "" : "text-text-muted"}`}>
+            <Icon name={on ? "check-in-circle" : "circle"} size="xs" color={on ? SUCCESS : MUTED} aria-hidden="true" />
+            <span className="font-mono">{name}</span>
+            <span className="sr-only">{on ? "advertised" : "not advertised"}</span>
+            {held && <span className="break-words">({held})</span>}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+/** How many answer templates are ready, then each template, and each part of a ready one,
+ *  the source does not provide, with the inputs it needs. */
+function ReadinessList({ rows }: { rows: TemplateReadiness[] }) {
+  const lacking = notProvidedRows(rows);
+  const ready = rows.filter((r) => r.status === "ready").length;
+  const whole = rows.filter((r) => r.status === "not_provided").length;
+  return (
+    <section aria-label="Answer templates" className="space-y-1">
+      <p className="text-xs">Answer templates: {templatesLine(ready, whole)}</p>
+      {lacking.length > 0 && (
+        <ul className="space-y-1" aria-label="Not provided">
+          {lacking.map((n) => (
+            <li key={`${n.template}/${n.part}`} className="flex items-start gap-2 text-xs min-w-0">
+              <Icon name="info-in-circle" size="xs" color={MUTED} aria-hidden="true" className="shrink-0 mt-0.5" />
+              <span className="font-mono text-text shrink-0">
+                {n.template}
+                {n.part && ` · ${n.part}`}
+              </span>
+              <span className="text-text-muted min-w-0 break-words">
+                needs <span className="font-mono">{n.missing.join(", ")}</span>
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
   );
 }
 
@@ -185,6 +354,8 @@ const EMPTY: TrackerSourceForm = {
   repos: [],
   restricted: false,
   join_policy: "open",
+  audience_containers: "",
+  audience_values: "",
 };
 
 /** The gate a refusal belongs to, by its code, so it lands beside that check. */
@@ -265,10 +436,20 @@ export function RegisterTrackerSourceDialog({
   const [inspected, setInspected] = useState<TrackerInspectResult | null>(null);
   const [mode, setMode] = useState<"mapping" | "views">("mapping");
   const [mapping, setMapping] = useState<SourceMapping>({ version: 1, tables: {} });
+  // On Loom's store: what it reads, and the Advanced fields the person edited
+  const [store, setStore] = useState<TrackerStore>("external");
+  const [read, setRead] = useState<string[]>([]);
+  const [edited, setEdited] = useState<EditedSpec>({});
 
   const problems = useMemo(() => sourceFormProblems(form), [form]);
   const mapProblems = mode === "mapping" ? mappingProblems(mapping) : [];
-  const fp = formFingerprint(form) + "|" + mode + "|" + (mode === "mapping" ? JSON.stringify(mapping) : "");
+  const advanced = advancedSpecFields(edited);
+  const loomSpec = storeSpecBody(read, advanced.value);
+  const loomProblems = [...sourceFormProblems(form, "loom", read), ...advanced.problems];
+  const fp =
+    store === "loom"
+      ? `${formFingerprint(form)}|loom|${JSON.stringify(loomSpec)}`
+      : formFingerprint(form) + "|" + mode + "|" + (mode === "mapping" ? JSON.stringify(mapping) : "");
   const passed = checked !== null && checked.fp === fp && checked.result.contract.ok === true;
   const stale = checked !== null && checked.fp !== fp;
 
@@ -329,11 +510,15 @@ export function RegisterTrackerSourceDialog({
   };
 
   const run = async (dryRun: boolean) => {
-    if (problems.length || mapProblems.length) return;
+    if (store === "loom" ? loomProblems.length : problems.length || mapProblems.length) return;
     setBusy(dryRun ? "check" : "add");
     setRefusal(null);
     try {
-      const out = await addTrackerSource(sourceAddBody(org, form, dryRun, mode === "mapping" ? mapping : null));
+      const out = await addTrackerSource(
+        store === "loom"
+          ? loomAddBody(org, form, loomSpec, dryRun)
+          : sourceAddBody(org, form, dryRun, mode === "mapping" ? mapping : null),
+      );
       if (dryRun) {
         setChecked({ fp, result: out });
       } else {
@@ -355,7 +540,39 @@ export function RegisterTrackerSourceDialog({
     void run(true);
   };
 
+  const chooseStore = (next: TrackerStore) => {
+    setStore(next);
+    setChecked(null);
+    setRefusal(null);
+  };
+
   const footer = (() => {
+    if (store === "loom" && step !== "done")
+      return (
+        <>
+          <CancelButton />
+          <Unavailable reason={loomProblems[0]}>
+            <Button
+              type="secondary"
+              htmlType="button"
+              loading={busy === "check"}
+              disabled={busy !== null || loomProblems.length > 0}
+              onClick={() => void run(true)}
+            >
+              Check
+            </Button>
+          </Unavailable>
+          <Button
+            type="primary"
+            htmlType="button"
+            loading={busy === "add"}
+            disabled={busy !== null || !passed}
+            onClick={() => void run(false)}
+          >
+            {repo ? `Add and link ${repo}` : "Add tracker"}
+          </Button>
+        </>
+      );
     if (step === "connect")
       return (
         <>
@@ -437,10 +654,60 @@ export function RegisterTrackerSourceDialog({
       onOpenChange={onOpenChange}
       width={760}
       title="Add a tracker"
-      description="A tracker is a ClickHouse database of your issues, PRs and incidents — in whatever schema you have. Loom reads it live with a read-only user and never copies it."
+      description={
+        store === "loom"
+          ? "A tracker on Loom's store reads the issue and change request documents a source syncs into your namespaces, within each reader's own access."
+          : "A tracker is a ClickHouse database of your issues, PRs and incidents — in whatever schema you have. Loom reads it live with a read-only user and never copies it."
+      }
       footer={footer}
     >
-      {step !== "done" && (
+      {step !== "done" && (store === "loom" || step === "connect") && (
+        <ChoiceGroup
+          label="Store"
+          value={store}
+          onChange={chooseStore}
+          options={[
+            {
+              value: "external",
+              label: "An external database",
+              hint: "A ClickHouse database of your issues and PRs, read live with a read-only user.",
+            },
+            {
+              value: "loom",
+              label: "Loom's store",
+              hint: "The issue and change request documents a source syncs into your namespaces.",
+            },
+          ]}
+        />
+      )}
+      {store === "loom" && step !== "done" && (
+        <>
+          <LoomAddFields
+            form={form}
+            set={set}
+            problems={loomProblems}
+            onTouch={(k) => setTouched((t) => ({ ...t, [k]: true }))}
+          />
+          <StoreSpecFields
+            org={org}
+            read={read}
+            onRead={setRead}
+            filled={checked?.result.store_spec ?? null}
+            edited={edited}
+            onEdited={setEdited}
+          />
+          {refusal && <ErrorNote>{refusal.message}</ErrorNote>}
+          {checked && (
+            <div className="space-y-2" role="status">
+              {stale && (
+                <p className="text-sm text-text-muted">This result is from before your last change. Check again.</p>
+              )}
+              <ContractReportView report={checked.result.contract} audiences={checked.result.audiences} />
+            </div>
+          )}
+        </>
+      )}
+      {store === "external" && step !== "done" && (
         <Stepper
           step={step}
           canGo={(s) =>
@@ -451,7 +718,7 @@ export function RegisterTrackerSourceDialog({
           onStep={setStep}
         />
       )}
-      {step === "connect" && (
+      {store === "external" && step === "connect" && (
         <>
           <ConnectStep
             form={form}
@@ -464,7 +731,7 @@ export function RegisterTrackerSourceDialog({
           {refusal && <ErrorNote>{refusal.message}</ErrorNote>}
         </>
       )}
-      {step === "map" && inspected && (
+      {store === "external" && step === "map" && inspected && (
         <MapStep
           org={org}
           form={form}
@@ -476,7 +743,7 @@ export function RegisterTrackerSourceDialog({
           problems={mapProblems}
         />
       )}
-      {step === "check" && (
+      {store === "external" && step === "check" && (
         <CheckStep
           form={form}
           busy={busy === "check"}
@@ -740,9 +1007,10 @@ function ViewsStep({ org, database }: { org: string; database: string }) {
             ))}
             <p className="text-xs text-text-muted">
               The templates create <span className="font-mono">DEFINER</span> views (they read with your rights, so
-              Loom's user needs access to the views only) and a <span className="font-mono">loom_uuid5</span> function
-              that makes each item's <span className="font-mono">id</span> from its{" "}
-              <span className="font-mono">source_id</span> — the same id Loom computes. Keep both.
+              Loom's user needs access to the views only) and the <span className="font-mono">loom_item_id</span> and{" "}
+              <span className="font-mono">loom_uuid5</span> functions that make each row's{" "}
+              <span className="font-mono">id</span> from its <span className="font-mono">upstream_id</span> or{" "}
+              <span className="font-mono">source_id</span> — the same id Loom computes. Keep them.
             </p>
           </section>
           <section aria-label="Read-only user" className="space-y-2">
@@ -945,7 +1213,6 @@ function ConnectStep({
             onChange={(v) => set("database", v)}
             aria-describedby={id("fills")}
           />
-          {/* A div: the link's icon is a block element, which a paragraph cannot hold. */}
           <div className="mt-1 text-xs text-text-muted">
             <span id={id("fills")}>{FILLS_NOTE}</span>{" "}
             <ExternalLink size="sm" href={docsUrl(FILLS_DOCS_PAGE, FILLS_DOCS_ANCHOR)}>
@@ -986,13 +1253,13 @@ function ConnectStep({
             aria-hidden="true"
             className={`transition-transform ${advanced ? "rotate-90" : ""}`}
           />
-          Advanced
+          Advanced{" "}
           <span className="text-xs text-text-muted truncate">
             — name <span className="font-mono">{form.name || "…"}</span>,{" "}
             {form.restricted
               ? "private, join by approval"
               : `public, ${form.join_policy === "open" ? "joins at once" : "join by approval"}`}
-          </span>
+          </span>{" "}
           {nameProblem && !advanced && (
             <Icon name="warning" size="xs" color={WARN} aria-label="needs attention" className="ml-auto shrink-0" />
           )}
@@ -1017,27 +1284,101 @@ function ConnectStep({
                 }}
               />
             </div>
-            <ChoiceGroup
-              label="Who can read it"
-              value={form.restricted ? "private" : form.join_policy}
-              onChange={(v) => {
-                if (v === "private") {
-                  set("restricted", true);
-                  return;
-                }
-                set("restricted", false);
-                set("join_policy", v);
-              }}
-              options={[
-                { value: "open", label: "Public — anyone in the org joins at once, read-only" },
-                { value: "approval", label: "Public, you approve each reader" },
-                { value: "private", label: "Private — approval, and a token must name it" },
-              ]}
-            />
+            <AccessFields form={form} set={set} />
           </div>
         )}
       </div>
       {problems.length > 0 && (form.host || form.user || form.password) && (
+        <ul className="text-xs text-warn space-y-0.5" aria-label="Before the check">
+          {problems.map((p) => (
+            <li key={p}>{p}</li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+/** Who reads a tracker's namespace, and a private one's audience. */
+function AccessFields({
+  form,
+  set,
+}: {
+  form: TrackerSourceForm;
+  set: <K extends keyof TrackerSourceForm>(k: K, v: TrackerSourceForm[K]) => void;
+}) {
+  return (
+    <>
+      <ChoiceGroup
+        label="Who can read it"
+        value={form.restricted ? "private" : form.join_policy}
+        onChange={(v) => {
+          if (v === "private") {
+            set("restricted", true);
+            return;
+          }
+          set("restricted", false);
+          set("join_policy", v);
+        }}
+        options={[
+          { value: "open", label: "Public — anyone in the org joins at once, read-only" },
+          { value: "approval", label: "Public, you approve each reader" },
+          { value: "private", label: "Private — approval, and a token must name it" },
+        ]}
+      />
+      {form.restricted && (
+        <AudienceFields
+          containers={form.audience_containers}
+          values={form.audience_values}
+          onContainers={(v) => set("audience_containers", v)}
+          onValues={(v) => set("audience_values", v)}
+        />
+      )}
+    </>
+  );
+}
+
+/** A tracker on Loom's store as the add form names it: its name, its namespace, the
+ *  repositories it lists and who reads it. It has no address and no credential. */
+function LoomAddFields({
+  form,
+  set,
+  problems,
+  onTouch,
+}: {
+  form: TrackerSourceForm;
+  set: <K extends keyof TrackerSourceForm>(k: K, v: TrackerSourceForm[K]) => void;
+  problems: string[];
+  onTouch: (k: "name" | "namespace") => void;
+}) {
+  return (
+    <div className="space-y-3">
+      <div>
+        <label htmlFor="tsrc-repos" className="block text-xs font-medium text-text-muted mb-1.5">
+          {hinted("Repositories it holds", "Org/repo")}
+        </label>
+        <RepoChips repos={form.repos} onChange={(r) => set("repos", r)} />
+      </div>
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <TextField
+          label={hinted("Name", "lower-case, 2–32")}
+          value={form.name}
+          onChange={(v) => {
+            onTouch("name");
+            set("name", v.toLowerCase());
+          }}
+        />
+        <TextField
+          label={hinted("Namespace", "tracker-<team>")}
+          value={form.namespace}
+          onChange={(v) => {
+            onTouch("namespace");
+            set("namespace", v.toLowerCase());
+          }}
+        />
+      </div>
+      <AccessFields form={form} set={set} />
+      {problems.length > 0 && form.repos.length > 0 && (
         <ul className="text-xs text-warn space-y-0.5" aria-label="Before the check">
           {problems.map((p) => (
             <li key={p}>{p}</li>
@@ -1190,6 +1531,7 @@ function CheckStep({
             </ul>
           )}
           {checked.contract.capabilities && <Capabilities caps={checked.contract.capabilities} />}
+          {(checked.audiences ?? []).length > 0 && <AudienceChecks checks={checked.audiences ?? []} />}
           {checked.contract.ok && !stale && (
             <div className="text-sm text-success flex items-center gap-1.5">
               <Icon name="check-in-circle" size="sm" color={SUCCESS} aria-hidden="true" /> Ready to add. Nothing has
@@ -1248,9 +1590,17 @@ function DoneStep({ added, repo }: { added: TrackerSourceAddResult; repo?: strin
         <Icon name="check-in-circle" size="md" color={SUCCESS} aria-hidden="true" /> {added.name} is connected
       </div>
       <ul className="space-y-1 text-text-muted list-disc pl-5">
-        <li>
-          Loom reads <span className="font-mono">{added.database}</span> on {added.host} live; nothing was copied.
-        </li>
+        {added.store === "loom" ? (
+          <li>
+            Loom reads the documents of{" "}
+            <span className="font-mono">{added.store_spec?.read_namespaces.join(", ") || "its read namespaces"}</span>{" "}
+            in its own store, within each reader's own access.
+          </li>
+        ) : (
+          <li>
+            Loom reads <span className="font-mono">{added.database}</span> on {added.host} live; nothing was copied.
+          </li>
+        )}
         {ns && (
           <li>
             {ns.join_policy === "closed" ? "Admins add readers to " : "Readers join "}
@@ -1263,6 +1613,7 @@ function DoneStep({ added, repo }: { added: TrackerSourceAddResult; repo?: strin
         {repo && <li>{repo} is linked to it: agents in that repository's checkout see its issues and PRs.</li>}
         <li>Issue and PR counts appear on the card within a minute.</li>
       </ul>
+      {(added.audiences ?? []).length > 0 && <AudienceChecks checks={added.audiences ?? []} />}
     </div>
   );
 }
@@ -1431,7 +1782,8 @@ export function EditMappingDialog({
   const [checked, setChecked] = useState<{ fp: string; contract: TrackerContractReport } | null>(null);
   useEffect(() => {
     let live = true;
-    inspectTrackerSource({ org, name: source.name, repos: source.repos })
+    // Only the stored entries the server accepts: one it refuses would refuse the whole call.
+    inspectTrackerSource({ org, name: source.name, repos: acceptedRepos(source.repos) })
       .then((out) => {
         if (!live) return;
         setInspected(out);
@@ -1536,6 +1888,409 @@ export function EditMappingDialog({
             <ErrorNote>{checked.contract.summary}</ErrorNote>
           )}
           {checked.contract.capabilities && <Capabilities caps={checked.contract.capabilities} />}
+        </div>
+      )}
+    </DialogFrame>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// The store a tracker reads
+// ---------------------------------------------------------------------------
+
+const ADVANCED_LABEL: Record<StoreSpecAdvancedField, string> = {
+  kinds: "Families (kind and address template of issues and change requests)",
+  columns: "Column map (contract column → facet field)",
+  relations: "Relations (edge type → link relation)",
+  tables: "Derived tables",
+};
+
+type EditedSpec = Partial<Record<StoreSpecAdvancedField, string>>;
+
+/** What a tracker on Loom's store reads: its read namespaces, among those the caller
+ *  administers, then the Advanced fields, closed by default. Advanced shows `filled` (the
+ *  last Check's answer, else the stored spec), so the defaults live on the server; a field
+ *  the person edits is kept as typed in `edited` and sent, an untouched one only as the
+ *  tracker keeps it (`keptSpecFields`). */
+function StoreSpecFields({
+  org,
+  read,
+  onRead,
+  filled,
+  edited,
+  onEdited,
+}: {
+  org: string;
+  read: string[];
+  onRead: (v: string[]) => void;
+  filled: TrackerStoreSpec | null;
+  edited: EditedSpec;
+  onEdited: (v: EditedSpec) => void;
+}) {
+  const whoami = useStore((st) => st.whoami);
+  const mine = useStore((st) => st.myNamespaces);
+  const choices = readNamespaceChoices(whoami, mine, read, org);
+  const [advanced, setAdvanced] = useState(false);
+  return (
+    <div className="space-y-3">
+      <fieldset className="space-y-1.5">
+        <legend className="text-xs font-medium text-text-muted mb-1.5">
+          {hinted("Read namespaces", "their issue and change request documents are the tracker's items")}
+        </legend>
+        {choices.length === 0 ? (
+          <p className="text-xs text-text-muted">You administer no namespace it could read.</p>
+        ) : (
+          choices.map((ns) => (
+            <Checkbox
+              key={ns}
+              label={ns}
+              checked={read.includes(ns)}
+              onCheckedChange={(x) => onRead(x === true ? [...read, ns] : read.filter((r) => r !== ns))}
+            />
+          ))
+        )}
+      </fieldset>
+      <div className="rounded-lg border border-border">
+        <button
+          type="button"
+          aria-expanded={advanced}
+          onClick={() => setAdvanced((v) => !v)}
+          className="w-full flex items-center gap-1.5 px-3 min-h-10 text-sm text-left"
+        >
+          <Icon
+            name="chevron-right"
+            size="xs"
+            aria-hidden="true"
+            className={`transition-transform ${advanced ? "rotate-90" : ""}`}
+          />
+          Advanced
+          <span className="text-xs text-text-muted truncate">— families, columns, relations, derived tables</span>
+        </button>
+        {advanced && (
+          <div className="px-3 pb-3 space-y-3">
+            {!filled && <p className="text-xs text-text-muted">Check fills these with what the tracker would read.</p>}
+            {STORE_SPEC_ADVANCED.map((field) => (
+              <TextAreaField
+                key={field}
+                label={ADVANCED_LABEL[field]}
+                rows={4}
+                className="font-mono"
+                value={edited[field] ?? advancedText(filled, field)}
+                onChange={(v) => onEdited({ ...edited, [field]: v })}
+              />
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** Switch the store a registered tracker reads, or send a new store spec: Check (a dry run)
+ *  first, which for Loom's store also counts the items whose ids follow their address, then
+ *  Switch. The spec starts from the one the tracker keeps, so a switch back to Loom's store
+ *  keeps what an earlier spec set. A tracker added on Loom's store keeps no external
+ *  database to switch to. */
+export function EditStoreDialog({
+  open,
+  onOpenChange,
+  org,
+  source,
+  onSwitched,
+}: {
+  open: boolean;
+  onOpenChange: (v: boolean) => void;
+  org: string;
+  source: Pick<TrackerSource, "name" | "store" | "store_spec" | "host" | "database">;
+  onSwitched: () => void;
+}) {
+  const current: TrackerStore = source.store ?? "external";
+  const [target, setTarget] = useState<TrackerStore>(current);
+  const [read, setRead] = useState<string[]>(source.store_spec?.read_namespaces ?? []);
+  const [edited, setEdited] = useState<EditedSpec>({});
+  const [checked, setChecked] = useState<{ fp: string; result: TrackerStoreSwitchResult } | null>(null);
+  const [allow, setAllow] = useState(false);
+  const [busy, setBusy] = useState<"check" | "switch" | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [switched, setSwitched] = useState<TrackerStore | null>(null);
+  const advanced = advancedSpecFields(edited);
+  const change = {
+    store: target,
+    ...(target === "loom"
+      ? { store_spec: storeSpecBody(read, { ...keptSpecFields(source.store_spec, edited), ...advanced.value }) }
+      : {}),
+  };
+  const fp = JSON.stringify(change);
+  const problems = [
+    ...(target === "external" && current === "external" ? ["It reads its external database now."] : []),
+    ...(target === "loom" && read.length === 0 ? ["Choose at least one namespace to read."] : []),
+    ...(target === "loom" ? advanced.problems : []),
+  ];
+  const fresh = checked !== null && checked.fp === fp;
+  const follow = fresh ? (checked.result.ids_follow_addresses ?? 0) : 0;
+  const passed = fresh && checked.result.contract.ok === true && (follow === 0 || allow);
+  const run = async (dryRun: boolean) => {
+    setBusy(dryRun ? "check" : "switch");
+    setError(null);
+    try {
+      const out = await setTrackerStore(
+        org,
+        source.name,
+        dryRun || !allow ? change : { ...change, allow_address_ids: true },
+        dryRun,
+      );
+      if (dryRun) {
+        setChecked({ fp, result: out });
+        setAllow(false);
+      } else {
+        setSwitched(out.store);
+        onSwitched();
+      }
+    } catch (e) {
+      setError(humanizeError(e));
+      if (dryRun) setChecked(null);
+    } finally {
+      setBusy(null);
+    }
+  };
+  return (
+    <DialogFrame
+      open={open}
+      onOpenChange={onOpenChange}
+      width={620}
+      title={`Store · ${source.name}`}
+      description="Where the tracker's items are read: an external database, or the documents Loom holds. Check reads the store before anything changes."
+      footer={
+        switched ? (
+          <Button type="primary" htmlType="button" onClick={() => onOpenChange(false)}>
+            Done
+          </Button>
+        ) : (
+          <>
+            <CancelButton />
+            <Unavailable reason={problems[0]}>
+              <Button
+                type="secondary"
+                htmlType="button"
+                loading={busy === "check"}
+                disabled={busy !== null || problems.length > 0}
+                onClick={() => void run(true)}
+              >
+                Check
+              </Button>
+            </Unavailable>
+            <Button
+              type="primary"
+              htmlType="button"
+              loading={busy === "switch"}
+              disabled={busy !== null || problems.length > 0 || !passed}
+              onClick={() => void run(false)}
+            >
+              Switch
+            </Button>
+          </>
+        )
+      }
+    >
+      {switched ? (
+        <div className="text-sm flex items-center gap-1.5" role="status">
+          <Icon name="check-in-circle" size="sm" color={SUCCESS} aria-hidden="true" />
+          {switchedLine(source.name, switched)}
+        </div>
+      ) : (
+        <>
+          <ChoiceGroup
+            label="Store"
+            value={target}
+            onChange={setTarget}
+            options={[
+              {
+                value: "external",
+                label: "External database",
+                hint: source.host ? `${source.database || "its database"} on ${source.host}` : undefined,
+                unavailable: current === "loom" && !source.host ? NO_EXTERNAL_TO_SWITCH : undefined,
+              },
+              { value: "loom", label: "Loom's store", hint: "The documents of namespaces in Loom." },
+            ]}
+          />
+          {target === "loom" && (
+            <StoreSpecFields
+              org={org}
+              read={read}
+              onRead={setRead}
+              filled={checked?.result.store_spec ?? source.store_spec ?? null}
+              edited={edited}
+              onEdited={setEdited}
+            />
+          )}
+          {error && <ErrorNote>{error}</ErrorNote>}
+          {checked && (
+            <div className="space-y-2">
+              {!fresh && (
+                <p className="text-sm text-text-muted">This result is from before your last change. Check again.</p>
+              )}
+              <ContractReportView report={checked.result.contract} />
+              {follow > 0 && (
+                <>
+                  <p className="text-xs text-warn">{idsFollowWarning(follow)}</p>
+                  <Checkbox label="Switch anyway" checked={allow} onCheckedChange={(x) => setAllow(x === true)} />
+                </>
+              )}
+            </div>
+          )}
+        </>
+      )}
+    </DialogFrame>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// A private namespace's audience
+// ---------------------------------------------------------------------------
+
+/** The two text areas of a private namespace's audience. */
+function AudienceFields({
+  containers,
+  values,
+  onContainers,
+  onValues,
+}: {
+  containers: string;
+  values: string;
+  onContainers: (v: string) => void;
+  onValues: (v: string) => void;
+}) {
+  return (
+    <div className="space-y-2">
+      <p className="text-xs text-text-muted">
+        A private namespace reads only the private rows its audience names, and nothing until it names one.
+      </p>
+      <TextAreaField
+        label={hinted("Repositories and containers (one per line)", "Org/repo")}
+        value={containers}
+        rows={3}
+        onChange={onContainers}
+      />
+      <TextAreaField label="Audience values (one per line)" value={values} rows={2} onChange={onValues} />
+    </div>
+  );
+}
+
+export function EditAudienceDialog({
+  open,
+  onOpenChange,
+  org,
+  name,
+  namespaces,
+  choices,
+  onSaved,
+}: {
+  open: boolean;
+  onOpenChange: (v: boolean) => void;
+  org: string;
+  name: string;
+  /** The source's namespaces, for each one's declared audience. */
+  namespaces: TrackerSourceNamespace[];
+  /** The private namespaces the caller administers (`trackerVerbs(...).audience`). */
+  choices: string[];
+  onSaved: () => void;
+}) {
+  const rowOf = (ns: string) => namespaces.find((n) => n.namespace === ns);
+  const [ns, setNs] = useState(() => choices.find((c) => rowOf(c)?.audience_declared === false) ?? choices[0] ?? "");
+  const [containers, setContainers] = useState(() => (rowOf(ns)?.audience?.containers ?? []).join("\n"));
+  const [values, setValues] = useState(() => (rowOf(ns)?.audience?.values ?? []).join("\n"));
+  const [busy, setBusy] = useState<"check" | "save" | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [shown, setShown] = useState<{ check: TrackerAudienceCheck; saved: boolean } | null>(null);
+  const pick = (next: string) => {
+    setNs(next);
+    setContainers((rowOf(next)?.audience?.containers ?? []).join("\n"));
+    setValues((rowOf(next)?.audience?.values ?? []).join("\n"));
+    setShown(null);
+  };
+  const edit = (setter: (v: string) => void) => (v: string) => {
+    setter(v);
+    setShown(null);
+  };
+  const audience = audienceOf(containers, values);
+  // Each Check and Save reads the tracker's database once: never per keystroke
+  const run = async (dryRun: boolean) => {
+    setBusy(dryRun ? "check" : "save");
+    setError(null);
+    try {
+      const out = await setTrackerAudience(org, name, ns, audience, dryRun);
+      setShown({ check: out.check, saved: !dryRun });
+      if (!dryRun) onSaved();
+    } catch (e) {
+      setError(humanizeError(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+  return (
+    <DialogFrame
+      open={open}
+      onOpenChange={onOpenChange}
+      width={560}
+      title={`Edit audience · ${name}`}
+      description="Which private rows a private namespace reads: the repositories and containers whose private records it sees, and the audience values of the private tables. Check reads the tracker before anything is saved."
+      footer={
+        <>
+          <CancelButton />
+          <Button
+            type="secondary"
+            htmlType="button"
+            loading={busy === "check"}
+            disabled={busy !== null || !ns}
+            onClick={() => void run(true)}
+          >
+            Check
+          </Button>
+          <Button
+            type="primary"
+            htmlType="button"
+            loading={busy === "save"}
+            disabled={busy !== null || !ns}
+            onClick={() => void run(false)}
+          >
+            Save audience
+          </Button>
+        </>
+      }
+    >
+      {choices.length > 1 && (
+        <ChoiceGroup
+          label="Private namespace"
+          value={ns}
+          onChange={pick}
+          options={choices.map((c) => ({
+            value: c,
+            label: rowOf(c)?.audience_declared === false ? `${c} (no audience)` : c,
+          }))}
+        />
+      )}
+      {choices.length === 1 && (
+        <p className="text-sm">
+          Private namespace <span className="font-mono">{ns}</span>
+        </p>
+      )}
+      <AudienceFields
+        containers={containers}
+        values={values}
+        onContainers={edit(setContainers)}
+        onValues={edit(setValues)}
+      />
+      {!audience && <p className="text-xs text-warn">With no entry, {ns} declares no audience and serves nothing.</p>}
+      {error && <ErrorNote>{error}</ErrorNote>}
+      {shown && (
+        <div role="status" className="space-y-1">
+          {shown.saved && (
+            <p className="text-sm text-success">
+              Saved. This server applies it at once, other servers at their next sources refresh (
+              <code>LOOM_TRACKER_SOURCES_REFRESH_SECONDS</code>).
+            </p>
+          )}
+          <AudienceChecks checks={[shown.check]} />
         </div>
       )}
     </DialogFrame>

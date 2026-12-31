@@ -143,7 +143,7 @@ async def test_a_tokenless_resume_of_a_user_saga_names_the_ledgers_actor(
 
     _, audits, _ = recorded
 
-    async def _revoke(org: str, principal: str, *, actor: str) -> int:
+    async def _revoke(org: str, principal: str, *, actor: str, erasure: bool = False) -> int:
         return 0
 
     async def _none(*a: Any, **kw: Any) -> None:

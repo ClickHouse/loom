@@ -4,10 +4,15 @@ and the deployment catalogue (server/insights/api/models_ops.py has the wire mod
 from __future__ import annotations
 
 import logging
-from typing import Any, Literal
+from collections.abc import Mapping
+from dataclasses import asdict
+from datetime import datetime
+from typing import TYPE_CHECKING, Any, Literal
 
+from server.core import capacity_class
 from server.core.errors import caller_text
 from server.core.paths import SCHEMA_SQL
+from server.core.read_envelope import NextCall
 from server.insights.api.models_ops import (
     ExtractorRoute,
     OpCapability,
@@ -16,6 +21,7 @@ from server.insights.api.models_ops import (
     OpsHealthCheck,
     OpsHealthInput,
     OpsHealthOutput,
+    OrgRead,
     ProjectionFailureListInput,
     ProjectionFailureListOutput,
     ProjectionFailureResolveInput,
@@ -25,9 +31,15 @@ from server.insights.api.models_ops import (
     ProjectionFailureRetryRow,
     ProjectionFailureRow,
 )
+from server.insights.app import capacity_class as capacity_class_app
+from server.insights.app.incidents import org_whole_read
 from server.insights.store import ops as ops_store
-from server.knowledge.domain.session_refs import GAP_EXTRACTION_OFF, GAP_NO_EMBEDDER
-from server.memory.app.projection_failures import TEXT_REASON
+from server.knowledge.app import mirror_readiness
+from server.knowledge.domain.session_refs import GAP_EXTRACTION_OFF
+from server.memory.app.projection_failures import ABANDONED_SEP, TEXT_REASON
+
+if TYPE_CHECKING:
+    from server.embedding.embedder import SavedEmbedder
 
 log = logging.getLogger(__name__)
 
@@ -383,8 +395,9 @@ async def _clickhouse_parts_check(ch: Any) -> OpsHealthCheck:
             repair = (
                 "merges are failing: read system.part_log for the exception; a skip index the "
                 "server cannot build is excluded with ALTER TABLE … MODIFY SETTING "
-                "exclude_materialize_skip_indexes_on_merge; parts near the "
-                "insert limit refuse writes with TOO_MANY_PARTS"
+                "exclude_materialize_skip_indexes_on_merge (for loom.chunks' content_text or "
+                "context_text, set LOOM_KNOWLEDGE_TEXT_INDEX_MERGES=false and run loom "
+                "migrate); parts near the insert limit refuse writes with TOO_MANY_PARTS"
             )
         else:
             status = "ok" if max_parts < PARTS_WARN_AT else "warn"
@@ -412,6 +425,153 @@ async def _clickhouse_parts_check(ch: Any) -> OpsHealthCheck:
         )
 
 
+async def _backups_check(ch: Any) -> OpsHealthCheck:
+    """Whether every table group has a native backup `loom backup restore` can take within
+    its recovery point (`backup_groups.backups_check`). Deployment-wide, with no tenant
+    data. A failed read of loom.backup_points is `fail`. Loom Lite takes no native backup:
+    its data directory is its backup."""
+    from server.core import backup_groups, backup_points
+    from server.core.datetimes import naive_utc_now
+    from server.settings import settings
+
+    if settings.storage == "chdb":
+        return OpsHealthCheck(name="backups", status="ok", detail=backup_groups.LITE)
+    try:
+        reading = await backup_points.restorable(ch)
+    except Exception as e:  # noqa: BLE001 — an unread backup record is a fail check, never raised
+        return OpsHealthCheck(
+            name="backups",
+            status="fail",
+            detail=_probe_error("backups", e),
+            repair="check that loom migrate created loom.backup_points",
+        )
+    status, detail, repair = backup_groups.backups_check(reading, naive_utc_now())
+    data = {
+        "head": reading.head,
+        "newest_head": reading.newest_head,
+        "points": {g: t.isoformat() for g, t in reading.points.items()},
+        "behind": list(reading.behind),
+    }
+    return OpsHealthCheck(name="backups", status=status, detail=detail, data=data, repair=repair)
+
+
+async def _capacity_class_check(ch: Any) -> OpsHealthCheck:
+    """The deployment's size against `capacity_class`: `warn` past 80% of the admitted
+    class's bound, naming the run the next class needs; `ok` within it and with no class
+    admitted. Every count in it is the deployment's: no org's name or row."""
+    try:
+        j = await capacity_class_app.judge_now(ch)
+    except Exception as e:  # noqa: BLE001 — a failing probe is a fail check; the others still run
+        return OpsHealthCheck(
+            name="capacity_class",
+            status="fail",
+            detail=_probe_error("capacity class", e),
+            repair=(
+                "check SELECT on system.parts and loom.namespaces, and under the Postgres "
+                "authority that Postgres answers"
+            ),
+        )
+    warn = capacity_class.warns(j)
+    return OpsHealthCheck(
+        name="capacity_class",
+        status="warn" if warn else "ok",
+        detail=capacity_class.detail(j),
+        data=capacity_class.summary(j),
+        repair=capacity_class.next_run(j) if warn else "",
+    )
+
+
+# Memory search's text indexes (migration 275). Parts written before it lack them until
+# scripts/ops/materialize_partitions.py builds them.
+MEMORY_TEXT_INDEXES = {
+    "content_excerpt_text": "content_excerpt_lc",
+    "content_excerpt_stem_text": "content_excerpt_stem",
+    "content_excerpt_lemma_text": "content_excerpt_lemma",
+}
+MEMORY_TEXT_BUILD_COMMAND = (
+    "python -P -m scripts.ops.materialize_partitions --table memory_embeddings"
+    " --index content_excerpt_text --index content_excerpt_stem_text"
+    " --index content_excerpt_lemma_text --yes"
+)
+
+
+async def _text_index_check(
+    ch: Any,
+    name: str,
+    table: str,
+    indexes: dict[str, str],
+    *,
+    migration: int,
+    impact: str,
+    covered: str,
+    build: str,
+) -> OpsHealthCheck:
+    """`warn` while an active part of loom.<table> lacks one of `indexes` (name -> the
+    expression it indexes): the search that reads them reads such a part's indexed columns
+    instead of the index. `impact` heads the warning, `covered` is the detail when every
+    part carries them, `build` the command that builds them out of band."""
+    try:
+        lacking = await ops_store.parts_lacking(table, indexes, ch=ch)
+    except Exception as e:  # noqa: BLE001 — a failing probe is a fail check; the others still run
+        return OpsHealthCheck(
+            name=name,
+            status="fail",
+            detail=_probe_error(name, e),
+            repair=f"check SELECT on loom.{table} and migration {migration}",
+        )
+    gaps = {index: n for index, n in lacking.items() if n}
+    return OpsHealthCheck(
+        name=name,
+        status="warn" if gaps else "ok",
+        detail=(
+            f"{impact} — old parts of loom.{table} lack "
+            + ", ".join(f"{index} ({n})" for index, n in gaps.items())
+            if gaps
+            else covered
+        ),
+        data={"parts_lacking": lacking},
+        repair=f"build them out of band: {build}" if gaps else "",
+    )
+
+
+async def _memory_text_index_check(ch: Any) -> OpsHealthCheck:
+    """memory.search's lexical pool reads a part without its text indexes whole."""
+    return await _text_index_check(
+        ch,
+        "memory_text_indexes",
+        "memory_embeddings",
+        MEMORY_TEXT_INDEXES,
+        migration=275,
+        impact="partial: memory word search",
+        covered="every part of loom.memory_embeddings carries memory search's text indexes",
+        build=MEMORY_TEXT_BUILD_COMMAND,
+    )
+
+
+# code.search's lexical leg answers its token lookups from this index (migration 413). Parts
+# written before it lack it until scripts/ops/materialize_partitions.py builds it.
+CODE_TEXT_INDEXES = {"idx_code_chunks_lexeme_tokens": "lexemes"}
+CODE_TEXT_BUILD_COMMAND = (
+    "python -P -m scripts.ops.materialize_partitions --table code_chunks"
+    " --index idx_code_chunks_lexeme_tokens --yes"
+)
+
+
+async def _code_text_index_check(ch: Any) -> OpsHealthCheck:
+    """code.search's lexical leg reads the lexemes of a part without its text index, several
+    times slower."""
+    return await _text_index_check(
+        ch,
+        "code_text_indexes",
+        "code_chunks",
+        CODE_TEXT_INDEXES,
+        migration=413,
+        impact="slow: code lexical search",
+        covered="every part of loom.code_chunks carries code search's text index",
+        build=CODE_TEXT_BUILD_COMMAND,
+    )
+
+
 # Session search's text indexes (migration 199), per table. Parts written before it lack
 # them until scripts/ops/materialize_partitions.py builds them.
 SESSION_TEXT_INDEXES = {
@@ -426,13 +586,161 @@ SESSION_BUILD_COMMANDS = (
 )
 
 
-async def session_search_checks(ch: Any) -> list[OpsHealthCheck]:
+def unopened_gap() -> tuple[str, str]:
+    """Where the saved configuration serves and does not open: what the session line says,
+    naming the roots tried (`secrets_at_rest.root_names`)."""
+    from server.core.secrets_at_rest import root_names
+
+    return (
+        "not checked: session search by meaning — the configuration saved in Settings → "
+        f"Models & keys serves, and it does not open with {root_names()}",
+        "run loom doctor with the sealing root that configuration was sealed under, which a "
+        "server needs to start too, or run `loom secrets reseal` on the release that saved it",
+    )
+
+
+# Where which configuration serves could not be read and the settings read here embed:
+# the line's detail names what stopped the read.
+UNREAD_REPAIR = "run loom doctor again once it can read the saved model configurations"
+
+
+def sealed_hold_gap() -> tuple[str, str]:
+    """Where a server holds model work while its committed configuration is sealed under a
+    root it does not hold, the line gives the fix the `sealing_root` problem gives in the
+    same state. While the sealing configuration is refused (`sealing.configuration_refusal`,
+    such as a root equal to LOOM_JWT_SECRET), the line names that refusal and its fix, as
+    `sealing_root` does; otherwise the key manager has not unwrapped the root, and the
+    refresh loop applies that configuration once the root opens."""
+    from server.auth import sealing
+    from server.observability.problems import SEALING_REFUSAL_FIX, SEALING_ROOT_UNWRAP_FIX
+
+    if refusal := sealing.configuration_refusal():
+        return (
+            "unavailable: session search by meaning — model work is held while the sealing "
+            f"configuration is refused (sealing_root: {refusal}) and the configuration saved "
+            "in Settings → Models & keys is sealed under a sealing root this process does "
+            "not hold",
+            SEALING_REFUSAL_FIX,
+        )
+    return (
+        "unavailable: session search by meaning — model work is held until the key manager "
+        "unwraps the sealing root the configuration saved in Settings → Models & keys is "
+        "sealed under (sealing_root), and that configuration applies once it does",
+        SEALING_ROOT_UNWRAP_FIX,
+    )
+
+
+def unopened_hold_gap() -> tuple[str, str]:
+    """Where a server holds model work as the committed configuration it held sealed opens
+    under none of its sealing roots now one answered
+    (`provider_runtime.held_configuration_unopened`): the line names the roots tried. The
+    fix restarts the replicas, as a reseal under the Postgres authority moves no cache
+    generation a held server's refresh waits on. The doctor's line for an envelope it
+    cannot open is `unopened_gap`."""
+    from server.core.secrets_at_rest import root_names
+
+    return (
+        "unavailable: session search by meaning — model work is held, as the configuration "
+        f"saved in Settings → Models & keys does not open with {root_names()}",
+        "set LOOM_SEALING_SECRET_PREVIOUS to the root that configuration was sealed under, "
+        "run `loom secrets reseal`, then restart the replicas",
+    )
+
+
+def _meaning_gap(
+    models_served: bool | None,
+    saved: SavedEmbedder | None,
+    *,
+    unread: str,
+    refused: str,
+    held_sealed: bool,
+    held_unopened: bool,
+) -> tuple[str, str] | None:
+    """The `session_search` line's detail and repair for no search by meaning, graded on
+    the embedder that serves, with the fix of the problem that names the cause; None when
+    it embeds by meaning. A server's model work held, by the gateway check's refusal,
+    while the committed configuration is sealed under a sealing root it does not hold
+    (`held_sealed`), or once that configuration opens under no root (`held_unopened`), is
+    the cause whatever the embedder. Unread (`models_served` None), the line is not
+    checked whatever the settings read here embed, as a saved configuration may replace
+    them."""
+    from server.embedding.embedder import saved_embedder_gap
+    from server.observability.problems import MODEL_CONFIGURATION_REFUSED_FIX
+
+    if refused:
+        return (
+            "unavailable: session search by meaning — the configuration saved in Settings → "
+            "Models & keys is not applied, and model work is held "
+            "(model_configuration_refused)",
+            MODEL_CONFIGURATION_REFUSED_FIX,
+        )
+    if held_sealed:
+        return sealed_hold_gap()
+    if held_unopened:
+        return unopened_hold_gap()
+    if saved is not None:
+        if (gap := saved_embedder_gap(saved)) is None:
+            return None
+        _, cause, fix = gap
+        return f"unavailable: session search by meaning — {cause}", fix
+    if models_served is False:
+        return unopened_gap()
+    found = _no_meaning()
+    if models_served is None:
+        why = f": {unread}" if unread else ""
+        return (
+            "not checked: session search by meaning — which model configuration serves could "
+            f"not be read{why}",
+            f"see the problem:{found[0]} line" if found else UNREAD_REPAIR,
+        )
+    if found is None:
+        return None
+    _, cause, fix = found
+    return f"unavailable: session search by meaning — {cause}", fix
+
+
+def _no_meaning() -> tuple[str, str, str] | None:
+    """Why the configured embedder does not embed by meaning, as the code of the problem
+    that names it, the cause and that problem's fix: the fake serves (`embedder_is_fake`),
+    or it cannot embed (`cannot_embed`). None when it does, and for a model name no
+    provider serves, whose build fails with its own error."""
+    from server.embedding.embedder import (
+        FAKE_EMBEDDER_FIX,
+        cannot_embed,
+        embedder_gap,
+        embedder_is_fake,
+        provider_for,
+    )
+    from server.settings import settings
+
+    model = settings.embedding_model
+    if embedder_is_fake():
+        stub = "the fake n-gram stub, which ranks by character overlap"
+        return "fake_embedder", f"LOOM_EMBEDDING_MODEL={model} is {stub}", FAKE_EMBEDDER_FIX
+    try:
+        reason = cannot_embed(provider_for(model))
+    except ValueError:
+        return None
+    return None if reason is None else embedder_gap(model, reason)
+
+
+async def session_search_checks(
+    ch: Any,
+    *,
+    models_served: bool | None = True,
+    saved_embedder: SavedEmbedder | None = None,
+    models_unread: str = "",
+    refused: str = "",
+    held_sealed: bool = False,
+    held_unopened: bool = False,
+) -> list[OpsHealthCheck]:
     """The gaps in past-session search, a `warn` check named `session_search` each: the
     extraction worker is off (it writes the turns a client sends with `defer`, the only
-    ones a namespace keeps with recording off; a fake LLM still writes them), no embedder
-    (no search by meaning), or old parts without the text indexes (word search reads them
-    whole). One `ok` check when there is none. `ops.health` and `loom doctor` print them."""
-    from server.embedding.embedder import embedder_is_fake
+    ones a namespace keeps with recording off; a fake LLM still writes them), no search by
+    meaning, or old parts without the text indexes (word search reads them whole). One
+    `ok` check when there is none. `ops.health` and `loom doctor` print them. The keywords
+    say which model configuration serves (`_meaning_gap`); a running server can serve an
+    embedder that cannot embed, as only the boot refuses one."""
     from server.settings import settings
 
     def gap(detail: str, repair: str, **data: Any) -> OpsHealthCheck:
@@ -443,8 +751,15 @@ async def session_search_checks(ch: Any) -> list[OpsHealthCheck]:
     checks = []
     if not settings.extraction_queue_enabled:
         checks.append(gap(GAP_EXTRACTION_OFF, "set LOOM_EXTRACTION_QUEUE_ENABLED=true"))
-    if embedder_is_fake():
-        checks.append(gap(GAP_NO_EMBEDDER, "set LOOM_EMBEDDING_MODEL to an embedding model"))
+    if meaning := _meaning_gap(
+        models_served,
+        saved_embedder,
+        unread=models_unread,
+        refused=refused,
+        held_sealed=held_sealed,
+        held_unopened=held_unopened,
+    ):
+        checks.append(gap(*meaning))
     try:
         lacking = {
             table: await ops_store.parts_lacking(table, indexes, ch=ch)
@@ -483,6 +798,28 @@ async def session_search_checks(ch: Any) -> list[OpsHealthCheck]:
     ]
 
 
+async def _served_session_search_checks(ch: Any) -> list[OpsHealthCheck]:
+    """`session_search_checks` for the model configuration this server applied: the saved
+    one's embedder (`applied_saved_embedder`), why the gateway check refuses it, and
+    whether the committed one is held sealed (`sealed_configuration_held`) or was and
+    opens under no root (`held_configuration_unopened`), each of which holds model work as
+    that refusal does."""
+    from server.embedding.embedder import applied_saved_embedder
+    from server.insights.app.provider_runtime import (
+        held_configuration_unopened,
+        refused_configuration,
+        sealed_configuration_held,
+    )
+
+    return await session_search_checks(
+        ch,
+        saved_embedder=applied_saved_embedder(),
+        refused=refused_configuration(),
+        held_sealed=sealed_configuration_held(),
+        held_unopened=held_configuration_unopened(),
+    )
+
+
 def _probe_error(check: str, e: Exception) -> str:
     """A failed probe's detail: `caller_text(e)`. The driver's text can carry a
     statement or the server's address, so it is logged."""
@@ -490,18 +827,26 @@ def _probe_error(check: str, e: Exception) -> str:
     return caller_text(e)
 
 
-async def handle_ops_health(input: OpsHealthInput) -> OpsHealthOutput:
-    """Run the deployment's self-checks (schema contracts, embedding stubs, ClickHouse parts,
-    op mix, procedure plane, workers) and report each as ok, warn or fail."""
+def _not_counted(name: str, read: OrgRead) -> OpsHealthCheck:
+    """A whole-org count left out for a caller that does not read the org whole
+    (`not_permitted`), or whose reach could not be told (`unread`)."""
+    return OpsHealthCheck(
+        name=name,
+        status="warn",
+        detail=f"not counted for the whole org ({read})",
+        data={"read": read},
+        repair="name a namespace" if read == "not_permitted" else "retry",
+    )
+
+
+async def _schema_checks() -> list[OpsHealthCheck]:
+    """The schema dump against the memory mirror's persisted columns and the high-risk
+    tables' columns."""
     import asyncio
 
-    from server.core.ch import get_client
     from server.memory.app.snapshot_rows import persisted_columns
-    from server.workers.status import get_registry, shown_worker_row
 
-    ch = get_client()
     checks: list[OpsHealthCheck] = []
-
     # Schema contract: canonical dump must include every RMT mirror column.
     schema = await asyncio.to_thread(_read_schema_sql)
     memory_columns = _schema_columns(schema, "memory")
@@ -540,125 +885,225 @@ async def handle_ops_health(input: OpsHealthInput) -> OpsHealthOutput:
             else "",
         )
     )
+    return checks
 
-    try:
-        n_stubs = await ops_store.embedding_stub_count(input.org, input.namespace, ch=ch)
-        checks.append(
-            OpsHealthCheck(
-                name="embedding_stubs",
-                status="ok" if n_stubs == 0 else "warn",
-                detail=f"{n_stubs} memory embedding stubs pending",
-                data={"pending": n_stubs},
-                repair="check embedding_worker status or run a backfill pass" if n_stubs else "",
-            )
-        )
-    except Exception as e:  # noqa: BLE001 — a failing probe is a fail check; the others still run
-        checks.append(
-            OpsHealthCheck(
-                name="embedding_stubs",
-                status="fail",
-                detail=_probe_error("embedding_stubs", e),
-                repair="check loom.memory_embeddings schema and worker logs",
-            )
-        )
 
-    checks.append(await _clickhouse_parts_check(ch))
-    checks.extend(await session_search_checks(ch))
+async def handle_ops_health(input: OpsHealthInput) -> OpsHealthOutput:
+    """Run the deployment's self-checks (schema contracts, embedding stubs, ClickHouse parts,
+    capacity class, op mix, procedure plane, workers) and report each as ok, warn or fail.
+    With a `namespace`, its counts are that namespace's: read only where the gate admits
+    the caller there, so a restricted namespace or a repository needs its own grant. With
+    none, they are the whole org's, counted only for a caller that reads the org whole
+    (`incidents.org_whole_read`): one that reads part of it could subtract the namespaces
+    it reads. Any other caller gets each as not counted (`_not_counted`), which `overall`
+    leaves out when the caller may not read the org (`not_permitted`), since its own reach
+    is no health problem, and counts as a warning when its reach could not be told
+    (`unread`), a read that failed."""
+    from server.auth.authz import check_authorized, is_platform_admin
+    from server.auth.context import current_auth
+    from server.core.ch import get_client
+    from server.core.errors import AuthInsufficientError
+    from server.operations.base import Role
+    from server.workers.status import get_registry, shown_worker_row
 
-    try:
-        from server.insights.app import op_mix as _op_mix
-        from server.settings import settings as _settings
+    if input.namespace:
+        try:
+            await check_authorized(current_auth(), Role.VIEWER, input.org, input.namespace)
+        except PermissionError as e:
+            raise AuthInsufficientError(str(e)) from e
+    counted: OrgRead = "read" if input.namespace else (await org_whole_read(input.org))[0]
+    ch = get_client()
+    checks: list[OpsHealthCheck] = await _schema_checks()
 
-        mix = await _op_mix.op_mix(
-            ch,
-            org=input.org,
-            namespace=input.namespace,
-            window_days=_settings.ops_op_mix_window_days,
-        )
-        status, detail, repair = _op_mix.assess(
-            mix,
-            reads_per_write_warn=_settings.ops_op_mix_reads_per_write_warn,
-            update_share_warn=_settings.ops_op_mix_update_share_warn,
-            min_writes=_settings.ops_op_mix_min_writes,
-        )
-        checks.append(
-            OpsHealthCheck(
-                name="op_mix", status=status, detail=detail, data=mix.as_data(), repair=repair
+    if counted != "read":
+        checks.append(_not_counted("embedding_stubs", counted))
+    else:
+        try:
+            n_stubs = await ops_store.embedding_stub_count(input.org, input.namespace, ch=ch)
+            checks.append(
+                OpsHealthCheck(
+                    name="embedding_stubs",
+                    status="ok" if n_stubs == 0 else "warn",
+                    detail=f"{n_stubs} memory embedding stubs pending",
+                    data={"pending": n_stubs},
+                    repair="check embedding_worker status or run a backfill pass"
+                    if n_stubs
+                    else "",
+                )
             )
-        )
-    except Exception as e:  # noqa: BLE001 — a failing probe is a fail check; the others still run
-        checks.append(
-            OpsHealthCheck(
-                name="op_mix",
-                status="fail",
-                detail=_probe_error("op_mix", e),
-                repair="check loom.agent_events (operation, success, agent columns)",
+        except Exception as e:  # noqa: BLE001 — a failing probe is a fail check; the others still run
+            checks.append(
+                OpsHealthCheck(
+                    name="embedding_stubs",
+                    status="fail",
+                    detail=_probe_error("embedding_stubs", e),
+                    repair="check loom.memory_embeddings schema and worker logs",
+                )
             )
-        )
 
-    try:
-        from server.memory.app import procedure_plane_health as _pp
-        from server.settings import settings as _settings
+    checks += [
+        await _clickhouse_parts_check(ch),
+        await _backups_check(ch),
+        await _capacity_class_check(ch),
+    ]
+    checks.append(await _memory_text_index_check(ch))
+    checks.append(await _code_text_index_check(ch))
+    checks.extend(await _served_session_search_checks(ch))
 
-        plane = await _pp.procedure_plane(
-            ch,
-            org=input.org,
-            namespace=input.namespace,
-            window_days=_settings.ops_procedure_plane_window_days,
-        )
-        status, detail, repair = _pp.assess(
-            plane,
-            min_packs=_settings.ops_procedure_plane_min_packs,
-            retention_warn=_settings.ops_procedure_plane_retention_warn,
-            min_pairs=_settings.ops_procedure_plane_min_pairs,
-        )
-        checks.append(
-            OpsHealthCheck(
-                name="procedure_plane",
-                status=status,
-                detail=detail,
-                data=plane.as_data(),
-                repair=repair,
+    if counted != "read":
+        checks.append(_not_counted("op_mix", counted))
+    else:
+        try:
+            from server.insights.app import op_mix as _op_mix
+            from server.settings import settings as _settings
+
+            mix = await _op_mix.op_mix(
+                ch,
+                org=input.org,
+                namespace=input.namespace,
+                window_days=_settings.ops_op_mix_window_days,
             )
-        )
-    except Exception as e:  # noqa: BLE001 — a failing probe is a fail check; the others still run
-        checks.append(
-            OpsHealthCheck(
-                name="procedure_plane",
-                status="fail",
-                detail=_probe_error("procedure_plane", e),
-                repair="check loom.procedure_runs and agent_events out_procedure_keys",
+            status, detail, repair = _op_mix.assess(
+                mix,
+                reads_per_write_warn=_settings.ops_op_mix_reads_per_write_warn,
+                update_share_warn=_settings.ops_op_mix_update_share_warn,
+                min_writes=_settings.ops_op_mix_min_writes,
             )
-        )
+            checks.append(
+                OpsHealthCheck(
+                    name="op_mix", status=status, detail=detail, data=mix.as_data(), repair=repair
+                )
+            )
+        except Exception as e:  # noqa: BLE001 — a failing probe is a fail check; the others still run
+            checks.append(
+                OpsHealthCheck(
+                    name="op_mix",
+                    status="fail",
+                    detail=_probe_error("op_mix", e),
+                    repair="check loom.agent_events (operation, success, agent columns)",
+                )
+            )
+
+    if counted != "read":
+        checks.append(_not_counted("procedure_plane", counted))
+    else:
+        try:
+            from server.memory.app import procedure_plane_health as _pp
+            from server.settings import settings as _settings
+
+            plane = await _pp.procedure_plane(
+                ch,
+                org=input.org,
+                namespace=input.namespace,
+                window_days=_settings.ops_procedure_plane_window_days,
+            )
+            status, detail, repair = _pp.assess(
+                plane,
+                min_packs=_settings.ops_procedure_plane_min_packs,
+                retention_warn=_settings.ops_procedure_plane_retention_warn,
+                min_pairs=_settings.ops_procedure_plane_min_pairs,
+            )
+            checks.append(
+                OpsHealthCheck(
+                    name="procedure_plane",
+                    status=status,
+                    detail=detail,
+                    data=plane.as_data(),
+                    repair=repair,
+                )
+            )
+        except Exception as e:  # noqa: BLE001 — a failing probe is a fail check; the others still run
+            checks.append(
+                OpsHealthCheck(
+                    name="procedure_plane",
+                    status="fail",
+                    detail=_probe_error("procedure_plane", e),
+                    repair="check loom.procedure_runs and agent_events out_procedure_keys",
+                )
+            )
 
     # The registry is the process's, every org's passes in it: an org admin reads each
     # worker's error kind and its outcome's counts, never an error's text or a string
     # that names another org (`/v1/admin/workers.status` has those).
     worker_status = {name: shown_worker_row(row) for name, row in get_registry().snapshot().items()}
-    failed_workers = [
-        name for name, row in worker_status.items() if row.get("consecutive_failures", 0)
-    ]
-    checks.append(
-        OpsHealthCheck(
-            name="workers",
-            status="ok" if not failed_workers else "warn",
-            detail="workers healthy" if not failed_workers else "workers have recent failures",
-            data={"failed_workers": failed_workers},
-            repair="inspect worker logs and rerun the failed worker pass" if failed_workers else "",
-        )
-    )
+    checks.append(_workers_check(worker_status))
 
-    if any(c.status == "fail" for c in checks):
+    if is_platform_admin(current_auth()):
+        checks += [_governance_bypass_check(), await _governance_journal_check()]
+
+    # A caller's own reach is no health problem: a count it may not read stays out.
+    graded = [c for c in checks if c.data.get("read") != "not_permitted"]
+    if any(c.status == "fail" for c in graded):
         overall: Literal["ok", "warn", "fail"] = "fail"
-    elif any(c.status == "warn" for c in checks):
+    elif any(c.status == "warn" for c in graded):
         overall = "warn"
     else:
         overall = "ok"
     return OpsHealthOutput(checks=checks, worker_status=worker_status, overall=overall)
 
 
-# What `abandon` appends to a failure's stored message, before the retry's reason.
-_ABANDONED_SEP = "; abandoned: "
+def _workers_check(worker_status: dict[str, dict[str, Any]]) -> OpsHealthCheck:
+    """`warn` naming the workers of this process's registry with a failure streak. A worker
+    held for an LLM is left out, as `ops.incidents` leaves it out: it runs no pass that
+    could end its streak."""
+    from server.workers.registry import llm_held_worker_names
+
+    held = llm_held_worker_names()
+    failed = [
+        name
+        for name, row in worker_status.items()
+        if row.get("consecutive_failures", 0) and name not in held
+    ]
+    return OpsHealthCheck(
+        name="workers",
+        status="ok" if not failed else "warn",
+        detail="workers healthy" if not failed else "workers have recent failures",
+        data={"failed_workers": failed},
+        repair="inspect worker logs and rerun the failed worker pass" if failed else "",
+    )
+
+
+def _governance_bypass_check() -> OpsHealthCheck:
+    """This process's governance writes outside `governance_journal.governed_write`, and
+    fields and values the inventory does not classify: code sites, table names and enum
+    words of every org, so a platform admin's alone."""
+    from server.core import governance_journal
+
+    sites = governance_journal.bypasses()
+    return OpsHealthCheck(
+        name="governance_journal_bypass",
+        status="fail" if sites else "ok",
+        detail=(
+            f"{len(sites)} governance write site(s) bypass the journal or write an "
+            "unclassified field or value"
+            if sites
+            else "every governance write went through the journal"
+        ),
+        data={"sites": sites},
+        repair=(
+            "route each site's write through governance_journal.governed_write, or classify "
+            "the field in server/core/governance_fields.py; for a value a per_value field "
+            "does not list, add it to the field's values with its effect"
+            if sites
+            else ""
+        ),
+    )
+
+
+async def _governance_journal_check() -> OpsHealthCheck:
+    """The governance journal's store, drain and recovery target: deployment-wide, so a
+    platform admin's alone."""
+    from server.workers import governance_journal_health
+
+    h = await governance_journal_health.health()
+    data = {k: v.isoformat() if isinstance(v, datetime) else v for k, v in asdict(h).items()}
+    return OpsHealthCheck(
+        name="governance_journal",
+        status=h.status(),
+        detail=h.detail(),
+        data=data,
+        repair=h.repair,
+    )
 
 
 def _shown_error_message(message: str, status: str, error_type: str) -> str:
@@ -668,7 +1113,7 @@ def _shown_error_message(message: str, status: str, error_type: str) -> str:
     or the server's address; `error_type` names its kind."""
     if error_type == TEXT_REASON:
         return message
-    _, sep, reason = message.rpartition(_ABANDONED_SEP)
+    _, sep, reason = message.rpartition(ABANDONED_SEP)
     if sep and status == "abandoned":
         return f"abandoned: {reason}"
     return ""
@@ -711,8 +1156,7 @@ async def handle_projection_failures_list(
             projection=input.projection,
             status=input.status,
             limit=input.limit,
-            scope_where=scope.where,
-            scope_params=scope.params,
+            scope=scope,
         )
         if scope.accessible
         else []
@@ -733,8 +1177,7 @@ async def handle_projection_failures_resolve(
         await mark_projection_failures_resolved(
             org=input.org,
             failure_ids=input.failure_ids,
-            scope_where=scope.where,
-            scope_params=scope.params,
+            scope=scope,
         )
         if scope.accessible
         else 0
@@ -756,8 +1199,7 @@ async def handle_projection_failures_retry(
             namespace=input.namespace,
             projection=input.projection,
             limit=input.limit,
-            scope_where=scope.where,
-            scope_params=scope.params,
+            scope=scope,
         )
         if scope.accessible
         else []
@@ -783,10 +1225,13 @@ async def handle_projection_failures_retry(
 
 
 async def handle_ops_capabilities(input: OpsCapabilitiesInput) -> OpsCapabilitiesOutput:
-    from server.knowledge.app import extractors
+    from server.auth import bot_flags, namespace_labels, reach
+    from server.knowledge.app import assigned_sources, extractors
+    from server.observability import egress
     from server.observability.budgets import held_budget_ms
     from server.observability.consumer import current_consumer
     from server.operations.capabilities import capability_snapshot
+    from server.settings import settings
 
     snap = capability_snapshot()
     routes = extractors.hidden_text_routes() or ()
@@ -803,12 +1248,14 @@ async def handle_ops_capabilities(input: OpsCapabilitiesInput) -> OpsCapabilitie
             },
         }
 
+    after = input.cursor
     return OpsCapabilitiesOutput(
         build_commit=snap["build_commit"],
         schema_version=snap["schema_version"],
         ops=[
             OpCapability(name=name, **spec, **held(name, spec))
             for name, spec in snap["ops"].items()
+            if after is None or name > after
         ],
         extractors=[
             ExtractorRoute(setting=r.setting, formats=list(r.formats), hidden_text=r.hidden_text)
@@ -817,4 +1264,22 @@ async def handle_ops_capabilities(input: OpsCapabilitiesInput) -> OpsCapabilitie
         hidden_text_unchecked=sorted(
             {f for r in routes if r.hidden_text is False for f in r.formats}
         ),
+        egress=await egress.egress_state(),
+        access_lists="enforced" if await assigned_sources.access_lists_stored() else "pending",
+        mirrored_sources=await mirror_readiness.serving(),
+        bot_flags=await bot_flags.state(),
+        audience=await reach.state(),
+        assistant_audience="enforced",
+        write_labels=await namespace_labels.capability(),
+        audit_reads_required=settings.audit_reads_required,
     )
+
+
+def capabilities_resume(
+    args: Mapping[str, Any], out: OpsCapabilitiesOutput, kept: int
+) -> NextCall | None:
+    """The `ops.capabilities` call that lists the ops after the first `kept` of `out`, for a
+    reply cut to its budget; None when none was kept."""
+    if kept < 1:
+        return None
+    return NextCall(op="ops.capabilities", arguments={**args, "cursor": out.ops[kept - 1].name})

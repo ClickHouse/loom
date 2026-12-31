@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 
 from server.llm import customer
+from server.llm.embedding_route import DEPLOYMENT_TEXT
 
 HELD = [
     customer.ModelCallsDisabled("model calls are switched off for org 'acme'"),
@@ -55,6 +56,8 @@ def test_the_entity_extractor_leaves_a_held_row_without_a_failure(monkeypatch, e
         "memory_key": "k1",
         "memory_type": "semantic",
         "value": "User works with Alice at ClickHouse on the staging cluster.",
+        "label_set_id": 0,
+        "reach_removed": [],
     }
     applied: list[Any] = []
 
@@ -71,7 +74,7 @@ def test_the_entity_extractor_leaves_a_held_row_without_a_failure(monkeypatch, e
     monkeypatch.setattr(memory_repo, "find_unentitied_memories", find)
     monkeypatch.setattr(memory_repo, "apply_entities_batch", apply)
     monkeypatch.setattr(ee, "namespaces_over_cap", under_cap)
-    monkeypatch.setattr(ee, "emit_worker_cost_event_for", lambda **kw: None)
+    monkeypatch.setattr(ee, "emit_split_cost_events", lambda *a, **kw: None)
     monkeypatch.setattr(ee, "_extract", _raise(error))
     result = asyncio.run(ee.run_pass(ee.EntityExtractorConfig()))
     assert result.failures == [] and result.skipped_switched_off == 1 and applied == []
@@ -211,7 +214,8 @@ def test_no_card_task_outlives_a_held_file(error, paths, queued) -> None:
 def test_a_summary_card_whose_embed_is_held_is_a_stub_with_no_warning(error, caplog) -> None:
     from server.code.workers import summary as w
 
-    embedder = SimpleNamespace(embed=_raise(error), model_name="m", dim=3)
+    # A card is stored as a document: the hold comes from its document embed.
+    embedder = SimpleNamespace(embed_many=_raise(error), model_name="m", dim=3)
     live = {"org": "acme", "namespace": "code-a", "scope_type": "file", "scope_path": "a.py"}
     row = asyncio.run(w._card_row(embedder, live, "what a.py does", "llm", "h"))
     assert row["summary"] == "what a.py does" and not row.get("embedding")
@@ -226,7 +230,7 @@ def test_tracker_embedding_records_no_error_for_a_held_namespace(monkeypatch, er
         async def upstream_embeddings_populated(self, org: str, ns: str) -> bool:
             return False
 
-    namespaces = {"t-a": SimpleNamespace(org="acme")}
+    namespaces = [SimpleNamespace(org="acme", namespace="t-a", store="external")]
     monkeypatch.setattr(
         "server.tracker.domain.namespaces.configured_namespaces", lambda: namespaces
     )
@@ -248,7 +252,7 @@ def test_tracker_embedding_records_no_error_for_a_held_namespace(monkeypatch, er
 def test_tracker_links_record_no_error_for_a_held_namespace(monkeypatch, error) -> None:
     from server.tracker.workers import links as w
 
-    namespaces = {"t-a": SimpleNamespace(org="acme", restricted=False)}
+    namespaces = [SimpleNamespace(org="acme", namespace="t-a", restricted=False, store="external")]
     monkeypatch.setattr(
         "server.tracker.domain.namespaces.configured_namespaces", lambda: namespaces
     )
@@ -352,6 +356,7 @@ def test_the_conflict_resolver_leaves_a_held_row_owed_with_no_attempt(monkeypatc
 @held
 def test_code_ingest_records_no_error_for_a_held_repository_or_leg(monkeypatch, error) -> None:
     from server.code.app.index import ingest_pass as ip
+    from tests.unit.claims_fake import held_leases
 
     async def nothing(*a: Any, **k: Any) -> Any:
         return set()
@@ -364,6 +369,7 @@ def test_code_ingest_records_no_error_for_a_held_repository_or_leg(monkeypatch, 
     monkeypatch.setattr(ip, "prefetch_mirrors", nothing)
     monkeypatch.setattr(ip, "ingest_round_robin", nothing)
     monkeypatch.setattr(ip, "_run_repo", _raise(error))
+    held_leases(monkeypatch)
     result = ip.CodeIngestResult()
     asyncio.run(ip._run(result))
     assert not result.errors
@@ -455,8 +461,8 @@ def test_a_held_projection_retry_is_no_error_and_leaves_the_row_open(monkeypatch
         namespace="n",
         agent="a",
         projection="memory_chunks",
-        source_operation="memory.set",
-        source_resource_id="",
+        source_operation="memory.set_from_messages",
+        source_resource_id="memory.set_from_messages:s1:-",
         memory_keys=["k1"],
         error_type="RuntimeError",
         error_message="boom",
@@ -580,7 +586,13 @@ def test_bisect_fusion_lets_a_held_embed_and_rerank_through(monkeypatch, error) 
     with pytest.raises(type(error)):  # not "window_unavailable" with no vector leg
         asyncio.run(
             bf._read_window(
-                _Window(), "acme", "t-a", versions=[], bounds=(None, None), text="crash"
+                _Window(),
+                "acme",
+                "t-a",
+                versions=[],
+                bounds=(None, None),
+                text="crash",
+                carried=(),
             )
         )
     with pytest.raises(type(error)):  # nor the weak path's wider window: `([], {})`
@@ -597,6 +609,7 @@ def test_bisect_fusion_lets_a_held_embed_and_rerank_through(monkeypatch, error) 
                 in_window=set(),
                 text="crash",
                 paths=[],
+                carried=(),
             )
         )
     monkeypatch.setattr(
@@ -605,7 +618,7 @@ def test_bisect_fusion_lets_a_held_embed_and_rerank_through(monkeypatch, error) 
     )
     pool = [bi.Candidate(pr_number=1, title="t", author="a", merged_at="", minor_version="")]
     with pytest.raises(type(error)):  # not "failed" with the fused order kept
-        asyncio.run(bf.rerank_stage(pool, text="crash", force=True))
+        asyncio.run(bf.rerank_stage(pool, text="crash", force=True, carried=()))
 
 
 @held
@@ -621,7 +634,7 @@ def test_code_ingest_lets_a_held_embed_or_description_through(error) -> None:
 
     refusing = _Refusing()
     with pytest.raises(type(error)):  # not a stub with a recorded failure
-        asyncio.run(ingest._embed_texts(["def f(): pass"], refusing))
+        asyncio.run(ingest._embed_texts(["def f(): pass"], refusing, DEPLOYMENT_TEXT))
     assert refusing.calls == 1  # a held batch is not retried text by text
 
     class _Short:  # the batch answers short: the per-text fallback is held
@@ -634,7 +647,7 @@ def test_code_ingest_lets_a_held_embed_or_description_through(error) -> None:
             raise error
 
     with pytest.raises(type(error)):
-        asyncio.run(ingest._embed_texts(["def f(): pass"], _Short()))
+        asyncio.run(ingest._embed_texts(["def f(): pass"], _Short(), DEPLOYMENT_TEXT))
     chunk = SimpleNamespace(scope="f", kind="function", content="def f(): pass", path="a.py")
     llm = SimpleNamespace(complete=_raise(error))
     with pytest.raises(type(error)):  # not an empty description
@@ -651,6 +664,9 @@ def test_a_bootstrap_slice_held_at_a_file_leaves_its_cursor(monkeypatch, error) 
 
         async def get_state(self, org: str, ns: str, key: str) -> str:
             return ""
+
+        async def get_states(self, org: str, ns: str, keys: list[str]) -> dict[str, str]:
+            return dict.fromkeys(keys, "")
 
         async def set_state(self, org: str, ns: str, key: str, value: str, **k: Any) -> None:
             self.state[key] = value
@@ -715,6 +731,15 @@ class _IngestRepo:
     async def name_candidates(self, *a: Any, **k: Any) -> dict[str, Any]:
         return {}
 
+    async def ingest_refusals(self, org: str, ns: str) -> dict[str, str]:
+        return {}
+
+    async def retire_ingest_refusals(self, org: str, ns: str, retired: dict[str, str]) -> None:
+        assert not retired
+
+    async def record_ingest_refusals(self, org: str, ns: str, refused: dict[str, str]) -> None:
+        assert not refused
+
     def __getattr__(self, name: str) -> Any:
         if not name.startswith("live_") and name != "chunks_full_by_ids":
             raise AttributeError(name)
@@ -728,6 +753,7 @@ class _IngestRepo:
 def _heal_through_the_real_ingest(monkeypatch: pytest.MonkeyPatch, error: Exception) -> None:
     """The heals run the real `heal` and `ingest_file` over two files; only the
     embedder refuses."""
+    from server.code.app.index.denylist import Denylist
     from server.settings import settings
 
     class _Refusing:
@@ -739,8 +765,8 @@ def _heal_through_the_real_ingest(monkeypatch: pytest.MonkeyPatch, error: Except
     async def show(*a: Any, **k: Any) -> bytes:
         return b"def f():\n    return 1\n"
 
-    async def no_denylist(*a: Any, **k: Any) -> None:
-        return None
+    async def no_denylist(*a: Any, **k: Any) -> Denylist:
+        return Denylist()  # refuses nothing
 
     monkeypatch.setattr("server.code.app.index.gitrepo.show_file", show)
     monkeypatch.setattr("server.code.app.index.denylist.load_denylist", no_denylist)
@@ -770,7 +796,16 @@ def test_a_held_rechunk_heal_leaves_the_rechunk_cursor(monkeypatch, error) -> No
 
 
 @held
-def test_a_held_reconcile_heal_records_no_reconcile(monkeypatch, error) -> None:
+@pytest.mark.parametrize(
+    ("missing", "stale_paths"),
+    [({"a.py": "new", "b.py": "new"}, []), ({}, ["a.py", "b.py"])],
+    ids=["backfill", "stale heal"],
+)
+def test_a_held_reconcile_heal_records_no_reconcile(
+    monkeypatch, error, missing, stale_paths
+) -> None:
+    """A hold in the missing paths' backfill (the reconcile's first write) or in the stale
+    heal after it raises out of the reconcile and records no reconcile row."""
     from server.code.app.index import ingest_pass as ip
     from server.code.app.index import reconcile
     from server.settings import settings
@@ -778,7 +813,9 @@ def test_a_held_reconcile_heal_records_no_reconcile(monkeypatch, error) -> None:
     _heal_through_the_real_ingest(monkeypatch, error)
 
     async def stale(*a: Any, **k: Any) -> Any:
-        return SimpleNamespace(stale=["a.py", "b.py"], stale_count=2)
+        return SimpleNamespace(
+            stale=stale_paths, stale_count=len(stale_paths), retired={}, missing=missing, gone=[]
+        )
 
     async def scope(*a: Any, **k: Any) -> None:
         return None
@@ -786,7 +823,7 @@ def test_a_held_reconcile_heal_records_no_reconcile(monkeypatch, error) -> None:
     monkeypatch.setattr(settings, "code_reconcile_enabled", True)
     monkeypatch.setattr(settings, "code_ingest_dependents_enabled", False)
     monkeypatch.setattr(reconcile, "find_stale_paths", stale)
-    monkeypatch.setattr(ip, "_scope_of", scope)
+    monkeypatch.setattr(ip, "scope_at", scope)
     cfg = SimpleNamespace(
         org="acme", namespace="code-a", git_dir="/g", label="r", embed_reuse_from=""
     )

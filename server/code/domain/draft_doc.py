@@ -22,11 +22,14 @@ from urllib.parse import urlencode
 from server.code.domain.anchor import bare_name
 from server.code.domain.extract.context_text import module_of
 from server.code.domain.index import repo_documents
-from server.code.domain.index.remote import host_owner_name
+from server.code.domain.index.remote import entry_host_owner_name
 from server.knowledge.domain.anchor_grammar import AnchorWarning, Declared, parse_entry
 
 Section = Literal["entry_points", "public", "called_by", "calls_into", "tests"]
 PurposeFrom = Literal["docstring", "readme", "model", "none"]
+# A Purpose quoted from the repository, its authors' words: a module's docstring or a
+# README paragraph. A model's purpose is Loom's own inference from the facts.
+QUOTED_PURPOSES: frozenset[PurposeFrom] = frozenset({"docstring", "readme"})
 PublicHeading = Literal["Public symbols", "Top-level symbols"]
 # What a call does with one document: write a draft, or answer why it writes none.
 Step = Literal["unchanged", "skipped", "edited_since_draft", "write"]
@@ -195,6 +198,9 @@ class Fact:
     end: int  # == start for a one-line citation
     symbol: str = ""  # a listed public symbol's qualified name (its inline anchor)
     rank: tuple[Any, ...] = ()  # the order inside the section; never part of the digest
+    # Whether `text` holds a sentence of a doc comment, its authors' words, beside the
+    # names the index read; never part of the digest.
+    quotes_doc: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -393,6 +399,7 @@ def public_facts(symbols: Sequence[Mapping[str, Any]], fan_in: Mapping[str, int]
                 _end(s),
                 symbol=str(s["qualified_name"]),
                 rank=(-fan_in.get(str(s["symbol_id"]), 0), name, str(s["path"]), _start(s)),
+                quotes_doc=bool(doc),
             )
         )
     return out
@@ -619,8 +626,11 @@ def citation_link(
 ) -> Callable[[str, int, int], str | None]:
     """A citation's link: the repository's link template at the indexed commit (which
     fills `{branch}` too), plus the line anchor GitHub and Forgejo read. None without a
-    template."""
+    template, and for one that names `{doc_path}`: it links a rendered documentation
+    site, which holds no source file."""
     lines = forge in ("github", "forgejo")
+    if repo_documents.DOC_PATH in template:
+        template = ""
 
     def link(path: str, start: int, end: int) -> str | None:
         url = repo_documents.link(template, branch=commit, path=path, commit=commit)
@@ -664,7 +674,7 @@ def purpose_plan(source: PurposeFrom, *, text_sha: str = "", model: str = "") ->
     A model's purpose enters the digest as this plan, never as its output."""
     if source == "model":
         return f"model:{PROMPT_VERSION}:{model}"
-    if source in ("docstring", "readme"):
+    if source in QUOTED_PURPOSES:
         return f"{source}:{text_sha}"
     return "none"
 
@@ -679,7 +689,7 @@ def next_step(
     again: bool,
     replace_edits: bool,
 ) -> Step:
-    """What a call does with a document whose inputs digest to `digest` (N3.9):
+    """What a call does with a document whose inputs digest to `digest`:
     `unchanged` when an open draft or the live document was drafted at it, so nothing is
     asked of a model and nothing is written; `skipped` when a person rejected the last
     draft at it, unless `again`; `edited_since_draft` when people edited the live text
@@ -720,7 +730,7 @@ def model_sentences(answer: str) -> tuple[list[Fact], int]:
 def cited_within(path: str, start: int, end: int, given: Sequence[Fact]) -> bool:
     """Whether a model sentence's citation copies one of the facts it was given: the same
     path, and its lines inside that fact's. A line the verifier would resolve but no given
-    fact cites does not hold: the model saw only the facts (N3.5)."""
+    fact cites does not hold: the model saw only the facts."""
     return any(f.path == path and f.start <= start and end <= f.end for f in given)
 
 
@@ -730,10 +740,12 @@ def publisher(*, in_trunk: bool, repo_label: str, namespace: str) -> str:
     return f"a maintainer of {repo_label}" if in_trunk else f"a writer of {namespace}"
 
 
-def repo_ref(git_remote: str, repo_id: str) -> str:
+def repo_ref(git_remote: str, repo: str, repo_id: str) -> str:
     """How a document names its repository (`loom-repo`, and its address outside the
-    trunk): `host/owner/name` of the remote, else `repo:<id>`."""
-    return host_owner_name(git_remote) or f"repo:{repo_id}"
+    trunk): `host/owner/name` of the entry `repo` fetched from `git_remote`, else
+    `repo:<id>` where the entry names no host, owner and name. An entry whose remote is
+    a path on the machine is named by its name, never by the folders of a path."""
+    return entry_host_owner_name(git_remote, repo) or f"repo:{repo_id}"
 
 
 def address(*, scope: Scope, in_trunk: bool, repo_ref: str) -> str:
@@ -748,6 +760,7 @@ def index_address(*, scope: Scope, in_trunk: bool, repo_ref: str) -> str:
 
 
 def library_path(namespace: str, source_uri: str) -> str:
+    # every build serves /library; the page moves it to /documents
     return "/library?" + urlencode({"namespace": namespace, "doc": source_uri})
 
 

@@ -6,8 +6,8 @@ its writer states labels it by its writer, and a re-record without a status keep
 Two writers of one key keep two rows and two active records, each row labelled by its own
 writer's status. A requirement recorded again writes its `depends_on` edge again with the
 time it was first declared. An experiment row linked `refutes` to the key before any
-hypothesis holds it labels the hypothesis refuted as soon as it is recorded; one linked
-after the record leaves the status, until a record over a row nothing assessed reads it.
+hypothesis holds it labels the hypothesis refuted as soon as it is recorded, and one linked
+after the record labels it at once; a later link outranks an older stated status.
 A requirement's `depends_on` is watched: a revised upstream row is listed on the
 requirement. While not every replica keeps the state of these kinds, both ops refuse
 before writing anything.
@@ -248,23 +248,21 @@ async def _refuting_run(agent: Any) -> str:
     return run
 
 
-async def test_a_link_written_after_the_record_leaves_the_status(agent: Any) -> None:
+async def test_a_link_written_after_the_record_sets_the_status(agent: Any) -> None:
     await _hypothesis(agent)
     run = await _refuting_run(agent)
     got = await agent.call("memory.get", memory_key=KEY)
-    assert _status(got["kind_state"]) == ("open", "")
-    # Nothing has assessed the row yet, so recording it again reads the link.
+    assert _status(got["kind_state"]) == ("refuted", run)
+    # A re-record without a status over the assessed row keeps it.
     out = await _hypothesis(agent, rationale="a second look")
-    assert _status(out["kind_state"]) == ("refuted", run)
+    assert out["status_set"] == [] and _status(out["kind_state"]) == ("refuted", run)
 
 
-async def test_a_link_written_after_a_stated_status_leaves_it(agent: Any) -> None:
+async def test_a_link_written_after_a_stated_status_outranks_it(agent: Any) -> None:
     await _hypothesis(agent, status="supported")
-    await _refuting_run(agent)
+    run = await _refuting_run(agent)
     got = await agent.call("memory.get", memory_key=KEY)
-    assert _status(got["kind_state"]) == ("supported", "writer")
-    out = await _hypothesis(agent, rationale="a second look")
-    assert out["status_set"] == [] and _status(out["kind_state"]) == ("supported", "writer")
+    assert _status(got["kind_state"]) == ("refuted", run)
 
 
 async def test_the_gate_answers_503_before_the_migration(

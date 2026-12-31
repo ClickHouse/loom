@@ -34,6 +34,7 @@ from server.memory.app.read_receipts import records_receipts, stack_items
 from server.memory.app.served_reads import records_served, stack_keys
 from server.memory.app.stack import handle_memory_stack
 from server.operations.base import Operation, Role
+from server.operations.reply_shape import ReplyShape
 
 # ============================================================
 # Operation declarations
@@ -107,6 +108,7 @@ memory_cross_promote = Operation(
     # Operates ACROSS namespaces; the handler enforces ADMIN on both ends. The
     # transport check would fail on whichever namespace the JWT doesn't cover.
     skip_namespace_authz=True,
+    deployment_scoped=True,  # The handler checks both namespaces it names
 )
 
 memory_copy_to = Operation(
@@ -122,6 +124,7 @@ memory_copy_to = Operation(
     # (no ADMIN). The transport's single-namespace check would fail on whichever
     # side the JWT doesn't directly cover, so it is skipped here.
     skip_namespace_authz=True,
+    deployment_scoped=True,  # The handler checks both namespaces it names
 )
 
 memory_evidence = Operation(
@@ -152,4 +155,8 @@ memory_stack = Operation(
     idempotent=True,
     required_role=Role.VIEWER,
     audit=False,
+    # Cut where the reply is largest, with no continuation: a call with a `seed_query`
+    # matches procedures as `procedure.match` does, which may rerank, as a replay would
+    # again.
+    reply_shape=ReplyShape(kind="items", narrow=("token_budget",)),
 )

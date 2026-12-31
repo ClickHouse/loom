@@ -112,7 +112,9 @@ def _migrate_args(**flags: object) -> argparse.Namespace:
 
 @pytest.fixture
 def postgres_step(monkeypatch: pytest.MonkeyPatch):
+    from server.core import hourly_partitions
     from server.core.schema import pg_migrate
+    from server.insights.app import sql_surface_pg
     from server.memory.store import pg_journal
 
     client = AsyncMock()
@@ -130,18 +132,34 @@ def postgres_step(monkeypatch: pytest.MonkeyPatch):
     async def start(*, migrating: bool) -> None:
         order.append(f"journal migrating={migrating}")
 
+    async def prepare(table: str) -> None:
+        order.append(f"partitions {table}")
+
+    async def point(ch, *, rotate: bool) -> sql_surface_pg.Verdict:
+        assert ch is client and rotate
+        order.append("pointed")
+        return sql_surface_pg.Verdict()
+
     monkeypatch.setattr(pg_profile, "check_recorded_deployment", check)
     monkeypatch.setattr(pg_migrate, "migrate", apply)
     monkeypatch.setattr(pg_journal, "start", start)
+    monkeypatch.setattr(hourly_partitions, "prepare", prepare)
+    monkeypatch.setattr(sql_surface_pg, "point", point)
     return client, order
 
 
 def test_the_postgres_step_checks_the_deployment_before_its_files(postgres_step, capsys) -> None:
     """The journal is readied after the files, as a boot that migrates readies it, so a
-    server that boots without migrating finds a delivery's commit time required."""
+    server that boots without migrating finds a delivery's commit time required, and the
+    published document copies' partitions are added after it."""
     client, order = postgres_step
     assert _ch.run_postgres_migrations() == 0
-    assert order == ["checked", "applied", "journal migrating=True"]
+    assert order == [
+        "checked",
+        "applied",
+        "journal migrating=True",
+        "partitions knowledge_published",
+    ]
     assert "Postgres: 1 migration(s) applied" in capsys.readouterr().out
     client.disconnect.assert_awaited_once()
 
@@ -178,10 +196,12 @@ def test_a_failed_postgres_file_says_so(postgres_step, monkeypatch, capsys) -> N
 def test_the_copies_share_one_client_and_one_deployment_check(
     postgres_step, monkeypatch, capsys, one_time_steps
 ) -> None:
-    """The document source sync states, then, with `one_time_steps`, the first Postgres
-    boot's one-time steps, all on the client the deployment check read."""
+    """The document source sync states and the SQL surface pointed at Postgres, then, with
+    `one_time_steps`, the whole copies of the conversation threads and the saved messages
+    and the first Postgres boot's one-time steps, all on the client the deployment check
+    read."""
     from server import boot
-    from server.knowledge.app import source_states_boot
+    from server.knowledge.app import saved_boot, source_states_boot, threads_boot
 
     client, order = postgres_step
 
@@ -190,17 +210,42 @@ def test_the_copies_share_one_client_and_one_deployment_check(
         order.append("states")
         return 2
 
+    async def threads(ch, *, say) -> threads_boot.Copied:
+        assert ch is client
+        order.append("threads")
+        say(threads_boot.Copied(pages=199, rows=995_000))
+        say(threads_boot.Copied(pages=200, rows=1_000_000))
+        return threads_boot.Copied(pages=201, rows=1_000_003, skipped=1)
+
+    async def saved(ch, *, say) -> saved_boot.Copied:
+        assert ch is client
+        order.append("saved")
+        say(saved_boot.Copied(pages=199, heads=995_000))
+        say(saved_boot.Copied(pages=200, heads=1_000_000))
+        return saved_boot.Copied(pages=201, heads=1_000_002, headless=1, left_out=2)
+
     async def steps(ch) -> list[str]:
         assert ch is client
         order.append("steps")
         return ["table_copied:auth_attempts"]
 
     monkeypatch.setattr(source_states_boot, "copy_at_boot", states)
+    monkeypatch.setattr(threads_boot, "walk", threads)
+    monkeypatch.setattr(saved_boot, "walk", saved)
     monkeypatch.setattr(boot, "carry_moved_queues", steps)
     assert _ch.run_postgres_copies(one_time_steps=one_time_steps) == 0
-    assert order == ["checked", "states", *(["steps"] if one_time_steps else [])]
+    copies = ["threads", "saved", "steps"] if one_time_steps else []
+    assert order == ["checked", "states", "pointed", *copies]
     out = capsys.readouterr().out
     assert "2 document source sync state(s) copied" in out
+    assert "995000 conversation thread" not in out
+    assert ("1000000 conversation thread row(s) copied so far" in out) is one_time_steps
+    assert ("1000003 conversation thread row(s) copied, 1 left" in out) is one_time_steps
+    assert "995000 saved" not in out
+    assert ("1000000 saved conversation message(s) copied so far" in out) is one_time_steps
+    copied = "1000002 saved conversation message(s) copied, 1 kept in ClickHouse alone"
+    assert (copied in out) is one_time_steps
+    assert ("2 left out for an erasure not completed" in out) is one_time_steps
     assert ("one-time steps run: table_copied:auth_attempts" in out) is one_time_steps
     client.connect.assert_awaited_once()
     client.disconnect.assert_awaited_once()
@@ -213,10 +258,12 @@ def test_a_failed_one_time_step_says_which_step_after_the_states_line(
     whose error text rarely does."""
     from server.core import mode_steps, pg
     from server.erasure.store import pg_ledger
-    from server.knowledge.app import source_states_boot
+    from server.knowledge.app import saved_boot, source_states_boot, threads_boot
 
     step = "table_copied:auth_attempts"
     monkeypatch.setattr(source_states_boot, "copy_at_boot", AsyncMock(return_value=2))
+    monkeypatch.setattr(threads_boot, "walk", AsyncMock(return_value=threads_boot.Copied()))
+    monkeypatch.setattr(saved_boot, "walk", AsyncMock(return_value=saved_boot.Copied()))
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(mode_steps, "open_steps", AsyncMock(return_value=[step]))
     monkeypatch.setattr(pg_ledger, "uncompleted_scopes", AsyncMock(return_value=[]))
@@ -229,6 +276,14 @@ def test_a_failed_one_time_step_says_which_step_after_the_states_line(
     monkeypatch.setattr(mode_steps, "open_steps", AsyncMock(side_effect=OSError("down")))
     assert _ch.run_postgres_copies(one_time_steps=True) == 1
     assert "the first Postgres boot's one-time steps failed: down" in capsys.readouterr().err
+
+    monkeypatch.setattr(saved_boot, "walk", AsyncMock(side_effect=OSError("held")))
+    assert _ch.run_postgres_copies(one_time_steps=True) == 1
+    assert "the copy of the saved conversation messages failed: held" in capsys.readouterr().err
+
+    monkeypatch.setattr(threads_boot, "walk", AsyncMock(side_effect=OSError("cut")))
+    assert _ch.run_postgres_copies(one_time_steps=True) == 1
+    assert "the copy of the conversation threads failed: cut" in capsys.readouterr().err
 
     monkeypatch.setattr(source_states_boot, "copy_at_boot", AsyncMock(side_effect=OSError("no")))
     assert _ch.run_postgres_copies(one_time_steps=True) == 1
@@ -293,6 +348,10 @@ def runner(monkeypatch: pytest.MonkeyPatch, tmp_path):
     applied: dict[str, str] = {}
     monkeypatch.setattr(migrate, "applied_migrations", lambda ch: applied)
     monkeypatch.setattr(migrate, "_apply_pending", Mock(return_value=0))
+    # the table holds the wanted merge exclusion (test_chunks_text_index_merges.py)
+    monkeypatch.setattr(migrate.chunks_text_index_merges, "pending", lambda ch: None)
+    # and every quorum table keeps its empty parts (test_quorum_parts.py)
+    monkeypatch.setattr(migrate.quorum_parts, "pending", lambda ch: [])
 
     def files(*args: object) -> int:
         order.append("files")

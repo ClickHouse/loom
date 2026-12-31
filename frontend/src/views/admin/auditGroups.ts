@@ -17,6 +17,7 @@ const EXCLUDE = "knowledge.source.exclude";
 const RESTORE = "knowledge.restore";
 const MOVE = "knowledge.move";
 const CASCADE = "decision.cascade";
+const REGISTER = "namespace.register";
 // The actor of a source sync's own retirements (server.knowledge.domain.sources).
 const SYNC_ACTOR = "worker:knowledge-source-sync";
 // A restorable delete's window, from its time (server/knowledge/app/restore.py).
@@ -24,10 +25,22 @@ const RESTORE_WINDOW_MS = 89 * 24 * 3600_000;
 
 /** Source name → kind, from the namespace's source list; a name it lacks reads "the source". */
 export type SourceKinds = Readonly<Record<string, string>>;
-/** The document's own address hashes: those `audit.list` answers it matched rows on
- *  (`document_sha256s`), or a day's transcript's. They tell which list of an exclusion row
- *  names it. */
-export type KnownHashes = ReadonlySet<string>;
+/** What a check answered about the document's own address hashes: `hashes`, those
+ *  `audit.list` matched rows on (`document_hmacs` and `document_sha256s`), or a day's
+ *  transcript's, which tell which list of an exclusion row names it; and `sha256Of`
+ *  (`document_sha256_of`), the sha256 of the address each keyed hash names. */
+export interface KnownHashes {
+  readonly hashes: ReadonlySet<string>;
+  readonly sha256Of: Readonly<Record<string, string>>;
+}
+
+export const NOTHING_KNOWN: KnownHashes = { hashes: new Set(), sha256Of: {} };
+
+/** Whether two hashes name one address: equal, or paired through `known.sha256Of`. */
+function sameAddress(a: string, b: string, known: KnownHashes): boolean {
+  const one = (h: string): string => (Object.hasOwn(known.sha256Of, h) ? known.sha256Of[h] : h);
+  return one(a) === one(b);
+}
 type Row = Pick<AuditEntry, "ts" | "event_type" | "actor" | "subject"> & { namespace?: string };
 
 /** A row's `subject` is JSON text (an already-parsed object is taken as is). Anything that
@@ -47,11 +60,17 @@ export function subjectRecord(raw: unknown): Record<string, unknown> {
 const text = (v: unknown): string => (typeof v === "string" ? v : "");
 const hashes = (v: unknown): Set<string> =>
   new Set(Array.isArray(v) ? v.filter((h): h is string => typeof h === "string") : []);
+/** The hash a per-document row names its document by: the keyed hash (`address_hmac`), or
+ *  the sha256 a row of an earlier server holds; "" for none. */
+const addressOf = (s: Record<string, unknown>): string => text(s["address_hmac"]) || text(s["address_sha256"]);
+/** The hashes an exclusion row lets back in, in either form. */
+const released = (s: Record<string, unknown>): Set<string> =>
+  new Set([...hashes(s["released_hmacs"]), ...hashes(s["released_sha256s"])]);
 const plural = (n: number, one: string, many = `${one}s`) => (n === 1 ? one : many);
 
 /** The words an event type's group reads as, where the dashboard calls it something else. */
 const GROUP_NOUN: Record<string, string> = {
-  knowledge: "Library",
+  knowledge: "Document",
   grants: "Access",
   blacklist: "Guardrail",
   code: "Repository",
@@ -61,8 +80,19 @@ const DOCUMENT_LABELS: Record<string, string> = {
   [REMOVED]: "Deleted for good",
   [DEFERRED]: "Deletion deferred by a legal hold",
   [PURGED]: "Purged",
-  [REWRITTEN]: "Rewritten by a speaker erasure",
+  [REWRITTEN]: "Document rewritten",
   [HOLD_WAIT_FINISHED]: "Waiting erasure finished",
+};
+/** The team vocabulary rows' labels, which the event chip reads too: by op, not by group, so
+ *  the other `namespace.*` events keep theirs. */
+const ONTOLOGY_LABELS: Record<string, string> = {
+  "namespace.register_ontology": "Term saved",
+  "namespace.confirm_ontology": "Term confirmed",
+  "namespace.set_inherited_ontology": "Inherited term changed",
+  "namespace.apply_ontology": "Vocabulary applied",
+  "org.register_ontology": "Org term saved",
+  "org.set_inherited_ontology": "Org inherited term changed",
+  "org.apply_ontology": "Org vocabulary applied",
 };
 /** A document check's timeline labels; an exclusion and a refused restore read by row. */
 const TIMELINE_LABELS: Record<string, string> = {
@@ -71,6 +101,12 @@ const TIMELINE_LABELS: Record<string, string> = {
   "knowledge.bulk_delete": "Deleted",
   [MOVE]: "Moved",
   [RESTORE]: "Restored",
+};
+/** A rewrite's timeline label by its `cause` (server/knowledge/app/speaker_documents.py). */
+const REWRITE_LABELS: Record<string, string> = {
+  erasure: "Rewritten by a speaker erasure",
+  retention: "Older messages removed for retention",
+  attribution_opt_out: "Names removed for the attribution opt-out",
 };
 /** A retention row's label by its `action` (server/knowledge/app/source_controls.py). */
 const RETENTION_LABELS: Record<string, string> = {
@@ -91,11 +127,20 @@ const RULES_LABELS: Record<string, string> = {
 const EXCLUDED = "Excluded from its source";
 const LET_BACK_IN = "Let back in";
 
-/** A plain label for an event type: a document row's own label, else "memory.restore"
- *  reads "Memory restore", "knowledge.restore" "Library restore"; a type with no group is
- *  "Other event". */
+/** Every event type with a label of its own: the documents', the team vocabulary's and
+ *  governance.declassified. */
+const OWN_LABELS: Record<string, string> = {
+  ...ONTOLOGY_LABELS,
+  ...DOCUMENT_LABELS,
+  "governance.declassified": "Declassified",
+  "memory.disclosed": "Disclosed",
+};
+
+/** A plain label for an event type: a row's own label, else "memory.restore" reads "Memory
+ *  restore", "knowledge.restore" "Document restore"; a type with no group is "Other
+ *  event". */
 export function eventLabel(eventType: string): string {
-  const own = DOCUMENT_LABELS[eventType];
+  const own = OWN_LABELS[eventType];
   if (own) return own;
   const dot = eventType.indexOf(".");
   if (dot <= 0) return "Other event";
@@ -128,10 +173,12 @@ export function exclusionLabel(subject: Record<string, unknown>): string {
   return letsBackInOnly(subject) ? LET_BACK_IN : EXCLUDED;
 }
 
-/** A row that deleted nothing: a dry run or a preview (set_retention's, a legal hold's). */
-export function isPreview(row: Pick<AuditEntry, "subject">): boolean {
+/** A row that deleted nothing: a dry run or a preview (set_retention's, a legal hold's), or
+ *  a `namespace.register` call that answered `registered: false`, which wrote nothing. */
+export function isPreview(row: Pick<AuditEntry, "event_type" | "subject">): boolean {
   const s = subjectRecord(row.subject);
-  return s["dry_run"] === true || s["action"] === "preview";
+  if (s["dry_run"] === true || s["action"] === "preview") return true;
+  return row.event_type === REGISTER && s["registered"] === false;
 }
 
 /** A link to zoom.us or a subdomain of it, other than the address a recording source stores
@@ -150,14 +197,16 @@ export function isZoomLink(value: string): boolean {
 }
 
 /** The subject that names the document's source, item type and time: a removal's or a
- *  deferral's own, a purge's from the same address's `.removed` row; {} otherwise. */
-function removalOf(row: Row, rows: readonly Row[]): Record<string, unknown> {
+ *  deferral's own, a purge's from the `.removed` row of the same address (`sameAddress`,
+ *  which pairs a purge row of one form with a removal row of the other); {} otherwise. */
+function removalOf(row: Row, rows: readonly Row[], known: KnownHashes = NOTHING_KNOWN): Record<string, unknown> {
   if (row.event_type === REMOVED || row.event_type === DEFERRED) return subjectRecord(row.subject);
   if (row.event_type !== PURGED) return {};
-  const address = text(subjectRecord(row.subject)["address_sha256"]);
+  const address = addressOf(subjectRecord(row.subject));
   for (const other of rows) {
     const s = subjectRecord(other.subject);
-    if (other.event_type === REMOVED && address && s["address_sha256"] === address) return s;
+    const its = addressOf(s);
+    if (other.event_type === REMOVED && address && sameAddress(address, its, known)) return s;
   }
   return {};
 }
@@ -171,11 +220,31 @@ export function causeOf(row: Row): string {
 }
 
 /** The kind of the row's source; "" for a name the map lacks (a removed source) or no source. */
-export function kindOf(row: Row, rows: readonly Row[], kinds: SourceKinds): string {
-  return kinds[text(removalOf(row, rows)["source"])] ?? "";
+export function kindOf(row: Row, rows: readonly Row[], kinds: SourceKinds, known?: KnownHashes): string {
+  return kinds[text(removalOf(row, rows, known)["source"])] ?? "";
 }
 
-/** (turns, participants) of a speaker erasure's rewrite; a missing or non-integer value reads 0. */
+/** Whether a rewrite took a chat thread's messages past its source's retention, rather
+ *  than a person's words for an erasure. */
+export function retentionRewrite(row: Row): boolean {
+  return row.event_type === REWRITTEN && subjectRecord(row.subject)["cause"] === "retention";
+}
+
+/** Whether a rewrite read people on the namespace's attribution opt-out list as
+ *  `Participant`, keeping their words. */
+export function optOutRewrite(row: Row): boolean {
+  return row.event_type === REWRITTEN && subjectRecord(row.subject)["cause"] === "attribution_opt_out";
+}
+
+/** Whether a purge took only the versions below a document's head, which stays: its row
+ *  says so (`older_versions`), or it is the attribution opt-out's, which never purges a whole
+ *  meeting and whose rows written before the key existed lack it. */
+export function olderVersionsPurge(row: Row): boolean {
+  if (row.event_type !== PURGED) return false;
+  return subjectRecord(row.subject)["older_versions"] === true || causeOf(row) === "attribution_opt_out";
+}
+
+/** (turns, participants) of a rewrite; a missing or non-integer value reads 0. */
 export function rewriteCounts(row: Row): [number, number] {
   const s = subjectRecord(row.subject);
   const count = (v: unknown) => (typeof v === "number" && Number.isInteger(v) ? v : 0);
@@ -183,11 +252,12 @@ export function rewriteCounts(row: Row): [number, number] {
 }
 
 /** Whether an exclusion row lets the document back in rather than excludes it: its
- *  `released_sha256s` holds one of the document's hashes. One call may exclude one document
- *  and let another back in, and a check finds the row by one of its two lists. */
+ *  `released_hmacs` (`released_sha256s` on a row of an earlier server) holds one of the
+ *  document's hashes. One call may exclude one document and let another back in, and a
+ *  check finds the row by one of its two lists. */
 function letBackIn(row: Row, known: KnownHashes): boolean {
-  const released = hashes(subjectRecord(row.subject)["released_sha256s"]);
-  return [...known].some((h) => released.has(h));
+  const back = released(subjectRecord(row.subject));
+  return [...known.hashes].some((h) => back.has(h));
 }
 
 /** A preview, or a restore that restored nothing. */
@@ -219,6 +289,14 @@ function restorable(ts: string, now: number): string {
   return now <= until ? `; restorable until ${utcDate(new Date(until).toISOString())}.` : "; no longer restorable.";
 }
 
+/** Where a move's row says the document went. The row filed where the document was names
+ *  the place, blank for a reader who does not read it; the row filed where it went names no
+ *  other place. */
+function movedTo(row: Row, s: Record<string, unknown>): string {
+  if (!("to_namespace" in s)) return row.namespace || "";
+  return text(s["to_namespace"]) || "another namespace";
+}
+
 function sentence(
   row: Row,
   rows: readonly Row[],
@@ -230,11 +308,13 @@ function sentence(
   const s = subjectRecord(row.subject);
   const at = when(row.ts);
   const passed = text(s["pass_id"]) ? `, pass ${text(s["pass_id"])}` : "";
-  const kind = kindOf(row, rows, kinds);
+  const kind = kindOf(row, rows, kinds, known);
   const who = actorText(row.actor);
   switch (row.event_type) {
     case PURGED:
     case REMOVED:
+      if (olderVersionsPurge(row))
+        return `Older versions of it were deleted for good ${causeBy(causeOf(row), kind)} on ${at}${passed}.`;
       return `Deleted for good ${causeBy(causeOf(row), kind)} on ${at}${passed}.`;
     case DEFERRED: {
       const cause = causeOf(row);
@@ -242,6 +322,12 @@ function sentence(
     }
     case REWRITTEN: {
       const [turns, participants] = rewriteCounts(row);
+      if (retentionRewrite(row))
+        return `Older messages were removed from it by its source's retention on ${at}${passed}.`;
+      if (optOutRewrite(row))
+        return turns === 0 && participants > 0
+          ? `People on the attribution opt-out list were removed from its participant list on ${at}.`
+          : `People on the attribution opt-out list were renamed Participant in it on ${at}; their words stay.`;
       return turns === 0 && participants > 0
         ? `A person was removed from its participant list by a speaker erasure on ${at}.`
         : `A person's words were removed from it by a speaker erasure on ${at}.`;
@@ -249,7 +335,7 @@ function sentence(
     case HOLD_WAIT_FINISHED:
       return `An erasure that waited for a legal hold finished on ${at}.`;
     case MOVE:
-      return `Moved to ${text(s["to_namespace"]) || row.namespace || ""} on ${at} by ${who}.`;
+      return `Moved to ${movedTo(row, s)} on ${at} by ${who}.`;
     case RESTORE:
       return `Restored on ${at} by ${who}.`;
     case EXCLUDE:
@@ -304,6 +390,8 @@ export interface TimelineEntry {
 function timelineLabel(row: Row, known: KnownHashes): string {
   if (row.event_type === EXCLUDE) return letBackIn(row, known) ? LET_BACK_IN : EXCLUDED;
   if (row.event_type === RESTORE && subjectRecord(row.subject)["restored"] === false) return "Restore refused";
+  if (row.event_type === REWRITTEN)
+    return REWRITE_LABELS[retentionRewrite(row) ? "retention" : optOutRewrite(row) ? "attribution_opt_out" : "erasure"];
   return TIMELINE_LABELS[row.event_type] ?? row.event_type;
 }
 
@@ -313,12 +401,12 @@ export function timeline(rows: readonly Row[], kinds: SourceKinds, known: KnownH
   const shown = rows.filter((r) => !isPreview(r));
   return shown.map((row) => {
     const cause = causeOf(row);
-    const facts = removalOf(row, shown);
+    const facts = removalOf(row, shown, known);
     return {
       ts: row.ts,
       label: timelineLabel(row, known),
       actor: actorText(row.actor),
-      cause: cause ? causeWords(cause, kindOf(row, shown, kinds)) : "",
+      cause: cause ? causeWords(cause, kindOf(row, shown, kinds, known)) : "",
       item_type: text(facts["item_type"]),
       item_time: text(facts["item_time"]),
     };
@@ -330,36 +418,50 @@ export interface DayGroup<R> {
   /** The meeting's start, as the removal row holds it; "" when it holds none. */
   itemTime: string;
   rows: R[];
+  /** Every hash the group's rows name the transcript by, with the day's pairs. */
+  known: KnownHashes;
 }
 
 /** One group per transcript of the day, in item-time order: the day's hashes are those of
- *  the `.removed` and `.deferred` rows; a row joins the group of its `address_sha256`, or
- *  of each of the day's hashes its lists name. */
-export function dayGroups<R extends Row>(rows: readonly R[]): DayGroup<R>[] {
+ *  the `.removed` and `.deferred` rows; a row joins the group of the hash it names its
+ *  document by (`addressOf`), or of each of the day's hashes its lists name. `sha256Of`
+ *  (`audit.list`'s `document_sha256_of`) maps a keyed hash to the sha256 a row of an
+ *  earlier server names the same transcript by, so a transcript's rows of both forms make
+ *  one group, under the sha256. */
+export function dayGroups<R extends Row>(
+  rows: readonly R[],
+  sha256Of: Readonly<Record<string, string>> = {},
+): DayGroup<R>[] {
+  const one = (h: string): string => (Object.hasOwn(sha256Of, h) ? sha256Of[h] : h);
   const shown = rows.filter((r) => !isPreview(r));
   const started = new Map<string, string>();
   for (const row of shown) {
     const s = subjectRecord(row.subject);
-    const address = text(s["address_sha256"]);
+    const address = one(addressOf(s));
     if ((row.event_type === REMOVED || row.event_type === DEFERRED) && address)
       started.set(address, started.get(address) || text(s["item_time"]));
   }
   const groups = new Map<string, R[]>([...started.keys()].map((h) => [h, []]));
+  const named = new Map<string, Set<string>>([...started.keys()].map((h) => [h, new Set([h])]));
+  for (const [keyed, sha256] of Object.entries(sha256Of)) named.get(sha256)?.add(keyed);
   for (const row of shown) {
     const s = subjectRecord(row.subject);
-    const named = new Set([
-      text(s["address_sha256"]),
-      ...hashes(s["address_sha256s"]),
-      ...hashes(s["released_sha256s"]),
-    ]);
-    for (const address of [...named].sort()) groups.get(address)?.push(row);
+    const its = new Set(
+      [addressOf(s), ...hashes(s["address_hmacs"]), ...hashes(s["address_sha256s"]), ...released(s)].map(one),
+    );
+    for (const address of [...its].sort()) groups.get(address)?.push(row);
   }
   const order = [...started.keys()].sort((a, b) => {
     const [ta, tb] = [started.get(a) ?? "", started.get(b) ?? ""];
     if (!ta !== !tb) return ta ? -1 : 1;
     return ta < tb ? -1 : ta > tb ? 1 : a < b ? -1 : a > b ? 1 : 0;
   });
-  return order.map((address) => ({ address, itemTime: started.get(address) ?? "", rows: groups.get(address) ?? [] }));
+  return order.map((address) => ({
+    address,
+    itemTime: started.get(address) ?? "",
+    rows: groups.get(address) ?? [],
+    known: { hashes: named.get(address) ?? new Set([address]), sha256Of },
+  }));
 }
 
 // ---- the Events tab's groups
@@ -378,13 +480,16 @@ export type AuditItem<R extends Row = AuditEntry> =
 /** The key that groups a row with the other rows of its pass: the namespace, the type and
  *  the pass id, and for a removal or a deferral its cause too (one pass id covers one
  *  `govern_source` call, whose retention, follow-the-store and rule legs each remove, and
- *  one label names one cause); null for a row of no pass. */
+ *  one label names one cause), and for a purge of older versions alone a mark of it (one
+ *  erasure id names its purges of kept documents' older versions and of deleted documents
+ *  whole); null for a row of no pass. */
 export function groupKey(row: Row): string | null {
   const s = subjectRecord(row.subject);
   const pass = text(s["pass_id"]);
   if (!pass) return null;
   const parts = [row.namespace ?? "", row.event_type, pass];
   if (row.event_type === REMOVED || row.event_type === DEFERRED) parts.push(text(s["cause"]));
+  if (olderVersionsPurge(row)) parts.push("older_versions");
   return parts.join("\n");
 }
 
@@ -433,6 +538,25 @@ export function groupLabel(
   const n = item.rows.length;
   const count = `${n.toLocaleString()}${item.more ? "+" : ""}`;
   const s = subjectRecord(first.subject);
+  // One pass id names a retention pass alone: an erasure's rewrite names its erasure.
+  if (retentionRewrite(first))
+    return { lead: `Older messages removed from ${count} ${plural(n, "thread")} for retention`, source: "", tail: "" };
+  if (optOutRewrite(first))
+    return {
+      lead: `Names removed from ${count} ${plural(n, "meeting")} for the attribution opt-out`,
+      source: "",
+      tail: "",
+    };
+  if (olderVersionsPurge(first)) {
+    // The opt-out rewrites meetings alone; an erasure rewrites any discussion.
+    const cause = causeOf(first);
+    const noun = cause === "attribution_opt_out" ? "meeting" : "document";
+    return {
+      lead: `Older versions purged from ${count} ${plural(n, noun)} ${causeBy(cause, "")}`,
+      source: "",
+      tail: "",
+    };
+  }
   switch (first.event_type) {
     case REMOVED: {
       const types = new Set(item.rows.map((r) => text(subjectRecord(r.subject)["item_type"])));
@@ -462,6 +586,16 @@ export function groupLabel(
 /** One line of an expanded group, for one document: its item type, item time and cause;
  *  never a title. */
 export function groupLine(row: Row, rows: readonly Row[], kinds: SourceKinds): string {
+  if (retentionRewrite(row)) {
+    const [turns] = rewriteCounts(row);
+    return `${turns.toLocaleString()} older ${plural(turns, "message")} removed`;
+  }
+  if (optOutRewrite(row)) {
+    const [turns, participants] = rewriteCounts(row);
+    if (turns === 0 && participants > 0)
+      return `${participants.toLocaleString()} ${plural(participants, "participant")} removed`;
+    return `${turns.toLocaleString()} ${plural(turns, "turn")} renamed Participant`;
+  }
   const facts = removalOf(row, rows);
   const type = text(facts["item_type"]);
   const started = text(facts["item_time"]);

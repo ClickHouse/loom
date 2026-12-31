@@ -3,7 +3,11 @@
 //
 //   UserPromptSubmit  → on the FIRST prompt of a session, run.begin with the
 //                       prompt as the goal (run_id = cc-<session_id>, or
-//                       the id the server answers instead). Under Claude
+//                       the id the server answers instead); a fork's names
+//                       the run of the session it was made from as
+//                       `parent_run`, and a resumed session's the run its
+//                       earlier begin answered where that is another id, so
+//                       the reads that run recorded are this run's too. Under Claude
 //                       Code loom-record's hook keeps the begin in the run
 //                       state and its detached process asks it here, so the
 //                       prompt does not wait for the answer.
@@ -18,21 +22,25 @@
 //   SessionEnd        → run.complete with the transcript's last assistant
 //                       text as final_response, the checks the session
 //                       reported, again under their ids (lib/run-checks.mjs),
-//                       and the commits made since the run began
-//                       (lib/run-code.mjs).
+//                       the commits made since the run began
+//                       (lib/run-code.mjs), what the session's
+//                       automatic recall did (lib/recall-gate.mjs), and the
+//                       keys of the memories it likely used, judged by the
+//                       commands it ran (lib/likely-used.mjs).
 //                       outcome:"none" — the hook knows the run ended, not
-//                       whether it succeeded, and it never guesses which
-//                       memories were used.
+//                       whether it succeeded, and it never says which
+//                       memories were used: that is the agent's report.
 //
 // Every observe.record the capture hook posts carries the same run_id, so
 // run.get shows the session's observations, writes and cost without the
 // agent doing anything. What only the agent knows — memories_used, a
 // reflection — arrives through the run.complete MCP tool when it calls it;
-// the server treats a second complete on the same run as a replace.
+// a close after it keeps the agent's status and credit and adds this one's fields.
 //
 // Bounded; a viewer-only token gets a 403 and nothing is
 // recorded. LOOM_RUN_LEDGER=off disables.
 
+import { hookClient } from "../lib/hook-client.mjs";
 import {
   planeEnabled,
   postBoundedResult,
@@ -44,6 +52,7 @@ import {
   runHookMain,
   scheduleExit,
 } from "../lib/loom-client.mjs";
+import { likelyUsedLib, recallRecord } from "../lib/recall-gate.mjs";
 import { readRecording } from "../lib/recording.mjs";
 import { endChecks, fitChecks, sessionChecks, withoutRefusedChecks } from "../lib/run-checks.mjs";
 import { GIT_MS, ownCommitsSince } from "../lib/run-code.mjs";
@@ -65,6 +74,7 @@ import {
   keepRunBegin,
   lastAssistantText,
   markedBegin,
+  parentRunOf,
   readRecalledStash,
   readRunState,
   runLedgerEnabled,
@@ -125,7 +135,12 @@ async function main() {
     // a prompt typed off the record never does.
     const sw = parseSwitch(prompt);
     if (sw.kind === "off-record" || sw.kind === "on-record") appendTurn(sessionId, "user", `loom: ${sw.kind}`);
-    if (!view.off) appendTurn(sessionId, "user", stripSwitch(prompt));
+    if (!view.off) {
+      const said = stripSwitch(prompt);
+      appendTurn(sessionId, "user", said);
+      // Under Claude Code loom-record notes it.
+      if (hookClient() === "codex") (await likelyUsedLib())?.noteSpoken(sessionId, said);
+    }
     // On disk before it is asked, with the body every retry re-sends (the README's
     // hooks table has the retry rules): a SessionEnd or a second prompt that comes
     // before the answer finds a begin to ask again. loom-record keeps it in the hook
@@ -196,10 +211,16 @@ async function main() {
       );
       const runId = res.status >= 200 && res.status < 300 && res.body ? res.body.run_id : "";
       if (typeof runId === "string" && runId) writeRunBegun(sessionId, runId);
-      // No answer: stamped anew, so one the prompt's own ask gets after this hook is
-      // dropped. It would mark begun a run that has no close to come. An answer that
-      // ask got during this wait is on disk already and stays: begun, it is closed below.
-      else if (readRunState(sessionId).at === state.at) writeJsonFile(sp, { ...state, at: Date.now() });
+      else {
+        // No answer: stamped anew, so one the prompt's own ask gets after this hook is
+        // dropped. It would mark begun a run that has no close to come. An answer that
+        // ask got during this wait is on disk already and stays: begun, it is closed
+        // below. `ended` says nothing asks this begin again until a resumed session's
+        // prompt does, so a session that keeps the connection cites no run of it
+        // (runCitation's `connection_run`).
+        const now = readRunState(sessionId);
+        if (!now.begun) writeJsonFile(sp, { ...now, at: Date.now(), ended: true });
+      }
       state = readRunState(sessionId);
     }
     if (!state.begun) {
@@ -223,13 +244,21 @@ async function main() {
       view.everOff || gitMs < 100
         ? []
         : ownCommitsSince(payload.cwd, state.start_head, { since: state.at, timeoutMs: gitMs });
+    // None once the session went off the record: what was typed or run while it was off is
+    // not noted, so a piece the person had named then would count for a memory.
+    const likely = view.everOff ? [] : ((await likelyUsedLib())?.likelyUsed(sessionId) ?? []);
     // Awaited, then an exit at once: a host gives its SessionEnd hooks a
     // short shared budget (Codex one second), and a process that lingers
     // past its own request is reported as cancelled even after the row
     // landed. loom-record runs this script beside others in one process,
     // where scheduleExit leaves the exit to it.
-    const extras = { ...(checks.length ? { checks } : {}), ...(commits.length ? { commits } : {}) };
-    const body = fitChecks(completeBody(scope, payload, finalText, process.env, recalled, view, counts, extras));
+    const extras = {
+      ...(checks.length ? { checks } : {}),
+      ...(commits.length ? { commits } : {}),
+      ...(likely.length ? { memories_likely_used: likely } : {}),
+      recall: recallRecord(sessionId),
+    };
+    let body = fitChecks(completeBody(scope, payload, finalText, process.env, recalled, view, counts, extras));
     // No longer begun, so a resumed session's next prompt opens a new run. The
     // id stays for the other SessionEnd hooks, which run beside this one; the
     // stale-file sweep removes it later.
@@ -242,18 +271,31 @@ async function main() {
       const remaining = deadline - Date.now();
       return remaining > 0 ? { ...opts, timeoutMs: Math.min(opts.timeoutMs, remaining) } : null;
     };
-    const first = completeOpts();
-    if (!first) return scheduleExit(0, 0);
-    const res = await postBoundedResult("run.complete", body, first);
-    // Refused for the run's limit of check ids, the close goes again without them.
-    const again = withoutRefusedChecks(body, res);
-    const retry = again && completeOpts();
-    if (retry) await postBoundedResult("run.complete", again, retry);
+    // Refused for one of its fields, the close goes again without it.
+    for (let bound = completeOpts(); body && bound; bound = completeOpts()) {
+      body = withoutRefused(body, await postBoundedResult("run.complete", body, bound));
+    }
     // The stash is removed by loom-session-memory, the last SessionEnd hook.
     return scheduleExit(0, 0);
   }
   scheduleExit(0);
 }
+
+/** `body`, a run.complete the server answered with `res`, without the field it was refused
+ *  for, or null: its checks (withoutRefusedChecks), or the likely used keys, which a server
+ *  older than the field answers with a 422. */
+function withoutRefused(body, res) {
+  if (res.status !== 422 || !body.memories_likely_used) return withoutRefusedChecks(body, res);
+  const { memories_likely_used: _, ...rest } = body;
+  return rest;
+}
+
+/** Whether run.begin refused `parent_run` alone: a parent it does not find (not
+ *  begun, out of the caller's run family or past retention), or a link to itself
+ *  or past the longest chain. The begin goes again without it. */
+const parentRefused = (res) =>
+  res.status === 404 ||
+  (res.status === 422 && /parent_is_self|parent_chain_too_long/.test(JSON.stringify(res.body ?? "")));
 
 /** Ask the begin `kept` holds for the session of `payload`, the checkout's facts
  *  added unless the session is off (`view`); false when a later hook has written
@@ -264,20 +306,30 @@ async function begin(kept, payload, view, opts) {
   const sp = sessionStatePath("run", sessionId);
   const { at } = kept;
   const facts = view.off ? null : checkoutFacts(payload.cwd);
-  const body = { ...markedBegin(kept.body, view), ...facts };
-  const res = await postBoundedResult("run.begin", body, opts);
+  const parentRun = parentRunOf(sessionId);
+  let body = { ...markedBegin(kept.body, view), ...facts, ...(parentRun && { parent_run: parentRun }) };
+  let res = await postBoundedResult("run.begin", body, opts);
+  if (body.parent_run && parentRefused(res)) {
+    const { parent_run: _refused, ...alone } = body;
+    body = alone;
+    res = await postBoundedResult("run.begin", body, opts);
+  }
+  const runId = res.status >= 200 && res.status < 300 && res.body ? res.body.run_id : "";
+  const begun = typeof runId === "string" && runId;
+  // 408, 429 and a 2xx with no usable id may still have opened the run.
+  const transient = res.status === 408 || res.status === 429 || res.status >= 500 || res.status < 300;
+  // A refusal keeps the server's reason, which the notice of a write that could cite no
+  // run gives. Its library is loaded for a refusal alone: this script runs at every prompt.
+  const why = begun || transient ? "" : (await import("../lib/flush-job.mjs")).reasonOf(res);
   // A SessionEnd or a later prompt that came before the answer has written its own
   // state: marked begun now, a run SessionEnd closed would keep a resumed session's
   // next prompt from opening one.
   if (readRunState(sessionId).at !== at) return false;
-  const runId = res.status >= 200 && res.status < 300 && res.body ? res.body.run_id : "";
-  // 408, 429 and a 2xx with no usable id may still have opened the run.
-  const transient = res.status === 408 || res.status === 429 || res.status >= 500 || res.status < 300;
   // The begin's HEAD is where the session's commits start.
-  if (typeof runId === "string" && runId) writeRunBegun(sessionId, runId, { startHead: facts?.head_sha });
+  if (begun) writeRunBegun(sessionId, runId, { startHead: facts?.head_sha });
   else if (transient) writeJsonFile(sp, { attempted: true, body, at: Date.now() });
-  else if (kept.retry) writeJsonFile(sp, { refused: true, attempted: true, body, at: Date.now() });
-  else writeJsonFile(sp, { refused: true, at: Date.now() });
+  else if (kept.retry) writeJsonFile(sp, { refused: true, why, attempted: true, body, at: Date.now() });
+  else writeJsonFile(sp, { refused: true, why, at: Date.now() });
   return true;
 }
 

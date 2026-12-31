@@ -26,6 +26,8 @@ from typing import Any
 import httpx
 
 from server.core.past_time import bound_time
+from tests.integration import _session_protection
+from tests.integration._eventually import eventually
 from tests.integration._resources import past_admission_contention, past_rate_limit
 
 AGENT = "scenario"
@@ -245,6 +247,32 @@ class Store:
         out = await self.written("memory.set", **body)
         assert not out["noop"], f"{key}: the write changed nothing: {out}"
         return {**out, "recorded_at": stamp_time(out["version"])}
+
+    async def published(self, place: Place) -> None:
+        """Under the Postgres authority a write answers at its commit and its rows reach
+        ClickHouse at the next publication: wait until the place's namespace owes
+        ClickHouse no memory row. Under the ClickHouse authority the write stored them."""
+        if await self.authority() != "postgres":
+            return
+        import asyncpg
+
+        from server.memory.store.pg_memory import MEMORY_ROW
+
+        conn = await asyncpg.connect(os.environ["LOOM_PG_DSN"])
+        try:
+
+            async def none_owed() -> bool:
+                return await conn.fetchval(
+                    "SELECT NOT EXISTS (SELECT 1 FROM loom.memory_deliveries WHERE org = $1"
+                    " AND namespace = $2 AND targets & $3 <> 0)",
+                    self.org,
+                    place.namespace,
+                    MEMORY_ROW,
+                )
+
+            await eventually(none_owed, description=f"{place.namespace}'s rows in ClickHouse")
+        finally:
+            await conn.close()
 
     async def amend(
         self, place: Place, key: str, value: str, start: float, end: float, **fields: Any
@@ -473,6 +501,11 @@ class Store:
                     "LOOM_BASE_URL": self.base_url,
                     "LOOM_API_KEY": self.token,
                 }
+                # The declaration `conftest._record_loom_requests` sets, absent in a case
+                # marked `undeclared` (`conftest._undeclared_mark`): a deployment that holds
+                # a mirror refuses an undeclared `memory.search`.
+                if declared := os.environ.get(_session_protection.ENV):
+                    env[_session_protection.ENV] = declared
                 return subprocess.run(
                     [sys.executable, "-m", "loom", "history", command, *argv],
                     env=env,
@@ -532,7 +565,8 @@ class Store:
         known_as_of: Instant = None,
     ) -> dict[str, Any]:
         """The read of one key through `surface`. The command line prints the coverage
-        sentence as its first line, and the text an MCP client reads starts with it."""
+        sentence as its first line, and the text an MCP client reads starts with it, after
+        the sentence that says where a read that found nothing looked."""
         if surface == "api":
             return await self.get(place, key, as_of, known_as_of)
         if surface == "sdk":
@@ -551,7 +585,8 @@ class Store:
         arguments = {**self.key(place, key), **when}
         result = await self.mcp("loom_memory_get", arguments)
         out = result["structuredContent"]
-        assert result["content"][0]["text"].startswith(covered(out)["summary"]), result
+        lead = "\n".join(filter(None, [out.get("searched"), covered(out)["summary"]]))
+        assert result["content"][0]["text"].startswith(lead), result
         generic = await self.mcp("loom_op", {"op": "memory.get", "arguments": arguments})
         assert said(generic["structuredContent"]) == said(out), generic
         return dict(out)

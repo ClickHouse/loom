@@ -32,6 +32,7 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
+from server.code.domain.extract.go_implementors import struct_embeds
 from server.code.domain.extract.treesitter import ParsedFile, Symbol, node_text
 
 _EMBED_RE = re.compile(
@@ -46,14 +47,6 @@ EMBED_CONFIDENCE = 0.9
 REGISTER_CONFIDENCE = 0.8
 
 NameTable = dict[str, list[tuple[str, str, str]]]
-
-
-def _embeds_of(sig: str) -> list[str]:
-    """The embedded types a struct signature lists (`type T struct{+a.B,+C}`)."""
-    if "struct{" not in sig:
-        return []
-    inner = sig[sig.index("struct{") + len("struct{") :].rstrip("}")
-    return [p[1:] for p in inner.split(",") if p.startswith("+")]
 
 
 def _service_of_embed(embed: str, *, strict: bool) -> str:
@@ -90,7 +83,7 @@ def implementing_structs_qualified(pf: ParsedFile) -> dict[str, tuple[str, float
         if s.kind != "struct":
             continue
         for strict in (True, False):
-            for e in _embeds_of(s.signature):
+            for e in struct_embeds(s.signature):
                 svc = _service_of_embed(e, strict=strict)
                 if svc:
                     out[s.qualified_name] = (svc, EMBED_CONFIDENCE, _qualifier(e))

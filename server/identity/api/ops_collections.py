@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from server.core.per_item_scope import LIMIT_NAMES
 from server.identity.api.models_collections import (
     CollectionBudgetSetInput,
     CollectionBudgetSetOutput,
@@ -15,9 +16,13 @@ from server.identity.api.models_collections import (
     CollectionListOutput,
     CollectionMoveInput,
     CollectionMoveOutput,
+    CollectionSettingsSetInput,
+    CollectionSettingsSetOutput,
 )
+from server.identity.app.attribution_settings import audit_subject as attribution_audit_subject
 from server.identity.app.collection_budgets import handle_collection_budget_set
 from server.identity.app.collection_document_rules import handle_collection_document_rules_set
+from server.identity.app.collection_settings import handle_collection_settings_set
 from server.identity.app.collections import (
     create_audit_namespace,
     create_audit_subject,
@@ -26,7 +31,17 @@ from server.identity.app.collections import (
     handle_collection_list,
     handle_collection_move,
 )
+from server.identity.app.label_settings import person_fields as settings_person_fields
 from server.operations.base import PUBLISHER_WAIT_TIMEOUT_S, Operation, Role
+
+
+def _settings_person_fields(input: CollectionSettingsSetInput) -> tuple[str, ...]:
+    """The fields of a settings change only a person sends, which MCP refuses: the
+    attribution opt-out lists and the label fields (`label_settings.person_fields`), and
+    the per-item limits, which bind agents."""
+    limits = tuple(name for name in LIMIT_NAMES if getattr(input, name) is not None)
+    return settings_person_fields(input) + limits
+
 
 collection_create = Operation(
     name="collection.create",
@@ -42,8 +57,8 @@ collection_create = Operation(
     audit_subject=create_audit_subject,
     audit_namespace=create_audit_namespace,
     skip_namespace_authz=True,
-    # A scoped token is gated on its best namespace role, not refused for
-    # naming no namespace; the handler checks the parent through its claim.
+    # The handler checks the parent, and a scoped token's map must name the new
+    # collection at writer.
     deployment_scoped=True,
 )
 
@@ -68,6 +83,19 @@ collection_budget_set = Operation(
     idempotent=True,
     required_role=Role.ADMIN,
     audit=True,
+)
+
+collection_settings_set = Operation(
+    name="collection.settings_set",
+    maturity="experimental",
+    input_model=CollectionSettingsSetInput,
+    output_model=CollectionSettingsSetOutput,
+    handler=handle_collection_settings_set,
+    idempotent=True,
+    required_role=Role.ADMIN,
+    audit=True,
+    audit_subject=attribution_audit_subject,
+    person_fields=_settings_person_fields,
 )
 
 collection_document_rules_set = Operation(
@@ -113,6 +141,7 @@ OPERATIONS: list[Operation] = [
     collection_budget_set,
     collection_create,
     collection_document_rules_set,
+    collection_settings_set,
     collection_move,
     collection_list,
     collection_delete,

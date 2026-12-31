@@ -42,6 +42,7 @@ from server.core.ttl_cache import clear_all
 from server.observability import degradations
 from server.observability.budget_shape import current_budget_shape
 from tests.unit import test_code_structural_verdicts as verdicts
+from tests.unit.code_fixtures import RepairState
 from tests.unit.test_code_structural_verdicts import (  # noqa: F401 — the fixture pins org/ns
     _impact,
     _intel_on,
@@ -261,15 +262,11 @@ def world(monkeypatch: pytest.MonkeyPatch) -> None:
     async def listing_gates(auth: Any, org: str, namespaces: Any = None) -> dict[str, Any]:
         return {ns: (None if ns == "secret" else True) for ns in namespaces or ()}
 
-    async def scope_refusal(message: str, *a: Any) -> AuthInsufficientError:
-        return AuthInsufficientError(message)
-
     def repositories(org: str, members: Any) -> dict[str, tuple[str, str]]:
         return {m: REPOS[m] for m in members if m in REPOS}
 
     monkeypatch.setattr(group_store, "groups_of_org", groups_of_org)
     monkeypatch.setattr(repos, "listing_gates", listing_gates)
-    monkeypatch.setattr(groups, "scope_refusal", scope_refusal)
     monkeypatch.setattr(cross_repo, "_repositories", repositories)
     for cache in (
         groups._ORG_GROUPS,
@@ -1756,7 +1753,7 @@ async def test_a_group_call_prices_the_group_shape() -> None:
 # ---- the ops --------------------------------------------------------------------------
 
 
-class _CallersRepo(_Repo):
+class _CallersRepo(RepairState, _Repo):
     """The walk's reads for one seed with no caller, beside the leg's."""
 
     async def symbols_by_name(self, org: str, ns: str, name: str, limit: int = 10) -> list[Any]:

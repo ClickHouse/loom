@@ -5,8 +5,8 @@ the legal-hold unit tests.
 app calls, the source list, the holds lease, the namespace's directory row, the fleet
 check, the writing principal, the latest source row and the decision counts a release
 preview reads. Coverage is computed in Python from the documents' head tags, as the SQL
-computes it from `loom.documents FINAL`; a deferred record is also covered by the source
-it names.
+computes it from `loom.documents FINAL`, and from a repository document's address; a
+deferred record is also covered by the source it names.
 """
 
 from __future__ import annotations
@@ -22,6 +22,7 @@ from typing import Any
 import pytest
 
 from server.auth import authz, machines
+from server.code.domain.index.repo_documents import rid_of
 from server.core import leases
 from server.knowledge.app import legal_holds
 from server.knowledge.app import sources as sources_app
@@ -61,11 +62,14 @@ class HoldsWorld:
     sources: dict[tuple[str, str], list[SimpleNamespace]] = field(default_factory=dict)
     retention: dict[tuple[str, str], int] = field(default_factory=dict)
     writes: list[dict[str, Any]] = field(default_factory=list)
+    recorded: list[dict[str, Any]] = field(default_factory=list)  # rows handed to the record
     leases_taken: list[str] = field(default_factory=list)
     directory_rows: list[tuple[str, str]] = field(default_factory=list)
     lease_busy: bool = False
     fleet: bool = True
+    fleet_short: set[int] = field(default_factory=set)  # migrations a server has not reached
     fleet_reads: list[int] = field(default_factory=list)  # the migration each read asked for
+    mirrors: dict[str, str] = field(default_factory=dict)  # mirror -> its namespace
     admin: bool = True
     unreadable: bool = False
     hidden: set[str] = field(default_factory=set)  # what the org-wide view may not read
@@ -85,7 +89,13 @@ class HoldsWorld:
         self.docs.setdefault((ORG, ns), {})[uri] = Doc(tags, title, **kw)
 
     def source(
-        self, name: str, *, ns: str = NS, mode: str = "shared", access: str = "namespace"
+        self,
+        name: str,
+        *,
+        ns: str = NS,
+        mode: str = "shared",
+        access: str = "namespace",
+        kind: str = "",
     ) -> None:
         self.sources.setdefault((ORG, ns), []).append(
             SimpleNamespace(
@@ -97,7 +107,7 @@ class HoldsWorld:
                 access=access,
                 worker_subject="",
                 worker_history=None,
-                kind="slack" if mode != "worker" else "mcp",
+                kind=kind or ("slack" if mode != "worker" else "mcp"),
                 active=True,
             )
         )
@@ -176,8 +186,10 @@ class HoldsWorld:
             if keys is not None and f"{kind}:{value}" not in keys:
                 continue
             for uri, d in self.docs.get((ORG, ns), {}).items():
-                if (kind == "source" and value in source_names_of(d.tags)) or (
-                    kind == "document" and uri == value
+                if (
+                    (kind == "source" and value in source_names_of(d.tags))
+                    or (kind == "document" and uri == value)
+                    or (kind == "repository" and rid_of(uri) == value)
                 ):
                     out.add(uri)
         return out
@@ -191,6 +203,8 @@ class HoldsWorld:
             if keys is not None and f"{kind}:{value}" not in keys:
                 continue
             if kind == "document" and value == w.uri:
+                return True
+            if kind == "repository" and rid_of(w.uri) == value:
                 return True
             if kind == "source" and (value in names or value == w.source_name):
                 return True
@@ -219,8 +233,10 @@ class HoldsWorld:
         if self.unreadable:
             raise ConnectionError("clickhouse is down")
 
-    async def active_rows(self, org: str, ns: str) -> list[dict[str, Any]]:
+    async def active_rows(self, org: str, ns: str, **_: Any) -> list[dict[str, Any]]:
+        """A mirror's are those of its namespace: it holds none of its own."""
         self._check()
+        ns = self.mirrors.get(ns, ns)
         return [dict(r) for r in self.heads(ns).values() if r["state"] == "active"]
 
     async def active_rows_in(self, org: str, namespaces: Sequence[str]) -> list[dict[str, Any]]:
@@ -250,6 +266,9 @@ class HoldsWorld:
         self.rows.append(dict(row))
         self.writes.append(dict(row))
 
+    async def record(self, rows: Sequence[dict[str, Any]]) -> None:
+        self.recorded.extend(dict(r) for r in rows)
+
     async def marked_candidates(self, org: str, ns: str, cut: datetime) -> list[dict[str, Any]]:
         return [
             dict(r)
@@ -257,7 +276,7 @@ class HoldsWorld:
             if r["state"] == "active" and r["erased_at"] is None and r["placed_at"] <= cut
         ]
 
-    async def source_tags_of(self, org: str, ns: str, uris: list[str]) -> dict[str, Any]:
+    async def source_tags_of(self, org: str, ns: str, uris: list[str], **_: Any) -> dict[str, Any]:
         self._check()
         docs = self.docs.get((ORG, ns), {})
         return {u: (source_names_of(docs[u].tags), docs[u].title) for u in uris if u in docs}
@@ -446,6 +465,23 @@ class HoldsWorld:
                     out.append(dict(r))
         return out[: limit + 1]
 
+    async def repository_counts(self, org: str, ns: str, rids: list[str]) -> dict[str, int]:
+        out: dict[str, int] = {}
+        for uri in self.docs.get((ORG, ns), {}):
+            if (rid := rid_of(uri)) in rids:
+                out[rid] = out.get(rid, 0) + 1
+        return out
+
+    async def page_repository_counts(
+        self, org: str, holds: Sequence[tuple[str, int]]
+    ) -> dict[tuple[str, str], int]:
+        out: dict[tuple[str, str], int] = {}
+        for ns, no in holds:
+            rids = [v for k, v, _ in self.head(no, ns)["targets"] if k == "repository"]
+            for rid, n in (await self.repository_counts(org, ns, rids)).items():
+                out[(ns, rid)] = n
+        return out
+
     async def document_rows(self, org: str, namespaces: list[str]) -> dict[str, int]:
         return {ns: len(self.docs.get((ORG, ns), {})) for ns in namespaces}
 
@@ -497,7 +533,7 @@ class HoldsWorld:
 
     async def fleet_at(self, ch: Any, migration: int) -> bool:
         self.fleet_reads.append(migration)
-        return self.fleet
+        return self.fleet and migration not in self.fleet_short
 
     async def row_reach(self, org: str, ns: str, role: Any = None) -> bool:
         return self.admin
@@ -541,6 +577,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> HoldsWorld:
         "deferred_on_document_targets",
         "deferred_causes",
         "held_count_of_source",
+        "repository_counts",
+        "page_repository_counts",
     ):
         monkeypatch.setattr(store, name, _counted(w, name, getattr(w, name)))
     for name in ("list_sources", "active_sources_in", "latest_source"):
@@ -553,6 +591,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> HoldsWorld:
         "document_addresses_in",
         _counted(w, "document_addresses_in", w.document_addresses_in),
     )
+    monkeypatch.setattr(store, "record", w.record)  # not a statement of its own count
     monkeypatch.setattr(leases, "cluster_lease", w.cluster_lease)
     monkeypatch.setattr(legal_holds, "account_change", w.account_change)
     monkeypatch.setattr(machines, "fleet_at", w.fleet_at)

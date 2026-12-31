@@ -49,15 +49,20 @@ if [[ -n "${SCIP_TS_PROJECTS:-}" ]]; then
   read -r -a PROJECTS <<<"$SCIP_TS_PROJECTS"
   WORKSPACES=""   # every target below has a tsconfig; inference would write one into the tree
   SCIP_TS_PATHS=0 # the dist-export rewrite is for an unbuilt workspace, not named projects
-elif "$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" discover "$CHECKOUT" >"$WORK/discovered" \
-  && [[ -s "$WORK/discovered" ]]; then
-  # umbrella root tsconfig: index member projects instead of loading the root.
-  # One NUL-terminated path per record (a member directory may contain a space, a tab
-  # or a newline, and none of them is a record break). SCIP_TS_PATHS stays as
-  # configured: the rewrite lands in the config each member is indexed through, and in
-  # an unbuilt workspace it resolves imports between members.
-  mapfile -t -d '' PROJECTS <"$WORK/discovered"
-  WORKSPACES=""
+else
+  # The compiler reads the projects (scip-typescript ships it): a pass that cannot
+  # read it stops here with that message, `set -e` and no member list to fall back on.
+  "$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" discover --tree "$WORK/tree.json" "$CHECKOUT" \
+    >"$WORK/discovered"
+  if [[ -s "$WORK/discovered" ]]; then
+    # umbrella root tsconfig: index member projects instead of loading the root.
+    # One NUL-terminated path per record (a member directory may contain a space, a tab
+    # or a newline, and none of them is a record break). SCIP_TS_PATHS stays as
+    # configured: the rewrite lands in the config each member is indexed through, and in
+    # an unbuilt workspace it resolves imports between members.
+    mapfile -t -d '' PROJECTS <"$WORK/discovered"
+    WORKSPACES=""
+  fi
 fi
 # Ownership uses the full discovered set even when a delta indexes a subset,
 # so a root-level tsconfig cannot keep documents a more specific member owns.
@@ -198,14 +203,19 @@ JSONEOF
       paths_rewrite "${configs[@]}"
     fi
   fi
-  local ws=() yarn_env=() modern_yarn lock
+  local ws=() ws_env=() modern_yarn lock
   [[ -n "$WORKSPACES" ]] && ws=("$WORKSPACES")
+  # scip-typescript lists a pnpm workspace by running `pnpm ls` with no flag;
+  # keep the shipped pnpm from fetching whatever version packageManager pins.
+  if [[ "$WORKSPACES" == --pnpm-workspaces ]]; then
+    ws_env+=(pnpm_config_pm_on_fail=ignore)
+  fi
   # scip-typescript lists a yarn workspace by running `yarn`, and neither Yarn may run the
   # repository's own Yarn binary. Yarn classic refuses a tree pinning a modern Yarn, so a
   # modern lockfile is listed with the shipped `yarn-modern`, under an rc name taken from
   # WORK's random suffix, which the repository cannot commit.
   if [[ "$WORKSPACES" == --yarn-workspaces ]]; then
-    yarn_env+=(YARN_IGNORE_PATH=1)
+    ws_env+=(YARN_IGNORE_PATH=1)
     # A regular yarn.lock that holds `__metadata:`; a link is listed as classic.
     lock="$CHECKOUT/yarn.lock"
     if [[ -f "$lock" && ! -L "$lock" ]] && grep -qF '__metadata:' "$lock"; then
@@ -219,8 +229,8 @@ JSONEOF
       fi
       mkdir -p "$WORK/modern-yarn"
       ln -sf "$modern_yarn" "$WORK/modern-yarn/yarn"
-      yarn_env+=(PATH="$WORK/modern-yarn:$PATH" YARN_RC_FILENAME=".loom-indexer-${WORK##*/}.yml")
-      yarn_env+=(YARN_ENABLE_TELEMETRY=0)
+      ws_env+=(PATH="$WORK/modern-yarn:$PATH" YARN_RC_FILENAME=".loom-indexer-${WORK##*/}.yml")
+      ws_env+=(YARN_ENABLE_TELEMETRY=0)
     fi
   fi
   if [[ ${#targets[@]} -eq 0 ]]; then
@@ -232,7 +242,7 @@ JSONEOF
     if [[ ${#ALL_PROJECTS[@]} -eq 0 ]]; then
       (
         # A subshell, not `env`: env would read a binary path holding `=` as a variable.
-        [[ ${#yarn_env[@]} -eq 0 ]] || export "${yarn_env[@]}"
+        [[ ${#ws_env[@]} -eq 0 ]] || export "${ws_env[@]}"
         NODE_OPTIONS="--max-old-space-size=$NODE_HEAP_MB" \
           "$SCIP_TYPESCRIPT" index "${ws[@]}" --output "$WORK/index.scip" >&2
       )
@@ -259,7 +269,7 @@ JSONEOF
   # member's merge reads — is not one member's to lose, so its failure fails the
   # pass. With SCIP_STOP_ON_FAILED_DOCUMENT=1, a member killed by a signal, or a
   # pass whose every member failed, the pass fails too.
-  local kind run own excl arg i runs=() owns=() exclusive=() parts=() merge_args=() known_args=() t rc
+  local kind run own excl arg i runs=() owns=() exclusive=() emitters=() parts=() merge_args=() known_args=() t rc
   local -a pair_run=() pair_member=() failed_runs=() run_ok=()
   for t in "${ALL_PROJECTS[@]}"; do
     known_args+=(--known-project "$t")
@@ -268,8 +278,10 @@ JSONEOF
   # directory is a path, and a tab in it is a byte of the name. A tab-separated plan cut
   # `packages/li<TAB>b` at the tab, the indexer ran `packages/li`, and the delta left
   # without a skip record for the member whose rows the worker then retired.
-  "$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" plan "$CHECKOUT" "${known_args[@]}" \
-    -- "${targets[@]}" >"$WORK/plan" || exit $?
+  # The options come first: argparse in some Python 3.12 releases reads the targets as
+  # empty at the checkout when an option stands between the two, and then refuses them.
+  "$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" plan --tree "$WORK/tree.json" \
+    "${known_args[@]}" -- "$CHECKOUT" "${targets[@]}" >"$WORK/plan" || exit $?
   while IFS= read -r -d '' kind; do
     case "$kind" in
       config)
@@ -284,6 +296,13 @@ JSONEOF
         runs[run]=$arg
         owns[run]=$own
         exclusive[run]=$excl
+        ;;
+      emitter)
+        # The project that actually emitted a run's documents, when a merge
+        # pair follows another member's reference walk into it.
+        plan_field run "an emitter record"
+        plan_field arg "an emitter record"
+        emitters[run]=$arg
         ;;
       merge)
         # One merge input per (run, member) pair: the merge keeps the documents
@@ -354,6 +373,7 @@ JSONEOF
       *" ${pair_run[i]} "*) continue ;;
     esac
     merge_args+=(--project "${pair_member[i]}")
+    merge_args+=(--emitter "${emitters[${pair_run[i]}]:-${pair_member[i]}}")
     parts+=("$WORK/index.part.${pair_run[i]}.scip")
   done
   if [[ ${#failed_runs[@]} -gt 0 ]]; then
@@ -383,6 +403,7 @@ JSONEOF
   # Always merge so a member's run that followed project references also
   # drops documents it does not own.
   "$PYTHON" "$HARNESS_DIR/scip_merge_indexes.py" --output "$WORK/index.scip" \
+    --checkout "$CHECKOUT" --tree "$WORK/tree.json" \
     "${merge_args[@]}" "${known_args[@]}" "${parts[@]}"
 }
 
@@ -401,7 +422,8 @@ if [[ "$BASE" != "--full" ]]; then
     [[ -s "$WORK/project-window/changed.txt" ]] && filter_args+=(--changed-file-list "$WORK/project-window/changed.txt")
     [[ -s "$WORK/project-window/deleted.txt" ]] && filter_args+=(--deleted-file-list "$WORK/project-window/deleted.txt")
     "$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" filter "${filter_args[@]}" \
-      --base-rev "$BASE" --checkout "$CHECKOUT" -- "${PROJECTS[@]}" >"$WORK/filtered"
+      --base-rev "$BASE" --checkout "$CHECKOUT" --tree "$WORK/tree.json" \
+      -- "${PROJECTS[@]}" >"$WORK/filtered"
     if [[ -s "$WORK/filtered" ]]; then
       mapfile -t -d '' PROJECTS <"$WORK/filtered"
     else
@@ -418,7 +440,7 @@ if [[ "$BASE" != "--full" ]]; then
     # anyone.
     if [[ ${#PROJECTS[@]} -gt 0 ]] \
       && "$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" has-config "${filter_args[@]}" \
-        --checkout "$CHECKOUT" -- "${PROJECTS[@]}"; then
+        --checkout "$CHECKOUT" --tree "$WORK/tree.json" -- "${PROJECTS[@]}"; then
       CONFIG_ONLY_REBUILD=1
     fi
   fi

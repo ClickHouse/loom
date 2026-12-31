@@ -14,8 +14,9 @@ The timings, all from the TTL T (`supervisor_lease_ttl_s`, `lease_config`):
   renew   every T/6; a failed renewal is retried every T/12
   lose    T/2 after the last renewal that landed was sent: the workers stop,
           even while a renewal call is still blocked (`keep_lease`'s deadline)
-  drain   T/6: in-process workers get that long, and a workers child is
-          killed then (`child.py`), so the workers are stopped by 2T/3
+  drain   T/6: a workers child is killed then (`child.py`), so its workers are
+          stopped by 2T/3; in-process workers are cancelled again then and
+          awaited until they end, with a warning
   expiry  T after the server stamped that renewal; only then can another
           process take over, so T/3 is the margin
 
@@ -55,11 +56,15 @@ A process whose workers cannot start gives the lease up (`give_up`) and
 contends again GIVE_UP_COOLDOWN_S later.
 
 In Postgres mode a workers pod (`runs_shards`, set by its lifespan) also runs the sharded
-workers (`WorkerSpec.sharded`), the code workers whose work is per entry and reads the
-entry's mirror, whether or not it holds the lease: each runs over the code entries the pod
-owns (`server.code.app.index.shards`), under each entry's or repository's lease or with
-writes a second run repeats harmlessly, not under this one, and stops only while the pod
-stands aside (`stand_aside_reason`). Every other worker stays with the holder.
+workers (`WorkerSpec.sharded`), whether or not it holds the lease: the code workers whose
+work is per entry and reads the entry's mirror, each over the code entries the pod owns
+(`server.code.app.index.shards`), and the document source sync, each turn under its
+source's lease. They run under each entry's, repository's or source's lease or with writes
+a second run repeats harmlessly, not under this one, and stop only while the pod stands
+aside (`stand_aside_reason`). The shipment apply is sharded too: it claims the
+`code_paths` jobs of its shard group's namespaces, each under the job's own lease. Every
+other worker, and the deployment-wide part of a sharded one (`runs_deployment_part`), stays
+with the holder.
 
 Modes (`LOOM_BACKGROUND_WORKERS`, as `settings.workers_mode()` resolves it):
   auto  — contend for the lease (default); `off` outside the deployment
@@ -357,6 +362,7 @@ def stand_aside_reason() -> str:
     """Why this process must not run the deployment's workers now ('' when it may)."""
     if readiness.draining():
         return "this process is draining"
+    # `?include=workers` shows the reason without a token: the lines name no host.
     if found := deployment_config.drift():
         return "configuration differs from the deployment's: " + "; ".join(found)
     if reason := cell.gate_reason():
@@ -383,10 +389,10 @@ def serve_shards() -> None:
 
 
 def runs_shards() -> bool:
-    """Whether this process runs the sharded workers (`WorkerSpec.sharded`) over the code
-    entries it owns whether or not it leads: a workers pod in Postgres mode whose lifespan
-    called `serve_shards`. Never ClickHouse-only, where the leader runs every entry, and
-    never in a CLI process."""
+    """Whether this process runs the sharded workers (`WorkerSpec.sharded`) whether or not
+    it leads: a workers pod in Postgres mode whose lifespan called `serve_shards`. Never
+    ClickHouse-only, where the leader runs every entry and every source, and never in a CLI
+    process."""
     return _SHARDS
 
 
@@ -615,7 +621,9 @@ async def decide_supervisor(mode: str) -> SupervisorLease:
 
 
 def drain_timeout_s() -> float:
-    """How long a holder that lost the lease waits for its workers (T/6)."""
+    """How long a holder that lost the lease gives its workers to stop (T/6, at most 10 s):
+    a workers child is killed then, and in-process workers are cancelled again and awaited
+    until they end."""
     return min(10.0, float(settings.supervisor_lease_ttl_s) / 6)
 
 
@@ -730,9 +738,9 @@ async def _stop(on_lost: Callable[[], Awaitable[None]]) -> None:
 
 
 async def shutdown(lease: SupervisorLease, supervisor: Any) -> None:
-    """Stop the workers whatever `held` says (one that did not drain after a
-    lost lease still runs; a no-op when none do), then give the lease up, even
-    when the shutdown budget cuts the stop short (a workers child is killed then)."""
+    """Stop the workers whatever `held` says (a workers pod's sharded workers run on
+    after a lost lease; a no-op when none run), then give the lease up, even when the
+    shutdown budget cuts the stop short (a workers child is killed then)."""
     try:
         await supervisor.stop_all(drain_timeout_s=drain_timeout_s())
     finally:
@@ -770,6 +778,20 @@ def current() -> WorkersLease | None:
     return _CURRENT
 
 
+def lost_workers_lease() -> bool:
+    """Whether this process no longer runs the deployment's passes under the workers'
+    lease: its lease is not fresh (a holder whose renewals lapsed, a workers child past its
+    parent's deadline), or it is a `SupervisorLease` not held, whose `fresh` has no
+    deadline outside `auto` (`on` with the cell gate shut, `off`). A gauge reader then
+    drops this process's last readings: the holder's are the ones that count. A workers
+    child never holds the lease, and runs the passes while its parent's is fresh. False
+    with no lease set. No store call."""
+    lease = current()
+    if lease is None:
+        return False
+    return not lease.fresh() or (isinstance(lease, SupervisorLease) and not lease.held)
+
+
 def leads_deployment() -> bool:
     """This process runs the deployment's workers, so the leader's duties too:
     the retention ALTERs, the tracker namespace rows, the published
@@ -789,6 +811,15 @@ def leading_term() -> Term | None:
     if pg.enabled() and not lease.fresh():
         return None
     return lease.term()
+
+
+def runs_deployment_part() -> bool:
+    """Whether this process runs the deployment-wide part of a sharded worker, what one
+    process does for every pod (the history walk, the retirements of removed sources):
+    every process where the sharded workers run with the leader alone (`runs_shards`), and
+    among the workers pods the one leading on a fresh lease (`leading_term`). A holder
+    whose renewals lapsed, which another pod may have replaced, runs none. No store call."""
+    return not runs_shards() or leading_term() is not None
 
 
 def advertised_lease() -> str:
@@ -813,9 +844,11 @@ __all__ = [
     "lease_config",
     "leading_term",
     "leads_deployment",
+    "lost_workers_lease",
     "newer_build",
     "read_holder",
     "row_call_timeout_s",
+    "runs_deployment_part",
     "runs_shards",
     "serve_shards",
     "set_current",

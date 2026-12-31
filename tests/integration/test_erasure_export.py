@@ -5,7 +5,8 @@ Verifies:
     messages + agent_events + audit_log; other users excluded.
   - namespace scope returns the namespace's memory + knowledge chunks +
     agent_events + audit_log; other namespaces excluded.
-  - empty subject → empty sections, every count 0.
+  - namespace_list scope returns the rows of each namespace it names.
+  - empty subject → empty sections, the read receipts too, every count 0.
   - tombstoned rows included by default; excluded when include_tombstoned=False.
   - The export itself emits an erasure.exported audit row.
   - section_limit truncation flag.
@@ -24,6 +25,8 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "sdk" / "python"))
 sys.path.insert(0, str(ROOT))
 
+ORG = "export-test-org"  # the seeded token's org (tests/conftest.py)
+
 
 # ch_client fixture comes from tests/conftest.py (env-aware so Cloud runs work)
 
@@ -34,11 +37,9 @@ async def admin_agent(control_plane_url: str, mint_test_token):
 
     ns = f"exp-{uuid.uuid4().hex[:6]}"
     # A subject export spans every namespace of the org, so it needs org admin.
-    tok = mint_test_token(
-        org="export-test-org", namespaces=["*"], roles=["org_admin", "admin", "writer"]
-    )
+    tok = mint_test_token(org=ORG, namespaces=["*"], roles=["org_admin", "admin", "writer"])
     async with Agent(
-        org="export-test-org",
+        org=ORG,
         namespace=ns,
         agent="platform-admin",
         base_url=control_plane_url,
@@ -62,7 +63,7 @@ async def test_export_user_id_returns_user_memory_only(admin_agent) -> None:
     bob = f"bob-{uuid.uuid4().hex[:6]}"
 
     async with Agent(
-        org="export-test-org",
+        org=ORG,
         namespace=ns,
         agent="writer",
         base_url=admin_agent.transport._base_url,
@@ -99,11 +100,13 @@ async def test_export_user_id_empty_subject_returns_empty_sections(admin_agent) 
         "conversation_threads",
         "agent_events",
         "audit_log",
+        "read_receipts",
     )
     assert archive["counts"] == dict.fromkeys(sections, 0)
     for section in sections:
         assert archive[section]["rows"] == []
         assert archive[section]["truncated"] is False
+        assert archive[section]["next"] is None
 
 
 @pytest.mark.asyncio
@@ -115,7 +118,7 @@ async def test_export_user_id_excludes_tombstoned_when_requested(admin_agent) ->
     user = f"erin-{uuid.uuid4().hex[:6]}"
 
     async with Agent(
-        org="export-test-org",
+        org=ORG,
         namespace=ns,
         agent="writer",
         base_url=admin_agent.transport._base_url,
@@ -146,7 +149,7 @@ async def test_export_user_id_includes_agent_events(admin_agent, ch_client) -> N
     user = f"frank-{uuid.uuid4().hex[:6]}"
 
     async with Agent(
-        org="export-test-org",
+        org=ORG,
         namespace=ns,
         agent="writer",
         base_url=admin_agent.transport._base_url,
@@ -276,7 +279,7 @@ async def test_export_namespace_returns_chunks_and_memory(admin_agent) -> None:
 
     ns = admin_agent.namespace
     async with Agent(
-        org="export-test-org",
+        org=ORG,
         namespace=ns,
         agent="writer",
         base_url=admin_agent.transport._base_url,
@@ -308,7 +311,7 @@ async def test_export_namespace_isolated_from_other_namespaces(admin_agent) -> N
     other_ns = f"other-{uuid.uuid4().hex[:6]}"
 
     async with Agent(
-        org="export-test-org",
+        org=ORG,
         namespace=target_ns,
         agent="writer",
         base_url=admin_agent.transport._base_url,
@@ -316,7 +319,7 @@ async def test_export_namespace_isolated_from_other_namespaces(admin_agent) -> N
         await w.memory.set("in_target", 1, memory_type="semantic")
 
     async with Agent(
-        org="export-test-org",
+        org=ORG,
         namespace=other_ns,
         agent="writer",
         base_url=admin_agent.transport._base_url,
@@ -327,6 +330,36 @@ async def test_export_namespace_isolated_from_other_namespaces(admin_agent) -> N
     keys = {r["memory_key"] for r in archive["memory"]["rows"]}
     assert "in_target" in keys
     assert "in_other" not in keys
+
+
+@pytest.mark.asyncio
+async def test_export_namespace_list_returns_each_named_namespace(admin_agent) -> None:
+    """A namespace list exports the rows of every namespace it names, in either form the
+    erasure takes, and none of a namespace it leaves out."""
+    import json
+
+    from loom import Agent
+
+    names = [f"list-a-{uuid.uuid4().hex[:6]}", f"list-b-{uuid.uuid4().hex[:6]}"]
+    left_out = f"list-c-{uuid.uuid4().hex[:6]}"
+    for ns in (*names, left_out):
+        async with Agent(
+            org=ORG,
+            namespace=ns,
+            agent="writer",
+            base_url=admin_agent.transport._base_url,
+        ) as w:
+            await w.memory.set(f"in_{ns}", 1, memory_type="semantic")
+
+    for scope_value in (json.dumps(names), json.dumps({"namespaces": names})):
+        archive = await admin_agent.erasure.export(
+            scope_type="namespace_list", scope_value=scope_value, requester="ops@x.com"
+        )
+        keys = {r["memory_key"] for r in archive["memory"]["rows"]}
+        assert keys == {f"in_{ns}" for ns in names}
+        assert archive["counts"]["memory"] == 2
+        # Events land after a flush; whatever has landed is of the named namespaces.
+        assert {r["namespace"] for r in archive["agent_events"]["rows"]} <= set(names)
 
 
 # ============================================================
@@ -366,7 +399,7 @@ async def test_export_section_limit_marks_truncated(admin_agent) -> None:
     user = f"chatty-{uuid.uuid4().hex[:6]}"
 
     async with Agent(
-        org="export-test-org",
+        org=ORG,
         namespace=ns,
         agent="writer",
         base_url=admin_agent.transport._base_url,

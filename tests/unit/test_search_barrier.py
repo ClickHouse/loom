@@ -9,6 +9,7 @@ confirm."""
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import Awaitable, Callable
 from contextlib import ExitStack
 from types import SimpleNamespace
@@ -20,11 +21,13 @@ from server.core import pg, unconfirmed
 from server.core.ch import query_settings, sequential_reads_active
 from server.memory.api.models_crud import MemoryListInput
 from server.memory.api.models_lifecycle import MemoryDefinitionsDisputesInput
+from server.memory.api.models_profile import ProfileStructuredInput
 from server.memory.app import (
     blacklist_sweep,
     definition_disputes,
     namespace_rollback,
     past_time,
+    profile_schema,
     query,
 )
 from server.memory.app.search import pg_validation
@@ -158,6 +161,12 @@ _CALLERS = [
         id="definitions.disputes",
     ),
     pytest.param(
+        lambda: profile_schema.handle_profile_structured(
+            ProfileStructuredInput(org="o", namespace="n", agent="a", user_id="u")
+        ),
+        id="profile.structured",
+    ),
+    pytest.param(
         lambda: namespace_rollback.wait_published("o", "n", documents=True), id="rollback"
     ),
     pytest.param(lambda: past_time._admit("o", "n"), id="past_time"),
@@ -182,13 +191,19 @@ async def test_each_caller_waits_through_the_owed_deliveries_barrier(
     fake: _PG, monkeypatch: pytest.MonkeyPatch, caller: Callable[[], Awaitable[Any]]
 ) -> None:
     """These callers read sequentially whatever the barrier says. Their first Postgres
-    statement is a search's barrier, over the deliveries still owed."""
+    statement is the barrier's, over the deliveries still owed."""
 
     async def _fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
         fake.calls.append((sql, args))
         raise _Stopped
 
+    async def _schema(org: str, namespace: str) -> dict[str, Any]:
+        zone = {"type": "string", "description": "the user's time zone"}
+        shape = {"type": "object", "properties": {"timezone": zone}}
+        return {"schema_json": json.dumps(shape), "schema_sha256": "s"}
+
     monkeypatch.setattr(pg, "fetch", _fetch)
+    monkeypatch.setattr(profile_schema.repo, "get", _schema)
     with pytest.raises(_Stopped):
         await caller()
     ((sql, _),) = fake.calls
@@ -226,7 +241,7 @@ async def test_a_search_after_a_write_a_replica_lacks_launches_its_term_leg_sequ
     from server.memory.api.models_search import MemorySearchInput
     from server.memory.app.search import handler, term_leg
 
-    _gap(monkeypatch, pg_memory.Gap({}, {}, [], 7))
+    _gap(monkeypatch, pg_memory.Gap({}, {}, [], {"n": 7}, frozenset({"n"})))
     seen: list[Any] = []
 
     async def _leg() -> None:
@@ -306,7 +321,7 @@ async def test_a_write_that_parks_during_the_wait_is_named(
     from server.memory.app.search import term_leg
 
     monkeypatch.setattr(term_leg, "launch", lambda *_: None)
-    _gap(monkeypatch, pg_memory.Gap({}, {"m": 4}, [], 0))
+    _gap(monkeypatch, pg_memory.Gap({}, {"m": 4}, []))
     fake.value = parked
     degradations.begin()
     await _search_admit()

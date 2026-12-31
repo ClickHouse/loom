@@ -6,17 +6,18 @@ read and write.
 A result set records, for one exact content of a memory key, the outcome of every case
 of one suite revision with the candidate and, when sent, on the published state. The
 state is derived from the newest set's counts on every read and is never stored. No
-evidence is no verdict: a case that could not run and an absent set read `missing`,
-never `satisfied`."""
+evidence is no verdict: a case that could not run, a case whose pinned evidence drifted
+and an absent set read `missing`, never `satisfied`."""
 
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Literal
+from typing import Any, Final, Literal
 
 from server.core.errors import ValidationError
+from server.core.judge_fingerprint import FINGERPRINT_RE
 
 SetState = Literal["satisfied", "failed", "missing"]
 State = Literal["satisfied", "failed", "missing", "outdated"]
@@ -25,28 +26,57 @@ Change = Literal["fixed", "regressed", "same", "unavailable", "no_baseline"]
 # The pairs of a set's `config`: what a runner may name, and how much it may say.
 _CONFIG_KEY = re.compile(r"[a-z0-9_]{1,32}")
 _CONFIG_VALUE_MAX = 128  # not a setting: the wire model documents it
+# A set's `tier`: `ci` runs on every change, `release` is the judged run before a release.
+TIERS: Final = frozenset({"ci", "release"})
 # Case ids a refusal names, so its message stays short.
 _NAMED = 5
 
 
 @dataclass(frozen=True)
 class Counts:
-    """Cases of one result set by their outcome with the candidate."""
+    """Cases of one result set by their outcome with the candidate; a case whose pinned
+    evidence drifted is counted in `drifted` alone."""
 
     passed: int
     failed: int
     unavailable: int
+    drifted: int = 0
 
 
-def counts(candidate: Sequence[str]) -> Counts:
-    return Counts(candidate.count("pass"), candidate.count("fail"), candidate.count("unavailable"))
+def counts_excluding(
+    case_ids: Sequence[str], candidate: Sequence[str], drifted: Collection[str]
+) -> Counts:
+    """The counts of one set whose cases are `case_ids` with the outcomes `candidate`,
+    each case of `drifted` counted only in `drifted`."""
+    kept = [
+        outcome
+        for case_id, outcome in zip(case_ids, candidate, strict=True)
+        if case_id not in drifted
+    ]
+    return Counts(
+        kept.count("pass"),
+        kept.count("fail"),
+        kept.count("unavailable"),
+        len(candidate) - len(kept),
+    )
+
+
+def deciding_counts(row: Mapping[str, Any], drifted: Collection[str]) -> Counts:
+    """The counts of one stored set: its stored `passed`, `failed` and `unavailable`, or,
+    when a case drifted, a recount of its `case_ids` and `candidate` with each case of
+    `drifted` counted only in `drifted`. `results` and the checks both count a set with
+    it, so the two agree."""
+    if drifted:
+        return counts_excluding(row["case_ids"], row["candidate"], drifted)
+    return Counts(int(row["passed"]), int(row["failed"]), int(row["unavailable"]))
 
 
 def set_state(of: Counts) -> SetState:
-    """What one result set says about the content it ran."""
+    """What one result set says about the content it ran. A drifted case is no evidence,
+    as one that could not run: it never lets a set read `satisfied`."""
     if of.failed:
         return "failed"
-    if of.unavailable:
+    if of.unavailable or of.drifted:
         return "missing"
     return "satisfied"
 
@@ -75,7 +105,8 @@ def change(baseline: str, candidate: str) -> Change:
 
 
 def check_config(config: Mapping[str, str]) -> None:
-    """Refuse a `config` with no model, or with a key or value out of shape. The runner
+    """Refuse a `config` with no model, with a key or value out of shape, with a `tier`
+    other than TIERS, or of a release-tier set without a well-formed `judge`. The runner
     states its trial rule here; the server computes no rate over it."""
     for key, value in config.items():
         if not _CONFIG_KEY.fullmatch(key):
@@ -88,6 +119,15 @@ def check_config(config: Mapping[str, str]) -> None:
             )
     if not config.get("model", "").strip():
         raise ValidationError("`config` needs a non-empty `model`: a result set names its model")
+    tier = config.get("tier")
+    if tier is not None and tier not in TIERS:
+        raise ValidationError(f"`config` key `tier` is {tier[:32]!r}: a tier is `ci` or `release`")
+    if tier == "release" and not FINGERPRINT_RE.fullmatch(config.get("judge", "")):
+        raise ValidationError(
+            "`config` of a release-tier result needs `judge`, the judge fingerprint (`jf1:` "
+            "and 32 lower-case hex characters): a release-tier result names the judge that "
+            "graded it"
+        )
 
 
 def check_case_ids(case_ids: Sequence[str]) -> None:

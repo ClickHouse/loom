@@ -1,16 +1,19 @@
 /**
  * Privacy and retention… of one source whose copies live in its namespace, for a namespace
  * admin: its retention, previewed and confirmed with the source's name when it deletes
- * stored documents, a Zoom source's deletion of what Zoom deleted (`StoreSection`), its
- * exclusion rules (`SourceRulesSection`), a Slack source's opt-out reaction and a Zoom
- * source's recording links, each confirmed with the name when it removes or exposes
- * content. A change that rewrote a Slack source's notice shows the new text to post. It
- * reads the source as it opens, so it never edits a list row's older values. Loaded on
- * first use, behind `lazy()`.
+ * stored documents, a source assigned to a worker's first-run window, a Zoom source's
+ * deletion of what Zoom deleted (`StoreSection`), its exclusion rules
+ * (`SourceRulesSection`), a Slack source's opt-out reaction and a Zoom source's recording
+ * links, each confirmed with the name when it removes or exposes content, and its secret
+ * policy (`SecretsSection`). A change that rewrote a Slack source's notice shows the new
+ * text to post. It reads the source as it opens, so it never edits a list row's older
+ * values. Loaded on first use, behind `lazy()`.
  */
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
+import { NumberField } from "@clickhouse/click-ui/NumberField";
 import { Switch } from "@clickhouse/click-ui/Switch";
+import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import { Title } from "@clickhouse/click-ui/Title";
 import {
@@ -18,7 +21,9 @@ import {
   setSourceRetention,
   setSourceRules,
   updateKnowledgeSource,
+  type KnowledgeSourceUpdateChanges,
   type KnowledgeSourceUpdateResult,
+  type SecretPolicy,
   type SetRetentionBody,
 } from "../api/knowledgeSources";
 import { toast } from "../components/Toast";
@@ -31,13 +36,18 @@ import { isRecord } from "../lib/guards";
 import { useAbortableEffect, useMounted } from "../lib/hooks";
 import {
   allDocumentsOnly,
+  ANSWER_APP_AUTHOR,
   effectiveRetentionLine,
+  excludedAuthors,
+  isAssignedSource,
   isRuleChange,
   keptWithoutRetention,
   KEEP_PENDING,
   kindLabel,
   linksConfirmLine,
   linksToast,
+  MAX_RETENTION_DAYS,
+  nonBlankLines,
   okChannelNames,
   optoutConfirmBody,
   optoutConfirmTitle,
@@ -53,24 +63,26 @@ import {
   retentionNotReady,
   retentionOffToast,
   retentionSavedToast,
+  SECRET_POLICY_OPTIONS,
+  SOURCE_FIELD_LABELS,
   STOP_DELETION,
   STORE_WORDS,
   waitingLine,
+  windowDaysProblem,
+  windowSavedToast,
+  WINDOW_WORDS,
   type KnowledgeSource,
   type KnowledgeSourceDetail,
   type PendingChange,
   type RetentionScope,
   type WouldDelete,
 } from "../lib/knowledgeSources";
-import { notApplied } from "../lib/notApplied";
+import { NotAppliedError, requireApplied } from "../lib/notApplied";
 import { RetentionFields } from "./RetentionFields";
 import { NoticeChanged } from "./SlackNotice";
 import { SourceRulesSection } from "./SourceRulesSection";
 import { StoreSection } from "./StoreSection";
 import { CancelButton, ErrorNote } from "./TaskDialogFrame";
-
-/** The `retry_after_s` of the server's controls fleet gate (`require_controls_fleet`). */
-const FLEET_WAIT_S = 30;
 
 /** A refused retention call in words, by its code and `detail.reason`; the server's own
  *  words for a refusal of the settings, and the usual sentence for anything else. */
@@ -78,9 +90,6 @@ export function retentionErrorLine(e: unknown): string {
   if (e instanceof ApiError) {
     const reason = e.detail.reason;
     if (e.code === "AUTH_INSUFFICIENT") return PRIVACY_WORDS.retentionAdminOnly;
-    // The fleet gate asks for 30 s; a busy lease or ClickHouse pool asks for less and reads
-    // as Loom being busy.
-    if (e.code === "OVERLOADED" && e.detail.retry_after_s === FLEET_WAIT_S) return PRIVACY_WORDS.fleet;
     if (e.code === "PRECONDITION_FAILED" && reason === "preview_stale") return PRIVACY_WORDS.stale;
     if (e.code === "PRECONDITION_FAILED" && reason === "change_applied") return PRIVACY_WORDS.applied;
     if (e.code === "PRECONDITION_FAILED" && reason === "change_unreadable") return PRIVACY_WORDS.changeUnreadable;
@@ -113,23 +122,38 @@ interface Draft {
   on: OnOff;
   days: string;
   scope: RetentionScope;
+  /** An assigned source's first-run window as typed; "" reads every item. */
+  window: string;
 }
+
+const NO_DRAFT: Draft = { on: "", days: "", scope: "", window: "" };
 
 /** The fields as the source holds them; with retention Loom couldn't read, nothing picked. */
 function draftOf(d: KnowledgeSourceDetail): Draft {
-  if (d.retention_unreadable) return { on: "", days: "", scope: "" };
+  if (d.retention_unreadable) return NO_DRAFT;
   const days = d.retention_days ?? 0;
   const scope = d.retention_scope === "discussions" || d.retention_scope === "all" ? d.retention_scope : "";
-  return { on: days > 0 ? "on" : "off", days: days > 0 ? String(days) : "30", scope };
+  const firstRun = typeof d.backfill_days === "number" ? String(d.backfill_days) : "";
+  return { on: days > 0 ? "on" : "off", days: days > 0 ? String(days) : "30", scope, window: firstRun };
 }
 
 /** What a save sends: the fields that changed, every picked one when the saved retention
  *  could not be read; null when nothing is to send yet. Notion and Linear always name
  *  `all`, which the server needs there. */
 export function retentionChange(d: KnowledgeSourceDetail, draft: Draft): SetRetentionBody | null {
+  const retention = retentionPart(d, draft);
+  const firstRun = windowPart(d, draft);
+  if (retention === null || firstRun === null) return null;
+  const body = { ...retention, ...firstRun };
+  return Object.keys(body).length ? body : null;
+}
+
+/** The retention fields a save sends; {} when they are as saved, null while one is not
+ *  ready to send. */
+function retentionPart(d: KnowledgeSourceDetail, draft: Draft): SetRetentionBody | null {
   const unreadable = d.retention_unreadable === true;
   const saved = d.retention_days ?? 0;
-  if (draft.on === "off") return unreadable || saved > 0 ? { retention_days: 0 } : null;
+  if (draft.on === "off") return unreadable || saved > 0 ? { retention_days: 0 } : {};
   if (draft.on !== "on" || retentionDaysProblem(draft.days)) return null;
   const days = Number(draft.days.trim());
   const body: SetRetentionBody = {};
@@ -138,8 +162,27 @@ export function retentionChange(d: KnowledgeSourceDetail, draft: Draft): SetRete
     if (!draft.scope) return null;
     if (unreadable || draft.scope !== d.retention_scope) body.retention_scope = draft.scope;
   }
-  if (!Object.keys(body).length) return null;
+  if (!Object.keys(body).length) return {};
   return allDocumentsOnly(d.kind) ? { ...body, retention_scope: "all" } : body;
+}
+
+/** An assigned source's first-run window, when it changed: a typed number, or every item
+ *  once a saved number was cleared; {} on any other source, null while the typed value is
+ *  out of range. */
+function windowPart(d: KnowledgeSourceDetail, draft: Draft): SetRetentionBody | null {
+  if (!isAssignedSource(d)) return {};
+  if (windowDaysProblem(draft.window)) return null;
+  const saved = typeof d.backfill_days === "number" ? d.backfill_days : null;
+  const typed = draft.window.trim();
+  if (typed === "") return saved === null ? {} : { backfill_all: true };
+  const days = Number(typed);
+  return days === saved ? {} : { backfill_days: days };
+}
+
+/** Whether a save changes only the first-run window, which deletes nothing: it goes
+ *  without a preview. */
+function windowOnly(body: SetRetentionBody): boolean {
+  return body.retention_days === undefined && body.retention_scope === undefined;
 }
 
 type Step =
@@ -147,7 +190,7 @@ type Step =
   | { kind: "previewing" }
   | { kind: "quiet"; body: SetRetentionBody; would: WouldDelete | null }
   | { kind: "confirming"; body: SetRetentionBody; would: WouldDelete; stale: boolean }
-  | { kind: "turning_off" }
+  | { kind: "turning_off"; body: SetRetentionBody }
   | { kind: "waiting"; change: PendingChange };
 
 export function SourcePrivacyDialog({
@@ -178,7 +221,7 @@ export function SourcePrivacyDialog({
   const [nonce, setNonce] = useState(0);
   const [detail, setDetail] = useState<KnowledgeSourceDetail | null>(null);
   const [loadError, setLoadError] = useState<unknown>(null);
-  const [draft, setDraft] = useState<Draft>({ on: "", days: "", scope: "" });
+  const [draft, setDraft] = useState<Draft>(NO_DRAFT);
   const [step, setStep] = useState<Step>({ kind: "edit" });
   const [typed, setTyped] = useState("");
   const [busy, setBusy] = useState(false);
@@ -288,7 +331,14 @@ export function SourcePrivacyDialog({
       const out = await setSourceRetention(id, name, body);
       if (!mounted.current) return;
       const days = body.retention_days ?? detail?.retention_days ?? 0;
-      await finish(days === 0 ? retentionOffToast(name) : retentionSavedToast(days, out.pending_change));
+      const shortened = from.kind === "confirming" ? (from.would.shortened ?? 0) : 0;
+      await finish(
+        windowOnly(body)
+          ? windowSavedToast(name, out.backfill_days)
+          : days === 0
+            ? retentionOffToast(name)
+            : retentionSavedToast(days, out.pending_change, source.kind, shortened),
+      );
     } catch (e) {
       if (!mounted.current) return;
       // The counts moved since the preview, or a quiet change found documents to delete:
@@ -364,7 +414,8 @@ export function SourcePrivacyDialog({
     if (!detail) return;
     const body = retentionChange(detail, draft);
     if (!body) return;
-    if (body.retention_days === 0) go({ kind: "turning_off" });
+    if (body.retention_days === 0) go({ kind: "turning_off", body });
+    else if (windowOnly(body)) void send(body, step);
     else void preview(body);
   };
 
@@ -470,6 +521,30 @@ export function SourcePrivacyDialog({
                 />
               )}
             </SourceRulesSection>
+          )}
+          {detail.secret_policy !== undefined && (
+            <SecretsSection
+              org={org}
+              namespace={namespace}
+              name={name}
+              detail={detail}
+              onSaved={(policy, count) => {
+                setDetail((d) => (d ? { ...d, secret_policy: policy, secret_allow_pattern_count: count } : d));
+                onChanged();
+              }}
+            />
+          )}
+          {detail.kind === "slack" && detail.exclude_authors != null && (
+            <AuthorsSection
+              org={org}
+              namespace={namespace}
+              name={name}
+              saved={detail.exclude_authors}
+              onSaved={(authors) => {
+                setDetail((d) => (d ? { ...d, exclude_authors: authors } : d));
+                onChanged();
+              }}
+            />
           )}
           {detail.kind === "recording" && (
             <LinksSection
@@ -629,7 +704,7 @@ function RetentionStep({
                 Cancel
               </Button>
               {/* It deletes nothing: primary, not danger. */}
-              <Button type="primary" htmlType="button" loading={busy} onClick={() => onSend({ retention_days: 0 })}>
+              <Button type="primary" htmlType="button" loading={busy} onClick={() => onSend(step.body)}>
                 {PRIVACY_WORDS.turnOff}
               </Button>
             </>,
@@ -640,7 +715,7 @@ function RetentionStep({
       return (
         <div className="space-y-3">
           <p id={stepId} tabIndex={-1} className="text-sm">
-            {waitingLine(step.change)}
+            {waitingLine(step.change, kind)}
           </p>
           {actions(
             <>
@@ -708,6 +783,9 @@ function RetentionStep({
           onScope={(v) => onDraft({ ...draft, scope: v })}
         />
       )}
+      {isAssignedSource(detail) && (
+        <WindowField value={draft.window} onChange={(v) => onDraft({ ...draft, window: v })} />
+      )}
       {effective && <p className="text-xs text-text-muted">{effective}</p>}
       {actions(
         <Button type="primary" htmlType="button" disabled={!change || busy} onClick={onSave}>
@@ -715,6 +793,208 @@ function RetentionStep({
         </Button>,
       )}
     </div>
+  );
+}
+
+/** An assigned source's first-run window: how many days before the source was added its
+ *  first run reads; empty reads every item. */
+function WindowField({ value, onChange }: { value: string; onChange: (value: string) => void }) {
+  const helpId = useId();
+  const problemId = useId();
+  const problem = windowDaysProblem(value);
+  return (
+    <div>
+      <div className="w-40">
+        <NumberField
+          label={WINDOW_WORDS.label}
+          value={value}
+          onChange={(v: string) => onChange(v)}
+          min={0}
+          max={MAX_RETENTION_DAYS}
+          aria-invalid={problem ? true : undefined}
+          aria-describedby={problem ? `${helpId} ${problemId}` : helpId}
+        />
+      </div>
+      <p id={helpId} className="mt-1 text-xs text-text-muted">
+        {WINDOW_WORDS.help}
+      </p>
+      {problem && (
+        <p id={problemId} className="mt-1 text-xs text-danger">
+          {problem}
+        </p>
+      )}
+    </div>
+  );
+}
+
+/** The source's secret policy and allow patterns. The server never answers the patterns,
+ *  so the field replaces them: empty keeps the stored ones unless the person clears them. */
+function SecretsSection({
+  org,
+  namespace,
+  name,
+  detail,
+  onSaved,
+}: {
+  org: string;
+  namespace: string;
+  name: string;
+  detail: KnowledgeSourceDetail;
+  onSaved: (policy: SecretPolicy, count: number) => void;
+}) {
+  const mounted = useMounted();
+  const saved = (detail.secret_policy ?? "") as SecretPolicy;
+  const count = detail.secret_allow_pattern_count ?? 0;
+  const [policy, setPolicy] = useState<SecretPolicy>(saved);
+  const [patterns, setPatterns] = useState("");
+  const [clear, setClear] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const typed = nonBlankLines(patterns);
+  const sendPatterns = clear || typed.length > 0;
+  const save = async () => {
+    setBusy(true);
+    setError(null);
+    const changes: KnowledgeSourceUpdateChanges = { secret_policy: policy };
+    if (sendPatterns) changes.secret_allow_patterns = clear ? [] : typed;
+    try {
+      const out = await updateKnowledgeSource({ org, namespace }, name, changes);
+      if (!mounted.current) return;
+      requireApplied("knowledge.source.update", out, Object.keys(changes), {
+        governance: true,
+        labels: SOURCE_FIELD_LABELS,
+      });
+      setPatterns("");
+      setClear(false);
+      toast(`Secret policy of ${name} saved`, "ok");
+      onSaved(policy, sendPatterns ? (clear ? 0 : typed.length) : count);
+    } catch (e) {
+      if (!mounted.current) return;
+      if (e instanceof NotAppliedError) setError(e.message);
+      else if (e instanceof ApiError && e.code === "AUTH_INSUFFICIENT") setError(PRIVACY_WORDS.adminOnly);
+      else setError(retentionErrorLine(e));
+    } finally {
+      if (mounted.current) setBusy(false);
+    }
+  };
+  return (
+    <section className="space-y-3">
+      <SectionHeading label="Secrets" level={3} />
+      <ChoiceGroup
+        label="A credential-shaped value in a document"
+        value={policy}
+        onChange={setPolicy}
+        options={SECRET_POLICY_OPTIONS}
+        disabled={busy}
+      />
+      <TextAreaField
+        label={
+          count
+            ? `Allow patterns: ${count} kept. New patterns, one per line, replace them`
+            : "Allow patterns, one per line"
+        }
+        value={patterns}
+        onChange={(v) => {
+          setPatterns(v);
+          setClear(false);
+        }}
+        readOnly={busy}
+        rows={3}
+      />
+      {count > 0 && (
+        <Switch
+          label="Clear the allow patterns"
+          checked={clear}
+          disabled={busy || typed.length > 0}
+          onCheckedChange={(v) => setClear(v === true)}
+        />
+      )}
+      <div className="flex justify-end">
+        <Button
+          type="primary"
+          htmlType="button"
+          loading={busy}
+          disabled={policy === saved && !sendPatterns}
+          onClick={() => void save()}
+        >
+          Save secret policy
+        </Button>
+      </div>
+      {error && <ErrorNote>{error}</ErrorNote>}
+    </section>
+  );
+}
+
+/** A chat source's excluded authors: the posts marked `loom_answer`, on by default, and the
+ *  member and bot ids typed one per line. A changed list applies from the next sync pass. */
+function AuthorsSection({
+  org,
+  namespace,
+  name,
+  saved,
+  onSaved,
+}: {
+  org: string;
+  namespace: string;
+  name: string;
+  saved: string[];
+  onSaved: (authors: string[]) => void;
+}) {
+  const mounted = useMounted();
+  const others = saved.filter((id) => id !== ANSWER_APP_AUTHOR).join("\n");
+  const [app, setApp] = useState(saved.includes(ANSWER_APP_AUTHOR));
+  const [ids, setIds] = useState(others);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const next = excludedAuthors(app, ids);
+  const changed = next.join("\n") !== excludedAuthors(saved.includes(ANSWER_APP_AUTHOR), others).join("\n");
+  const save = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const out = await updateKnowledgeSource({ org, namespace }, name, { exclude_authors: next });
+      if (!mounted.current) return;
+      requireApplied("knowledge.source.update", out, ["exclude_authors"], {
+        governance: true,
+        labels: SOURCE_FIELD_LABELS,
+      });
+      toast(`Excluded authors of ${name} saved`, "ok");
+      onSaved(next);
+    } catch (e) {
+      if (!mounted.current) return;
+      if (e instanceof NotAppliedError) setError(e.message);
+      else if (e instanceof ApiError && e.code === "AUTH_INSUFFICIENT") setError(PRIVACY_WORDS.adminOnly);
+      else setError(retentionErrorLine(e));
+    } finally {
+      if (mounted.current) setBusy(false);
+    }
+  };
+  return (
+    <section className="space-y-3">
+      <SectionHeading label="Exclude authors" level={3} />
+      <Switch
+        label="Leave out posts marked loom_answer in their metadata"
+        checked={app}
+        disabled={busy}
+        onCheckedChange={(v) => setApp(v === true)}
+      />
+      <TextAreaField
+        label="Member and bot ids to leave out, one per line"
+        value={ids}
+        onChange={setIds}
+        readOnly={busy}
+        rows={3}
+      />
+      <p className="m-0 text-xs text-text-muted">
+        Applies from the next sync. A copy already stored changes when its thread or day next changes.
+      </p>
+      <div className="flex justify-end">
+        <Button type="primary" htmlType="button" loading={busy} disabled={!changed} onClick={() => void save()}>
+          Save excluded authors
+        </Button>
+      </div>
+      {error && <ErrorNote>{error}</ErrorNote>}
+    </section>
   );
 }
 
@@ -754,18 +1034,20 @@ function LinksSection({
         confirm ? { recording_links: next, confirm } : { recording_links: next },
       );
       if (!mounted.current) return;
-      // A replica a release behind names the field it did not apply.
-      if (notApplied(out, ["recording_links"]).length) {
-        setError(PRIVACY_WORDS.linksUnsupported);
-        return;
-      }
+      // A replica a release behind names the field it did not apply: the typed name stays.
+      // The line names the setting alone: `confirm` only guards it.
+      requireApplied("knowledge.source.update", out, ["recording_links"], {
+        governance: true,
+        labels: SOURCE_FIELD_LABELS,
+      });
       setAsked(null);
       setTyped("");
       toast(linksToast(name, next), "ok");
       onSet(next);
     } catch (e) {
       if (!mounted.current) return;
-      if (e instanceof ApiError && e.code === "CONFIRM_REQUIRED" && next && !confirm) {
+      if (e instanceof NotAppliedError) setError(e.message);
+      else if (e instanceof ApiError && e.code === "CONFIRM_REQUIRED" && next && !confirm) {
         setTyped("");
         setAsked(typeof e.detail.transcripts === "number" ? e.detail.transcripts : 0);
       } else if (e instanceof ApiError && e.code === "BAD_KIND") setError(PRIVACY_WORDS.linksUnsupported);
@@ -895,11 +1177,12 @@ function OptoutField({
         confirm ? { optout_reaction: next, confirm } : { optout_reaction: next },
       );
       if (!mounted.current) return;
-      // A replica a release behind names the field it did not apply: the field stays.
-      if (notApplied(out, ["optout_reaction"]).length) {
-        setError(OPTOUT_WORDS.notApplied);
-        return;
-      }
+      // A replica a release behind names the field it did not apply: the field and the
+      // typed name stay. The line names the setting alone: `confirm` only guards it.
+      requireApplied("knowledge.source.update", out, ["optout_reaction"], {
+        governance: true,
+        labels: SOURCE_FIELD_LABELS,
+      });
       setAsked(null);
       setTyped("");
       setValue(next);
@@ -911,7 +1194,8 @@ function OptoutField({
     } catch (e) {
       if (!mounted.current) return;
       // The server's message is never shown for the name it asks: the step words it.
-      if (e instanceof ApiError && e.code === "CONFIRM_REQUIRED" && next && !confirm) {
+      if (e instanceof NotAppliedError) setError(e.message);
+      else if (e instanceof ApiError && e.code === "CONFIRM_REQUIRED" && next && !confirm) {
         setTyped("");
         setAsked({
           reaction: next,

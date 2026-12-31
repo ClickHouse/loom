@@ -8,6 +8,8 @@ import asyncio
 from typing import Any
 from unittest.mock import patch
 
+import pytest
+
 from server.settings import settings
 
 # two-tier rows for one header, deliberately out of source order
@@ -153,6 +155,40 @@ def test_compiler_confirmation_preserves_parsers_real_zero_argument_signature() 
         assert outline_entry(row)["signature"] == "()"
 
 
+@pytest.mark.parametrize("commit", ["a", "b"], ids=["same_commit", "older_compiler"])
+@pytest.mark.parametrize(
+    ("path", "compiled", "parsed"),
+    [
+        ("src/cli.py", {"signature": "()"}, "()"),  # one id
+        ("src/cli.py", {"symbol_id": "c", "signature": "()"}, "()"),
+        ("src/cli.py", {"symbol_id": "c", "signature": "()"}, "(self, x)"),
+        ("src/cli.cpp", {"symbol_id": "c", "signature": "(scip:0af3)"}, "(int x)"),
+    ],
+)
+def test_rows_the_tiers_already_joined_keep_the_parsers_signature(
+    path: str, compiled: dict[str, str], parsed: str, commit: str
+) -> None:
+    from server.code.app.symbol.resolve import _lent, owning
+    from server.code.domain.units import symbol_signature
+    from server.code.store.index import collapse_outline_rows
+    from server.code.store.index.symbol_rank import _prefer_scip
+
+    parser = {
+        "symbol_id": "s",
+        "path": path,
+        "qualified_name": "src.cli::validate",
+        "kind": "function",
+        "start_line": 10,
+        "end_line": 12,
+        "extent_commit": "a",
+        "tier": "treesitter",
+        "signature": parsed,
+    }
+    compiler = {**parser, "tier": "scip", "end_line": 10, "extent_commit": commit, **compiled}
+    (row,) = collapse_outline_rows(owning(_lent(_prefer_scip([parser, compiler]))))
+    assert row["tier"] == "scip" and symbol_signature(row) == parsed
+
+
 class _FakeRepo:
     def __init__(self) -> None:
         self.outline_calls: list[tuple[str, tuple[str, ...] | None]] = []
@@ -211,7 +247,7 @@ def _outline(**kw) -> tuple[Any, _FakeRepo]:
     async def go():
         with (
             patch.object(h, "CodeRepo", return_value=fake),
-            patch.object(h, "index_as_of", new=_as_of),
+            patch("server.code.app.common.index_as_of", new=_as_of),
             patch.object(h, "schedule_code_trace", new=lambda **k: None),
         ):
             return await h.handle_code_outline(CodeOutlineInput(**kw))

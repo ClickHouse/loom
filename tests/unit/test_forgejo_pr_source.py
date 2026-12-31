@@ -22,7 +22,7 @@ from server.clients import forgejo
 from server.clients.github import GitHubError, RateLimited
 from server.code.app import pr_decisions_state
 from server.code.domain.index import repos as r
-from server.code.domain.index.remote import forgejo_api_repo, pr_web_url
+from server.code.domain.index.remote import forgejo_api_repo, issue_web_url, pr_web_url
 from server.code.domain.pr_decisions import DEFAULT
 from server.settings import settings
 from tests.unit.code_fixtures import repo_config
@@ -132,6 +132,21 @@ def test_pr_web_url_per_host() -> None:
     )
     assert pr_web_url("", 7, git_remote="", pr_source="github") == ""
     assert pr_web_url("acme/widgets", 0, git_remote="", pr_source="github") == ""
+
+
+def test_issue_web_url_per_host() -> None:
+    github = "https://github.com/acme/widgets/issues/7"
+    assert issue_web_url("acme/widgets", 7, git_remote="", pr_source="github") == github
+    forgejo = "https://forgejo.example.org/acme/widgets/issues/7"
+    assert issue_web_url("acme/widgets", 7, git_remote=REMOTE, pr_source="forgejo") == forgejo
+    # Where a pull request has no known page, an issue has none either.
+    for repo, source in (
+        ("acme/widgets", ""),
+        ("github.com/acme/widgets", "github"),
+        ("", "github"),
+    ):
+        assert issue_web_url(repo, 7, git_remote="", pr_source=source) == ""
+    assert issue_web_url("acme/widgets", 0, git_remote="", pr_source="github") == ""
 
 
 # ---- the client over recorded responses --------------------------------------------
@@ -294,6 +309,27 @@ async def test_merged_pr_none_when_not_merged() -> None:
         pytest.raises(GitHubError),
     ):
         await forgejo.merged_pr(API, "tok", 1)
+
+
+@pytest.mark.asyncio
+async def test_merged_pr_body_is_one_read_of_the_pr() -> None:
+    pulls = FIXTURE["pulls_closed_recentupdate"]
+    merged = next(p for p in pulls if p["number"] == 2231)
+    closed = next(p for p in pulls if p["number"] == 2277)
+    routes = {"/pulls/2231": merged, "/pulls/2277": closed}
+    calls: list[httpx.Request] = []
+    with patch.object(forgejo, "get_client", return_value=_replay(routes, calls)):
+        assert await forgejo.merged_pr_body(API, "tok", 2231) == merged["body"]
+        assert await forgejo.merged_pr_body(API, "tok", 2277) is None
+        # a PR the server no longer holds is refused with its status
+        with pytest.raises(GitHubError) as gone:
+            await forgejo.merged_pr_body(API, "tok", 9)
+    assert gone.value.status == 404
+    assert [c.url.path.removeprefix("/api/v1/repos/acme/widgets") for c in calls] == [
+        "/pulls/2231",
+        "/pulls/2277",
+        "/pulls/9",
+    ]
 
 
 @pytest.mark.asyncio

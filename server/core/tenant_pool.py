@@ -1,6 +1,8 @@
-"""The reserve every per-process pool keeps for light tenants (`TenantPool`): request and
+"""The reserve these per-process pools keep for light tenants (`TenantPool`): request and
 held slots, body and upload bytes and uploads (`server.core.admission`), ClickHouse
-statement slots (`server.core.ch`) and Postgres connections (`server.core.pg`).
+statement and stream slots (`server.core.ch`), Postgres connections (`server.core.pg`), the
+document bucket's slots (`server.core.object_store`), the code index status slots, the turns
+of `curator.status` and the auth check slots (`server.auth.attempts`).
 
 A pool of S units keeps R of them in reserve, ceil(S x LOOM_TENANT_POOL_RESERVE) unless the
 pool says otherwise. Any key takes units while the pool, with them, holds at most S - R;
@@ -11,11 +13,18 @@ answers at once. Keys holding more than f units therefore hold at most S - R tog
 key holding nothing is refused only when other light keys fill the reserve, however many
 heavy keys there are (docs/architecture/failure-and-recovery.md#tenant-reserve).
 
-The key is the running request's org (`current_key`), "-" outside a request. A unit taken
-before its request's key is known counts in the pool's total alone until the request claims
-it (`claim`), which the rule may refuse. Only a process that serves requests keeps the
-reserve: at 0, the default, and in the workers child or a command, a pool admits as a plain
-counter or semaphore does, room only and first come first served.
+The key is the org of the running request's tenant slot (`current_key`), "-" for a request
+that holds none and outside a request. A route or a task that works for one org may take
+that org's key (`set_key`), and a write a request moves off its path keeps the request's
+(`server.core.background.callers_keys`);
+docs/architecture/failure-and-recovery.md#tenant-reserve lists those that do. A code index
+status counts under the org of its namespace, whichever call started it, and the auth check
+of a token exchange under the org of its trust. A unit taken before its request's key is
+known counts in the pool's total alone until the request claims it (`claim`), which the
+rule may refuse. Only a server process that serves traffic keeps the reserve: at 0, the
+default, in the workers child or a command, and in a process with LOOM_SERVES_TRAFFIC
+false, a pool admits as a plain counter or semaphore does, room only and first come first
+served.
 """
 
 from __future__ import annotations
@@ -32,7 +41,7 @@ from typing import NamedTuple
 from server.core import retirement
 from server.settings import settings
 
-# The key of work outside any request.
+# The key of work outside any request, and of a request that holds no tenant slot.
 OUTSIDE = "-"
 # not a setting: the reserve holds eight light keys at the floor
 FLOOR_SHARE = 8
@@ -41,25 +50,30 @@ _KEY: contextvars.ContextVar[str] = contextvars.ContextVar("loom_tenant_key", de
 
 
 def current_key() -> str:
-    """The running request's tenant key, "-" outside a request."""
+    """The running request's tenant key: the org of its tenant slot or the org its route
+    took (`set_key`), else "-"; outside a request "-", or the org a task that works for one
+    org took."""
     return _KEY.get()
 
 
 def set_key(key: str) -> str:
-    """Make `key` the running request's tenant key; the key before is returned."""
+    """Make `key` the tenant key of the running request, or of a task outside one that
+    works for one org; the key before is returned."""
     before = _KEY.get()
     _KEY.set(key)
     return before
 
 
 def serving() -> bool:
-    """Whether this process serves requests; the workers child and a command run none."""
+    """Whether this is a server process, one that runs the lifespan of `server.main`: the
+    workers child and a command are not, and a workers pod is."""
     return retirement.get_gate().role == "server"
 
 
 def reserve_fraction() -> float:
-    """LOOM_TENANT_POOL_RESERVE where requests run, else 0."""
-    return settings.tenant_pool_reserve if serving() else 0.0
+    """LOOM_TENANT_POOL_RESERVE in a server process that serves traffic, else 0: the workers
+    child, a command and a process with LOOM_SERVES_TRAFFIC false keep no reserve."""
+    return settings.tenant_pool_reserve if serving() and settings.serves_traffic else 0.0
 
 
 def share_reserve(size: int) -> int:

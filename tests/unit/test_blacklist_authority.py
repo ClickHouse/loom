@@ -32,19 +32,20 @@ NS = "ns-a"
 ROLES = ("WRITER", "ADMIN", "ORG_ADMIN", "PLATFORM_ADMIN")
 SCOPES = ("namespace", "org", "global")
 
-# Who may ADD a pattern of each scope. The namespace column is the op's own
-# WRITER gate (the transport applies it); every listed role passes it.
+# Who may ADD a pattern of each scope, as the handler decides it. A namespace pattern is
+# decided by the op's own WRITER gate (the transport applies it), which refuses a platform
+# admin first: it holds no tenant role.
 ADD_ALLOWED = {
     "namespace": {"WRITER", "ADMIN", "ORG_ADMIN", "PLATFORM_ADMIN"},
-    "org": {"ORG_ADMIN", "PLATFORM_ADMIN"},
+    "org": {"ORG_ADMIN"},
     "global": {"PLATFORM_ADMIN"},
 }
 # Who may REMOVE a pattern of each scope. The op's gate is ADMIN, so WRITER
 # never reaches the handler; a namespace pattern additionally needs ADMIN on
 # that namespace (hidden, not refused, from anyone else).
 REMOVE_ALLOWED = {
-    "namespace": {"ADMIN", "ORG_ADMIN", "PLATFORM_ADMIN"},
-    "org": {"ORG_ADMIN", "PLATFORM_ADMIN"},
+    "namespace": {"ADMIN", "ORG_ADMIN"},
+    "org": {"ORG_ADMIN"},
     "global": {"PLATFORM_ADMIN"},
 }
 
@@ -80,8 +81,8 @@ class _Repo:
             return None
         return dict(row)
 
-    async def tombstone_pattern(self, pattern_id, when, **_):
-        self.tombstoned.append(pattern_id)
+    async def tombstone_pattern(self, found, when, **_):
+        self.tombstoned.append(found["pattern_id"])
 
 
 @pytest.fixture(autouse=True)
@@ -103,7 +104,7 @@ def repo(monkeypatch) -> _Repo:
         return None
 
     monkeypatch.setattr(h, "_bump_version", _bump)
-    monkeypatch.setattr(h, "invalidate_cache", lambda: None)
+    monkeypatch.setattr(h, "invalidate_cache", lambda org: None)
 
     async def _none_stored(scope, org, namespace):
         return 0
@@ -155,11 +156,16 @@ def test_add_matrix(repo: _Repo, scope: str, role: str) -> None:
 
 
 def test_add_org_scope_is_bound_to_the_callers_org(repo: _Repo) -> None:
-    """An ORG_ADMIN of another org is nothing here; a PLATFORM_ADMIN is."""
-    set_current_auth(_auth("ORG_ADMIN", org="other", namespaces=("*",)))
+    """An ORG_ADMIN of another org, or of `*`, is nothing here, and a PLATFORM_ADMIN is the
+    org admin of no org."""
+    for org in ("other", "*"):
+        set_current_auth(_auth("ORG_ADMIN", org=org, namespaces=("*",)))
+        with pytest.raises(AuthInsufficientError):
+            asyncio.run(h.handle_blacklist_add(_add("org")))
+    set_current_auth(_auth("PLATFORM_ADMIN", org="other", namespaces=("*",)))
     with pytest.raises(AuthInsufficientError):
         asyncio.run(h.handle_blacklist_add(_add("org")))
-    set_current_auth(_auth("PLATFORM_ADMIN", org="other", namespaces=("*",)))
+    set_current_auth(_auth("ORG_ADMIN"))
     asyncio.run(h.handle_blacklist_add(_add("org")))
     assert len(repo.inserted) == 1
 
@@ -183,8 +189,8 @@ def test_remove_matrix(repo: _Repo, scope: str, role: str) -> None:
         out = asyncio.run(h.handle_blacklist_remove(inp))
         assert out.removed is True and repo.tombstoned == ["p1"]
     elif scope == "namespace":
-        # WRITER is stopped by the op's ADMIN gate before the handler; from
-        # the handler's side the row is simply not theirs to see.
+        # WRITER is stopped by the op's ADMIN gate before the handler, a platform admin
+        # holds no tenant role; from the handler's side the row is not theirs to see.
         out = asyncio.run(h.handle_blacklist_remove(inp))
         assert out.removed is False and repo.tombstoned == []
     else:
@@ -232,6 +238,16 @@ def test_remove_refuses_another_orgs_org_pattern_even_to_its_org_admin(repo: _Re
     assert repo.tombstoned == []
 
 
+def test_remove_refuses_an_org_admin_of_every_org_an_org_pattern(repo: _Repo) -> None:
+    """An org-scoped pattern is removed by an org admin of its org: a token of `*` that
+    holds org_admin is the org admin of no org (`authz.org_admin_of`), whatever its claim."""
+    repo.rows["o1"] = _row("o1", "org")
+    set_current_auth(_auth("ORG_ADMIN", org="*", namespaces=("*",)))
+    with pytest.raises(AuthInsufficientError):
+        asyncio.run(h.handle_blacklist_remove(BlacklistRemoveInput(org=ORG, pattern_id="o1")))
+    assert repo.tombstoned == []
+
+
 def _noted_by_remove(pattern_id: str) -> tuple[bool, tuple[str, str] | None]:
     """Whether a request removed the pattern, and the namespace it noted for its row."""
 
@@ -252,7 +268,7 @@ def test_remove_notes_the_namespace_of_a_namespace_pattern_for_its_row(
     namespace for the call's ledger row, or when removing a pattern of org or global
     scope, or a namespace pattern hidden from the caller, notes one."""
     repo.rows["p1"] = _row("p1", scope)
-    set_current_auth(_auth("PLATFORM_ADMIN"))
+    set_current_auth(_auth("PLATFORM_ADMIN" if scope == "global" else "ORG_ADMIN"))
     assert _noted_by_remove("p1") == (True, (ORG, NS) if scope == "namespace" else None)
     set_current_auth(_auth("ADMIN", namespaces=("ns-b",)))
     if scope == "namespace":
@@ -385,14 +401,15 @@ def _record_sweeps(monkeypatch) -> list[dict]:  # type: ignore[no-untyped-def]
     return calls
 
 
-# Who may SWEEP with a pattern of each scope. The op's gate is WRITER on the
-# body's namespace; the handler then asks for the sweep's own reach: WRITER on
-# a namespace pattern's namespace, ORG_ADMIN of this org for an org pattern and
-# for a global one (a global pattern sweeps this org only).
+# Who may SWEEP with a pattern of each scope. The op's gate is WRITER on the body's
+# namespace; the handler then asks for the sweep's own reach: WRITER on a namespace
+# pattern's namespace, ORG_ADMIN of this org for an org pattern and for a global one (a
+# global pattern sweeps this org only). A platform admin holds neither: a namespace pattern
+# is hidden from it, as from anyone without the reach.
 SWEEP_ALLOWED = {
-    "namespace": {"WRITER", "ADMIN", "ORG_ADMIN", "PLATFORM_ADMIN"},
-    "org": {"ORG_ADMIN", "PLATFORM_ADMIN"},
-    "global": {"ORG_ADMIN", "PLATFORM_ADMIN"},
+    "namespace": {"WRITER", "ADMIN", "ORG_ADMIN"},
+    "org": {"ORG_ADMIN"},
+    "global": {"ORG_ADMIN"},
 }
 
 
@@ -405,13 +422,17 @@ def test_sweep_matrix(repo: _Repo, monkeypatch, scope: str, role: str) -> None:
     if role in SWEEP_ALLOWED[scope]:
         out = asyncio.run(h.handle_blacklist_sweep(_sweep("p")))
         assert out.tombstoned == 1 and len(swept) == 1
+    elif scope == "namespace":
+        with pytest.raises(HTTPException) as hidden:
+            asyncio.run(h.handle_blacklist_sweep(_sweep("p")))
+        assert hidden.value.status_code == 404 and swept == []
     else:
         with pytest.raises(AuthInsufficientError):
             asyncio.run(h.handle_blacklist_sweep(_sweep("p")))
         assert swept == []
 
 
-@pytest.mark.parametrize("role", [r for r in ROLES if r != "PLATFORM_ADMIN"])
+@pytest.mark.parametrize("role", ["WRITER", "ADMIN"])
 def test_sweep_hides_a_namespace_pattern_outside_the_callers_namespaces(
     repo: _Repo, monkeypatch, role: str
 ) -> None:
@@ -431,13 +452,14 @@ def test_sweep_hides_a_namespace_pattern_outside_the_callers_namespaces(
     assert swept == []
 
 
-def test_a_platform_admin_sweeps_a_namespace_pattern_its_claim_does_not_name(
+def test_an_org_admin_sweeps_a_namespace_pattern_its_claim_does_not_name(
     repo: _Repo, monkeypatch
 ) -> None:
-    """Platform authority reaches every standard namespace, whatever the claim names."""
+    """An org admin's authority reaches every standard namespace of its org, whatever the
+    claim names."""
     repo.rows["pb"] = _row("pb", "namespace", namespace="ns-b")
     swept = _record_sweeps(monkeypatch)
-    set_current_auth(_auth("PLATFORM_ADMIN", namespaces=("ns-a",)))
+    set_current_auth(_auth("ORG_ADMIN", namespaces=("ns-a",)))
     asyncio.run(h.handle_blacklist_sweep(_sweep("pb", namespace="ns-a")))
     assert [(c["org"], c["namespace"], c["scope"]) for c in swept] == [(ORG, "ns-b", "namespace")]
 
@@ -458,6 +480,20 @@ def test_sweep_by_another_orgs_org_admin_is_refused(repo: _Repo, monkeypatch) ->
     set_current_auth(_auth("ORG_ADMIN", org="other"))
     with pytest.raises(AuthInsufficientError):
         asyncio.run(h.handle_blacklist_sweep(_sweep("g3")))
+    assert swept == []
+
+
+def test_sweep_by_an_org_admin_of_every_org_is_refused(repo: _Repo, monkeypatch) -> None:
+    """An org or global pattern is swept from an org by an org admin of that org: a token
+    of `*` that holds org_admin is the org admin of no org (`authz.org_admin_of`), whatever
+    its claim."""
+    repo.rows["o3"] = _row("o3", "org")
+    repo.rows["g4"] = _row("g4", "global")
+    swept = _record_sweeps(monkeypatch)
+    set_current_auth(_auth("ORG_ADMIN", org="*", namespaces=("*",)))
+    for pattern_id in ("o3", "g4"):
+        with pytest.raises(AuthInsufficientError):
+            asyncio.run(h.handle_blacklist_sweep(_sweep(pattern_id)))
     assert swept == []
 
 
@@ -562,7 +598,7 @@ def test_substring_patterns_are_not_regex_validated(repo: _Repo) -> None:
     assert out.pattern_id and repo.inserted[0]["pattern_type"] == "substring"
 
 
-async def _loaded(policy: Any = None) -> None:
+async def _loaded(*_: Any) -> None:
     return None
 
 
@@ -598,7 +634,7 @@ def test_cache_refresh_drops_a_stored_regex_re2_cannot_run(monkeypatch) -> None:
 
     monkeypatch.setattr(bl, "get_client", lambda: _CH())
     asyncio.run(bl._refresh_cache())
-    assert [p.pattern_id for p in bl._cache] == ["ok"]
+    assert [p.pattern_id for p in bl._entry("*").patterns] == ["ok"]
     # the kept pattern refuses on RE2, through the write path's lookup
     monkeypatch.setattr(bl, "_ensure_loaded", _loaded)
     hit = asyncio.run(bl.find_match(org="o", namespace="n", value='"my ssn is 123"'))
@@ -645,10 +681,12 @@ def test_the_matcher_thread_keeps_scope_precedence_and_reads_a_lone_surrogate(
     monkeypatch.setattr(
         bl,
         "_cache",
-        [
-            _pattern("ns", "namespace", r"\bssn\b", "regex"),
-            _pattern("global", "global", "ssn", "substring"),
-        ],
+        bl._by_org(
+            [
+                _pattern("ns", "namespace", r"\bssn\b", "regex"),
+                _pattern("global", "global", "ssn", "substring"),
+            ]
+        ),
     )
     hit = asyncio.run(bl.find_match(org=ORG, namespace=NS, value="my ssn \ud800"))
     assert hit is not None and hit.pattern_id == "ns"
@@ -706,7 +744,7 @@ def test_the_cache_keeps_a_scopes_oldest_regexes_within_its_program(monkeypatch)
 
     monkeypatch.setattr(bl, "get_client", lambda: _CH())
     asyncio.run(bl._refresh_cache())
-    assert [p.pattern_id for p in bl._cache] == ["c", "a"]
+    assert [p.pattern_id for p in bl._entry(ORG).patterns] == ["c", "a"]
 
 
 def test_a_value_past_the_regex_work_budget_is_refused(monkeypatch) -> None:
@@ -718,7 +756,7 @@ def test_a_value_past_the_regex_work_budget_is_refused(monkeypatch) -> None:
     monkeypatch.setattr(bl, "_ensure_loaded", _loaded)
     monkeypatch.setattr(bl, "REGEX_WORK_BUDGET", 90_000)
     pattern = _pattern("r", "namespace", r"\bssn\b", "regex")
-    monkeypatch.setattr(bl, "_cache", [pattern])
+    monkeypatch.setattr(bl, "_cache", bl._by_org([pattern]))
     budget = bl.REGEX_WORK_BUDGET // pattern.compiled.programsize
     assert asyncio.run(bl.find_match(org=ORG, namespace=NS, value="x" * budget)) is None
     hit = asyncio.run(bl.find_match(org=ORG, namespace=NS, value="x" * (budget + 1)))
@@ -737,6 +775,23 @@ def test_a_value_past_the_regex_work_budget_is_refused(monkeypatch) -> None:
     assert asyncio.run(bl.find_match(org=ORG, namespace=NS, value="x" * (budget + 1)))
 
 
+def test_a_value_checked_whole_spends_none_of_the_requests_budget(monkeypatch) -> None:
+    """A capture's landing checks its rows whole inside a request: the values the request
+    checks itself keep the whole budget."""
+    import server.memory.app.blacklist_guard as bl
+
+    monkeypatch.setattr(bl, "_ensure_loaded", _loaded)
+    monkeypatch.setattr(bl, "_cache", bl._by_org([_pattern("r", "namespace", r"\bssn\b", "regex")]))
+
+    async def _spent() -> int:
+        bl.begin_request_budget()
+        with bl.whole_checks():
+            assert await bl.find_match(org=ORG, namespace=NS, value="x" * 100) is None
+        return bl.regex_work_spent()
+
+    assert asyncio.run(_spent()) == 0
+
+
 def test_regexes_match_across_newlines_on_the_matcher_threads(monkeypatch) -> None:
     """`.` matches a newline, as ClickHouse's `match()` does in the sweep, and the
     search runs on the blacklist's threads, never the event loop."""
@@ -753,7 +808,9 @@ def test_regexes_match_across_newlines_on_the_matcher_threads(monkeypatch) -> No
 
     monkeypatch.setattr(bl, "_ensure_loaded", _loaded)
     monkeypatch.setattr(bl, "_first_match", _recording)
-    monkeypatch.setattr(bl, "_cache", [_pattern("r", "namespace", "secret.code", "regex")])
+    monkeypatch.setattr(
+        bl, "_cache", bl._by_org([_pattern("r", "namespace", "secret.code", "regex")])
+    )
     hit = asyncio.run(bl.find_match(org=ORG, namespace=NS, value="secret\ncode"))
     assert hit is not None and hit.pattern_id == "r"
     assert ran_on and all(name.startswith("loom-blacklist") for name in ran_on)
@@ -766,7 +823,7 @@ def test_a_value_too_long_to_check_is_refused_saying_so(monkeypatch) -> None:
 
     monkeypatch.setattr(bl, "_ensure_loaded", _loaded)
     monkeypatch.setattr(bl, "REGEX_WORK_BUDGET", 1_000)
-    monkeypatch.setattr(bl, "_cache", [_pattern("r", "namespace", "x+", "regex")])
+    monkeypatch.setattr(bl, "_cache", bl._by_org([_pattern("r", "namespace", "x+", "regex")]))
     for narrowed in (False, True):
         monkeypatch.setattr(
             "server.identity.app.request_scope.request_narrowed", lambda n=narrowed: n
@@ -788,7 +845,7 @@ def test_an_entry_that_fits_alone_is_told_to_go_in_a_smaller_request(monkeypatch
     monkeypatch.setattr(bl, "_ensure_loaded", _loaded)
     monkeypatch.setattr(bl, "REGEX_WORK_BUDGET", 90_000)
     pattern = _pattern("r", "namespace", r"\bssn\b", "regex")
-    monkeypatch.setattr(bl, "_cache", [pattern])
+    monkeypatch.setattr(bl, "_cache", bl._by_org([pattern]))
     size = bl.REGEX_WORK_BUDGET // pattern.compiled.programsize * 3 // 5  # each fits alone
 
     async def two() -> Any:
@@ -823,14 +880,11 @@ def test_one_org_holds_at_most_its_share_of_the_matcher_threads(monkeypatch) -> 
             running[org] -= 1
         return None
 
-    def _applies(p: Any, org: str, namespace: str) -> bool:
-        return True
-
     _fresh_slots(monkeypatch)
     monkeypatch.setattr(bl, "_ensure_loaded", _loaded)
     monkeypatch.setattr(bl, "_first_match", _blocking)
-    monkeypatch.setattr(bl, "_applies_to", _applies)
-    monkeypatch.setattr(bl, "_cache", [_pattern("r", "namespace", "x+", "regex")])
+    # A global regex: it applies to both orgs.
+    monkeypatch.setattr(bl, "_cache", bl._by_org([_pattern("r", "global", "x+", "regex")]))
 
     async def scene() -> None:
         busy = [
@@ -881,7 +935,7 @@ def _blocking_search(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, dict[str, in
     _fresh_slots(monkeypatch)
     monkeypatch.setattr(bl, "_ensure_loaded", _loaded)
     monkeypatch.setattr(bl, "_first_match", _blocking)
-    monkeypatch.setattr(bl, "_cache", [_pattern("r", "namespace", "x+", "regex")])
+    monkeypatch.setattr(bl, "_cache", bl._by_org([_pattern("r", "namespace", "x+", "regex")]))
     return release, counts
 
 
@@ -960,7 +1014,9 @@ def test_a_bulk_writes_entries_share_one_regex_budget(monkeypatch) -> None:
 
     monkeypatch.setattr(bl, "_ensure_loaded", _loaded)
     regex = _pattern("r", "namespace", "x+", "regex")
-    monkeypatch.setattr(bl, "_cache", [regex, _pattern("s", "namespace", "secret", "substring")])
+    monkeypatch.setattr(
+        bl, "_cache", bl._by_org([regex, _pattern("s", "namespace", "secret", "substring")])
+    )
     monkeypatch.setattr(bl, "REGEX_WORK_BUDGET", 3 * 1_000 * regex.compiled.programsize)
 
     async def _bulk() -> list[Any]:
@@ -999,7 +1055,7 @@ def test_each_op_the_transports_begin_starts_one_regex_budget(monkeypatch) -> No
 
     monkeypatch.setattr(bl, "_ensure_loaded", _loaded)
     regex = _pattern("r", "namespace", "x+", "regex")
-    monkeypatch.setattr(bl, "_cache", [regex])
+    monkeypatch.setattr(bl, "_cache", bl._by_org([regex]))
     monkeypatch.setattr(bl, "REGEX_WORK_BUDGET", 1_500 * regex.compiled.programsize)
 
     async def _op() -> list[Any]:
@@ -1034,7 +1090,7 @@ def test_a_long_substring_scan_runs_on_the_matcher_threads(monkeypatch, over_bud
     if over_budget:
         cache.append(_pattern("r", "namespace", r"\bssn\b", "regex"))
         monkeypatch.setattr(bl, "REGEX_WORK_BUDGET", 1_000)
-    monkeypatch.setattr(bl, "_cache", cache)
+    monkeypatch.setattr(bl, "_cache", bl._by_org(cache))
     value = "x" * (bl.SUBSTRINGS_ON_LOOP_BYTES // 20 + 10) + "<needle19>"
     hit = asyncio.run(bl.find_match(org=ORG, namespace=NS, value=value))
     assert hit is not None and hit.pattern_id == "s19"
@@ -1059,7 +1115,7 @@ def test_a_pass_that_starts_over_is_not_charged_the_regex_budget_again(monkeypat
 
     monkeypatch.setattr(bl, "_ensure_loaded", _loaded)
     regex = _pattern("r", "namespace", "x+", "regex")
-    monkeypatch.setattr(bl, "_cache", [regex])
+    monkeypatch.setattr(bl, "_cache", bl._by_org([regex]))
     # One pass spends 60% of the budget.
     monkeypatch.setattr(bl, "REGEX_WORK_BUDGET", 1_000 * regex.compiled.programsize * 10 // 6)
     monkeypatch.setattr(pg, "enabled", lambda: True)
@@ -1094,6 +1150,8 @@ class _Embedder:
 class _Input:
     namespace = NS
     memory_key = "k"
+    # memory.bulk_set reads its entries before the pass the test replaces: none to read.
+    entries: tuple[Any, ...] = ()
 
     def model_copy(self) -> _Input:
         return self

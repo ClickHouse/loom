@@ -17,18 +17,23 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from server.core import pg
+from server.core import governance_journal, label_scope, pg, session_sql
 from server.core.ch import caller_shaped, sequential_reads
 from server.core.datetimes import as_aware_utc
 from server.core.leases import key_exists
 from server.core.repo_base import query_all_sliced
 from server.identity.domain.read_scope import ReadFilters, scope_and
-from server.memory.domain.read_receipts import DOCUMENT, MEMORY
+from server.memory.domain.read_receipts import CODE_CATCH_UP, DOCUMENT, MEMORY, SKILL
 from server.observability import degradations
 from server.observability.store.event_reads import MASKED_EVENTS
 from server.tasks.domain.reliance import Reported, Served
 from server.tasks.domain.revision_outcomes import RUNS_NARROW
-from server.tasks.domain.session_runs import PASS_VERSION_BASE, pass_run_id, request_run_id
+from server.tasks.domain.session_runs import (
+    PASS_VERSION_BASE,
+    SESSION_RUN_ID_SQL,
+    pass_run_id,
+    request_run_id,
+)
 from server.tasks.store import pg_run_claims
 from server.tasks.store.rows import RunLedgerRow
 
@@ -36,6 +41,9 @@ log = logging.getLogger(__name__)
 
 # Cap on the keys a derived read returns.
 DERIVED_LIMIT = 500
+# The receipt kinds a run's read lists: an item an answer recalled and a kept catch-up
+# position. A list read's entries, a source's copy and a live leg's rows are not.
+RECALLED_KINDS = (MEMORY, DOCUMENT, SKILL, CODE_CATCH_UP)
 # The recorded (hash, version) pairs of one item an answer keeps.
 RECEIPT_PAIRS = 32
 
@@ -82,6 +90,10 @@ RUN_COLUMNS = (
     # it read them, or a grade or a close would clear them.
     "summary",
     "requirements",
+    # The line `final_response` and `summary` were stored with (migration 466), carried
+    # with them by every write of the row.
+    "item_set_id",
+    "kept_person",
 )
 _RUN_SELECT = ", ".join(RUN_COLUMNS)
 # The columns a read that only answers selects (`run.list`, the session-run probe): all
@@ -101,6 +113,8 @@ _COLUMN_DEFAULTS: dict[str, Any] = {
     "used_versions": [],
     "summary": "",
     "requirements": "[]",
+    "item_set_id": 0,
+    "kept_person": "",
 }
 _SYNC_INSERT = {"async_insert": 0, "wait_for_async_insert": 1}
 
@@ -187,7 +201,8 @@ async def runs_by_id(
 
 # What `run_heads` reads of each run by default: its head, the goal cut to 200
 # characters, the working directory its client recorded, and its summary and
-# requirements as stored. A caller that may serve no free text passes its own list.
+# requirements as stored, with the summary's line. A caller that may serve no free text
+# passes its own list.
 RUN_HEAD_COLUMNS: tuple[str, ...] = (
     "namespace",
     "run_id",
@@ -200,6 +215,8 @@ RUN_HEAD_COLUMNS: tuple[str, ...] = (
     "JSONExtractString(metadata, 'cwd') AS cwd",
     "requirements",
     "summary",
+    "item_set_id",
+    "kept_person",
     "version",
 )
 # What `run.active` reads of each run: its head, the goal cut to 200 characters and the
@@ -363,10 +380,11 @@ async def delete_claim(ch: Any, org: str, ns: str, run_id: str) -> None:
         if pg.enabled():
             await pg_run_claims.release(org, ns, run_id)
             return
-        await ch.execute(
-            "ALTER TABLE loom.agent_run_claims DELETE WHERE claim_key = {k:String}",
-            params={"k": json.dumps([org, ns, run_id])},
-        )
+        with governance_journal.not_journalled("store.settled"):
+            await ch.execute(
+                "ALTER TABLE loom.agent_run_claims DELETE WHERE claim_key = {k:String}",
+                params={"k": json.dumps([org, ns, run_id])},
+            )
     except Exception as e:  # noqa: BLE001 — a claim left behind never fails the caller
         log.debug("run claim for %s not dropped: %s", run_id, e)
 
@@ -398,7 +416,8 @@ async def keeper_claims(ch: Any, after: str, limit: int) -> list[dict[str, Any]]
 async def truncate_keeper_claims(ch: Any) -> None:
     """Every key of the KeeperMap dropped, in one statement; nothing when it does not
     exist. Not an `ALTER` mutation: Keeper deletes the keys."""
-    await ch.execute("TRUNCATE TABLE IF EXISTS loom.agent_run_claims")
+    with governance_journal.not_journalled("store.settled"):
+        await ch.execute("TRUNCATE TABLE IF EXISTS loom.agent_run_claims")
 
 
 async def runs_to_grade(
@@ -440,9 +459,16 @@ NOT_A_REQUEST = "NOT match(run_id, '^curq-[0-9]{10}$')"
 # fold below never hides it.
 OFF_RECORD = "JSONExtractBool(metadata, 'off_record')"
 # run.list's memory-activity fold: the runs that relied on or wrote a memory or went off
-# the record (`with`), and the rest (`without`).
-MEMORY_ACTIVE = f"(notEmpty(memories_used) OR notEmpty(memories_written) OR {OFF_RECORD})"
-HOLLOW = f"(empty(memories_used) AND empty(memories_written) AND NOT {OFF_RECORD})"
+# the record (`with`), and the rest (`without`). A run's lists are written at its close, so
+# an active run is listed with the first until then: reading its writes from `loom.memory`
+# would read the namespace's rows, which hold no index on `run_id`.
+MEMORY_ACTIVE = (
+    f"(status = 'active' OR notEmpty(memories_used) OR notEmpty(memories_written) OR {OFF_RECORD})"
+)
+HOLLOW = (
+    f"(status != 'active' AND empty(memories_used) AND empty(memories_written)"
+    f" AND NOT {OFF_RECORD})"
+)
 
 
 async def sessions_with_runs(ch: Any, org: str, ns: str, session_ids: list[str]) -> set[str]:
@@ -633,14 +659,18 @@ async def recent_run_heads(
 async def written_keys(ch: Any, org: str, ns: str, run_id: str, *, scope: ReadFilters) -> list[str]:
     """memory_keys written under this run_id inside `scope`. Episodic observations
     are counted separately and the run's own reflection is reported as
-    `reflection_key`: neither is a fact the run produced."""
-    params: dict[str, Any] = {"org": org, "ns": ns, "rid": run_id, "lim": DERIVED_LIMIT}
+    `reflection_key`: neither is a fact the run produced. Only rows the request's label
+    condition admits."""
+    params: dict[str, Any] = {"org": org, "rid": run_id, "lim": DERIVED_LIMIT}
     in_scope = scope_and(scope, params)
+    names = await label_scope.where(
+        params, org=org, targets=[ns], table="loom.memory", requested=False
+    )
     rows = await ch.query_all(
         f"""
         SELECT DISTINCT memory_key
         FROM loom.memory FINAL
-        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+        WHERE org = {{org:String}} AND {names}
           AND run_id = {{rid:String}}
           AND memory_type NOT IN ('episodic', 'reflection')
           AND tombstoned_at IS NULL{in_scope}
@@ -653,12 +683,17 @@ async def written_keys(ch: Any, org: str, ns: str, run_id: str, *, scope: ReadFi
 
 
 async def observation_count(ch: Any, org: str, ns: str, run_id: str, *, scope: ReadFilters) -> int:
-    params: dict[str, Any] = {"org": org, "ns": ns, "rid": run_id}
+    """The run's live observations inside `scope` that the request's label condition
+    admits."""
+    params: dict[str, Any] = {"org": org, "rid": run_id}
     in_scope = scope_and(scope, params)
+    names = await label_scope.where(
+        params, org=org, targets=[ns], table="loom.memory", requested=False
+    )
     row = await ch.query_one(
         f"""
         SELECT count() AS n FROM loom.memory FINAL
-        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+        WHERE org = {{org:String}} AND {names}
           AND run_id = {{rid:String}} AND memory_type = 'episodic'
           AND tombstoned_at IS NULL{in_scope}
         """,
@@ -708,6 +743,55 @@ async def run_sessions(ch: Any, org: str, run_id: str) -> list[RunSession]:
     ]
 
 
+# The runs of one session a read of it takes; past it the read says it is cut.
+SESSION_RUNS = 256  # not a setting: a session begins a few
+
+
+async def session_runs(ch: Any, org: str, session_id: str) -> list[RunLedgerRow]:
+    """The runs begun in the session, at most SESSION_RUNS + 1, each with the newest row
+    that names the session; an MCP connection's implicit run is none of them. In every
+    namespace of the org, since where a session worked is the question: the caller checks
+    each. A run a later `run.begin` moved to another session is still among them
+    (`still_in_session`)."""
+    rows: list[RunLedgerRow] = await ch.query_all(
+        """
+        SELECT namespace, run_id, started_at, completed_at, metadata
+        FROM loom.agent_runs
+        WHERE org = {org:String} AND session_id = {sid:String}
+          AND NOT match(run_id, {session_form:String})
+        ORDER BY version DESC
+        LIMIT 1 BY namespace, run_id
+        LIMIT {lim:UInt32}
+        """,
+        params={
+            "org": org,
+            "sid": session_id,
+            "session_form": SESSION_RUN_ID_SQL,
+            "lim": SESSION_RUNS + 1,
+        },
+    )
+    return rows
+
+
+async def still_in_session(
+    ch: Any, org: str, session_id: str, runs: Sequence[tuple[str, str]]
+) -> set[tuple[str, str]]:
+    """The `(namespace, run_id)` pairs among `runs` whose newest row names the session."""
+    rows = await query_all_sliced(
+        ch,
+        """
+        SELECT namespace, run_id FROM loom.agent_runs
+        WHERE org = {org:String} AND (namespace, run_id) IN {pairs:Array(Tuple(String, String))}
+        GROUP BY namespace, run_id
+        HAVING argMax(session_id, version) = {sid:String}
+        LIMIT {lim:UInt32}
+        """,
+        {"org": org, "sid": session_id, "pairs": list(runs), "lim": SESSION_RUNS + 1},
+        "pairs",
+    )
+    return {(str(r["namespace"]), str(r["run_id"])) for r in rows}
+
+
 async def active_runs_by_id(ch: Any, org: str, run_id: str) -> list[RunLedgerRow]:
     """The active MCP session runs under `run_id` in `org`, oldest first: one, or
     one per namespace when the subject's tokens default to different ones."""
@@ -738,10 +822,11 @@ async def idle_session_runs(ch: Any, *, idle_seconds: int, limit: int) -> list[R
               AND match(run_id, '^mcp-[0-9a-f]{40}$')
         ),
         -- Calls by run and token; a run that records no subject (no auth) stays
-        -- busy while any call reaches it.
+        -- busy while any call reaches it. A worker's row for what it spent is no call.
         recent AS (
             SELECT org, run_id, subject FROM {masked_events}
             WHERE ts >= now64(3) - INTERVAL {idle:UInt32} SECOND AND run_id IN candidates
+              AND kind != 'worker'
         )
         SELECT org, namespace, run_id FROM loom.agent_runs FINAL
         WHERE run_id IN candidates
@@ -774,7 +859,7 @@ async def busy_lately(
             """
         SELECT
             (SELECT count() FROM {masked_events}
-             WHERE org = {org:String} AND run_id = {rid:String}
+             WHERE org = {org:String} AND run_id = {rid:String} AND kind != 'worker'
                AND ts >= now64(3) - INTERVAL {idle:UInt32} SECOND
                AND ({subject:String} = '' OR subject = {subject:String})) > 0
             OR (SELECT max(version) FROM loom.agent_runs
@@ -829,6 +914,7 @@ async def last_request_at(ch: Any, org: str, run_id: str, since: datetime) -> da
             """
         SELECT maxOrNull(ts) AS last FROM {masked_events}
         WHERE org = {org:String} AND run_id = {rid:String} AND ts >= {since:DateTime64(3)}
+          AND kind != 'worker'
         """
         ).replace("{masked_events}", MASKED_EVENTS),
         params={"org": org, "rid": run_id, "since": since},
@@ -854,7 +940,7 @@ async def traced_recall_keys(ch: Any, org: str, ns: str, run_id: str) -> list[st
 @dataclass(frozen=True)
 class ReceiptLabel:
     """Which receipts a read of `loom.read_receipts` takes: those under a run's labels,
-    or those of one request."""
+    or those of one request that its caller may list."""
 
     # The condition over the label columns, with `{window}` where it has one.
     where: str
@@ -904,11 +990,20 @@ def run_label(run_id: str, window: tuple[datetime, datetime], session: str = "")
     )
 
 
-def request_label(request_id: str) -> ReceiptLabel:
-    """The receipts of one request, by the id its answer carried. Parts written before
-    the request-id index was added are read whole, under the caller-shaped limits."""
+def request_label(
+    request_id: str, *, admin: Sequence[str], own_subjects: Sequence[str]
+) -> ReceiptLabel:
+    """The receipts of one request, by the id its answer carried, that the caller may
+    list: every reader's in a namespace of `admin`, those the caller administers, and
+    elsewhere those whose `actor` is one of `own_subjects`, the caller's own subjects in
+    lower case (`session_sql.seen`). A request id is its caller's to choose, so it finds
+    receipts and opens none; every read that takes the label holds the term. Parts
+    written before the request-id index was added are read whole, under the
+    caller-shaped limits."""
     return ReceiptLabel(
-        "request_id = {req:String}", {"req": request_id}, "one request id for each request"
+        f"request_id = {{req:String}} AND {session_sql.seen('actor')}",
+        {"req": request_id, "admin": list(admin), "own_subjects": list(own_subjects)},
+        "one request id for each request",
     )
 
 
@@ -951,11 +1046,12 @@ async def receipted_items(
         "reported": [entry.key for entry in reported],
         "named": [entry.version for entry in reported],
         "memory": MEMORY,
+        "recalled": list(RECALLED_KINDS),
         "pairs": RECEIPT_PAIRS + 1,
         "lim": DERIVED_LIMIT + 1,
     }
     narrow = f"fewer namespaces, or {label.narrow}" if others else label.narrow
-    where = [label.sql]
+    where = ["kind IN {recalled:Array(String)}", label.sql]
     if label.window is not None:
         where.insert(0, f"(namespace = {{ns:String}} OR ({_IN_WINDOW}))")
     if keys:
@@ -1112,32 +1208,6 @@ async def run_cost(
     return turns, unpriced, round(float(row.get("cost") or 0.0), 6)
 
 
-async def live_memories_by_key(
-    ch: Any, org: str, ns: str, keys: list[str], *, scope: ReadFilters
-) -> list[dict[str, Any]]:
-    """One row per live memory_key of `keys` inside `scope`: its newest memory_id
-    (as `memory_id`), memory_type, agent, user_id and session_id. A key is shared
-    by every session's copy of the fact, and a run's credit is one use."""
-    params: dict[str, Any] = {"org": org, "ns": ns, "keys": keys}
-    in_scope = scope_and(scope, params)
-    rows: list[dict[str, Any]] = await ch.query_all(
-        f"""
-        SELECT argMax(toString(memory_id), updated_at) AS mid, memory_key,
-               any(memory_type) AS memory_type, any(agent) AS agent,
-               any(user_id) AS user_id, any(session_id) AS session_id
-        FROM loom.memory FINAL
-        WHERE org = {{org:String}} AND namespace = {{ns:String}}
-          AND memory_key IN {{keys:Array(String)}} AND tombstoned_at IS NULL{in_scope}
-        GROUP BY memory_key
-        """,
-        params=params,
-    )
-    # `AS mid`, not `AS memory_id`: a same-named alias shadows the column in WHERE.
-    for r in rows:
-        r["memory_id"] = str(r.get("mid") or r.get("memory_id") or "")
-    return rows
-
-
 __all__ = [
     "ACTIVE_HEAD_COLUMNS",
     "DERIVED_LIMIT",
@@ -1160,7 +1230,6 @@ __all__ = [
     "insert_runs",
     "last_request_at",
     "list_runs",
-    "live_memories_by_key",
     "observation_count",
     "receipted_items",
     "receipted_passages",

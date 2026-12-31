@@ -8,11 +8,12 @@ from uuid import UUID
 
 import pytest
 
+from server.auth.reader_identity import ReaderIdentity
 from server.core.errors import OverloadedError, ValidationError
 from server.erasure.app import connected_accounts as erasure_accounts
 from server.erasure.store import census
 from server.knowledge.app import connected_accounts as connections
-from server.knowledge.app import source_push, sources
+from server.knowledge.app import revocation_purge, source_push, sources
 from server.knowledge.domain.connected_accounts import ConnectedAccount
 from server.knowledge.domain.sources import KnowledgeSource, WorkerSourceHistory
 
@@ -26,6 +27,7 @@ class _World:
         self.depth = 0
         self.fail_next_account_write = False
         self.stale_sources: list[KnowledgeSource] | None = None
+        self.purges: list[tuple[str, str, datetime]] = []
         for i, kind in enumerate(kinds):
             account = ConnectedAccount(
                 "team",
@@ -63,6 +65,7 @@ class _World:
         monkeypatch.setattr(connections.source_store, "latest_source", self.latest_source)
         monkeypatch.setattr(connections.source_store, "insert_source", self.insert_source)
         monkeypatch.setattr(sources, "_queue_retirement", self.queue)
+        monkeypatch.setattr(revocation_purge, "queue", self.queue_purge)
         monkeypatch.setattr(source_push, "retire", self.retire_push)
         monkeypatch.setattr(connections, "_revoke", self.revoke)
         monkeypatch.setattr(connections.audit, "emit", self.audit)
@@ -149,6 +152,11 @@ class _World:
         self.events.append(("retire", source.source_id))
         return True
 
+    async def queue_purge(self, source: KnowledgeSource, *, cause: str, learned_at: datetime):
+        self.events.append(("purge", source.source_id))
+        self.purges.append((source.source_id, cause, learned_at))
+        return True
+
     async def retire_push(self, source: KnowledgeSource):
         self.events.append(("push", source.source_id))
 
@@ -177,6 +185,34 @@ async def test_disconnect_queues_source_retirement_before_inactivation_and_remot
     )
     assert world.events[-1] == ("provider", "gdrive")
     assert world.sources["gdrive"].credential_enc == world.sources["gdrive"].secret_enc == ""
+    # A rolling source's purge is queued with the retirement, before the row stops.
+    order = [kind for kind, _ in world.events if kind in ("retire", "purge", "source")]
+    assert order == ["retire", "purge", "source"]
+    ((_, cause, learned_at),) = world.purges
+    assert cause == "credential_revoked" and learned_at.tzinfo is not None
+
+
+@pytest.mark.asyncio
+async def test_a_second_stop_queues_no_second_revocation_purge(monkeypatch: pytest.MonkeyPatch):
+    """Fails when a stop of an account whose sources stopped already queues their
+    revocation purge again, which would write over a finished entry and file a second
+    receipt: a reconnect stops the old account first."""
+    world = _World(monkeypatch)
+    await connections.disconnect("team", "person", "gdrive")
+    await connections.disconnect("team", "person", "gdrive")
+    assert [source_id for source_id, _, _ in world.purges] == ["source-gdrive"]
+
+
+@pytest.mark.asyncio
+async def test_a_stop_for_a_reconnect_retires_without_a_revocation_purge(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Fails when a reconnect, whose owner still grants the credential, queues the purge
+    of its rolling sources' copies for good rather than their restorable retirement."""
+    world = _World(monkeypatch)
+    await connections._stop_locked(world.accounts["team", "person", "gdrive"], revoked=False)
+    assert ("retire", "source-gdrive") in world.events and world.purges == []
+    assert not world.sources["gdrive"].active
 
 
 @pytest.mark.asyncio
@@ -193,7 +229,7 @@ async def test_native_stop_rechecks_worker_marker_under_source_lease(monkeypatch
     world.sources[worker.name] = worker
     world.stale_sources = [listed, native]
 
-    await connections._stop_locked(account)
+    await connections._stop_locked(account, revoked=True)
 
     assert world.sources[worker.name] == worker
     assert not world.sources[native.name].active
@@ -262,7 +298,7 @@ class _WorkerRows:
     async def own_spelling(self, _org, subject):
         return [subject]
 
-    async def outright(self, spellings):
+    async def outright(self, spellings, *, org=""):
         return dict.fromkeys(spellings)
 
 
@@ -423,7 +459,7 @@ async def test_worker_rows_registered_since_the_cutoff_are_kept(monkeypatch):
     rows = [("team", "shared-space", "person", 299), ("team", "shared-space", "person", 300)]
     worker = _WorkerRows(monkeypatch, world, rows)
 
-    async def cutoffs(_spellings):
+    async def cutoffs(_spellings, *, org=""):
         return {"person": 300}
 
     monkeypatch.setattr(connections.revocation, "cutoffs", cutoffs)
@@ -456,7 +492,7 @@ async def test_an_owner_the_cutoff_leaves_untouched_is_not_erased(monkeypatch):
     async def no_owners(*, org=None):
         return []
 
-    async def no_cutoffs(_spellings):
+    async def no_cutoffs(_spellings, *, org=""):
         return {}
 
     monkeypatch.setattr(connections.store, "owner_identities", no_owners)
@@ -512,3 +548,123 @@ async def test_stale_account_row_cannot_stop_a_newer_live_connection(
     assert world.accounts["team", "person", "gdrive"] is account
     assert world.sources["gdrive"].active
     assert world.events == []
+
+
+# The revocation key of the end user `user:u-1@acme.example` of org `acme`, and the
+# subject of a personal token named `ci@corp.example`.
+_SUBJECT_KEYS = ["acme/user:u-1@acme.example", "sa:ci@corp.example-0a1b2c"]
+
+
+def _directory(monkeypatch: pytest.MonkeyPatch, address: str, revoked: str) -> None:
+    """The account `team/person` stores `address`, verified, and `revoked` alone is
+    revoked outright: the alias reads are the real ones over that directory row."""
+
+    class _Directory:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            if (
+                "SELECT person, address FROM loom.person_aliases" in sql
+            ):  # the person holds no email alias
+                return []
+            assert "FROM loom.namespaces FINAL" in sql
+            row = {"owner_email": "person", "contact_email": address}
+            named = params["org"] == "team" and params["sub"].lower() in row.values()
+            return [row] if named else []
+
+    async def owners(*, org: str | None = None) -> list[tuple[str, str]]:
+        return [("team", "person")]
+
+    async def cutoffs(spellings: list[str], *, org: str = "") -> dict[str, int | None]:
+        return {s: None for s in spellings if s == revoked}
+
+    monkeypatch.setattr("server.core.ch.get_client", lambda: _Directory())
+    monkeypatch.setattr(connections.store, "owner_identities", owners)
+    monkeypatch.setattr(connections.revocation, "cutoffs", cutoffs)
+
+
+def _owner_reads(monkeypatch: pytest.MonkeyPatch) -> None:
+    """What the standing check reads beside the owner's spellings and their cutoffs."""
+
+    async def reader(org: str, subject: str) -> ReaderIdentity:
+        return ReaderIdentity(subject, frozenset(), frozenset())
+
+    async def active(org: str, owners: list[str], holders: list[str]) -> bool:
+        return True
+
+    async def admitted(subject: str, **_kw: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(type(connections.settings), "auth_actually_required", lambda self: True)
+    monkeypatch.setattr(connections, "resolve_reader", reader)
+    monkeypatch.setattr(connections.store, "account_active", active)
+    monkeypatch.setattr(connections.scim, "refuses_subject", admitted)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key", _SUBJECT_KEYS)
+async def test_revoking_a_key_an_accounts_stored_address_spells_stops_nothing(
+    monkeypatch: pytest.MonkeyPatch, key: str
+):
+    """The revocation of a key an account's stored address spells (an end user's, a
+    service account's) stops no connected account of the account's owner and leaves the
+    owner in standing."""
+    world = _World(monkeypatch)
+    _directory(monkeypatch, key, revoked=key)
+    _owner_reads(monkeypatch)
+    await connections.stop_subjects([key], respect_cutoff=True)
+    account = world.accounts["team", "person", "gdrive"]
+    assert account.active and account.credential_enc == "sealed-refresh"
+    assert world.sources["gdrive"].active
+    assert world.events == []
+    await connections._standing("team", "person", 0)  # in good standing: no raise
+
+
+@pytest.mark.asyncio
+async def test_an_owner_whose_accounts_were_not_all_read_is_refused_and_not_stopped(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Fails when the standing check decides from a tie read that returned its bound of
+    accounts. The owner's address is revoked, and the cutoffs are read under the
+    spellings the read returns: the statement takes any `TIE_ROWS` of the accounts that
+    name the owner, here leaving out the owner's own, which holds the address. The
+    refusal is the one an unread directory gets, never the confirmed loss that stops an
+    account. A read of fewer accounts returns the address and confirms the loss."""
+    from server.auth import aliases
+
+    own = {"owner_email": "person", "contact_email": "lee@acme.io"}
+    named = [{"owner_email": f"handle-{i}", "contact_email": "person"} for i in range(8)]
+    stored = [*named, own]
+
+    class _Directory:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            assert "FROM loom.namespaces FINAL" in sql and params["sub"] == "person"
+            return stored[: aliases.TIE_ROWS]
+
+    async def cutoffs(spellings: list[str], *, org: str = "") -> dict[str, int | None]:
+        return {s: None for s in spellings if s == "lee@acme.io"}
+
+    monkeypatch.setattr("server.core.ch.get_client", lambda: _Directory())
+    monkeypatch.setattr(connections.revocation, "cutoffs", cutoffs)
+    _owner_reads(monkeypatch)
+    with pytest.raises(ValidationError, match="connected account is unavailable") as refused:
+        await connections._standing("team", "person", 0)
+    assert not isinstance(refused.value, connections.OwnerUnavailable)
+    del stored[:2]
+    with pytest.raises(connections.OwnerUnavailable):
+        await connections._standing("team", "person", 0)
+
+
+@pytest.mark.asyncio
+async def test_revoking_a_verified_address_stops_its_owners_connected_account(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """A verified address that spells no subject key ties its owner: revoking it stops
+    the owner's connected account and ends the owner's standing."""
+    world = _World(monkeypatch)
+    _directory(monkeypatch, "lee@acme.io", revoked="lee@acme.io")
+    _owner_reads(monkeypatch)
+    await connections.stop_subjects(["lee@acme.io"], respect_cutoff=True)
+    account = world.accounts["team", "person", "gdrive"]
+    assert not account.active and not account.credential_enc
+    assert world.events[-1] == ("provider", "gdrive")
+    with pytest.raises(connections.OwnerUnavailable):
+        await connections._standing("team", "person", 0)

@@ -1,22 +1,21 @@
 import { useRef, useState, type ReactNode } from "react";
 import { Badge, type BadgeState } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
-import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { Select } from "@clickhouse/click-ui/Select";
 import { Table } from "@clickhouse/click-ui/Table";
-import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import {
   createOrg,
-  deleteOrg,
   getOrg,
   listOrgs,
   orgNameRefusal,
+  reissueReceipt,
   updateOrg,
   withoutClaim,
   type Org,
   type OrgChange,
   type OrgClaimed,
+  type OrgDeleted,
   type OrgFilters,
   type OrgPage,
   type OrgOrigin,
@@ -24,12 +23,12 @@ import {
 } from "../../api/orgs";
 import { useStore } from "../../lib/state";
 import { canAdministerOrgs } from "../../lib/role";
+import { openOrg } from "../../lib/openedOrg";
 import { useAbortableEffect, useVisiblePoll } from "../../lib/hooks";
 import { useLastPageFocus } from "../../lib/useLastPageFocus";
 import { humanizeError } from "../../lib/errorWords";
 import { ApiError } from "../../lib/errors";
 import { parseChTime } from "../../lib/chTime";
-import { listTimeTitle } from "../../lib/format";
 import { CopyButton } from "../../components/CopyButton";
 import { EmptyState } from "../../components/EmptyState";
 import { ListState } from "../../components/ui/ListState";
@@ -44,6 +43,8 @@ import { confirmAction } from "../../components/ConfirmDialog";
 import { toast, toastError, toastErrorLine } from "../../components/Toast";
 import { Alert, PageHeader } from "../../components/ui";
 import { PageContainer } from "../../layout/PageContainer";
+import { LimitDialog, LimitsCell, NO_COUNTED_LIMITS, useOrgLimits } from "./OrgLimits";
+import { DeleteOrgDialog, ReceiptDialog } from "./DeleteOrg";
 
 const STATE_BADGE: Record<string, BadgeState> = {
   active: "success",
@@ -74,6 +75,11 @@ const POLL_MS = 15_000;
  *  server's words say. */
 function staleVersion(e: unknown): boolean {
   return e instanceof ApiError && e.code === "PRECONDITION_FAILED" && e.detail.reason === "version";
+}
+
+/** A suspended org whose deletion org.delete scheduled: a reactivation cancels it. */
+function scheduled(o: Org): boolean {
+  return o.state === "suspended" && !!o.delete_after;
 }
 
 function claimWords(o: Org): ReactNode {
@@ -108,11 +114,13 @@ function noDirectory(e: unknown): boolean {
 /**
  * A platform admin's org directory: every org of the deployment, with a router or without
  * one. An org is created here; changed at its row's version (its display name edited, a new
- * owner claim, a suspension or a reactivation); and deleted once suspended. The org ops
+ * owner claim, a suspension or a reactivation, which cancels a scheduled deletion); and
+ * deleted, after the deployment's grace or at once. The org ops
  * need auth on, so only a platform admin on such a server sees the page and its entry.
  */
 export function Orgs() {
   const whoami = useStore((s) => s.whoami);
+  const shownOrg = useStore((s) => s.identity?.org);
   const allowed = canAdministerOrgs(whoami);
   const [state, setState] = useState<OrgState | "">("");
   const [origin, setOrigin] = useState<OrgOrigin | "">("");
@@ -122,20 +130,32 @@ export function Orgs() {
   const [reads, setReads] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
-  const [dialog, setDialog] = useState<"create" | { displayName: Org } | { remove: Org } | null>(null);
+  const [dialog, setDialog] = useState<"create" | { displayName: Org } | { remove: Org } | { limit: Org } | null>(null);
+  // The name the create dialog opens with: an org in use that Register names.
+  const [preset, setPreset] = useState("");
   // The one-time owner claim the server just answered: shown in its dialog, kept nowhere else.
   const [claim, setClaim] = useState<{ org: OrgClaimed; reissued: boolean } | null>(null);
+  // The deletion receipt the server just answered, kept like the claim.
+  const [receipt, setReceipt] = useState<OrgDeleted | null>(null);
   // The orgs this page deleted, read again until they are deleted.
   const [watching, setWatching] = useState<string[]>([]);
+  // Each listed org's limits and usage, read a page of orgs at a time.
+  const { limits, read: readLimits } = useOrgLimits();
+  const shownLimits = limits !== null && limits !== "hidden" ? limits : null;
   const filters: OrgFilters = { ...(state && { state }), ...(origin && { origin }) };
   const reload = () => setReads((n) => n + 1);
   // Moves with every first-page read, so a Load more answer for the list it replaced is dropped.
   const generation = useRef(0);
   const rows = list?.orgs ?? null;
   const cursor = list?.next_cursor ?? "";
+  const unregistered = list?.unregistered ?? [];
+  const create = (name = "") => {
+    setPreset(name);
+    setDialog("create");
+  };
   const tableBox = useRef<HTMLDivElement | null>(null);
   // The last page removes Load more, which held the focus: the menu of the first row it
-  // added takes it. A deleting or deleted row has no menu.
+  // added takes it.
   const markShown = useLastPageFocus({
     loading: loadingMore,
     more: cursor !== "",
@@ -157,6 +177,10 @@ export function Orgs() {
           if (!live()) return;
           setList(page);
           setError(null);
+          readLimits(
+            page.orgs.map((o) => o.name),
+            signal,
+          );
         })
         .catch((e) => live() && setError(e))
         .finally(() => live() && setRefreshing(false));
@@ -231,9 +255,10 @@ export function Orgs() {
         // Added only to the read the cursor came from: a refresh or a filter replaced it.
         setList((cur) =>
           cur && generation.current === at && cur.next_cursor === cursor
-            ? { orgs: [...cur.orgs, ...page.orgs], next_cursor: page.next_cursor }
+            ? { ...cur, orgs: [...cur.orgs, ...page.orgs], next_cursor: page.next_cursor }
             : cur,
         );
+        readLimits(page.orgs.map((o) => o.name));
       })
       .catch((e) => toastError("Loading more orgs failed", e, { read: true }))
       .finally(() => setLoadingMore(false));
@@ -267,7 +292,9 @@ export function Orgs() {
   const reactivate = async (org: Org) => {
     const ok = await confirmAction({
       title: `Reactivate ${org.name}?`,
-      message: "The org serves again: its calls, workers and sign-ins resume.",
+      message: org.delete_after
+        ? "The org's scheduled deletion is cancelled, and it serves again: its calls, workers and sign-ins resume."
+        : "The org serves again: its calls, workers and sign-ins resume.",
       confirmLabel: "Reactivate",
     });
     if (ok && (await change(org, { state: "active" }, "Reactivate failed"))) toast(`Reactivated ${org.name}`, "ok");
@@ -283,6 +310,26 @@ export function Orgs() {
     if (!ok) return;
     const answer = await change(org, { reissue_owner_claim: true }, "Issuing a claim failed");
     if (answer?.owner_claim) setClaim({ org: answer, reissued: true });
+  };
+  // A deletion's answer: the row goes in the list without the receipt, which only its
+  // dialog shows.
+  const putDeleted = (org: OrgDeleted) => {
+    const { receipt: _r, receipt_url: _u, emailed: _e, legal_holds: _h, ...row } = org;
+    put(row);
+    if (org.receipt) setReceipt(org);
+  };
+  const newReceipt = async (org: Org) => {
+    const ok = await confirmAction({
+      title: `Issue a new deletion receipt for ${org.name}?`,
+      message: "The receipt issued before stops working. Give the new one to whoever follows the deletion.",
+      confirmLabel: "Issue receipt",
+    });
+    if (!ok) return;
+    try {
+      putDeleted(await reissueReceipt(org.name));
+    } catch (e) {
+      toastError("Issuing a receipt failed", e);
+    }
   };
 
   const someCell = (rows ?? []).some((r) => r.cell);
@@ -309,7 +356,7 @@ export function Orgs() {
         icon="building"
         title="No orgs yet"
         description="An org is listed here once someone signs up for one, the deployment's configuration names it, or a platform admin creates it."
-        action={{ label: "Create org", onClick: () => setDialog("create") }}
+        action={{ label: "Create org", onClick: () => create() }}
       />
     );
   } else {
@@ -326,16 +373,26 @@ export function Orgs() {
             { label: "State", width: "110px" },
             { label: "Origin", width: "130px" },
             ...(someCell ? [{ label: "Cell", width: "110px" }] : []),
+            ...(shownLimits ? [{ label: "Limits", width: "260px" }] : []),
             { label: "Owner claim", width: "170px" },
             { label: <span className="sr-only">Actions</span>, width: "56px" },
           ]}
           rows={(rows ?? []).map((o) => {
             const actions: RowMenuItem[] = [];
+            // The dashboard's pages read and change the org it shows: this one, after the pick.
+            if (o.state === "active" && o.name !== shownOrg)
+              actions.push({
+                label: "Open in dashboard",
+                icon: "arrow-right",
+                onSelect: () => openOrg(o.name === own ? null : o.name),
+              });
             if (o.state === "active" || o.state === "suspended") {
               actions.push(
                 { label: "Edit display name", icon: "pencil", onSelect: () => setDialog({ displayName: o }) },
                 { label: "Issue owner claim", icon: "key", onSelect: () => void reissue(o) },
               );
+              if (shownLimits?.orgs[o.name])
+                actions.push({ label: "Set limit…", icon: "disk", onSelect: () => setDialog({ limit: o }) });
             }
             if (o.state === "active") {
               actions.push({
@@ -348,20 +405,54 @@ export function Orgs() {
                 onSelect: () => void suspend(o),
               });
             }
-            if (o.state === "suspended") {
-              actions.push(
-                { label: "Reactivate", icon: "play", onSelect: () => void reactivate(o) },
-                { label: "Delete", icon: "trash", danger: true, onSelect: () => setDialog({ remove: o }) },
-              );
+            if (o.state === "suspended")
+              actions.push({ label: "Reactivate", icon: "play", onSelect: () => void reactivate(o) });
+            if (o.state === "active" || (o.state === "suspended" && !scheduled(o))) {
+              actions.push({
+                label: "Delete",
+                icon: "trash",
+                danger: true,
+                // The page leaves the token's own org to Users › Operator access, where the
+                // delete takes an org admin's grace. The server refuses it only from a
+                // token that is not the org's org admin.
+                reason:
+                  o.name === own
+                    ? "Your token acts in this org; delete it from Users › Operator access as its org admin, or with a token of another org."
+                    : null,
+                onSelect: () => setDialog({ remove: o }),
+              });
             }
+            if (scheduled(o))
+              actions.push({
+                label: "Start deletion now",
+                icon: "trash",
+                danger: true,
+                onSelect: () => setDialog({ remove: o }),
+              });
+            if (scheduled(o) || o.state === "deleting" || o.state === "deleted")
+              actions.push({ label: "Issue deletion receipt", icon: "key", onSelect: () => void newReceipt(o) });
             return {
               id: o.name,
               items: [
                 { label: <span className="font-mono text-xs">{o.name}</span> },
                 { label: o.display_name || "—" },
-                { label: <Badge text={o.state} state={STATE_BADGE[o.state] ?? "neutral"} size="sm" /> },
+                {
+                  label: (
+                    <span className="flex flex-col items-start gap-0.5">
+                      <Badge text={o.state} state={STATE_BADGE[o.state] ?? "neutral"} size="sm" />
+                      {o.state === "suspended" && o.delete_after && (
+                        <span className="text-xs text-text-muted">
+                          Deletes <ListTime time={o.delete_after} quiet />
+                        </span>
+                      )}
+                    </span>
+                  ),
+                },
                 { label: ORIGINS[o.origin as OrgOrigin] ?? o.origin },
                 ...(someCell ? [{ label: o.cell ? <span className="font-mono text-xs">{o.cell}</span> : "—" }] : []),
+                ...(shownLimits
+                  ? [{ label: <LimitsCell units={shownLimits.orgs[o.name]} nearRatio={shownLimits.nearRatio} /> }]
+                  : []),
                 { label: claimWords(o) },
                 { label: actions.length > 0 ? <RowMenu name={o.name} items={actions} /> : null },
               ],
@@ -390,14 +481,14 @@ export function Orgs() {
       <div className="mb-6">
         <PageHeader
           title="Orgs"
-          description="Every org on this deployment: create one, suspend or reactivate it, give it a new owner claim, or delete a suspended one."
+          description="The orgs in this deployment's directory: create or register one, suspend or reactivate it, give it a new owner claim, delete it, or issue a new receipt for its deletion."
           actions={
             <span className="inline-flex gap-2">
               <BusyButton type="secondary" htmlType="button" iconLeft="refresh" onClick={reload} busy={refreshing}>
                 Refresh
               </BusyButton>
               {!empty && (
-                <Button type="primary" htmlType="button" onClick={() => setDialog("create")}>
+                <Button type="primary" htmlType="button" onClick={() => create()}>
                   Create org
                 </Button>
               )}
@@ -434,15 +525,55 @@ export function Orgs() {
         </Select>
       </ListToolbar>
       {!!error && rows !== null && <Alert role="alert" state="danger" text={humanizeError(error, { read: true })} />}
+      {unregistered.length > 0 && (
+        <div className="mb-4">
+          <Alert
+            state="info"
+            title={`${unregistered.length.toLocaleString()} ${unregistered.length === 1 ? "org holds" : "orgs hold"} data with no directory row`}
+            text={
+              <div className="space-y-2">
+                <p>
+                  An org serves as the claim its tokens carry until it is registered. Registering one issues its owner
+                  claim: whoever redeems it becomes its org admin.
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  {unregistered.map((name) => (
+                    <Button key={name} type="secondary" htmlType="button" onClick={() => create(name)}>
+                      Register {name}
+                    </Button>
+                  ))}
+                </div>
+              </div>
+            }
+          />
+        </div>
+      )}
+      {shownLimits?.authority === "clickhouse" && <p className="mb-2 text-sm text-text-muted">{NO_COUNTED_LIMITS}</p>}
       {body}
+      {dialog !== null && dialog !== "create" && "limit" in dialog && shownLimits?.orgs[dialog.limit.name] && (
+        <LimitDialog
+          org={dialog.limit.name}
+          units={shownLimits.orgs[dialog.limit.name]}
+          onClose={() => setDialog(null)}
+          onSaved={(message) => {
+            setDialog(null);
+            toast(message, "ok");
+            readLimits([dialog.limit.name]);
+          }}
+        />
+      )}
       {dialog === "create" && (
         <CreateDialog
+          preset={preset}
+          inUse={unregistered}
           onClose={() => setDialog(null)}
-          onCreated={(org) => {
+          onCreated={(org, mailedTo) => {
             setDialog(null);
             reload();
             if (org.owner_claim) setClaim({ org, reissued: false });
-            // A resent create answers the org it made, with no claim once that one is spent.
+            else if (org.emailed) toast(`${org.name}'s owner claim was mailed to ${mailedTo}`, "ok");
+            // A resent create answers the org it made, with no claim once that one is spent, and
+            // mails none.
             else
               toast(
                 `${org.name} was created before; issue a new owner claim from its row if its owner needs one`,
@@ -464,25 +595,43 @@ export function Orgs() {
         />
       )}
       {dialog !== null && dialog !== "create" && "remove" in dialog && (
-        <DeleteDialog
-          org={dialog.remove}
+        <DeleteOrgDialog
+          name={dialog.remove.name}
+          canStartNow
+          scheduled={scheduled(dialog.remove)}
           onClose={() => setDialog(null)}
           onDeleted={(org) => {
             setDialog(null);
-            put(org);
-            if (org.state === "deleting") setWatching((w) => [...w.filter((n) => n !== org.name), org.name]);
-            toast(`Deleting ${org.name}: its rows are being erased`, "ok");
+            putDeleted(org);
+            if (org.state === "deleting") {
+              setWatching((w) => [...w.filter((n) => n !== org.name), org.name]);
+              toast(`Deleting ${org.name}: its rows are being erased`, "ok");
+            } else {
+              toast(`Suspended ${org.name}: its deletion is scheduled`, "ok");
+            }
           }}
         />
       )}
       {claim && <ClaimDialog claim={claim.org} reissued={claim.reissued} onClose={() => setClaim(null)} />}
+      {receipt && <ReceiptDialog org={receipt} onClose={() => setReceipt(null)} />}
     </PageContainer>
   );
 }
 
-function CreateDialog({ onClose, onCreated }: { onClose: () => void; onCreated: (org: OrgClaimed) => void }) {
-  const [name, setName] = useState("");
+function CreateDialog({
+  preset,
+  inUse,
+  onClose,
+  onCreated,
+}: {
+  preset: string;
+  inUse: string[];
+  onClose: () => void;
+  onCreated: (org: OrgClaimed, mailedTo: string) => void;
+}) {
+  const [name, setName] = useState(preset);
   const [displayName, setDisplayName] = useState("");
+  const [ownerEmail, setOwnerEmail] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const refusal = name ? orgNameRefusal(name) : null;
@@ -490,8 +639,9 @@ function CreateDialog({ onClose, onCreated }: { onClose: () => void; onCreated: 
     if (!name || refusal) return;
     setBusy(true);
     setError(null);
+    const owner = ownerEmail.trim();
     try {
-      onCreated(await createOrg(name, displayName.trim()));
+      onCreated(await createOrg(name, displayName.trim(), owner), owner);
     } catch (e) {
       setError(humanizeError(e));
       setBusy(false);
@@ -507,7 +657,9 @@ function CreateDialog({ onClose, onCreated }: { onClose: () => void; onCreated: 
       >
         <div className="space-y-4">
           <p className="text-sm text-text-muted leading-relaxed">
-            The org is active at once. Its owner becomes its first org admin with the one-time claim shown next.
+            The org is active at once. Its owner becomes its first org admin with a one-time claim: mailed to the
+            owner's email when you give one, which the org keeps as its owner address, else shown next for you to hand
+            over.
           </p>
           <TextField
             id="org-create-name"
@@ -524,6 +676,20 @@ function CreateDialog({ onClose, onCreated }: { onClose: () => void; onCreated: 
             onChange={setDisplayName}
             maxLength={200}
           />
+          <TextField
+            id="org-create-owner"
+            label="Owner's email (optional)"
+            type="email"
+            value={ownerEmail}
+            onChange={setOwnerEmail}
+            maxLength={320}
+          />
+          {inUse.includes(name) && (
+            <Alert
+              state="warning"
+              text={`${name} already holds data. Creating it registers that org with its data, and whoever redeems the owner claim becomes its org admin.`}
+            />
+          )}
           {error && <Alert role="alert" state="danger" text={error} />}
         </div>
         <ModalFooter>
@@ -616,76 +782,6 @@ function DisplayNameDialog({
             loading={busy}
           >
             Save
-          </Button>
-        </ModalFooter>
-      </form>
-    </Modal>
-  );
-}
-
-function DeleteDialog({ org, onClose, onDeleted }: { org: Org; onClose: () => void; onDeleted: (org: Org) => void }) {
-  const [typed, setTyped] = useState("");
-  const [now, setNow] = useState(false);
-  const [reason, setReason] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const ready = typed === org.name && (!now || reason.trim() !== "") && !busy;
-  const submit = async () => {
-    if (!ready) return;
-    setBusy(true);
-    setError(null);
-    try {
-      onDeleted(await deleteOrg(org.name, now, reason.trim()));
-    } catch (e) {
-      const from = e instanceof ApiError && e.code === "ORG_DELETE_GRACE" ? String(e.detail.deletable_at ?? "") : "";
-      setError(
-        from
-          ? `${org.name} was suspended less than the deployment's grace ago. Delete it after ${listTimeTitle(from)}, or now with "Delete now" and a reason.`
-          : humanizeError(e),
-      );
-      setBusy(false);
-    }
-  };
-  return (
-    <Modal
-      open
-      onOpenChange={(v) => !v && !busy && onClose()}
-      title={`Delete ${org.name}`}
-      className="w-full max-w-[560px]"
-    >
-      <form
-        onSubmit={(e) => {
-          e.preventDefault();
-          void submit();
-        }}
-      >
-        <div className="space-y-4">
-          <p className="text-sm text-text-muted leading-relaxed">
-            Every row of the org is erased: its memories, documents, code indexes, accounts and grants. The deletion
-            cannot be undone, and the org's name is never given to another org. The audit trail is kept.
-          </p>
-          <TextField id="org-delete-confirm" label={`Type ${org.name} to confirm`} value={typed} onChange={setTyped} />
-          <Checkbox
-            label="Delete now, before the grace after its suspension ends"
-            checked={now}
-            onCheckedChange={(x) => setNow(x === true)}
-          />
-          <TextAreaField
-            id="org-delete-reason"
-            label={now ? "Reason (kept in the audit log)" : "Reason (optional, kept in the audit log)"}
-            value={reason}
-            onChange={setReason}
-            rows={2}
-            maxLength={500}
-          />
-          {error && <Alert role="alert" state="danger" text={error} />}
-        </div>
-        <ModalFooter>
-          <Button type="secondary" htmlType="button" disabled={busy} onClick={onClose}>
-            Cancel
-          </Button>
-          <Button type="danger" htmlType="submit" disabled={!ready} loading={busy}>
-            Delete org
           </Button>
         </ModalFooter>
       </form>

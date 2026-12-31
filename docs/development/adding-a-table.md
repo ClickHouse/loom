@@ -21,7 +21,7 @@ flowchart TD
 - Add `schemas/migrations/<NNN>_<what>.sql` with the number one above the highest on current `origin/main`. Its header comment says what the change is for and what old rows and old builds see.
 - Address tables as `loom.<table>` and write `IF NOT EXISTS` / `IF EXISTS`. Telemetry derived from Loom's own tables goes in `loom_telemetry` instead ([why](../architecture/clickhouse.md)); preflight already checks its grants, and the erasure census names the table with its database.
 - Never edit or delete a merged migration. Fix a mistake with a new file.
-- Run `make migrate`, `make schema-dump`, then `python scripts/codegen/docs_reference.py` so the [schema reference](../reference/schema.md) lists the table.
+- Run `make migrate` with `LOOM_EMBEDDING_DIM=3072` (the width the dump records), `make schema-dump`, then `python scripts/codegen/docs_reference.py` so the [schema reference](../reference/schema.md) lists the table.
 
 Until a deployment applies the migration, the client's schema guard refuses a read or write naming a table a pending migration would create, with `SCHEMA_PENDING`.
 
@@ -46,7 +46,7 @@ Any new write path sets the server-stamped `actor` and `source_class` (`server.m
 
 ## 3. Classify the table for erasure
 
-Erasure is a saga (`server/erasure/app/saga.py`). Its last step is a residue census over every table the read paths touch; any row in scope, a tombstoned one too, fails the saga closed. `tests/unit/test_every_table_is_classified.py` fails for any `CREATE TABLE` in `schema.sql` that is not in exactly one of three lists in `server/erasure/store/census.py`:
+Erasure is a saga (`server/erasure/app/saga.py`). Its last step is a residue census over every table the read paths touch; any row it counts, a tombstoned one too, fails the saga closed. `tests/unit/test_every_table_is_classified.py` fails for any `CREATE TABLE` in `schema.sql` that is not in exactly one of three lists in `server/erasure/store/census.py`:
 
 | List                | Put the table here when                                                                                                           | You also add                                                                                                                         |
 | ------------------- | --------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
@@ -56,19 +56,46 @@ Erasure is a saga (`server/erasure/app/saga.py`). Its last step is a residue cen
 
 For a `_CENSUS` table:
 
-- The census counts every row in scope, a tombstoned one too, with no `FINAL`.
+- The census counts every row in scope, a tombstoned one too, with no `FINAL`. When reads,
+  runs or other activity go on adding rows of a scope behind its owner step, that scope's
+  predicate also stops at the second the erasure was recorded in: the `*_UP_TO` predicates of
+  `server/erasure/store/predicates.py`. A namespace's predicate takes the bound only when the
+  late rows hold no content; a search trace holds query text, so all of its rows count. A row
+  the erased scope can no longer produce still counts whenever it was written, as a
+  namespace's item rows of `loom.run_reads` do.
 - `user_pred` is `user_id = {uid:String}` when the table has a user axis, `None` for a
   namespace-only table (then it is counted only in namespace-scope erasures).
 - `ns_pred` is the namespace-scope predicate for a table the `namespace` column alone does
-  not scope; `"1"` counts it org-wide.
+  not scope or whose count is bounded in time; `"1"` counts it org-wide. A table whose
+  `ns_pred` only adds that bound is also listed in `_BOUNDED_BY_TIME`, so the check that a
+  new name is unused still reads it, unless `_NOT_INHERITED` or `_BESIDE_OTHER_ROWS` leaves
+  it out.
+- `ns_also` ORs into the namespace-scope predicate the rows of the scope that its
+  `namespace` column does not name, while that column still holds the namespace's own
+  rows: a derived shadow's clusters, which its target holds (`SHADOW_CLUSTERS_EQ`), and
+  the precedents asked elsewhere whose window names a memory row of the namespace
+  (`WINDOW_NS_HAS`). The owner step deletes by the same predicate (`CENTROIDS_NS_EQ`,
+  `PRECEDENT_NS_EQ`).
 - `sequential` counts the table with sequential consistency, so a replica behind an
   acknowledged write cannot count zero while the row is there.
 - `session_step` names the owner step in the session scope, where the census finds the
   session's rows by the table's column in `SESSION_TABLES` (`server/erasure/domain/scopes.py`),
   or org-wide when `ns_pred` is `"1"`; empty means the session scope does not count the table.
+- `session_where` is the session-scope predicate of a table whose rows do not name their
+  session in a column or whose count is bounded in time, used in place of `SESSION_TABLES`:
+  a turn's copy in the conversation graph tables leaves `session_id` at `'-'`, and
+  `SESSION_TURN_COPIES` (`server/erasure/store/predicates.py`) finds it by its key. `None`
+  leaves the session's rows to the rule above.
 - `speaker_step` names the owner step in the speaker scope; empty means the speaker scope
   does not count the table.
 - `not_residue` is the predicate of the rows in scope that no count takes as residue.
+- `pg_only` marks a table only the Postgres authority fills, such as the projection of a
+  Postgres table; the census counts it only under that authority.
+- `user_branches` splits a `user_pred` that ORs columns no one skip index serves together:
+  a user census counts each branch in a statement of its own, through its column's index,
+  without the rows of the branches before it. The branches OR to `user_pred`: build it
+  from them, as `predicates.ENTITY_PERSON` is built from `ENTITY_PERSON_BRANCHES`. Empty
+  counts `user_pred` whole.
 - The step is a function in `server/erasure/store/steps_*.py`, listed with its step name
   in each saga table that applies (`NAMESPACE_STEPS`, `USER_STEPS` in
   `server/erasure/app/saga_steps.py`). A step over a plain `MergeTree` passes `final=False`
@@ -84,20 +111,24 @@ Test the step's statement shape with a stub client, as `tests/unit/test_erasure_
 
 ## 4. Classify any mutation
 
-An `ALTER TABLE loom.<t> UPDATE|DELETE` is a ClickHouse mutation: it rewrites parts asynchronously and is not transactional. `tests/unit/test_clickhouse_mutation_inventory.py` counts every visible one under `server/` against `_EXPECTED_MUTATIONS`. A new one fails until you add it there with a comment saying why.
+An `ALTER TABLE loom.<t> UPDATE|DELETE` is a ClickHouse mutation: it rewrites parts asynchronously and is not transactional. `tests/unit/test_clickhouse_mutation_inventory.py` counts every visible one under `server/` against `_EXPECTED_MUTATIONS`. A new one fails until you add it there with a comment saying why. A ClickHouse lightweight `UPDATE … SET` is counted the same way against `_EXPECTED_LIGHTWEIGHT_UPDATES`; none goes on a governance or sync path.
 
-Prefer a new version row on a `ReplacingMergeTree`, a tombstone column, or a lightweight `DELETE FROM`. A table that carries a projection takes no lightweight delete: the same test fails on a `DELETE FROM` that names one, in the statement or through a constant of its module, because ClickHouse 26.4 keeps the masked rows in the projection ([rows that hold facts](../architecture/memory-architecture.md#rows-that-hold-facts)); delete from it with `ALTER TABLE … DELETE`. Never use a mutation as a claim or lock a request waits on; the task inbox claims through a `KeeperMap` lease table instead.
+Prefer a new version row on a `ReplacingMergeTree`, a tombstone column, or a lightweight `DELETE FROM`. A table that carries a projection takes no lightweight delete: the same test fails on a `DELETE FROM` that names one, in the statement, through a constant its module assigns or imports, or by a loop over such constants, because a lightweight delete only masks rows, and a part masked before an upgrade can keep them in its projection ([rows that hold facts](../architecture/memory-architecture.md#rows-that-hold-facts)); delete from it with `ALTER TABLE … DELETE`. The test names every table such a loop walks, so the loop walks only tables that take a lightweight delete, and a table that carries a projection goes in a list of its own (`decision_purge.MUTATION_TABLES`). Never use a mutation as a claim or lock a request waits on; the task inbox claims through a `KeeperMap` lease table instead.
+
+A `DELETE FROM` whose table the test cannot name (a parameter, a loop over a list it does not follow) fails until you list it in `_UNRESOLVED_LIGHTWEIGHT_DELETES` with its reason, once you have checked that no table it can reach carries a projection: the test does not check a listed one's tables. For the same reason a new projection fails the test until you add its table to `_PROJECTED`, once no listed `DELETE FROM` reaches it. A module-level function that deletes from the table its caller passes is a helper (`run_lightweight_delete`, `purge_tombstones`), and so is one that passes its own table on to a helper, as it took it or as `f"loom.{table}"` (`delete_counted`), other than only under `if table in LIGHTWEIGHT_PURGE_TABLES`: the test fails on a call that passes a helper a table that carries a projection, when it can read that table (a constant, a loop over constants, the helper's default). A call whose table it cannot read (a parameter of a method or a nested function, a loop over a list it does not follow) fails until you list it in `_UNREAD_HELPER_CALLS` with its reason, and a listed call the test now reads, or that is gone, fails until you remove it. The test does not check a listed call's tables, nor a table you add to a list a listed loop walks (`decision_purge._DERIVED_DELETES`): pass or add no table of `_PROJECTED` there.
 
 ## Checklist
 
 - [ ] New `schemas/migrations/<NNN>_<what>.sql`, additive, idempotent; no merged file edited.
-- [ ] `make schema-dump` against a fresh pinned ClickHouse; `make schema-check` clean.
+- [ ] `make schema-dump` against a fresh pinned ClickHouse migrated with `LOOM_EMBEDDING_DIM=3072`; `make schema-check` clean.
 - [ ] `python scripts/codegen/docs_reference.py` for the schema reference.
 - [ ] RMT columns: `rows.py` column list, builders, projections; `memory_versions` and
       `memory_versions_mv` in the same migration.
 - [ ] Erasure classification: `_CENSUS` + saga step, `STEP_ONLY_TABLES`, or
       `NO_MEMORY_CONTENT` with a reason.
-- [ ] Any new mutation listed in the inventory test.
+- [ ] Any new mutation, projection (`_PROJECTED`), `DELETE FROM` the test cannot name
+      (`_UNRESOLVED_LIGHTWEIGHT_DELETES`) or helper call whose table it cannot read
+      (`_UNREAD_HELPER_CALLS`) listed in the inventory test.
 - [ ] A row in [storage layout](../architecture/storage-layout.md), in its family's table
       for a ClickHouse table (the `_` tables' section for a name that starts with `_`),
       with every column filled. `tests/unit/test_storage_layout_rows.py` checks that the

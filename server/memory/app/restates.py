@@ -10,12 +10,13 @@ the row that replaced it, one-sided (`conflicts.mark_restaters`): the successor 
 written, so a resolve of the restater decides it alone. Nothing is deleted. A write of a
 type with no vectors, or `high`, disputes nothing and probes nothing.
 
-The probe's reads run before the write answers; the mark, which waits for each
-restater's key write lock and writes about fifteen statements, runs after it
-(`after_write.schedule`): nothing the write answers depends on it. A read that fails
-leaves the restaters unflagged and the answer names `restates_unflagged`; a restater
-the mark cannot flag (its key lock busy, the successor moved on, a failed write) is logged
-and recorded as a `restates.mark` drop.
+The probe's reads run before the write answers, or in the step after the answer of a write
+answered `pending`; the mark, which waits for each restater's key write lock and writes
+about fifteen statements, runs after it (`after_write.schedule`): nothing the write answers
+depends on it. A read that fails leaves the restaters unflagged, and an answer not yet sent
+names `restates_unflagged`; a failed read of a probe's restaters is also recorded as a
+`restates.mark` drop (`read_failed`). A restater the mark cannot flag (its key lock busy,
+the successor moved on, a failed write) is logged and recorded as a `restates.mark` drop.
 
 Probed: `memory.set` and `memory.update_by_id` / `memory.update` over a live value of
 their own identity, and a batch's revisions and the rows of other sessions it retires
@@ -40,6 +41,7 @@ from server.core.error_summary import error_summary
 from server.core.hashing import sha256_value_json
 from server.core.logging_config import request_id_var
 from server.embedding.documents import document_vectors
+from server.llm.embedding_route import Stored
 from server.memory.app import after_write, conflicts, conflicts_ops
 from server.memory.app.drops import record_drop
 from server.memory.app.provenance import writer_actor
@@ -49,8 +51,10 @@ from server.memory.domain.conflicts import (
     ConflictResult,
     WriteConfig,
     canonical,
+    compatible_claims,
     kept_versions,
     query_max_distance,
+    same_written_values,
 )
 from server.memory.domain.embed_text import embedding_texts
 from server.memory.domain.memory_types import JUDGED_ALONE_TYPES, is_embedded
@@ -72,8 +76,8 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 AUDIT_EVENT: Final = "memory.restates_flagged"
-# The drop stage of a restater a mark left unflagged: the response has gone, so no
-# `degraded` note can say so.
+# The drop stage of restaters left unflagged: a probe read that failed, or a mark after the
+# response.
 DROP_STAGE: Final = "restates.mark"
 
 
@@ -114,13 +118,14 @@ type _Marks = list[tuple[RestateProbe, list[dict[str, Any]]]]
 def retired_text(retired: MemoryRow, new_value: str) -> str:
     """The text memory.set embeds for `retired`'s value, or "" when `new_value` replaces
     nothing searchable: the same value (by content hash, so keys written in another order
-    change nothing), a row judged alone (`JUDGED_ALONE_TYPES`), or a row that has no
-    vector."""
+    change nothing), a row judged alone (`JUDGED_ALONE_TYPES`), a row that has no vector, or
+    a row past its end (`memory_stage.row_ended`), which no search served."""
     stored = memory_repo.stored_value_text(retired)
     if (
         sha256_value_json(stored) == sha256_value_json(new_value)
         or retired.memory_type in JUDGED_ALONE_TYPES
         or not is_embedded(retired.memory_type, str(retired.sensitivity or ""))
+        or memory_stage.row_ended(retired)
     ):
         return ""
     return embedding_texts(retired.memory_type, retired.value, stored, retired.memory_key)[1]
@@ -128,8 +133,8 @@ def retired_text(retired: MemoryRow, new_value: str) -> str:
 
 def set_retired_text(w: _SetWrite) -> str:
     """`retired_text` for a memory.set over its key's live value; "" for a write that
-    probes nothing (a dry run, a proposal, a write judged alone, an undecided write or a
-    distilled event, a new key), so its embed request carries no extra text."""
+    probes nothing (a dry run, a proposal, a write judged alone, one that disputes nothing, a
+    new key), so its embed request carries no extra text."""
     head = w.existing
     if (
         head is None
@@ -144,13 +149,13 @@ def set_retired_text(w: _SetWrite) -> str:
 
 
 async def embed_with_retired(
-    embedder: Any, texts: list[str], retired: str
+    embedder: Any, texts: list[str], retired: str, *, stored: Stored
 ) -> tuple[list[list[float]], list[float]]:
-    """The vectors of `texts`, and of the replaced text ([] without one), in one provider
-    request."""
+    """The vectors of `texts`, stored where `stored` names, and of the replaced text there
+    ([] without one), in one provider request."""
     if not retired:
-        return await document_vectors(embedder, texts), []
-    vectors = await document_vectors(embedder, [*texts, retired])
+        return await document_vectors(embedder, texts, path="memory", stored=stored), []
+    vectors = await document_vectors(embedder, [*texts, retired], path="memory", stored=stored)
     return vectors[:-1], vectors[-1]
 
 
@@ -192,8 +197,8 @@ def revision_probe(
 
 
 def _disputes(successor: Mapping[str, Any]) -> bool:
-    """Whether the row a replacement built disputes other rows: served, decided, not a
-    distilled event (`memory_stage.disputes_nothing`), and of a type with vectors that is
+    """Whether the row a replacement built disputes other rows: served, not one that
+    disputes nothing (`memory_stage.disputes_nothing`), and of a type with vectors that is
     not judged alone, nor `high`. A row with no vector is never compared with another, as
     memory.set's plain insert compares it with none."""
     return (
@@ -214,8 +219,8 @@ def candidates(
 ) -> list[dict[str, Any]]:
     """The peers of the replaced text a replacement flags: unpinned, decided, at or above
     the conflict threshold, neither the successor nor a peer its own verdict named, and not
-    a restatement of the new value (its text in another case, spacing or punctuation, or
-    its content in another key order)."""
+    compatible with the new value. The post-write check must agree with the
+    write even when it found the peer through the old value alone."""
     new_canonical, new_sha = canonical(new_value), sha256_value_json(new_value)
     out = []
     for r in rows:
@@ -226,8 +231,9 @@ def candidates(
             and 1.0 - float(r["dist"]) >= threshold
             and mid != successor_id
             and mid not in verdict_peer_ids
-            and canonical(value) != new_canonical
             and sha256_value_json(value) != new_sha
+            and not (canonical(value) == new_canonical and same_written_values(value, new_value))
+            and not compatible_claims(value, new_value)
         ):
             out.append(r)
     return out
@@ -246,13 +252,14 @@ async def flag_restaters(
 async def _read_restaters(
     probe: RestateProbe, verdict_peer_ids: Collection[str]
 ) -> list[dict[str, Any]]:
-    """`_restaters`, or none when a read fails: the restaters stay unflagged, and the
-    write's answer names `restates_unflagged`."""
+    """`_restaters`, or none when a read fails: the restaters stay unflagged, the read is
+    recorded as a drop, and an answer not yet sent names `restates_unflagged`."""
     try:
         return await _restaters(probe, verdict_peer_ids)
     except Exception as e:  # noqa: BLE001 — the replacement stands; restaters stay unflagged
         degradations.partial(probe.op, "restates_unflagged", e)
         log.warning("restates: %s %s: %s", probe.op, probe.successor_key, error_summary(e))
+        _dropped(probe, "read_failed", 1)
         return []
 
 
@@ -363,7 +370,9 @@ async def _restaters(
         for mt in dict.fromkeys((probe.retired_type, probe.successor_type))
     }
     heads, *typed = await asyncio.gather(
-        memory_repo.heads_by_ids(org, ns, [probe.successor_id], strong=True),
+        # Whatever the caller may read: a write over a head it cannot read keeps that head's
+        # label columns, and the check asks only whether the successor still holds the value.
+        memory_repo.heads_by_ids_for_write(org, ns, [probe.successor_id], strong=True),
         *(
             conflicts.peer_rows(
                 org=org,
@@ -484,8 +493,9 @@ async def after_revision(
 async def after_set(
     w: _SetWrite, conflict_result: ConflictResult, cfg: WriteConfig
 ) -> asyncio.Task[list[str]] | None:
-    """`after_revision` for a memory.set over its key's live value."""
-    if w.existing is None:
+    """`after_revision` for a memory.set over its key's live value; none for a row stored
+    in a shadow (`_SetWrite.stored_apart`)."""
+    if w.existing is None or w.stored_apart:
         return None
     probe = revision_probe(w.existing, w.memory_row, w.retired_embedding, op="memory.set", cfg=cfg)
     return await after_revision(probe, conflict_result)
@@ -608,7 +618,9 @@ async def _bulk_items(
     room = _bulk_cap(state) - len(items)
     if not pairs or room <= 0:
         return items
-    losers = await memory_repo.heads_by_ids(
+    # Every loser, as a revision's replaced head is read: the batch retired each of them,
+    # whatever its caller may read.
+    losers = await memory_repo.heads_by_ids_for_write(
         input.org, input.namespace, [loser for loser, _ in pairs], strong=True
     )
     lost = []
@@ -621,6 +633,11 @@ async def _bulk_items(
     lost = lost[:room]
     if lost:
         # The one provider request a batch adds: these losers are known only after its insert.
-        vectors = await document_vectors(embedder, [text for *_, text in lost])
+        # The losers' text, stored in the namespace the batch writes.
+        removals = [e for head, *_ in lost for e in head.reach_removed]
+        stored = Stored(input.org, input.namespace, removals)
+        vectors = await document_vectors(
+            embedder, [text for *_, text in lost], path="memory", stored=stored
+        )
         items += [(head, row, v) for (head, row, _), v in zip(lost, vectors, strict=True)]
     return items

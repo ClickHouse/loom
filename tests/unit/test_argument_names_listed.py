@@ -16,7 +16,7 @@ from pydantic import BaseModel
 
 from server.core import request_work
 from server.core.errors import ValidationError, register_exception_handler
-from server.core.listed_names import names_fit
+from server.core.listed_names import LISTED_BYTES, names_fit
 from server.operations import registry
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
 from server.transport import arg_check
@@ -35,8 +35,6 @@ _UNLISTED: dict[str, dict[str, Any]] = {
     "long": {"n" * 200_000: 1},
     "many": {f"unread_argument_{i:04d}": 1 for i in range(300)},
 }
-# The bytes one name alone may take in its longer form: the bound less the two a name adds.
-_ONE_NAME = 2046
 # Characters a name may hold, by what each costs in the two forms.
 _CHARACTERS: dict[str, str] = {
     "quote": '"',
@@ -54,10 +52,11 @@ _CHARACTERS: dict[str, str] = {
 def _most(character: str) -> int:
     """How many of `character` the longest name that can be listed holds, by the rule:
     the longer of its JSON form (each character escaped, inside two quotes) and its
-    percent-encoded form is at most `_ONE_NAME` bytes."""
+    percent-encoded form is at most `LISTED_BYTES` bytes, the bound less the two a name
+    adds."""
     as_json = len(json.dumps(character, ensure_ascii=True)) - 2
     as_header = len(quote(character, safe=""))
-    return min((_ONE_NAME - 2) // as_json, _ONE_NAME // as_header)
+    return min((LISTED_BYTES - 2) // as_json, LISTED_BYTES // as_header)
 
 
 # The longest lists that fit, by what a name costs: an identifier its JSON form, a space
@@ -231,7 +230,7 @@ def test_names_at_the_bound_are_listed_whole_and_one_step_past_it_is_refused(
     served = wired.post(op, {**IDENT, **dict.fromkeys(names, 1)})
     assert served.status_code == 200, served.text
     header = served.headers["X-Loom-Ignored-Args"]
-    assert len(header) <= 2046
+    assert len(header) <= LISTED_BYTES
     assert [unquote(part) for part in header.split(",")] == sorted(names)
     assert served.json()["ignored_args"] == sorted(names)
     over_mcp = wired.call(op, {**IDENT, **dict.fromkeys(names, 1)})
@@ -540,20 +539,22 @@ def test_names_fit_counts_the_longer_of_a_names_json_and_header_forms(
 
 
 def test_the_longest_name_of_each_character_is_counted_by_its_longer_form() -> None:
-    """Fails when the figures the cases above are built from stop following the rule: a
-    name of one character repeated holds 682 of a character that is three bytes
+    """Fails when one name alone may take other than 2,046 bytes in its longer form, or
+    when the figures the cases above are built from stop following the rule: a name of
+    one character repeated holds 682 of a character that is three bytes
     percent-encoded, 340 of one that is six bytes escaped in JSON, and 170 of one that
     is twelve."""
+    assert LISTED_BYTES == 2046
     assert {shape: _most(character) for shape, character in _CHARACTERS.items()} == {
-        "quote": 2046 // 3,
-        "backslash": 2046 // 3,
-        "percent": 2046 // 3,
-        "comma": 2046 // 3,
-        "cr": 2046 // 3,
-        "lf": 2046 // 3,
-        "control": 2044 // 6,
-        "two-byte": 2044 // 6,
-        "four-byte": 2044 // 12,
+        "quote": LISTED_BYTES // 3,
+        "backslash": LISTED_BYTES // 3,
+        "percent": LISTED_BYTES // 3,
+        "comma": LISTED_BYTES // 3,
+        "cr": LISTED_BYTES // 3,
+        "lf": LISTED_BYTES // 3,
+        "control": (LISTED_BYTES - 2) // 6,
+        "two-byte": (LISTED_BYTES - 2) // 6,
+        "four-byte": (LISTED_BYTES - 2) // 12,
     }
 
 
@@ -583,8 +584,9 @@ def test_a_nested_objects_unknown_keys_are_listed_whole_or_left_out(
 @pytest.mark.parametrize("names", ["empty", "lone-surrogate", "long", "many"])
 def test_every_op_refuses_names_that_cannot_be_listed(names: str) -> None:
     """Fails, naming the op, when an op's input keeps or forbids extra keys, so its
-    unread names are not the ones this bound reads: decide then how that op's names are
-    bounded."""
+    unread names are not the ones this bound reads. An op's input does neither: every
+    client adds `consumer` or identity fields to an op's body, which an input that
+    forbids extra keys refuses. A route's body or a nested model may be a `ClosedModel`."""
     served = [
         op.name
         for op in ALL_OPERATIONS
@@ -597,7 +599,7 @@ def test_every_op_refuses_names_that_cannot_be_listed(names: str) -> None:
 # Each function that reads or echoes a call's unknown keys, with why the keys it reads
 # can be listed.
 _ECHO_SITES: dict[str, str] = {
-    "transport/arg_check.py::unknown_args": "sorts `_unknown` for the callers below",
+    "transport/arg_check.py::unknown_args": "sorts `unread_keys` for the callers below",
     "transport/arg_check.py::unlisted_names_refusal": "the check itself",
     "transport/arg_check.py::ignored_block": "called after `named_argument_error`",
     "transport/arg_check.py::search_ignored_block": "called after `named_argument_error`",
@@ -607,13 +609,22 @@ _ECHO_SITES: dict[str, str] = {
     "transport/arg_feedback.py::_walk_guesses": "checks `names_fit` at each level",
     "transport/arg_feedback.py::feedback": "reads what `_walk_guesses` kept",
     "transport/gates.py::with_single_user_identity": "HTTP calls it after `_checked_body`",
+    "transport/http.py::_validate_payload": "a dict body passed `_checked_body`; another reads none",
+    "transport/http.py::_handled_within_budget": "reads them only in `added`, below",
+    "transport/http.py::added": "measures a served call's notes; its body passed `_checked_body`",
     "transport/lean_results.py::_with_ignored_args": "a served call passed the check",
     "transport/mcp_outcome.py::_search_answer": "a served call passed the check",
+    "transport/mcp_outcome.py::reply_adds": "a served call passed the check",
+    "knowledge/app/composites.py::_unread": "names a part's keys only when `names_fit` holds",
+    "memory/api/models_webhook.py::_filter_in_events": "names the key through `quoted_name`, "
+    "which checks `names_fit`",
+    "operations/arguments.py::unread_paths": "names none; its caller is `_unread` above",
 }
 _ECHO_CALLS = frozenset(
     {
         "unknown_args",
-        "_unknown",
+        "unread_keys",
+        "unread_paths",
         "_unknown_nested_keys",
         "ignored_block",
         "search_ignored_block",
@@ -624,16 +635,19 @@ _ECHO_CALLS = frozenset(
 
 
 _ECHO_MODULES = ("arg_check", "arg_feedback")
+# What a module that reads a call's unknown keys names: one of the two, or a reader
+# `server.operations.arguments` holds for the modules that may not import the transport.
+_ECHO_NAMES = (*_ECHO_MODULES, "unread_keys", "unread_paths")
 
 
 def _echo_sites() -> set[str]:
     """`path::function` of every function under `server/` that calls one of
     `_ECHO_CALLS`, in the two modules that define them and each module that names one of
-    the two."""
+    `_ECHO_NAMES`."""
     found: set[str] = set()
     for path in sorted(_SERVER.rglob("*.py")):
         source = path.read_text()
-        if path.stem not in _ECHO_MODULES and not any(m in source for m in _ECHO_MODULES):
+        if path.stem not in _ECHO_MODULES and not any(m in source for m in _ECHO_NAMES):
             continue
         for scope in ast.walk(ast.parse(source)):
             if not isinstance(scope, ast.FunctionDef | ast.AsyncFunctionDef):

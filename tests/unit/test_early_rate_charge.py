@@ -3,14 +3,19 @@ both transports: over HTTP right after the parse, before session protection, the
 checks, branch resolution, validation and authorization; over MCP right after the
 entry's process slot, before `loom_op` routing and the screen, both of which read
 grants and write refusal rows. An early refusal is ledgered with an empty body and,
-on MCP, answers at once. The namespace tier comes after authorization and before the
-audit row and the first-write registration, and a call it refuses gets its org token
-back. An identity field UTF-8 cannot encode is refused right after the charge and the
-org's slot, over HTTP after session protection too, before any other gate reads it."""
+on MCP, answers at once. The org's slot leaves a row for each of its refusals: the org's
+own share in use, and a process pool's tenant reserve refusing the org. The namespace
+tier comes after authorization and before the audit row and the first-write
+registration, and a call it refuses gets its org token back. An identity field UTF-8
+cannot encode is refused right after the charge and the org's slot, over HTTP after
+session protection too, before any other gate reads it."""
 
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
+from contextlib import ExitStack
+from dataclasses import replace
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -23,7 +28,7 @@ import server.auth.bearer as bearer_mod
 import server.transport.mcp_call as mcp_call
 import server.transport.mcp_outcome as mcp_outcome
 from server.auth.jwt import AuthInfo, TokenError
-from server.core import admission, ratelimit, tenant_slots
+from server.core import admission, ratelimit, tenant_pool, tenant_slots
 from server.core.ratelimit import Limit, Limiter
 from server.operations.base import Operation, Role
 from server.settings import settings
@@ -57,7 +62,8 @@ def _no_slots_left() -> None:
 @pytest.fixture
 def world(monkeypatch: pytest.MonkeyPatch, settings_override: Any) -> dict[str, Any]:
     """One probe op on both transports (HTTP and POST /mcp); the role gate refuses
-    "intruder" and "gateway" (a trusted caller); "wild" is a wildcard-org token; a real
+    "intruder" and "gateway" (a trusted caller); "wild" is a wildcard-org token acting
+    for a subject, the one `*` token that acts in an org; a real
     limiter whose org bucket holds two tokens; spies on every gate a refused call must
     not reach."""
     import server.code.app.member_writes as member_writes
@@ -131,7 +137,7 @@ def world(monkeypatch: pytest.MonkeyPatch, settings_override: Any) -> dict[str, 
     limiter.set_org_limit(ORG, "default", Limit(capacity=2, rate=1e-9))
     monkeypatch.setattr(ratelimit, "_limiter", limiter)
     tokens = {name: _principal(name) for name in ("alice", "bob", "intruder", "gateway")}
-    tokens["wild"] = _principal("wild", org="*")
+    tokens["wild"] = replace(_principal("wild", org="*"), impersonated_by="sa:relay")
 
     def _verify(token: str) -> AuthInfo:
         if token not in tokens:
@@ -217,6 +223,7 @@ def test_http_over_its_orgs_rate_is_refused_before_any_gate(world: dict[str, Any
     _spend_the_org(world)
     r = _http(world, "bob", {"org": ORG, "namespace": "repo@main", "bogus": 1})
     assert r.status_code == 429 and r.json()["detail"]["code"] == "RATE_LIMITED"
+    assert r.json()["detail"]["tier"] == "org"
     assert int(r.headers["Retry-After"]) >= 1
     assert r.headers["X-RateLimit-Limit"] == "2" and r.headers["X-RateLimit-Remaining"] == "0"
     # No session protection, body check, branch lookup, validation or authorization.
@@ -243,6 +250,7 @@ def test_mcp_over_its_orgs_rate_is_refused_before_routing_and_the_screen(
     result = out["result"]
     assert result["isError"] is True and result["structuredContent"]["code"] == "RATE_LIMITED"
     assert result["structuredContent"]["retry_after_s"] >= 1
+    assert result["structuredContent"]["tier"] == "org"
     assert world["seen"]["gate"] == []  # neither `loom_op` routing nor the screen ran
     assert world["seen"]["ledger"] == [("mcp", "RATE_LIMITED", {})]
     assert world["seen"]["slept"] == []  # answered at once
@@ -256,6 +264,70 @@ def test_mcp_over_its_rate_with_null_params_gets_a_refusal(world: dict[str, Any]
     _no_slots_left()
 
 
+def test_a_failing_early_charge_answers_a_503_classified_on_mcp_too(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.core import limiter_errors
+
+    def _boom(*_a: Any, **_k: Any) -> Any:
+        raise OSError("bucket table unreadable")
+
+    monkeypatch.setattr(limiter_errors, "_gates", {})
+    monkeypatch.setattr(limiter_errors, "_totals", {})
+    monkeypatch.setattr(world["limiter"], "check_caller", _boom)
+    r = _http(world, "bob", {"org": ORG, "namespace": NS})
+    assert r.status_code == 503, r.text
+    detail = r.json()["detail"]
+    assert (detail["reason"], detail["retry_after_s"]) == ("rate_limiter_unavailable", 5)
+    error = _mcp(world, "bob", _tool({"org": ORG, "namespace": NS}))["error"]
+    data = error["data"]
+    assert (data["reason"], data["category"], data["retryable"]) == (
+        "rate_limiter_unavailable",
+        "dependency",
+        True,
+    )
+    assert "did not run" in error["message"]
+    assert world["seen"]["gate"] == [] and world["seen"]["ran"] == []
+    assert world["seen"]["ledger"] == [
+        ("http", "BACKEND_UNAVAILABLE", {}),
+        ("mcp", "BACKEND_UNAVAILABLE", {}),
+    ]
+    _no_slots_left()
+
+
+@pytest.mark.parametrize("arguments", [{}, {"op": "help"}, {"op": "no.such_op", "arguments": {}}])
+def test_a_failing_early_charge_of_a_loom_op_call_that_names_no_op_names_the_tool(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch, arguments: dict[str, Any]
+) -> None:
+    """A `loom_op` call that names no operation (none, its help, a name no op has) is
+    answered and ledgered under the tool's name. Fails when the error names `tools/call`,
+    which no caller called, or carries the caller's text."""
+    from server.core import limiter_errors
+    from server.transport import mcp as mcp_mod
+
+    def _boom(*_a: Any, **_k: Any) -> Any:
+        raise OSError("bucket table unreadable")
+
+    rows: list[tuple[str, str]] = []
+    monkeypatch.setattr(limiter_errors, "_gates", {})
+    monkeypatch.setattr(limiter_errors, "_totals", {})
+    monkeypatch.setattr(world["limiter"], "check_caller", _boom)
+    monkeypatch.setattr(
+        mcp_mod,
+        "emit_token_refusal",
+        lambda name, auth, *, error_code, **_k: rows.append((name, error_code)),
+    )
+    out = _mcp(world, "bob", {"name": "loom_op", "arguments": arguments})
+    assert "result" not in out, out
+    error = out["error"]
+    assert error["message"].startswith("loom_op did not run. ")
+    assert (error["data"]["op"], error["data"]["reason"]) == ("loom_op", "rate_limiter_unavailable")
+    assert "no.such_op" not in json.dumps(out)
+    assert rows == [("loom_op", "BACKEND_UNAVAILABLE")]
+    assert world["seen"]["gate"] == [] and world["seen"]["ran"] == []
+    _no_slots_left()
+
+
 def test_a_namespace_tier_refusal_leaves_no_audit_row_or_registration(
     world: dict[str, Any],
 ) -> None:
@@ -264,9 +336,11 @@ def test_a_namespace_tier_refusal_leaves_no_audit_row_or_registration(
     assert world["seen"]["audit"] == [NS] and world["seen"]["registered"] == [NS]
     before = _org_tokens(world)
     r = _http(world, "alice", {"org": ORG, "namespace": NS})
-    assert r.status_code == 429
-    out = _mcp(world, "alice", _tool({"org": ORG, "namespace": NS}))
+    assert r.status_code == 429 and r.json()["detail"]["tier"] == "namespace"
+    # Another caller, whose own subject bucket is full: the namespace tier refuses it.
+    out = _mcp(world, "bob", _tool({"org": ORG, "namespace": NS}))
     assert out["result"]["structuredContent"]["code"] == "RATE_LIMITED"
+    assert out["result"]["structuredContent"]["tier"] == "namespace"
     assert world["seen"]["audit"] == [NS] and world["seen"]["registered"] == [NS]
     assert _org_tokens(world) == before  # both refusals got their org token back
     assert world["seen"]["ran"] == [NS]
@@ -278,9 +352,11 @@ def test_a_token_earning_only_403s_leaves_its_org_bucket_full(world: dict[str, A
     assert _org_tokens(world) == 2
     # Its own subject bucket is spent: the next call is refused before the gate.
     world["seen"]["gate"].clear()
-    assert _http(world, "intruder", {"org": ORG, "namespace": NS}).status_code == 429
+    r = _http(world, "intruder", {"org": ORG, "namespace": NS})
+    assert r.status_code == 429 and r.json()["detail"]["tier"] == "subject"
     out = _mcp(world, "intruder", _tool({"org": ORG, "namespace": NS}))
     assert out["result"]["structuredContent"]["code"] == "RATE_LIMITED"
+    assert out["result"]["structuredContent"]["tier"] == "subject"
     assert world["seen"]["gate"] == []
     # The org's other callers keep its whole budget.
     assert _http(world, "alice", {"org": ORG, "namespace": NS}).status_code == 200
@@ -335,6 +411,74 @@ def test_a_wildcard_tokens_long_poll_past_the_held_share_waits_as_a_request(
     r = _http(world, "wild", {"org": ORG, "namespace": NS, "wait_seconds": 5})
     assert r.status_code == 200, r.text
     assert world["seen"]["ran"] == [NS]
+
+
+@pytest.fixture
+def reserve_refuses_the_org(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> Iterator[None]:
+    """A serving process whose request pool of 8 keeps 2 for orgs that hold little of it,
+    while ORG holds the other 6: the pool has room for a request, and its reserve refuses
+    ORG that request's slot."""
+    from server.transport.body_limit import BodyLimitMiddleware
+
+    world["app"].add_middleware(BodyLimitMiddleware, max_bytes=1 << 20)
+    monkeypatch.setattr(tenant_pool, "serving", lambda: True)
+    monkeypatch.setattr(settings, "tenant_pool_reserve", 0.25)
+    monkeypatch.setattr(settings, "max_in_flight_requests", 8)
+    with ExitStack() as running:
+        for _ in range(6):
+            request = admission.Admission()
+            request.take(admission.REQUESTS)
+            request.identify(ORG)
+            running.callback(request.release)
+        yield
+    _no_slots_left()
+
+
+@pytest.mark.usefixtures("reserve_refuses_the_org")
+def test_http_refused_by_the_tenant_reserve_at_its_orgs_slot_leaves_its_row(
+    world: dict[str, Any],
+) -> None:
+    """A token that names no org claims the request's slot for its target org once
+    authorized. Fails when the reserve's refusal there leaves no row, where the slot's
+    other refusal, the org's own share in use, leaves one."""
+    r = _http(world, "wild", {"org": ORG, "namespace": NS})
+    assert r.status_code == 429, r.text
+    detail = r.json()["detail"]
+    assert (detail["code"], detail["reason"]) == ("SERVER_BUSY", "requests")
+    assert 1 <= int(r.headers["Retry-After"]) == detail["retry_after_s"] <= 3
+    seen = world["seen"]
+    assert seen["gate"][-1] == "authorize"  # the slot is claimed once authorized
+    assert seen["ledger"] == [("http", "SERVER_BUSY", {"org": ORG, "namespace": NS})]
+    assert seen["audit"] == seen["registered"] == seen["ran"] == []
+
+
+@pytest.mark.usefixtures("reserve_refuses_the_org")
+@pytest.mark.parametrize(
+    ("who", "authorized"),
+    [
+        # An org token claims the slot with its early charge, before routing and the screen.
+        ("bob", False),
+        # A token that names no org claims it for its target org once authorized.
+        ("wild", True),
+    ],
+)
+def test_mcp_refused_by_the_tenant_reserve_at_its_orgs_slot_leaves_its_row(
+    world: dict[str, Any], who: str, authorized: bool
+) -> None:
+    """Fails when the reserve's refusal at the org's slot leaves no row, where the slot's
+    other refusal, the org's own share in use, leaves one; or when it is not the tool
+    result that refusal is."""
+    result = _mcp(world, who, _tool({"org": ORG, "namespace": NS}))["result"]
+    assert result["isError"] is True, result
+    body = result["structuredContent"]
+    assert (body["code"], body["status"], body["reason"]) == ("SERVER_BUSY", 429, "requests")
+    assert 1 <= body["retry_after_s"] <= 3
+    seen = world["seen"]
+    assert ("authorize" in seen["gate"]) is authorized
+    assert [row[:2] for row in seen["ledger"]] == [("mcp", "SERVER_BUSY")]
+    assert seen["audit"] == seen["registered"] == seen["ran"] == seen["slept"] == []
 
 
 def test_an_mcp_batch_charges_each_tools_call_and_leaves_no_slot(world: dict[str, Any]) -> None:

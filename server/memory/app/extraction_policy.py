@@ -32,6 +32,7 @@ from server.core.errors import (
     IdentityIncompleteError,
     ValidationError,
 )
+from server.core.listed_names import quoted_name
 from server.core.polled_copy import PolledCopy
 from server.identity.app.org_admin import caller, one_org
 from server.identity.app.policy_gate import gate_row
@@ -170,7 +171,7 @@ async def _write(org: str, namespace: str, policy: str) -> None:
             "org": org,
             "namespace": namespace,
             "policy": policy,
-            "updated_by": caller()[0],
+            "updated_by": caller(org),
             "updated_at": naive_utc_now(),
             "deleted": int(not policy),
             "version": time.time_ns(),
@@ -207,7 +208,7 @@ async def _check_namespace_cap(org: str, namespace: str) -> None:
         count = await repo.namespace_count(org)
     if count >= cap:
         raise ValidationError(
-            f"org {org!r} already has {count} namespace extraction policies, the most "
+            f"org {quoted_name(org)} already has {count} namespace extraction policies, the most "
             f"LOOM_EXTRACTION_POLICY_MAX_NAMESPACES allows ({cap}); "
             "extraction_policy.get with scope 'org' lists them; clear one, or set "
             "the rule in the org's policy"

@@ -14,27 +14,101 @@ its row in `loom.namespaces`. The identity model is in
 ## Registering a namespace
 
 `namespace.register` creates the registry row and makes the caller its admin. Any principal may call it (viewer);
-re-registering an existing namespace needs admin. A name with no row that already holds data or a live grant is
+re-registering an existing namespace needs admin, except for the owner a first write named, who completes the
+registration (below) and gains no role by it. A name with no row that already holds data or a live grant is
 refused unless the caller is already its admin ([what a new name may
 claim](../architecture/security.md#what-a-new-name-may-claim)). With `LOOM_NAMESPACE_AUTOREGISTER_ENABLED` on
-(default), a first write into a namespace with no row registers it, with the token subject as owner (no owner when
-the name is already in use or the token is of another org, as a platform administrator's is) and `retention_days = 0`.
-That owner may complete the registration while nobody else holds a live grant on the name.
+(default), a first write into a namespace with no row registers it with `retention_days = 0` and names a person as
+owner, or nobody:
 
-Re-registering is a partial update: an omitted field keeps its stored value. `tags` is replaced whole. For
+| The token that writes first                                                                                                                                          | The owner                                                                                               |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| A person's own, acting for nobody: a sign-in, `loom mint-token --user-token`, unless its subject starts with `sa:` in any case or it is pinned with `--read-user-id` | its subject                                                                                             |
+| A `LOOM_TRUSTED_CALLERS` subject's, acting for someone (`X-Loom-On-Behalf-Of`)                                                                                       | the subject it acts for, unless that is a bot or one of its agents (`sa:`)                              |
+| An end user's, from its issuer (`user:<id>`, pinned to that user's rows)                                                                                             | that end user                                                                                           |
+| [Delegated](../guides/tokens-and-grants.md#delegated-tokens): **Settings → Tokens**, `loom token create`, `admin/token.mint`                                         | nobody: it writes only where the person it was delegated from holds a grant, which puts the name in use |
+| Any other service account's: `loom mint-token` without `--user-token`, a bot's, or one whose subject starts with `sa:` in any case                                   | nobody                                                                                                  |
+| Any other minted token pinned to one end user's rows (`--read-user-id`), acting for nobody                                                                           | nobody                                                                                                  |
+| None, on a single-user server (sign-in off, as Loom Lite runs by default)                                                                                            | the single user (`you`), or nobody when machines other than this one reach the server                   |
+
+A token of another org, as a platform administrator's is, names nobody, and so does a first write into a name already
+in use. A write without a token on a single-user server also grants the single user admin, as `namespace.register`
+grants it, and never registers a `bench` namespace, whatever its prefix, so the namespace gc never erases it; with
+sign-in off and another identity provider, a write without a token registers nothing. The row's description names the token that wrote first. The owner may complete the registration, and change
+it again, while nobody else holds a live grant on the name, with a token they use themselves: a token with a role map,
+a delegated token, a token acting for another subject and a third-party client's session reach no further than their
+claim, and a write claim (`ns_write`) that leaves the name out refuses. A restricted namespace is never completed this
+way: only its admin, who meets its [two-factor gate](../architecture/security.md#restricted-namespaces), changes it. Completing it grants the
+owner no role: members, join requests, an admin grant and the [attribution opt-out](#attribution-opt-out) list are the
+business of an admin of the namespace or an org admin. An admin of the name completes a row with no owner.
+
+The owner a token's first write named holds no grant on the name, so `namespace.list_mine` lists the names the caller may complete as their owner
+apart from its rows (`completes_registration`), and the dashboard lists them under **Namespaces you manage** with
+**Settings**. The owner reads such a name with `namespace.get`, whose `completes_registration` says the same, while
+nobody else holds a grant on it. A namespace's settings name its owner, or say it has none. A `memory.set` whose first
+write registers a name with no owner answers with an `ownerless_namespace` advisory, and an org admin's list marks such
+a namespace **No owner**.
+
+`owner_email` names the owner `namespace.register` writes, whom `admin.users` lists as the namespace's admin. On a
+server that requires a token it is the caller's own subject, `""` for no owner, or a person of the org: an email
+verified for an account (an SSO account's, or one an `sso_links` row links), stored as the account's login handle so
+the person is listed once, or a handle or email that owns an active namespace of the org or holds a live grant there,
+stored as spelled there. An email counts that way because a person whose tokens carry it (a gateway's, an issuer's,
+`loom mint-token --subject`'s) has no account to verify it, and `admin.users` lists that subject already;
+[`grants.invite`](../architecture/sharing.md#invitations) counts an email only when an account verifies it. Any other
+owner answers 422 (`reason` `owner_unknown`) and writes nothing; the stored owner, sent back with a settings change, is
+kept. A row whose owner no account holds keeps it until an admin of the namespace registers it with another. On a
+server that requires no token (Loom Lite by default) the owner is written as sent.
+
+Re-registering is a partial update: an omitted field keeps its stored value, `tags` included, and a `tags` list sent
+replaces the stored one whole (`[]` clears it). The `auto-registered` marker the owner's right rests on is the row's:
+it stays whatever list is sent, and goes when the call changes the owner, so a corrected owner does not inherit the
+right. For
 `conflict_threshold`, `capture_generation_io` and `coverage_sweep`, omitted keeps the stored choice and an explicit
 `null` returns to the server default. The namespace's **Settings** in the [dashboard](dashboard.md) set
-`proposal_policy`, `coverage_sweep`, `curator_mode` and `review_policy` too.
+`proposal_policy`, `coverage_sweep`, `curator_mode`, `writer_proposals` and `review_policy` too.
+
+`classification: "restricted"` turns a registered namespace restricted, for good: a read
+or write then needs a live direct grant of the caller's own, and a token that names it or
+the caller's own sign-in
+([restricted namespaces](../guides/tokens-and-grants.md#restrict-a-namespace)). The
+server process that stores it enforces it at once, and the others within 30 s, or, where
+a read of the classifications takes longer than 5 s, once a read begun after the change
+has answered. A process that cannot read the classifications refuses, once its last read
+began more than `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS` (600 s) ago, every call on a
+namespace of the org that the restricted check decides (any but a collection), a direct
+grant's holder included. Only a person who holds a direct admin grant there, through
+their own sign-in or a token that names the namespace, sends it, over HTTP or with
+`loom namespace set <namespace> classification=restricted --apply`, which shows what
+changes and asks the person to type the namespace's name. MCP refuses the field, and a
+repository's or tracker's namespace is restricted by its own writer. The answer's
+`classification` is the one stored. A restricted namespace can take a Slack source that
+reads private channels
+([private channels](../guides/slack-channels.md#private-channels)).
+
+Set `writer_proposals` to `required` to have an admin check new shared memories from
+writers and agents before teammates can recall them. It defaults to `off`. A signed-in
+admin acting directly can still publish or request review. In **Settings → Proposals**,
+choose **Require proposals from writers**, then **Required** and **Save**. Only a
+namespace admin using their own sign-in can change this rule, and every server must
+support it to turn it on. The change leaves a `namespace.writer_proposals` audit entry.
+See [the review rule](memory/writing.md#the-review-rule) for the API responses.
 
 `review_policy` is `off` (the default) or `independent`, under which new shared memory from a service account or a
-pipeline is refused ([the review rule](memory/writing.md#the-review-rule)). `namespace.get`, `namespace.list` and the
-register's answer serve it. A call that sends the value the namespace already holds, or none, changes nothing. A call
+pipeline is refused ([the review rule](memory/writing.md#the-review-rule)). The rule also says who accepts a proposal
+and publishes a skill draft. With `off`, an administrator signed in as a person accepts their own proposal and
+publishes a draft they saved, from the dashboard, the CLI or an SDK, and the audit row records it as self-accepted or
+self-published. Under `independent`, another administrator does. A service account, a token made for an agent and a
+call over MCP never decide their own work under either value ([proposals](memory/writing.md#proposals),
+[skills](skills.md#review-a-draft)). `namespace.get`, `namespace.list` and the register's answer serve it. A call that sends the value the namespace already holds, or none, changes nothing. A call
 that changes it is checked after the admin check:
 
 - Only a person changes it, in either direction. A service account answers 403 `AUTH_INSUFFICIENT`, and a call with
   no signed-in subject 422 `VALIDATION_FAILED` with `reason: "signed_out"`.
 - It turns on only on a server that requires sign-in (422 `VALIDATION_FAILED`, `reason: "signed_out"`, otherwise):
-  where a call without a token is taken, no write could be told from a person's.
+  where a call without a token is taken, no write could be told from a person's. So on a server without sign-in an
+  administrator's own token accepts their own proposals and publishes their own drafts, unless the namespace kept an
+  `independent` rule stored while sign-in was on.
 - It turns on only once every live replica enforces it. Until then the call answers 503 `OVERLOADED` with
   `retry_after_s: 30`; send it again after the rollout.
 
@@ -51,27 +125,42 @@ loom proposals review-policy --namespace <ns>
 loom proposals review-policy --namespace <ns> independent --apply
 ```
 
-| Field                                                           | What it controls                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `kind`                                                          | `memory`, `code` (one indexed repo and branch; read-only reference data) or `bench` (a throwaway harness namespace the GC erases once idle). Omitted on a fresh row, the name decides: a `LOOM_NAMESPACE_BENCH_PREFIXES` prefix is `bench`, anything else `memory`, as on a first write.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| `visibility`, `join_policy`, `requires_approval`                | Who can find and join it: `private` (members only) or `public` (listed by `namespace.browse`); `join_policy` `open`, `approval`, `closed` or `inherit`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| `default_conflict_policy`                                       | `auto_reinforce` (default), `manual_review`, `newest_wins` or `append_only` — how a write is judged against its peers. See [conflicts and refusal](memory/conflicts-and-refusal.md).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| `conflict_threshold`                                            | The cosine at which a close write is a conflict; an explicit `null` inherits `LOOM_CONFLICT_THRESHOLD`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| `proposal_policy`                                               | The graded-run thresholds for facts on trial: pass counts mark one ready for a person to review, and under an owner-set `auto`, `run.grade` rejects one at `reject_after_fails` failed graded runs. No policy accepts one: a human administrator who is not its proposer does. See [writing memory](memory/writing.md).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| `retrieval_defaults`                                            | What an unpinned `memory.search` runs with (`search_mode`, `top_k`, `min_similarity`, `floor_mode`, `recency_pool_weight`, …); `{}` clears it. See [search and ask](memory/search-and-ask.md).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| `rerank_endpoint`, `classify_endpoint`                          | Optional reranker (a builtin or a `LOOM_RERANK_ENDPOINTS_JSON` name, never a URL) and classifier URL (https at a public address, or a host `LOOM_MEMORY_CLASSIFY_PRIVATE_HOSTS` names; at a `LOOM_INFERENCE_GATEWAY_HOSTS` host while the gateway is required; at a listed gateway host, https at the default port even while it is not), with their prompt templates. Both fail open, except that a gateway refusal of the call's identity fails the write.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `retention_days`, `warm_days`, `tag_registry`                   | Namespace retention and tiering, and per-type retention / dedup thresholds. `0` keeps forever. See [retention and erasure](memory/retention-and-erasure.md).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `conversation_logging_enabled`, `capture_generation_io`         | Consent for storing transcripts, and for sending prompt and completion text to Langfuse. Both opt-in.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `consolidation_enabled`, `daily_cost_cap_usd`, `coverage_sweep` | Background consolidation, the namespace's upstream spend cap, and the extraction coverage sweep.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| `link_suggestions`                                              | `false` turns link and kind suggestions off for the namespace's coding captures; omitted keeps the stored value. The dashboard has no control for it: set it with `loom namespace set <ns> link_suggestions=false --apply` or the SDK's `namespaces.register(link_suggestions=False)`. Turning it off answers 503 `OVERLOADED` (`retry_after_s` 30) until every live replica runs a build that keeps it ([rolling upgrades](../architecture/rolling-upgrades.md)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| `curator_mode`                                                  | Whether the curator's scheduled pass reads the namespace: `off` (the default), `findings`, which reports what `curator.status` reports and calls no model, or `assist`, which also asks a model whether each pending proposal fits the namespace's guide and drafts an answer to a question people keep asking, or to an open missing-knowledge report, from a shared document that answers it, as a candidate an administrator reviews, and prepares a correction plan for a reported fact that a shared document contradicts, which changes nothing until a person accepts it. In this mode the curator sends content of this namespace to the deployment's model provider: the namespace's guide, the text of each pending proposal of its shared scope that is not marked `high`, cut to 2,000 characters, the questions people keep asking that no search answered, the text of open missing-knowledge reports, cut to 600 characters, the passages of its shared documents that answer them, and each reported fact of its shared scope that is not marked `high`, with the words of the report about it and the passages of its shared documents on the subject. Only a shared memory namespace takes `findings` or `assist`: a person's own namespace and a namespace of another kind take `off`. A pass also needs the deployment's own switch: `curator.status` lists [what the curator needs](../architecture/curator.md#what-the-curator-needs) in the namespace, whether each is met and who can change it. In `findings` and in `assist` a pass also stores the namespace's [finding counts](../architecture/curator.md#the-finding-counts), one row a day: they are stored only while the curator worker is on and the namespace's mode is not `off`. See [the namespace's mode](../architecture/curator.md#the-namespaces-mode). |
+`memory_protection` is `off` (the default) or `people`, under which only a person changes a memory a person pinned or
+verified ([protected memories](memory/conflicts-and-refusal.md#protected-memories)). A person who administers the
+namespace changes it on their own call, under the conditions of the review rule above, or under **Protected memories**
+in the namespace's **Settings** in the [dashboard](dashboard.md). The change leaves an audit row
+`namespace.memory_protection`.
+
+`clean_up_auto` has Loom expire misleading memories on its own once a day: `''` (the default) for none, `misleading`, or
+`misleading_and_unused` ([automatic clean-up](memory/retention-and-erasure.md#automatic-clean-up)). An admin of the
+namespace sets it, here or under **Clean up automatically** in the namespace's **Settings** in the
+[dashboard](dashboard.md#clean-up). It is refused with 422 `RETENTION_APPLIES` where the namespace removes memories by age, and a change
+leaves an audit row `namespace.clean_up_auto` with the old value and the new one.
+
+| Field                                                              | What it controls                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| ------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `kind`                                                             | `memory`, `code` (one indexed repo and branch; read-only reference data) or `bench` (a throwaway harness namespace the GC erases once idle). Omitted on a fresh row, the name decides: a `LOOM_NAMESPACE_BENCH_PREFIXES` prefix is `bench`, anything else `memory`, as on a token's first write.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `visibility`, `join_policy`, `requires_approval`                   | Who can find and join it: `private` (members only) or `public` (listed by `namespace.browse`); `join_policy` `open`, `approval`, `closed` or `inherit`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `default_conflict_policy`                                          | `auto_reinforce` (default), `manual_review`, `newest_wins` or `append_only` — how a write is judged against its peers. See [conflicts and refusal](memory/conflicts-and-refusal.md).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `conflict_threshold`                                               | The cosine at which a close write is a conflict; an explicit `null` inherits `LOOM_CONFLICT_THRESHOLD`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `proposal_policy`                                                  | The graded-run thresholds for facts on trial: pass counts mark one ready for a person to review, and under an owner-set `auto`, `run.grade` rejects one at `reject_after_fails` failed graded runs. An explicit [promotion rule](../architecture/curator.md#publication-of-team-copies) can publish eligible team copies. See [writing memory](memory/writing.md).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `retrieval_defaults`                                               | What an unpinned `memory.search` runs with (`search_mode`, `top_k`, `min_similarity`, `floor_mode`, `recency_pool_weight`, …); `{}` clears it. See [search and ask](memory/search-and-ask.md).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `rerank_endpoint`, `classify_endpoint`                             | Optional reranker (a builtin or a `LOOM_RERANK_ENDPOINTS_JSON` name, never a URL) and classifier URL (https at a public address, or a host `LOOM_MEMORY_CLASSIFY_PRIVATE_HOSTS` names; at a `LOOM_INFERENCE_GATEWAY_HOSTS` host while the gateway is required; at a listed gateway host, https at the default port even while it is not), with their prompt templates. Both fail open, except that a gateway refusal of the call's identity fails the write.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `retention_days`, `warm_days`, `tag_registry`                      | Namespace retention and tiering, and per-type retention / dedup thresholds. `0` keeps forever. See [retention and erasure](memory/retention-and-erasure.md).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `conversation_logging_enabled`, `capture_generation_io`            | Consent for storing transcripts, and for sending prompt and completion text to Langfuse. Both opt-in.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `consolidation_enabled`, `daily_cost_cap_usd`, `coverage_sweep`    | Background consolidation, the namespace's upstream spend cap, and the extraction coverage sweep.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `archived_on`, `preferred_namespaces`, `archived_down_rank_factor` | The date the namespace is archived from, the namespaces that replace it (up to 8) and the factor a search's `lifecycle: down_rank` multiplies its hits' scores by (null: `LOOM_SEARCH_ARCHIVED_DOWN_RANK_FACTOR`); a collection takes them through `collection.settings_set`. Omitted keeps the stored value; `null` clears `archived_on` and `archived_down_rank_factor` and keeps `preferred_namespaces`, which `[]` clears. A reader is shown only the replacements it can read. Setting one answers 503 `OVERLOADED` (`retry_after_s` 30) until every live replica runs the migration that adds them. See [archived sources](knowledge.md#archived-sources).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `assistant_default_namespaces`                                     | The namespaces an assistant answer on the namespace reads besides it when its request names none, up to `assistant_max_namespaces` counted with the namespace; a collection takes it through `collection.settings_set`. Omitted or `null` keeps the stored list and `[]` clears it. A reader who is not an admin of the namespace is shown only the members it can read, and under a narrowed audience every reader, an admin included, only those both it and the audience can read; an answer reads only the members its asker can read. Setting one answers 503 `OVERLOADED` (`retry_after_s` 30) until every live replica runs the migration that adds it. See [answer sets](../architecture/answer-sets.md#the-default-set).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `link_suggestions`                                                 | `false` turns [link and kind suggestions](memory/link-suggestions.md) off for the namespace's coding captures; omitted keeps the stored value. The dashboard has no control for it: set it with `loom namespace set <ns> link_suggestions=false --apply` or the SDK's `namespaces.register(link_suggestions=False)`. Turning it off answers 503 `OVERLOADED` (`retry_after_s` 30) until every live replica runs a build that keeps it ([rolling upgrades](../architecture/rolling-upgrades.md)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `curator_mode`                                                     | Whether the curator's scheduled pass reads the namespace. Choose `off`, `findings` (the default when registering a shared memory namespace), which reports what `curator.status` reports and calls no model, or `assist`, which also asks a model whether each pending proposal fits the namespace's guide and drafts an answer to a question people keep asking, or to an open missing-knowledge report, from a shared document that answers it, as a candidate an administrator reviews, and prepares a correction plan for a reported fact that a shared document contradicts, which changes nothing until a person accepts it. In this mode the curator sends content of this namespace to the deployment's model provider: the namespace's guide, the text of each pending proposal of its shared scope that is not marked `high`, cut to 2,000 characters, the questions people keep asking that no search answered, the text of open missing-knowledge reports, cut to 600 characters, the passages of its shared documents that answer them, and each reported fact of its shared scope that is not marked `high`, with the words of the report about it and the passages of its shared documents on the subject. Only a shared memory namespace takes `findings` or `assist`: a person's own namespace and a namespace of another kind take `off`. A pass also needs the deployment's own switch: `curator.status` lists [what the curator needs](../architecture/curator.md#what-the-curator-needs) in the namespace, whether each is met and who can change it. In `findings` and in `assist` a pass also stores the namespace's [finding counts](../architecture/curator.md#the-finding-counts), one row a day: they are stored only while the curator worker is on and the namespace's mode is not `off`. See [the namespace's mode](../architecture/curator.md#the-namespaces-mode). |
+| `facet_person_grouping`                                            | `allow` (the default) or `deny`, under which a read refuses to count or group the namespace's items by a person facet; a filter by one person still works. See [person grouping](#person-grouping).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 
 ```python
 from loom import Agent
 
 async with Agent(org="acme", namespace="eng-tooling", agent="setup") as agent:
     await agent.namespaces.register(
-        owner_email="platform@acme.example",
+        owner_email="ana@acme.example",
         description="Shared memory for the build tooling agents",
         visibility="public",
         default_conflict_policy="newest_wins",
@@ -80,7 +169,7 @@ async with Agent(org="acme", namespace="eng-tooling", agent="setup") as agent:
     # Fields the SDK method does not take go through Agent.call:
     await agent.call(
         "namespace.register",
-        owner_email="platform@acme.example",
+        owner_email="ana@acme.example",
         join_policy="approval",
         daily_cost_cap_usd=5.0,
     )
@@ -90,16 +179,19 @@ async with Agent(org="acme", namespace="eng-tooling", agent="setup") as agent:
 
 Two settings decide how the namespace's documents anchor code. `document_repo` names the
 repository its documents describe when they name none themselves (no `repo:` tag, no
-`loom-repo:` frontmatter): a repository id, `owner/name` or a remote URL the
-administrator reads,
+`loom-repo:` frontmatter): the id, `owner/name`, `host/owner/name`, a code namespace
+or a remote URL of a repository the administrator reads,
 [read without its user info](code-index/repositories.md#how-loom-reads-a-repository-reference);
 one they cannot read is refused as an unknown one is, and `''` clears it.
 `document_auto_anchors: false` turns off the
 [automatic anchors](knowledge.md#automatic-anchors) of every document here; the anchors
 it removes close their open marks in the administrator's name. Each is kept when left
 out, and the answer carries the stored rules in `document_rules`, which `namespace.get`
-serves too: the repository's name only to a caller who reads it, and the reference as
-the administrator wrote it to every member.
+serves too: the repository's name only to a caller who reads it, and to every member
+the name the administrator used for it, when the code registry holds that name for the
+repository, else an empty text. Such a name is its id; its host, a port that is not the
+default, and path; its `owner/name`; or one of its code namespaces. To store a name
+again, send the id, the `owner/name` or a code namespace of the repository.
 
 `protected_prefixes` lists the address prefixes under which agents may not change a
 document ([protected prefixes](living-documents.md#protected-prefixes)); only a person
@@ -113,16 +205,262 @@ collection created inside one with rules starts with a copy of them, and
 `collection.list` serves each row's `document_rules`
 ([rules of a collection](living-documents.md#rules-of-a-collection)).
 
+### Attribution opt-out
+
+A namespace's attribution opt-out list names the people its meeting transcripts no
+longer attribute words to. Each stored meeting map that names one of them reads their
+turns as `Participant`, with a `speaker_ref` of -1, and their name and email leave the
+map's participants and speaker keys. Their words, the title and the topic stay. Every
+later meeting write in the namespace applies the list too: a recording or Drive source's
+sync and a transcript upload as they write, and a meeting moved in with `knowledge.move`
+right after the move, since a moved copy keeps its chunks. The versions below a rewritten
+map, which still name the person, are purged. A
+[speaker erasure](memory/retention-and-erasure.md) runs first, so a person both erased
+and opted out loses their words rather than their name alone.
+
+An administrator changes the list in two steps. `attribution_opt_out_add` names people
+as an email, or as `Name <email>` so that a transcript that shows only the name is
+covered too; `attribution_opt_out_remove` takes emails off the list. A call that sends
+either without `preview_sha256`, or with `dry_run: true`, is a dry run: it writes
+nothing and answers `attribution_preview` with the stored meeting maps the change
+rewrites (`meeting_maps`), those a legal hold keeps until it is released (`held`),
+whether mirrored copies are rewritten too, uncounted (`mirrored`), the people the list
+gains (`added`) and loses (`removed`), where an added person already on the list, or a
+removed one not on it, counts in neither, and the `preview_sha256` that confirms it. The
+same call with that value writes the list, and the rewrite starts at once. A namespace
+that changed since the dry run is refused with 409 `PRECONDITION_FAILED`, reason
+`preview_changed`.
+
+For a namespace, `loom namespace set` sends the dry run and prints the line that applies
+it, keeping the namespace's owner and tags:
+
+```bash
+loom namespace set eng --org acme attribution_opt_out_add:='["Ana Ruiz <ana@example.com>"]'
+```
+
+A collection takes the same fields through `collection.settings_set`:
+
+```bash
+loom call collection.settings_set org=acme namespace=col-research \
+  attribution_opt_out_add:='["Ana Ruiz <ana@example.com>"]' dry_run:=true
+```
+
+then the same call with `preview_sha256=<hash>` in place of `dry_run:=true`. The list
+holds a SHA-256 of each email and display name salted by the org, with no secret in it,
+never the address: `namespace.get` and `collection.list` read it back to an administrator
+as a masked hint (`a•••@example.com`) and when each person was added, and as null to
+anyone else, an administrator under an audience that narrows the request included
+([audience-scoped retrieval](../guides/audience-scoped-retrieval.md)), since that
+audience reads the answer too. Only an administrator changes it too: the owner completing a first write's
+registration ([registering a namespace](#registering-a-namespace)), who sets the
+namespace's other settings, is refused 403 `AUTH_INSUFFICIENT` on a call that sends either
+field, its dry run included, before anything is counted. Removing a person does not bring
+their name back to maps already rewritten. MCP refuses both fields (`OP_NOT_ON_MCP`),
+since the list is a person's decision about people. A change answers 503 `OVERLOADED`
+(`retry_after_s` 30) until every live replica runs the migration that adds the list.
+
 `namespace.delete` (admin) marks the row inactive; it does not touch the data. To remove
 the data, run an erasure first
 (`erasure.request(scope_type="namespace")`, see
 [retention and erasure](memory/retention-and-erasure.md)). An `all_mine` search skips a
 soft-deleted namespace, and a call that names no namespace never lands in one, so its
-memories stop reaching an agent's recall; a call that addresses it still reads it.
-`namespace.register` with `active=true` reactivates it. A namespace with an active
+memories stop reaching an agent's recall; a call that addresses it still reads it. An
+operation addressed by a memory id alone, such as `memory.get_by_id`, names no namespace:
+for an id that only a soft-deleted namespace holds it answers as for a missing memory,
+and for one a live namespace holds too it answers that namespace's row; `memory.get` by
+key still reads the soft-deleted one's
+([snapshots](memory/history-and-provenance.md#snapshots-namespacesnapshot-and-namespacerestore)).
+A call that names the namespace beside the id reads the row there: a removal request
+(`knowledge.reports.request_removal`) and a correction plan (`knowledge.corrections.*`)
+filed in a soft-deleted namespace find the memories they name. `decision.review` finds a
+decision by its id alone, so for one that `decision.review_queue` lists there it answers
+404, or reviews the decision of a live namespace that holds the same id. `namespace.register`
+with `active=true` reactivates the namespace. A namespace with an active
 [legal hold](memory/retention-and-erasure.md#legal-holds) is not deleted:
 `namespace.delete` and `collection.delete` answer 423 `LEGAL_HOLD` naming the holds until
 they are released.
+
+### Person grouping
+
+`facet_person_grouping` decides whether a read may group a namespace's items by a facet
+field the sources declare as `person` ([facets](knowledge.md#facets)). It is `allow`
+until an administrator sets `deny`. Under `deny` in any namespace a request reads, a
+`knowledge.search` `facet_counts` and a `knowledge.query` facets plan's `group_by` over
+a person field are refused with 422 `VALIDATION_FAILED`, reason
+`person_grouping_denied`, which names the refused `fields` and the namespaces that deny
+it (`denied_in`). `search.query` refuses such a count the same way, before any section
+runs. Each denying namespace gets an audit row `knowledge.person_grouping_refused`
+naming the operation and the fields, never a person; a request with another fault, such
+as an unknown facet field, gets that refusal and leaves no row. A filter on one person
+(`facets: {"assignee": "<address>"}`), an aggregate over the field and counts over every
+other field still work. A filter that compares the values of a field whose class is
+hidden from you is refused 403 `field_class_not_granted` before the person-grouping check
+and writes no audit row. A count or group-by over a person field whose namespaces'
+setting cannot be read answers 503 `OVERLOADED` (`retry_after_s` 1).
+
+An administrator of the namespace sets it through `namespace.register`, and an
+administrator of a collection through `collection.settings_set`. A call that sends the
+stored value, or none, changes nothing. A change answers 503 `OVERLOADED`, reason
+`rollout_incomplete` (`retry_after_s` 30), until every live replica runs the migration
+that adds the setting; it is committed before the call answers and leaves an audit row
+`namespace.facet_person_grouping` with the value before and after. `loom namespace set`
+reads the namespace's row and sends its stored owner and tags with the field:
+
+```bash
+loom namespace set crashes --org acme facet_person_grouping=deny --apply
+```
+
+Over HTTP the body carries them itself: `owner_email` is required, and a register that
+omits `tags` clears them.
+
+```bash
+curl -s -X POST "$LOOM_BASE_URL/v1/namespace.register" \
+  -H "Authorization: Bearer $LOOM_API_KEY" -H 'Content-Type: application/json' \
+  -d '{"org": "acme", "namespace": "crashes", "owner_email": "ops@example.com", "tags": ["team"], "facet_person_grouping": "deny"}'
+```
+
+A collection takes the same field:
+
+```bash
+loom call collection.settings_set org=acme namespace=col-research facet_person_grouping=deny
+```
+
+`namespace.get` and `collection.list` read it back. In the dashboard it is the
+**Person grouping** row of the settings' General tab. The **Find a passage** panel
+counts a person field only once the person turns its count on, and offers no person
+count in a place that denies grouping itself. When a search is refused because another
+namespace it reads denies it, the panel stops counting person fields and says which
+ones it stopped counting. Either way it says which namespaces turned grouping off and
+keeps each such field as a filter.
+
+### Per-item limits of a collection
+
+Two settings of a shared collection bound the per-item content, documents read through
+their own access lists ([which reads serve
+it](../architecture/access-lists.md#which-reads-serve-per-item-content)), that a read
+sending `include_per_item: true` is served from the collection:
+
+- `recall_per_item` binds the recall reads (`context.pack`, `memory.for_file`,
+  `session.brief_get`) and every read a client marks as one it made on its own
+  (`X-Loom-Read: automatic`);
+- `bulk_per_item` binds the bulk reads (`memory.list`, `memory.bulk_get`, `memory.keys`,
+  `memory.export_evidence`, `namespace.snapshot`). No bulk read reads a mirrored
+  document, so this limit binds the memories derived from the collection's documents
+  ([labels](../architecture/labels.md#per-item-entries)). A bulk read that does not send
+  `true` serves only the caller's own of those memories, and one that sends `false`
+  none. A snapshot sent `true` holds another writer's memory that carries a document of
+  the collection only when this limit admits the caller; the caller's own are held
+  either way
+  ([per-item memories in a snapshot](memory/history-and-provenance.md#per-item-memories-in-a-snapshot)).
+
+Each takes `any`, every caller; `people`, a call with a person behind its credential: a
+person's sign-in, such as a CLI login, a token that reads as the person who created it,
+even one an agent holds, or a root token that is no service account and acts for nobody
+else, and not a service account's own token, an end user's token that names an agent, a
+delegated token or an impersonation; or `off`, no caller. Empty, the default, applies the
+deployment's `knowledge_recall_per_item_default` or `knowledge_bulk_per_item_default`,
+`any` unless a platform admin narrows it ([configuration](../reference/configuration.md)).
+A value this build does not know reads as `off`. Neither limit binds a caller's own rows
+read by key, listed, searched or read for a file (`memory.get`, `memory.bulk_get`,
+`memory.list` with no time field, `memory.keys`, `memory.search` with no time field,
+`memory.for_file`), exported with their links and chunks (`memory.export_evidence`) or
+served among the pinned and recent memories of the memory stack (`memory.stack`,
+`context.pack`) or in the profile (`profile.render`), a question or keyed read an agent
+calls without the automatic mark, a person's own reads on the dashboard or a person's data
+export (`erasure.export` of a `user_id`). A `memory.list` with `as_of` or `known_as_of` and
+`memory.proposals` read no writer, so a limit leaves out the caller's own rows there too.
+The dashboard asks for per-item content on the bulk and recall reads and on the reads an
+earlier release's clients make on their own, so a person sees there what their access
+admits.
+
+A read that a limit refuses leaves the collection's per-item content out: its documents
+and the memories derived from them, except the memories the caller wrote, on the reads
+above. So `memory.search` still finds the caller's own memories, and an evidence export
+still exports their links and chunks, while a document search serves none of the
+collection's documents. The reads that count what they leave out, the document searches
+(`knowledge.search`, `search.query`) and the knowledge of `context.pack`, then answer the
+`include_per_item` entry of `applied` with `reason: "clamped"` and the limit's name in
+`setting` ([the read envelope](../reference/read-envelope.md)), and so do `memory.list`,
+`memory.keys`, `memory.bulk_get`, `memory.export_evidence`, the memories of
+`context.pack`, `profile.render` and `namespace.snapshot` when a label set they read
+carries a document the limit refuses. `memory.get` and `memory.search` answer the entry
+whatever they matched, and name the limit when a memory their label scope reads carries a
+document it refuses. A search's entry counts the memories its memory legs leave out with
+its documents. Any other read, such as `knowledge.get` or `knowledge.list`, leaves the
+collection's content out and answers no entry. The entry names the limit whether or not
+any of the collection's documents or memories matched, and counts in `left_out` only what
+the caller's own access admits: each such document once, whether the document, a memory or
+a profile section carrying it was left out. A failed read of the limits serves no per-item
+content and answers `left_out: null`; a document read notes `mirror_unread` in `degraded`.
+
+An administrator of the collection sets them through `collection.settings_set`, from a
+person's credential: an MCP call is refused. A call that sends the stored values changes
+nothing. A change answers 503 `OVERLOADED`, reason `rollout_incomplete` (`retry_after_s`
+30), until every live replica runs the migration that adds them, and is committed before
+the call answers. Each change is journalled ([governance
+journal](../reference/governance-journal.md)): a narrower value restricts, a wider one
+widens, and a change to or from the deployment's default records both. A platform
+admin's change of a deployment default waits the same way, with 409 `fleet_not_ready`,
+when it is narrower than `any`.
+
+```bash
+loom call collection.settings_set org=acme namespace=col-research recall_per_item=off bulk_per_item=people
+```
+
+`namespace.get` and `collection.list` read them back. In the dashboard they are the
+**Per-item content in recall, for agents, bots, tokens and the CLI** and **Per-item
+content in bulk reads, for agents, bots, tokens and the CLI** rows of a collection's
+Governance tab; a namespace's settings do not show them.
+
+### Settings of a namespace or a collection
+
+A namespace and a shared collection both take these fields, each from an admin of the
+namespace or of the collection, or from an org admin where the Role column says so; on a
+namespace, the owner completing a first write's registration also sets every field but
+the opt-out list and the label fields. The Tab column names the row of
+the dashboard's settings dialogs ([dashboard](dashboard.md)) that sets each; a field
+without one is set from a terminal. A namespace takes them through `namespace.register`, a
+collection through `collection.settings_set`; `namespace.register` naming a collection is
+refused. `namespace.get` reads them back for both, and `collection.list` for each
+collection. `label_person_writes` reads back as null when the label settings could not be
+read, which the `degraded` of `collection.list` then names `label_settings_unread`. From a
+terminal, a field is set with its `<field>=<value>` from the table:
+
+- a namespace: `loom namespace set <namespace> --org <org> <field>=<value> --apply`;
+- a collection: `loom call collection.settings_set org=<org> namespace=<collection> <field>=<value>`.
+
+A field that takes a dry run is sent first without `--apply` (a namespace) or with
+`dry_run=true` (a collection), then again with the `preview_sha256=<hash>` the dry run
+answers, as [the attribution opt-out](#attribution-opt-out) shows.
+
+| Field                                                   | Tab        | Role      | Dry run | `<field>=<value>`                          |
+| ------------------------------------------------------- | ---------- | --------- | ------- | ------------------------------------------ |
+| `archived_on`                                           | General    | admin     | no      | `archived_on=2026-01-31`                   |
+| `preferred_namespaces`                                  | General    | admin     | no      | `preferred_namespaces=eng`                 |
+| `archived_down_rank_factor`                             | (none)     | admin     | no      | `archived_down_rank_factor=0.5`            |
+| `assistant_default_namespaces`                          | Answers    | admin     | no      | `assistant_default_namespaces=docs-public` |
+| `facet_person_grouping`                                 | General    | admin     | no      | `facet_person_grouping=deny`               |
+| `attribution_opt_out_add`, `attribution_opt_out_remove` | Governance | admin     | yes     | `attribution_opt_out_add=ana@example.com`  |
+| `default_label`                                         | Governance | org admin | yes     | `default_label=hr`                         |
+| `working_for`                                           | Governance | org admin | yes     | `working_for=support-bot`                  |
+| `declassify_role`                                       | Governance | admin     | no      | `declassify_role=group:eng`                |
+| `label_person_writes`                                   | Governance | admin     | no      | `label_person_writes=true`                 |
+| `declassify_review`                                     | Governance | admin     | no      | `declassify_review=true`                   |
+| `decision_categories`                                   | Governance | admin     | no      | `decision_categories:='["billing"]'`       |
+| `mine_uploads`                                          | Governance | admin     | no      | `mine_uploads=true`                        |
+| `embedding_route_host`                                  | (none)     | admin     | no      | `embedding_route_host=embed.example.com`   |
+
+`embedding_route_host` lets the org's embedding route at that host embed a collection, a
+restricted namespace, a repository or a namespace with a default label; only the
+namespace's own admin sets it, never an org admin through the org-wide reach
+([opting in](../architecture/embedding-routes.md#opting-in)).
+
+The five label fields are explained in [labels](../architecture/labels.md#default-label):
+`working_for` needs a default label, `declassify_role` takes `group:<id>` on a collection
+only, and MCP refuses every one of them.
+
+A collection also takes `recall_per_item` and `bulk_per_item` on its Governance tab
+([per-item limits](#per-item-limits-of-a-collection)), which a namespace does not.
 
 ## Membership and grants
 
@@ -132,70 +470,327 @@ account, or a service account `sa:<name>`) a role on one namespace: `viewer` rea
 namespaces it may reach; the grant table decides the role. A platform admin reaches
 every standard namespace without either ([the gate](../architecture/security.md#the-gate)).
 
-| Operation                                                            | Role               | Does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| -------------------------------------------------------------------- | ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `grants.create`                                                      | admin              | Grant a role. A create below the subject's current role is refused with 409 `GRANT_WOULD_DOWNGRADE` unless `replace=true`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| `grants.invite`                                                      | admin              | Give a person a role by login handle or email. A handle that owns an active namespace or holds a live grant, or an email verified for an account, is granted at once; any other email gets a single-use invitation link, emailed only to an address an account of the org signs in with, or, under single sign-on only, a grant as typed. Any other handle is refused. A request with no token, which only auth off serves, grants any other handle or email as typed.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `grants.list_invites`, `grants.cancel_invite`                        | admin              | The open invitations, and withdraw one.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| `grants.accept_invite`                                               | a signed-in person | Accept an invitation link: its role goes to the account the caller signs in as.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| `grants.list`                                                        | viewer             | Who has access, at which role, and any `pending_role`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `grants.revoke`                                                      | admin              | Remove a grant.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| `grants.approve`                                                     | admin              | Approve or reject a pending request, optionally with a different role.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `grants.pending_for_me`                                              | viewer             | The newest pending requests in the namespaces the caller administers, org-wide, and, for an org admin, those on a namespace with no admin that the gate admits them to as its admin (`has_admin: false`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `namespace.browse`                                                   | viewer             | Public namespaces and repositories in the org, never a collection or a restricted namespace (by its directory row or its repository config), other than a repository (a `code` directory row) whose rule resolves to `approval` (`closed` ones only with `include_closed`, and then only where the caller, or a delegated token's creator, holds a grant or request, or to a flat admin). Each row carries the caller's standing; a delegated token's is its own grant or request, with the role its gate admits.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| `namespace.join`                                                     | viewer             | Self-join a namespace, or ask its admins for a role. On an open one that is not restricted, `viewer` is granted at once; a join for more than the caller holds waits for an admin's approval, with no access meanwhile for a caller with no live grant (a member keeps their role; a platform admin, or a token whose `*` claim does not name the namespace, keeps what that gives; a [delegated token](../guides/tokens-and-grants.md#delegated-tokens) and a service account that inherits its creator's grants keep what the creator's grant gives; and every principal of its org but a service's end user reads an org-readable repository). A closed namespace, one that is restricted where the caller has no grant or request (except a repository, a `code` directory row, whose rule resolves to `approval`), a collection and a repository `writer` join are refused. When the server sends mail, a new request that lands pending emails the namespace's admins. On a namespace with no admin, a request waits on the org's admins; on a restricted one with no admin, it is refused (409, `reason: "no_admin"`). |
-| `namespace.leave`, `namespace.cancel_request`, `namespace.mark_seen` | viewer             | Drop one's own grant, withdraw a pending request, record a visit (clears the namespace's new mark and takes the namespace up).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `namespace.list_mine`                                                | viewer             | The namespaces the caller belongs to, each with its `kind` (`collection` for a collection), its `title` and [whether it is in the caller's sessions](#what-a-session-is-given-from-other-namespaces) (`in_sessions`). With `include_review_counts: true`, each row where the caller publishes (writer through any grant) carries `open_document_drafts` and `open_marks`; the others carry null, as every row does when the counts could not be read, and `degraded` then names `review_counts_unread`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| `namespace.list`                                                     | org admin          | Every namespace in the org but the collections and the restricted namespaces the caller cannot read.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| `insights.sql_access`                                                | viewer             | The SQL users whose `loom sql-access` grant covers the namespace, each with the views it holds and how the grant covers the namespace; their names only for an admin of the namespace ([who can see a grant](../reference/sql-surface.md#who-can-see-a-grant)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| Operation                                                            | Role               | Does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| -------------------------------------------------------------------- | ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `grants.create`                                                      | admin              | Grant a role. A create below the subject's current role is refused with 409 `GRANT_WOULD_DOWNGRADE` unless `replace=true`. A grant of a collection to `public` takes a dry run, then its confirm ([public grants](#public-grants)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `grants.invite`                                                      | admin              | Give a person a role by login handle or email. A handle that owns an active namespace or holds a live grant, or an email verified for an account, is granted at once; any other email gets a single-use invitation link that an account accepts and an org admin's also signs a new account up with, or, under single sign-on only, a grant as typed. Any other handle is refused. A request with no token, which only auth off serves, grants any other handle or email as typed.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `grants.list_invites`, `grants.cancel_invite`                        | admin              | The open invitations, and withdraw one.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `grants.accept_invite`                                               | a signed-in person | Accept an invitation link: its role goes to the account the caller signs in as.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `grants.list`                                                        | viewer             | Who has access, at which role, and any `pending_role`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `grants.revoke`                                                      | admin              | Remove a grant. With `dry_run: true` it changes nothing and, for `everyone` or `public`, lists each place the caller reads whose rows the revoke would withhold, with their estimated count (`withheld`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `grants.approve`                                                     | admin              | Approve or reject a pending request, optionally with a different role.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `grants.pending_for_me`                                              | viewer             | The newest pending requests the caller's token can decide, org-wide: those in the namespaces its subject administers and, for a flat admin or org admin token, those on a namespace with no admin (`has_admin: false`), each only where the gate admits the token as the namespace's admin, as `grants.approve` does.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `namespace.browse`                                                   | viewer             | Public namespaces and repositories in the org, never a collection or a restricted namespace (by its directory row or its repository config), other than a repository (a `code` directory row) whose rule resolves to `approval` (`closed` ones only with `include_closed`, and then only where the caller, or a delegated token's creator, holds a grant or request, or to a flat admin: a delegated token only where its creator holds an admin grant in the org), and never a namespace with a [default label](../architecture/labels.md#default-label) the caller cannot read. Each row carries the caller's standing; a delegated token's is its own grant or request, with the role its gate admits.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `namespace.join`                                                     | viewer             | Self-join a namespace, or ask its admins for a role. On an open one that is not restricted, `viewer` is granted at once; a join for more than the caller holds waits for an admin's approval, with no access meanwhile for a caller with no live grant (a member keeps their role; a platform admin, or a token whose `*` claim does not name the namespace, keeps what that gives; a [delegated token](../guides/tokens-and-grants.md#delegated-tokens) and a service account that inherits its creator's grants keep what the creator's grant gives; and every principal of its org but a service's end user reads an org-readable repository). A closed namespace, one that is restricted where the caller has no grant or request (except a repository, a `code` directory row, whose rule resolves to `approval`), a collection and a repository `writer` join are refused. A namespace with a default label the caller cannot read answers as one that does not exist, to a member too, and one whose label the server could not check, since a grant could not be read, a retryable 403. When the server sends mail, a new request that lands pending emails the namespace's admins, on a restricted one saying that only a token whose own role there is admin decides it. On a namespace with no admin, a request waits on the org's admins and on a flat admin token whose claim covers it, and on a restricted one on the org's admins alone.                                                          |
+| `namespace.leave`, `namespace.cancel_request`, `namespace.mark_seen` | viewer             | Drop one's own grant, withdraw a pending request, record a visit (clears the namespace's new mark and takes the namespace up).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `namespace.list_mine`                                                | viewer             | The namespaces the caller belongs to, but for one with a [default label](../architecture/labels.md#default-label) the caller cannot read, each with its `kind` (`collection` for a collection), its `title` and [whether it is in the caller's sessions](#what-a-session-is-given-from-other-namespaces) (`in_sessions`). With `include_review_counts: true`, each row where the caller publishes (writer through any grant) carries `open_document_drafts` and `open_marks`; the others carry null, as every row does when the counts could not be read, and `degraded` then names `review_counts_unread`. A row for a namespace the token names with no grant has `role: "jwt"` and `token_role`, the highest role the token holds there. A token scoped per namespace (`ns_roles`) or delegated gets `token_role` on every active row too, since its own role can be below the grant `role` names. `token_role` is null when the token holds none there, or when the roles could not be read, and `degraded` then names `token_roles_unread`; `token_roles_read` is true when they were read. Over MCP, which leaves null fields out, a row where the token holds none says `token_role: "none"`. `completes_registration` lists, apart from the rows, the namespaces whose registration the caller may complete as the owner a first write named ([registering a namespace](#registering-a-namespace)); it is empty when who else holds a grant could not be read, and `degraded` then names `owners_unread`. |
+| `namespace.list`                                                     | org admin          | Every namespace in the org but the collections, the restricted namespaces and the namespaces with a [default label](../architecture/labels.md#default-label) the caller cannot read.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `insights.sql_access`                                                | viewer             | The SQL users whose `loom sql-access` grant covers the namespace, each with the views it holds and how the grant covers the namespace; their names only for an admin of the namespace ([who can see a grant](../reference/sql-surface.md#who-can-see-a-grant)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+
+A grant can also list field classes: a facet field a source profile declares with a
+class reads as `masked` to a member whose grant does not list it, while an admin of the
+namespace reads every class ([field classes on a
+grant](../guides/tokens-and-grants.md#field-classes-on-a-grant)).
+
+Masking hides a value where an answer serves it, not that the item exists. Search,
+fetch, list, grep, outline, synthesis, downloads, live sources, the passages a
+correction's citations show and the other reads of an item's text mask, as do the
+answers of a metadata update and a draft decision. A search's facet counts and a
+`knowledge.query` facets dataset count a hidden field's values under the one value
+`masked`, and a facet filter on the field is refused. An original file whose item holds a
+classed value is refused instead, as are the reads that mask nothing, such as
+`knowledge.inspect`, `knowledge.query` over a source's dataset and a source profile's
+preview. Its limits: a
+value shorter than three characters is masked in its own cell but not in text; a query or
+a quote that names a value still finds the item; an address, a link or an entity key that
+spells a value shows it; the same value in another record, such as another document, a
+summary, a memory, a report or a source's card, is not masked; a write's answer shows
+what its writer sent, and a source's probe what its upstream answers; and a section's or
+a hidden passage's hash is served as stored ([field
+classes](../architecture/sharing.md#field-classes) lists them). Restrict the namespace for
+a reader who must not see the values at all.
+
+Rows written into another place from what a collection holds carry a removal of the
+collection while it is granted to everyone in the org or to the public, so every reader of
+that place is served them. Revoking that grant hides them, in place, from readers who
+cannot read the collection ([lapsed removals](../architecture/labels.md#lapsed-removals)).
+On the dashboard, **Stop sharing with everyone** on a collection's members first asks the
+server for these rows, and the confirm names each place you read that holds them: "About
+4 rows in Team notes were written from Handbook; after this only people who can still read
+Handbook see them." A document counts as one row with its chunks. A place where some of
+these rows were not counted yet reads "At least 4 rows", or "Some rows" before any count.
+A place you cannot read is not named. When the count fails, the confirm says the rows
+could not be counted, and the revoke can still go ahead. A server a release behind has no
+such count, and the confirm says it cannot count them yet. **Remove** on a public grant
+asks the same, titled "Stop making Handbook readable outside the org?", and its **Stop
+sharing** revokes the grant.
 
 A SQL grant is not a membership: it gives a ClickHouse user the
 [SQL views](../reference/sql-surface.md) over the namespace and no role on it, so
 `grants.list` does not show it and `insights.sql_access` does.
 
-A password account's email is never verified, so a grant by email reaches such an
-account only through an invitation. The link is `/spaces#invite=…` on the dashboard,
-works once, within seven days by default (`LOOM_INVITE_TTL_SECONDS`), and gives its role
-to whoever opens it signed in, under their own login handle, as granted by the admin who
-made it, while they still stand behind it: their grants make them admin there, their
-account is active, and neither their subject nor their tokens as old as the link are
-revoked. An admin only by token (a platform admin, or an operator's token) makes no
-link: on a password server, `grants.invite` refuses them an email no account has
-verified.
+A password account's email is never verified, so a grant by email reaches such an account
+only through an invitation. The link is `/spaces#invite=…` on the dashboard, works once,
+within seven days by default (`LOOM_INVITE_TTL_SECONDS`), and gives its role to whoever
+opens it signed in, under their own login handle, as granted by the admin who made it, while
+they still stand behind it: their grants or their org admin row make them admin there (a row
+does not on a personal collection), their account is active, and neither their subject nor
+their tokens as old as the link are revoked. An admin only by token (a platform admin, an
+operator's token, or an org admin where no org admin rows are kept) makes no link: on a
+password server, `grants.invite` refuses them an email no account has verified. A Postgres
+deployment with no router keeps no org admin rows, so there an org admin grants themselves
+admin on the namespace first.
 
-The server emails only an address an account of the org signs in with, whatever its
-domain: the link goes to a password account's address, a person granted at once by a
-verified email is told where the role is, and a namespace's admins (at most four, the
-first in address order) are told of a new request to join it, or a member's request for a
-higher role, at their accounts' addresses. Anyone else gets no email, and the dashboard
-shows the link for the admin to send. A password account's address is not checked, so
-where sign-up is open, anyone can make an address count by signing up under it; the mail
-limits then bound what it gets. To send mail, set `LOOM_SMTP_URL`
-(`smtps://user:password@host:465`, or `smtp://…:587` with STARTTLS), `LOOM_MAIL_FROM`,
-the sender's address, and `LOOM_PUBLIC_BASE_URL`, the address people open the dashboard
-at (such as `https://loom.example.com`), which every emailed link starts with. Without
-them, or when a send fails, the dashboard shows the link to copy, and a join request
-waits in its admins' pending approvals. A request on a namespace with no admin emails no
-one and waits in the pending approvals of the org's admins
-([tokens and grants](../guides/tokens-and-grants.md#let-people-join-a-namespace)). The design is in
-[sharing](../architecture/sharing.md#invitations).
+A person with no account opens an org admin's link and signs up through it: the dashboard's
+Sign up tab asks for a handle and a password, makes the account in the link's org under the
+invited email and gives it the role, even where `LOOM_SELF_SIGNUP` is off or names another
+org. A link from an admin of the namespace who is no org admin signs a person up only where
+`LOOM_SELF_SIGNUP` is open and `LOOM_SELF_SIGNUP_ORG` is the link's org, since an account is
+a member of the whole org; otherwise an account accepts it. A Postgres deployment with no
+router keeps no org admin rows, so there every link follows those settings. Single sign-on
+admits no sign-up, and there an email no account holds is granted as typed instead.
+`grants.invite` answers `signs_up: true` for a link that admits a sign-up, and the
+dashboard's add says which a link is. A sign-up through any other link is refused
+(`SELF_SIGNUP_DISABLED`), and the dashboard's gate turns to Sign in, keeping the link to
+accept, with the link's org in its Org field.
+
+The server emails a link that admits a sign-up to the invited address, whoever holds it, and
+any other link only to an address a password account of the org signs in with; a person
+granted at once by a verified email is told where the role is, and a namespace's admins (at
+most four, the first in address order) are told of a new request to join it, or a member's
+request for a higher role, at their accounts' addresses. Neither an invited address nor a
+password account's address is checked; the mail limits bound what an address gets. To send
+mail, set `LOOM_SMTP_URL` (`smtps://user:password@host:465`, or `smtp://…:587` with
+STARTTLS), `LOOM_MAIL_FROM`, the sender's address, and `LOOM_PUBLIC_BASE_URL`, the address
+people open the dashboard at (such as `https://loom.example.com`), which every emailed link
+starts with. Without them, or when a send fails, the dashboard shows the link to copy, and a
+join request waits in its admins' pending approvals. A request on a namespace with no admin
+emails no one and waits in the pending approvals of the org's admins and of a flat admin
+token whose claim covers it
+([tokens and grants](../guides/tokens-and-grants.md#let-people-join-a-namespace)). The
+design is in [sharing](../architecture/sharing.md#invitations).
 
 Minting tokens, service accounts, read scopes and restricted namespaces are covered in
 the [tokens and grants guide](../guides/tokens-and-grants.md).
+
+### Public grants
+
+A collection granted to `public` may reach anyone a reply goes to: every caller reads
+it, and a read for the audience `public` serves it
+([reading for an audience](../architecture/sharing.md#reading-for-an-audience)). The
+grant opens that collection alone, never a collection under it, and only to read.
+
+Public grants serve only while the org's public grants are on, and they are off for an org
+until an org admin turns them on (`org.set_public_grants`, or **Guardrails** on the
+dashboard). While they are off, a new grant to `public` sent through an op
+(`grants.create`, or `code.repo.set_access` adding it) is refused with 403
+`AUTH_INSUFFICIENT`, `reason: "public_grants_off"`; a `public` that a repository's
+operator entry names is stored; and every public grant the org holds, on a collection or
+in a repository's audience grants, stays stored and opens nothing: no caller reads through
+it and a read for the audience `public` serves none of it. Turning them on serves those
+grants again, and turning them off withholds them again on every replica within
+`LOOM_ACL_WATERMARK_POLL_SECONDS`. Either way the removal entries that depend on what the
+public reads are decided again: turning them off lapses the `public` entries of the places
+those grants reach, and turning them on lapses the `everyone` and `org_readable` entries of
+a place the public then reaches, so some rows written from other places are hidden from
+readers who do not hold those places until the switch is turned back
+([lapsed removals](../architecture/labels.md#lapsed-removals)). A switch that cannot be
+read counts as off for the grants a caller reads through, and a grant asked or a count of
+who reads a place while it cannot be read is refused with 503. In an org where the public
+holds a live grant on a collection, or a repository's stored audience grants name
+`public`, a read whose label scope holds removal entries, a write whose label is derived
+from its evidence, a declassify by lapsed entries, a label listing and a dry run of a
+grant or a label setting answer 503 too: no removal entry is decided on a guess.
+
+`org.public_grants` answers the switch (`enabled`, with `reason`, `updated_by` and
+`updated_at`) and counts the grants to `public` as stored, whether the switch serves them
+or not: `collections`, the collections that hold a live grant to `public`, and
+`repositories`, the repositories whose stored audience grants name it, a restricted
+repository's too though it serves none; either is null when it could not be counted. An
+org admin reads and turns off the switch; turning it on takes an org admin on a token
+their principal uses themselves, as a public grant does.
+
+```bash
+loom call org.public_grants org=acme
+loom call org.set_public_grants org=acme enabled=true reason="partner handbook"
+```
+
+An admin of the collection who is also an org admin grants it, on a shared collection that
+is not restricted, as `viewer`. An admin of the collection who is not an org admin is
+refused with 403 `reason: "public_grant_admin"`, and anyone who is not an admin of the
+collection is answered as for a collection that does not exist, an org admin with no admin
+grant there too: it grants itself admin there first. A restricted collection is
+refused with 422 `reason: "public_grant_restricted"`, any role but `viewer` with 422
+`reason: "public_grant_role"`, and a grant that lists `field_classes` with 422
+`reason: "public_grant_field_classes"`: the public reads no field class unmasked. An admin
+the checks above admit is refused with `public_grants_off` while the org's public grants
+are off, so the refusal tells no one else the switch. Until every live replica reads
+public grants, the call answers 503 `OVERLOADED` with `reason: "rollout_incomplete"`.
+
+The grant takes two calls. The first, with `dry_run: true` or without `preview_sha256`,
+grants nothing: it answers `granted: false` and a `preview` of what the grant opens and
+what stays withheld, counted over what the caller reads. A grant to any other subject
+takes the pair only to renew a collection-wide source's acknowledgement
+([renewing an acknowledgement](#renewing-an-acknowledgement)).
+
+| Field                    | Holds                                                                                                                                                                                                                                                                                                                                                     |
+| ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `items_readable`         | The collection's own current documents the caller reads, whoever wrote them: a document's end user records who wrote it and narrows no read, while a removal entry the caller does not hold does                                                                                                                                                          |
+| `items_without_removals` | Those of them that carry no removal entry: every reader of the collection reads each, and so does the public once granted                                                                                                                                                                                                                                 |
+| `rows_readable`          | Its own live memory rows inside the caller's read scope, and its active records. A row of its derived shadow is not counted here: `shadow_rows_withheld` counts those that stay withheld                                                                                                                                                                  |
+| `feeding_sources`        | The sources that write into it, each with how its last sync pass ended and when, as `knowledge.source.list` shows them to a reader; at most 200, `feeding_sources_truncated` past them                                                                                                                                                                    |
+| `lapsed_withheld`        | Each place the caller reads, the collection or a working namespace labelled with it, holding rows written from a namespace everyone in the org reads: once the public reaches the place, only readers of that namespace are served them. With their estimated rows by removal rule (`by_rule`); at most 200 places, `lapsed_withheld_truncated` past them |
+| `shadow_rows_withheld`   | Rows of the collection's derived shadow the caller reads that stay withheld from `public`, each written from a namespace the public does not reach or derived from mirrored documents, which a read for an audience never admits; a lower bound for a shadow of more than 50,000 label sets                                                               |
+| `preview_sha256`         | The hash the confirm sends back                                                                                                                                                                                                                                                                                                                           |
+
+The second call sends that `preview_sha256` and grants. The hash covers the collection's
+grants, its label settings and the removal entries the grant lapses, never a count, so a
+document synced between the calls changes nothing, while a new grant on the collection or
+a newly lapsing entry refuses the confirm with 409 `PRECONDITION_FAILED`,
+`reason: "preview_changed"`. The confirm also needs the caller's own dry run of the last 24
+hours, which the dry run records in the audit log: another admin's, or an older one, is
+refused with `reason: "preview_required"`. The answer carries what the dry run counted as
+opened (`previewed`: `items_without_removals` and the feeding sources) and every count
+taken again as it grants (`applied`).
+
+The dry run's record and the confirm's audit row hold `items_without_removals` and the
+feeding sources the dry run and the grant counted, and neither `items_readable`,
+`rows_readable` nor anything of what stays withheld. Every reader of the collection reads
+its audit rows as stored, and every reader of it reads a document that carries no removal
+entry, so `items_without_removals` tells each the same count. `items_readable` counts the
+documents the caller's removal entries let it read, so a reader that holds fewer would
+learn how many documents of the collection it cannot read; `rows_readable` counts memory
+rows inside the caller's read scope, so a reader whose token reads one end user's rows
+would learn how many of other users' the collection holds; and what stays withheld names
+places, and counts label sets, that the caller's reach decides. For the same reason they
+hold the hash only keyed with the deployment's root secret (`preview_hmac`): the hash
+covers the removal entries of places the caller reads, and a reader could test a guessed
+place against it. A rotation of the root secret refuses the confirm of a dry run made
+before it with `preview_required`.
+
+On the dashboard, a collection's **Share** in [Documents](dashboard.md#documents) shows
+**Grant readable outside the org…** while the org's public grants are on, to whoever reads
+that switch, an org admin. It is offered to an admin of the collection who is also an org
+admin; an org admin who is not the collection's admin sees it disabled, with the reason.
+While the switch is off the control is not shown, and `public` typed in the add field says
+that public grants are off for the org and that an org admin turns them on in Guardrails.
+While the switch is read, or when its read failed, the control is not shown either, and
+`public` typed after a failed read says the switch could not be read. While the dialog has
+read only part of a long grants list, it is disabled for everyone, saying so, since a
+grant to the public among the unread ones would be granted again. It runs the dry run and
+shows its counts: the items with no removal entry and the rows that become readable
+outside the org, the other items you read, whose removal entries can withhold them, the
+sources that write into it, and the places whose rows stay withheld, each place's rows
+split by whether they were written from places shared with everyone in the org or from
+code everyone in the org reads. **Confirm** sends the dry run's hash. A confirm refused
+with `preview_changed` reads "Access changed since the dry run. Run it again.", one
+refused with `preview_required` "The dry run expired. Run it again.", and **Dry run**
+takes it again. The dialog reads the members again after each dry run and confirm,
+answered or refused: a dry run answers its counts even when another admin granted the
+collection to the public before it, and that grant then shows in the list in place of the
+control. A server a release behind refuses the dry run and grants nothing, and the dialog
+says the grant was not applied. The members list shows the grant as **Public: readable
+outside the org** once it read the switch on, and otherwise as "Public: readable outside
+the org while the org's public grants are on", with no role or field classes to change.
+
+An agent does not grant `public`: over MCP a `grants.create` naming it is refused with
+`OP_NOT_ON_MCP`, and the refusal names the dashboard's control and the command line. A
+person runs the pair from a terminal. An agent's shell may hold the person's `loom login`
+session, so `loom call` asks before it sends either call, and from a shell with no terminal
+it sends nothing and exits 2:
+
+```bash
+loom call grants.create org=acme namespace=col-handbook subject=public role=viewer dry_run=true
+loom call grants.create org=acme namespace=col-handbook subject=public role=viewer \
+  preview_sha256=e2f38382e34b4c13c91cdcb1b1d7a90acf4776fee10db0365760dc5d6f340fdc  # the dry run's preview_sha256
+```
+
+`grants.revoke` of `public` stays callable everywhere, since it only narrows; its dry run
+lists what the revoke withholds, as for `everyone`. The design is in
+[sharing](../architecture/sharing.md#public-grants).
+
+### Renewing an acknowledgement
+
+A source read by every reader of its collection, whose upstream restricts items per
+person, keeps a person's acknowledgement of how many people read it
+([acknowledging a collection-wide source](knowledge.md#acknowledging-a-collection-wide-source)).
+A grant that adds a reader past that count renews it in the same call, so no grant widens
+the source without a person accepting the new count. `grants.create`, `grants.invite` and
+`grants.approve` take the same two calls a public grant takes:
+
+- sent with `dry_run: true`, the call writes nothing and answers `renewal`: `renewals`,
+  each source (`namespace`, `name`) with its stored `reader_count` and the
+  `reader_count_after` the grant leaves, at most 200 (`renewals_truncated` past them), and
+  the `preview_sha256` that confirms them. A grant that widens nothing answers an empty
+  list;
+- sent with that `preview_sha256` by a person over HTTP, it stores each source's
+  acknowledgement at its new count and grants, and answers `renewed`;
+- sent without it, or by an agent, a service account or a bot, while it would widen a
+  source, it is refused with 409 `reason: "acknowledgement_stale"`, naming the sources in
+  `sources`, and grants nothing; with a hash the counts no longer match, 409
+  `reason: "preview_changed"`, and a new dry run answers the new counts.
+
+A grant to an agent, a service account or `public` adds no person and renews nothing, and
+neither does a grant to a source on a collection a `public` grant on that collection
+opens. A `public` grant opens only the collection it names, so a grant that adds a reader
+to a collection under it still renews. A `namespace.join` that would widen such a source
+waits for an admin's approval, which renews it. The dashboard asks in the grant's own
+confirm (**Renew and add**, **Renew and grant**, **Renew and approve**), listing each
+source with both counts. Until every live replica runs the build that keeps
+acknowledgements, no grant is checked and the dashboard sends no `dry_run`, which an older
+replica would run as the grant itself. While the versions the live replicas run cannot be
+read, a grant to a person, a group or `everyone` is refused with a retryable 503
+`BACKEND_UNAVAILABLE` (`fleet_unread`) and grants nothing.
+
+## Share across namespaces
+
+A memory stays in the namespace it was written in. These are the ways to put it, or a
+document, in front of more agents:
+
+| To                                       | In the dashboard                                                | Operation                                        | Reviewed                                                                                                                                                                                                                                                                                               |
+| ---------------------------------------- | --------------------------------------------------------------- | ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Share a memory in this namespace         | the memory drawer's **Share with every agent here**             | `memory.promote` (admin)                         | No. A copy goes into the namespace's shared layer, which every agent there can read, and never leaves the namespace.                                                                                                                                                                                   |
+| Propose a memory to another namespace    | the memory drawer's **Propose to namespace…**                   | `memory.set` with `proposed` (writer there)      | Yes. An administrator of that namespace accepts or rejects it in the Review queue's **Proposals** ([who decides](memory/writing.md#proposals)); search and recall serve it once it is accepted.                                                                                                        |
+| Copy a memory to another namespace       | the memory drawer's **Copy live to namespace…**                 | `memory.copy_to` (writer there)                  | No. The copy is live there at once. A copy of a memory written from reads of other namespaces, or of a namespace with a default label, carries a label of its own ([labels](../architecture/labels.md#lapsed-removals)). From a terminal: `loom memory copy <key> --namespace <source> --to <target>`. |
+| Keep copying the memories a rule selects | the **Copy rules** tab of the destination's Memories page       | `memory.copy_rule.*` ([copy rules](#copy-rules)) | Yes. Each copy a run writes is a proposal, decided as above, and carries the label its owner's `memory.copy_to` of the memory would.                                                                                                                                                                   |
+| Share documents                          | a collection's **Share** in [Documents](dashboard.md#documents) | `grants.*` on the collection                     | No. A grant lets the reader read the collection's documents: each is stored once, in its collection, and shared by reference, not copied.                                                                                                                                                              |
+
+If the destination requires an admin to review your writing, **Copy live to namespace…**
+offers **Open proposal form**. Check the destination and the original key before sending.
+A private note stays private when a team requires review. To propose part of it, use
+**Add memory** on the team and enter only the text you want the team to see.
+
+**Propose to namespace…** lists the memory namespaces you can write, other than the
+memory's own: a repository and a collection take no proposals. The proposal keeps the key
+and the value, with the type, tags, entities, confidence, sensitivity and validity of the
+row the drawer shows. Its source is the memory it was proposed from,
+`memory:<namespace>/<key>`, not that row's own conversation or document, which belongs to
+its own namespace and which the review of the other one could not read. The review shows
+it as "A memory of another namespace: team-a/deploy-window" to a reviewer who reads that
+namespace while the key is live there, and as a source that cannot be read to anyone else.
+A proposal from a restricted namespace, or one whose classification could not be read,
+states no source, so no reader of the other namespace learns its name.
+The proposal is the namespace's (agent, user and session `-`) and is declared `imported`,
+as a copy is. A key the namespace already holds as an accepted memory refuses it (409
+`KEY_HOLDS_FACT`), as does a key whose namespace-wide row there is a proposal, a rejected
+one or a retired one. The message that says it waits has **Open proposals**, which
+switches to that namespace and opens its **Proposals** ([the Review
+queue](dashboard.md#the-review-queue)).
 
 ## Sharing facts across agents and namespaces
 
 For repository agents that share reviewed team rules, see the [repository sharing exercise](../use-cases/agent-memory.md#share-memory-across-repositories).
 
 Inside a namespace every writer's rows are visible to every reader by default
-(`agent="*"`). Crossing a boundary is always a copy with lineage, never a shared row:
+(`agent="*"`). Crossing a boundary is always a new row in the other namespace, never a
+shared row ([share across namespaces](#share-across-namespaces) lists the ways):
 
-| Operation              | Role                 | Does                                                                                                                                                                                                                                                      |
-| ---------------------- | -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `memory.promote`       | admin                | Copy a private memory into the namespace's shared layer (`loom.shared`), readable with `memory.search(scope="shared")`. Reversible for `reversible_for_days` (default 7). Refused with 409 `CHECKS_REQUIRED` under a required regression suite, as below. |
-| `memory.demote`        | admin                | Tombstone the shared copy and its embedding; `was_reversible` says whether it was inside the window.                                                                                                                                                      |
-| `memory.copy_to`       | writer on the target | Self-service copy of a memory you can read into a namespace you can write, by key. Non-destructive; the target is re-embedded by its own embedder.                                                                                                        |
-| `memory.cross_promote` | admin on both ends   | The operator form, addressed by memory id, with `cross_promoted_from_*` lineage on the target.                                                                                                                                                            |
+| Operation              | Role                 | Does                                                                                                                                                                                                                                                                                                                                                                                                  |
+| ---------------------- | -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `memory.promote`       | admin                | Copy one of the namespace's own rows into its shared layer (`loom.shared`), readable with `memory.search(scope="shared")`. Reversible for `reversible_for_days` (default 7). Refused with 409 `CHECKS_REQUIRED` under a required regression suite, as below.                                                                                                                                          |
+| `memory.demote`        | admin                | Tombstone the shared copy and its embedding; `was_reversible` says whether it was inside the window. The memory drawer's **Stop sharing** sends it, and is offered only while the namespace holds a live shared copy under the key (`memory.get`'s `shared`).                                                                                                                                         |
+| `memory.copy_to`       | writer on the target | Self-service copy of a memory you can read into a namespace you can write, by key, with a label computed from the row it copies. Non-destructive; the copy is embedded in the call, so a search finds it at once, unless it is a `high` or `episodic` copy, which no search returns; a `profile` copy is not embedded, and the profile leg of `loom_search` finds it as it finds any profile section. |
+| `memory.cross_promote` | admin on both ends   | The operator form, addressed by memory id, with `cross_promoted_from_*` lineage on the target. It labels the copy as `memory.copy_to` does.                                                                                                                                                                                                                                                           |
 
 Where a [regression suite is required](regression-suites.md#require-passing-results), `memory.promote` answers 409
 `CHECKS_REQUIRED` while the suite has no passing results for the source's text under the key the shared row would be
@@ -203,10 +798,23 @@ served under (`target_key`, else the source's key). The refusal names that key a
 under, and writes nothing; the same promotion goes through once the results are recorded. Text the shared row already
 holds is not held, and `memory.demote` never is. When the suites cannot be read, a promotion of new text answers 503.
 
+A copy keeps the namespace and id of the memory it was copied from (`cross_promoted_from_*`),
+and later writes to the key keep them.
+[`memory.provenance`](memory/history-and-provenance.md#who-wrote-it-actor-and-source-class)
+answers them to a reader of that namespace, and the drawer's **Provenance** shows **Key
+copied from** with the namespace and, while the source is live, its key.
+
 `memory.copy_to` reads the source row by key and records the caller as the copy's actor, so it needs a caller: with
 sign-in on, a token that reads the source and writes the target; with sign-in off, the one user of a single-user
 server only its own machine reaches ([the one user](../architecture/security.md#the-one-user)). Any other server with
-sign-in off refuses it. The Python SDK reaches it through `agent.client`:
+sign-in off refuses it. With sign-in on, `memory.copy_to` and `memory.cross_promote` label the copy as the caller's
+write into the target that read the source row: it carries the source namespace's [default
+label](../architecture/labels.md#default-label) and every label and removal the row carries
+([labels](../architecture/labels.md#lapsed-removals)). A copy keeps the source's type and tags, so a copy of a
+decision's, requirement's, hypothesis's or experiment's row, or of one tagged a decision, whose label names a namespace
+or a person is refused 422 `label_too_wide` with `detail.cause` `record`: such a row is stored in its namespace, beside
+its typed record ([typed records](../architecture/labels.md#typed-records)). The Python SDK reaches it through
+`agent.client`:
 
 ```python
 from loom import Agent
@@ -228,8 +836,8 @@ async with Agent(org="acme", namespace="support", agent="triage-bot") as agent:
 ```
 
 The copy keeps the source key unless `target_key` names another, and it is namespace-owned in the target
-(`target_agent="-"`) unless you name an agent. `from_agent="*"` (the default) copies the most recently written row
-for the key. The rationale is not stored as text: the audit row keeps its SHA-256 and length.
+(`target_agent="-"`) unless you name an agent. `from_agent="*"` (the default) copies the row a read of the key under
+any agent serves: a live `active` or `conflicted` row before a retired one, the newest first. The rationale is not stored as text: the audit row keeps its length alone.
 
 Copies are not atomic across namespaces: a copy that fails
 halfway leaves the source intact and the target without the row. The learnings queue
@@ -238,10 +846,12 @@ halfway leaves the source intact and the target without the row. The learnings q
 
 ### Copy rules
 
-A copy rule is a namespace's saved criteria for copying memories into it from another
-namespace of the same org. It is stored in the namespace it writes into, so that
-namespace's viewers see what feeds it and its administrators can delete it. A stored rule
-copies nothing: it records a source, conditions and an owner. A preview shows what it
+A copy rule is a namespace's saved criteria for proposing memories to it from another
+namespace of the same org: each new memory a run selects becomes a proposal for review,
+never a live copy. One live copy now is `memory.copy_to` (the memory drawer's
+**Copy live to namespace…**, or `loom memory copy`). It is stored in the namespace it writes into, so
+that namespace's viewers see what feeds it and its administrators can delete it. A stored
+rule copies nothing: it records a source, conditions and an owner. A preview shows what it
 would propose, and its owner runs it to propose each new match for another administrator
 to decide.
 
@@ -271,9 +881,10 @@ its own machine reaches, who owns its rules as `you`. A service account that adm
 namespace can list and delete rules. Another writer cannot replace or delete a rule they
 do not own, and a namespace holds at most 100 rules.
 
-`memory.copy_rule.list` shows each rule's source name, conditions and owner to every
-viewer of the destination namespace, including viewers who cannot read the source.
-Choose a source name and conditions you are willing to show them.
+`memory.copy_rule.list` shows each rule's conditions and owner to every viewer of the
+destination namespace, and its source name only to a viewer who can read the source:
+anyone else reads `from_namespace` as `""`, and cannot enable, pause or revise the rule.
+Choose conditions you are willing to show every viewer.
 
 `loom copy-rule save` reads the rule from a file that holds one JSON object, here
 `{"rule_id": "runbooks", "from_namespace": "alice-notes", "conditions": {"tags_all": ["runbook"], "verified": true}}`.
@@ -380,17 +991,26 @@ match) and lists each one that is not already copied with a `status` and a `reas
 A memory the destination already holds an unchanged copy of is counted in `already_copied`
 and not listed. A copy made with `memory.copy_to` counts as the rule's own. The answer
 holds keys, ids and content hashes of source memories, and no memory text. `pending` is
-the number of the rule's proposals nobody has decided yet.
+the number of the rule's undecided proposals you read; the bound of 25 counts the ones you
+do not read too.
 
 A rule never reads a deleted memory, a memory filed under a user (`user_id` other than
-`-`), or a memory outside the caller's read scope. None of them is counted.
+`-`), a memory outside the caller's read scope, or a labelled memory the caller is not
+served. None of them is counted. Each copy is labelled as the rule owner's `memory.copy_to`
+of the memory would be ([the copy's label](../architecture/copy-rules.md#the-copys-label)).
+A labelled memory, or a memory of a namespace with a default label, is copied with a label
+of its own: the copy is stored in the destination's derived shadow and served only to
+readers of the destination who read every namespace of that label. Where the destination
+labels people's writes, every copy's label names the source namespace too.
 
 ```console
 $ loom copy-rule run runbooks --namespace team-support
 $ loom copy-rule run runbooks --namespace team-support --limit 20
 ```
 
-`loom copy-rule run` prints the counts, one line a memory and the rule's `revision`.
+`loom copy-rule run` prints the counts, the rule's `revision` and one line a memory: its
+key, then its status and reason in words (`runbook/old: skipped, its copy was deleted here`).
+With `--json` it prints the codes above.
 
 #### Run a rule
 
@@ -434,10 +1054,12 @@ decided some. One run of a rule writes at a time: a run sent while another is wr
 answers 503 `OVERLOADED` and writes nothing, so send it again once the first has answered.
 
 One memory's refusal does not fail the run. A memory whose source changed between the
-evaluation and the write is `refused` with `changed`, a text on the destination's
-blacklist is `refused` with `blacklisted`, a locked key is `refused` with `held`, and a
-write that failed for another reason is `failed` with the error code. A later run tries a
-`failed` memory again.
+evaluation and the write is `refused` with `changed`, one whose copy's label names more
+namespaces than `write_label_max_namespaces` or an access mirror is `refused` with
+`label_too_wide` or `derived_from_mirror`, a text on the destination's blacklist is
+`refused` with `blacklisted`, a locked key is `refused` with `held`, and a write that
+failed for another reason is `failed` with the error code. A later run tries a `failed`
+memory again.
 
 #### Schedule a rule
 
@@ -468,8 +1090,14 @@ describes the consent, the worker and the checks each run makes.
 
 #### Decide what a rule proposed
 
-A proposal a rule wrote names the rule's owner as its writer, so the owner cannot accept
-it, and neither can a service account. Another administrator of the destination reads the
+A team can [publish eligible copies by rule](../guides/without-the-dashboard.md#publish-by-rule).
+This requires the member's consent, the administrator's publication rule and
+passing grades. Independent review keeps the decision with a person.
+
+A proposal a rule wrote names the rule's owner as its writer. Where the destination's
+`review_policy` is `independent`, another administrator of the destination accepts it;
+where it is `off`, the owner also accepts it, signed in as a person, from the dashboard,
+the CLI or an SDK. A service account never does. The administrator reads the
 proposals and decides each one with `memory.proposal_decide`, by the content hash they
 read (see [proposals](memory/writing.md#proposals)). Until then search and recall do not
 serve the copy. A viewer of the destination can read an undecided proposal by its key or
@@ -519,7 +1147,7 @@ from its row: the dialog shows the counts, each listed memory's outcome in words
 reads a proposal before it is decided, which is everyone who can read the destination,
 with a way to see who that is. The rule's owner runs the previewed revision from the same
 dialog, or schedules it with the row's **Run on a schedule** switch. Each row shows the rule's
-schedule, what its last scheduled run did and when the next is due, and **Past runs** lists
+schedule, what its last run did and when the next is due, and **Past runs** lists
 the namespace's previews and runs of the last 90 days. A proposal is decided in the Review
 queue, not on this page.
 
@@ -564,7 +1192,7 @@ from loom import Agent
 
 async with Agent(org="acme", namespace="platform-team", agent="setup") as agent:
     await agent.namespaces.register(
-        owner_email="platform@acme.example",
+        owner_email="ana@acme.example",
         description="Conventions, decisions and runbooks of the platform team",
         default_conflict_policy="newest_wins",
     )
@@ -606,15 +1234,16 @@ What its members can then count on:
   carries that repository's `repo:<id>` tag, so it is not printed for a file of the same
   path in another repository; a rule with no `repo:` tag holds for the path wherever it is.
 
-Two figures say whether the team uses it, and both need `viewer`. The writers and new
-memories of each week come from [`insights.query`](../reference/operations/insights.md#insightsquery)
-over the `memory` table:
+Two figures say whether the team uses it, and both need `viewer`. The weekly counts
+of writers and new memories use [`insights.query`](../reference/operations/insights.md#insightsquery)
+over the `memory` table. This example requires a full server with
+`LOOM_CH_ANALYSIS_ENABLED=true`.
 
 ```python
 from loom import Agent
 
 WRITERS_BY_WEEK = """
-SELECT toStartOfWeek(created_at, 1) AS week, uniqExact(actor) AS writers, count() AS memories
+SELECT toStartOfWeek(created_at) AS week, uniqExact(actor) AS writers, count() AS memories
 FROM memory
 WHERE status IN ('active', 'conflicted')
 GROUP BY week
@@ -632,9 +1261,10 @@ current version, and an accepted proposal keeps its proposer as `actor`.
 
 The share of proposals the team accepts comes from the audit trail. An administrator's
 `memory.proposal_decide` leaves one `memory.proposal_accept` or `memory.proposal_reject`
-row for each proposal it decides, and the owner's automatic policy, which only rejects,
-one `memory.proposal_reject` row for each proposal it rejects
-([reading the trail](observability/audit.md#reading-the-trail)):
+row for each proposal it decides. Automatic rejections leave a `memory.proposal_reject`
+row. A [publication by rule](../architecture/curator.md#publication-of-team-copies)
+leaves a `memory.proposal_accept` row with `policy_accepted`. Both kinds of acceptance
+count in this [audit trail](observability/audit.md#reading-the-trail) example.
 
 ```python
 from datetime import UTC, datetime, timedelta
@@ -659,6 +1289,40 @@ async with Agent(org="acme", namespace="platform-team", agent="report") as agent
     if accepted + rejected:
         print(f"{accepted} of {accepted + rejected} proposals accepted")
 ```
+
+### Private notes
+
+A note with `private: true` on `memory.set` or `memory.pin`, or saved with the **Private**
+switch of **Add memory** on, is about the team's namespace and is kept out of it.
+
+- **Where it lives.** In the person's own namespace, whatever namespace the call names. A
+  person who has none gets one with the first note. The save says `private: true` and names
+  the namespace; an answer without it did not keep the note private. A service account
+  cannot keep one: 403 `PRIVATE_UNAVAILABLE`.
+- **Who can read it.** The person, the agents that use their token, the organisation's
+  admins, and anyone the person gave access to that namespace. The team cannot, its
+  namespace's admins included. A read of the team's namespace by the note's owner shows
+  the note beside the team's rows, labelled `(private)`; everyone else gets the answer they
+  would get without it.
+- **What a session leaves in the team's namespace.** The turns, reports, observed steps and
+  briefs of the person's sessions are stored without the sentences that restate a note. A
+  run names the team's memories alone. The team's [audit log](observability/audit.md) and
+  call ledger hold no row of the save.
+- **What the filter can miss.** It compares words, not meaning, so a paraphrase stays in. So
+  does what the agent itself writes to the team, a question it asks, and the conversation of
+  a namespace that records conversations. The
+  [exact rules](../architecture/security.md#private-notes) say what counts as repeating.
+- **After a rollback, save none.** A server of a release without private notes ignores
+  `private` and saves the note to the team. Every server has to run this release again
+  first; while an older one answers, this release refuses the save with 503 `OVERLOADED`,
+  `reason: "rollout_incomplete"`.
+
+To give a note to the team, open it in the dashboard and choose **Move to** the team's
+namespace ([private notes on the Memories page](dashboard.md#private-notes)). A note
+written from reads of other namespaces, or one that carries a removal, does not move (422
+`LABELLED_COPY_REFUSED`, [labels](../architecture/labels.md#columns)). That includes a
+removal of the team itself, such as a note the team's `everyone` removal marked: the team's
+row would carry it, and the team could then not be snapshotted or exported.
 
 ### What a session is given from other namespaces
 
@@ -695,7 +1359,7 @@ member's own namespace starts with the team's standing rules without asking for 
   the creator, so its row offers no action. A session that runs in the namespace itself
   reads all of it, taken up or not. A visit also takes up a collection the caller
   reaches with no grant of their own (through an ancestor collection's grant, a group's
-  or the org's): **Take it up** on the collection in the Library records one. A grant
+  or the org's): the collection's **Take it up** on the Documents page records one. A grant
   someone sent counts only once the caller visited after it.
 - **How many.** The first three, in the search's order (a scoped token's namespace
   order, otherwise by name), that have a guide or a pinned row. One the pack read and
@@ -717,14 +1381,18 @@ member's own namespace starts with the team's standing rules without asking for 
   user or under no user. A token narrowed to one user or session gets no section at all.
   When one of the section's reads fails the section is left out, the rest of the pack is
   served, and `degraded` names `other_namespaces_dropped`.
-- **Its size.** 400 tokens (1,600 characters) in every mode, split evenly between the
-  namespaces served. A guide takes at most half of its namespace's share; a cut one ends
-  with `(full text: namespace.guide_get namespace=<namespace>)`. A pinned row that does
-  not fit in what is left of the share is not served, nor are the rows after it, except
-  after a session's hint note (`hint:<session>`), which is left out alone, and
-  `section_meta.other_namespaces.pins_cut` names the namespace. One namespace's share
-  holds five rows of a line each beside its guide; with three namespaces that each have
-  a guide, a share holds about two. `section_token_budgets` changes the size:
+- **Its size.** The pinned rows have 400 tokens (1,600 characters) in every mode, split
+  evenly between the namespaces served. The guides are served beside them from one
+  allowance of 2,000 characters (about 500 tokens), head lines included, split evenly
+  between the guides served: a guide that fits its share is served whole and passes what
+  it leaves to the guides after it, and a longer one is cut there and ends with
+  `(full text: namespace.guide_get namespace=<namespace>)`. So the section holds at most
+  400 tokens with no guide, and about 900 with any number of guides. A pinned row that
+  does not fit in the share is not served, nor are the rows after it, except after a
+  session's hint note (`hint:<session>`), which is left out alone, and
+  `section_meta.other_namespaces.pins_cut` names the namespace. One
+  namespace's share holds five rows of a line each; with three namespaces, a share holds
+  about two. `section_token_budgets` changes the pinned rows' size, not the guides':
   `{"other_namespaces": 800}`.
 - **It costs the session's own context nothing.** The section is served on top of the
   pack's `token_budget`, so every other section is the same bytes with and without it
@@ -754,7 +1422,8 @@ member's own namespace starts with the team's standing rules without asking for 
   counters and the read receipts. Take-up is resolved for each request, so the rows of a
   namespace stop once the caller's grant on it is revoked.
 - **What a pack adds when asked.** A `context.pack` with a `query` and
-  `namespace_scope: "taken_up"` prints those hits in a `taken_up_memories` section after
+  `namespace_scope: "taken_up"`, which the coding plugins' prompt recall and their
+  searched session primer send, prints those hits in a `taken_up_memories` section after
   `memories`, one line each: `- [memory:<namespace>/<key> by=<writer> date=<day>] <text>`.
   The namespaces are the first three the caller took up, in the search's order, whether
   or not they have a guide or a pinned row, so they can differ from the three
@@ -777,10 +1446,10 @@ member's own namespace starts with the team's standing rules without asking for 
 | Operation                                                                                      | Answers                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | [`namespace.inventory`](../reference/operations/namespace.md#namespaceinventory)               | What the namespace holds and who appears in it: live counts and newest write for memories, records, documents, runs and integrations; the member count; the agents, authors and subjects observed on memory rows; whether a real model and embedder serve the process that answered.                                                                                                                                                                                                                               |
-| [`namespace.worklist`](../reference/operations/namespace.md#namespaceworklist)                 | What waits for a person's decision, by kind (conflicts, disputed definitions, changed evidence, open reports, stale verifications, reviews, proposals, drafted answers, skill drafts, suite drafts, then corrections), a kind of memory rows with its most served key first, with each kind's whole count and the operation that settles it ([below](#the-worklist)).                                                                                                                                              |
+| [`namespace.worklist`](../reference/operations/namespace.md#namespaceworklist)                 | What waits for a person's decision, by kind in a fixed order that starts with the conflicts, each kind of memory rows with its most served key first, with each kind's whole count and the operation that settles it ([below](#the-worklist)).                                                                                                                                                                                                                                                                     |
 | [`namespace.findings_history`](../reference/operations/namespace.md#namespacefindings_history) | The finding counts stored once a day for the last 30 days, 90 at most: each day's counts by rule, the codes that rose against the previous stored day, and the rules that did not run ([below](#stored-findings)).                                                                                                                                                                                                                                                                                                 |
 | `namespace.summary`                                                                            | Counts by memory type, top entities, recent writes and recalls, memories served to agents in seven days (`served_7d`), distinct agents, last activity ([below](#memories-served-to-agents)).                                                                                                                                                                                                                                                                                                                       |
-| `namespace.validate`                                                                           | An integrity report: stuck conflicts, low-confidence rows, rows still waiting for an embedding. Run it after a batch of writes or when a recall looks wrong.                                                                                                                                                                                                                                                                                                                                                       |
+| `namespace.validate`                                                                           | An integrity report: stuck conflicts, low-confidence rows, rows still waiting for an embedding. Run it after a batch of writes or when a recall looks wrong. `keys` scopes the report to at most 200 memory keys, and a list that renders past 64 KiB (200 keys that average more than about 323 bytes) is refused with 422: send fewer or shorter keys.                                                                                                                                                           |
 | `namespace.audit`                                                                              | Whether the namespace is used as a memory or as an object store: exact-key reads against searches, hash-shaped keys, double-encoded or oversized values, leases stored as memories, version churn, more vector rows than the scan ceiling. It also names the deployment's own state (kind `system_state`: missing telemetry, an indexing backlog), and skips the ledger checks rather than report them clean when the ledger recorded none of the calls behind the window's writes. Each finding carries a remedy. |
 | `memory.inspect`                                                                               | One user, agent or session: its own rows apart from the rest of the namespace, its calls in a window, and the guide, categories and extraction policy that create its memories ([below](#inspecting-one-user-agent-or-session)).                                                                                                                                                                                                                                                                                   |
 | `namespace.tune`                                                                               | Drafts of changes to the extraction rules, categories, guide and ontology that create the namespace's memories and to the chunking and extractor settings for its documents, each with its evidence and the write that would apply it; nothing is applied ([below](#drafting-changes-to-how-memories-are-made)).                                                                                                                                                                                                   |
@@ -859,12 +1528,24 @@ authority `rules_skipped` also names `samples` when Postgres did not answer whic
 sampled keys the authority holds; every sample read from the memory tables is then left
 out. `complete` is false when any of them was skipped.
 
+`healthy` is false when a rule the verdict rests on is in `rules_skipped`, whatever the
+findings say. For `namespace.audit` those rules are the two checks that can grade
+`critical` (`exact_key_store`, `double_encoded_values`), the summary reads they are
+measured against (`summary_live`, `summary_ledger`) and `projection`, so a report made
+while `telemetry_unavailable` warns is not healthy. For `namespace.validate` they are
+every check of severity `error`, with `strict` every check of severity `warning` too,
+and `projection`. A skipped rule that cannot fail the verdict (the index-row scan above
+its cap, an `info` check, the evidence read) leaves `healthy` to the findings and
+`complete` false.
+
 `loom audit-namespace` runs `namespace.audit` from the shell; the
 [optimize a namespace guide](../guides/optimize-namespace.md) turns its findings into a
 reviewed rework plan. Vocabulary is registered with `namespace.register_category`,
-`namespace.list_categories`, `namespace.search_categories` (categories) and
-`namespace.register_ontology`, `namespace.list_ontology` (entity types and relation verbs
-for the [entity graph](entity-graph.md)).
+`namespace.list_categories`, `namespace.search_categories`, `namespace.remove_category`
+(categories) and `namespace.register_ontology`, `namespace.list_ontology` (entity types
+and relation verbs for the [entity graph](entity-graph.md), and the relations links
+name, listed over the seed vocabulary:
+[relation registry](../architecture/links.md#relation-registry)).
 
 Registering a name that is registered replaces its description and summary. A register
 that carries `if_match_sha256` is refused with 409 `PRECONDITION_FAILED` unless what its
@@ -890,6 +1571,40 @@ dimension as the query vector. After changing models, or after a register that a
 `embedded: false`, register the category again without `if_match_sha256` to make it
 searchable: a guarded register of the description and summary the category already
 holds writes nothing and embeds nothing.
+
+`namespace.remove_category` (writer) removes a category while no memory is filed under
+it. It takes the category's `name` and, as `if_match_sha256`, the SHA-256 of the
+description read from `namespace.list_categories`, and answers `removed` and the
+`category_id`. `namespace.list_categories` and `namespace.search_categories` then leave
+the category out, extraction no longer offers it, `memory.assign_category` to it answers
+its 404 and a search filtered by it answers no row. It removes no memory and no link, and
+the stored row of a removed category holds no description, summary or embedding. A token
+narrowed below the namespace (`read_scope`) cannot call it. Two preconditions refuse it
+with 409 `PRECONDITION_FAILED`, each naming the category and carrying no stored text and
+no hash:
+
+- `reason: "category_moved"`: the live description is not the one the digest names; the
+  summary is not compared. Read the categories again.
+- `reason: "category_in_use"`, with `item_count`: live links point at the category.
+  `item_count` is the count `namespace.list_categories` answers, which counts a link
+  whose memory was deleted since. Rescind each with `memory.assign_category` and
+  `tombstone: true`, then remove the category.
+
+A name with no live category answers `removed: false` and writes nothing, so sending a
+removal again is safe. The removal takes the same claim on the name a register takes and
+answers 503 `OVERLOADED` when it does not get it within 5 seconds. Registering the name
+again brings the category back under the id `namespace.register_category` derives from
+the name.
+
+`memory.assign_category` and `memory.import` take no claim on the name, so a link whose
+category name was resolved before the row of a removal was readable, and which is
+inserted after the last count of that removal, stays stored; for `memory.import` that is
+as long as the import writes its entries. The list, the category search and a search
+filtered by the name serve nothing through it; `memory.inspect` counts the filing under
+the id of the category, and `namespace.tune` counts the memory as filed under a
+category. For a category `namespace.register_category` registered, the link counts again
+once the name is registered again, since a register derives the same id from the name; a
+link left under another id, as that of an imported category, stays uncounted.
 
 Snapshots and point-in-time rollback (`namespace.snapshot`, `namespace.restore`,
 `namespace.rollback`) are covered in
@@ -935,45 +1650,122 @@ its case and on no other, not how often a finding on a production namespace is r
 ### The worklist
 
 `namespace.worklist` (viewer) lists what waits for a person's decision in one namespace,
-in sections called kinds. Four kinds are live memories: `conflict` (rows marked
+in sections called kinds. Five kinds are memory rows: `conflict` (rows marked
 `conflicted`), `evidence_changed` (served facts that cite a document that changed or is
 gone, [below](#changed-evidence-in-the-worklist)), `stale_verification` (active or
 conflicted rows someone verified, whose content changed after the verification or whose
-stored content hash cannot confirm it) and `proposal` (rows written with `proposed`).
+stored content hash cannot confirm it), `proposal` (rows written with `proposed`, as
+`memory.proposals` lists them to the caller: outside the caller's own namespace, a
+session memory another writer captured waits for its writer and is not counted; the
+count the curator's scheduled pass [stores each day](#stored-findings) is read with no
+caller, so where the deployment requires a token it counts no captured session memory)
+and
+`duplicate` (rows marked duplicate of another, [below](#duplicates-in-the-worklist)).
 The `review` kind is the items under
 [stewardship](../architecture/stewardship.md) whose review waits for a person
-([below](#reviews-in-the-worklist)), the `definition_dispute` kind the names whose
+([below](#reviews-in-the-worklist)), the `discussion_decision` kind the decisions
+that wait for a reviewer: a proposed revision, a mined decision no person confirmed, or
+an owner or decision maker no person confirmed
+([below](#decisions-in-the-worklist)), the `decision_owner_inactive` kind the
+open decisions whose owner's account was deactivated or removed
+([below](#decisions-whose-owner-left-in-the-worklist)), the `decision_orphaned` kind a
+collection's per-item decisions that no one can read
+([below](#orphaned-decisions-in-the-worklist)), the `decision_owner_unadmitted` kind
+the per-item decisions whose owner can no longer read them
+([below](#decisions-whose-owner-lost-access-in-the-worklist)), the `learning` kind the
+candidates a seeder proposed that wait for an admin's review
+([below](#learnings-in-the-worklist)), the `definition_dispute` kind the names whose
 definitions disagree ([below](#disputed-definitions-in-the-worklist)), the
 `user_contradicted` kind the memories people said are wrong
-([below](#memories-contradicted-by-users-in-the-worklist)), the `upstream_changed` kind
+([below](#memories-contradicted-by-users-in-the-worklist)), the `misleading_memory` kind
+the memories agents reported as misleading
+([below](#misleading-memories-in-the-worklist)), the `upstream_changed` kind
 the memories resting on a memory that changed since
-([below](#changed-upstreams-in-the-worklist)), the `stale_section` kind the
-document sections that may be stale ([below](#stale-document-sections-in-the-worklist)),
-the `report`
+([below](#changed-upstreams-in-the-worklist)), the `entity_suggestion` kind the entity
+suggestions that wait for an admin's decision, one entry per entity kind
+([entity graph](entity-graph.md#entity-suggestions-and-decisions-on-addresses)), the
+`stale_section` kind the document sections that may be stale
+([below](#stale-document-sections-in-the-worklist)), the `stale_term` kind the team
+vocabulary terms whose code changed ([below](#possibly-stale-terms-in-the-worklist)), the
+`report`
 kind the open [problem reports](../architecture/knowledge-reports.md)
-([below](#reports-in-the-worklist)), the `curator_draft` kind the answers the curator
+([below](#reports-in-the-worklist)), the `answer_report` kind the people's thumbs-downs
+with a note on an assistant answer ([below](#answer-reports-in-the-worklist)), the
+`curator_draft` kind the answers the curator
 drafted that wait for an admin ([below](#drafted-answers-in-the-worklist)), the
+`live_operation` kind the operations proposed from a live source's proven queries that
+wait for an admin ([below](#proposed-operations-in-the-worklist)), the
 `skill_draft` kind the skill drafts that wait for an admin
 ([below](#skill-drafts-in-the-worklist)), the `document_draft` kind the agents' document
 drafts that wait for a person ([below](#document-drafts-in-the-worklist)), the
 `suite_draft` kind the regression suites whose draft cases wait for an admin
-([below](#suite-drafts-in-the-worklist)), the `question` kind the questions agents asked
+([below](#suite-drafts-in-the-worklist)), the `extractor_audit_due` kind the source
+extractor versions whose links serve as leads until an admin's audit passes them
+([below](#extractor-audits-in-the-worklist)), the `channel_pending_notice` kind the Slack
+channels a source follows by name that wait for an admin to post and confirm the
+source's notice ([below](#channels-waiting-for-their-notice-in-the-worklist)), the
+`channel_proposed` kind the public Slack channels a source's propose item offered that
+wait for an admin to confirm them ([below](#channels-a-propose-item-offered-in-the-worklist)),
+the `observed_waiting` kind the observed sources where people wait to be listed
+([below](#people-waiting-on-an-observed-source-in-the-worklist)),
+the `accountable_person_needed` kind the bots' audience bindings whose accountable person
+is no longer an active person of the org
+([below](#bindings-that-need-an-accountable-person-in-the-worklist)), the
+`acknowledgement_due` and `declaration_due` kinds the sources read by every reader of
+the namespace that are due an acknowledgement or a declaration
+([below](#sources-due-an-acknowledgement-in-the-worklist)),
+the `question` kind the questions agents asked
 a person that wait for the answer ([below](#questions-in-the-worklist)), and the
 `correction` kind the
 [corrections](../architecture/corrections.md) that stopped or whose change plan waits
-for review ([below](#corrections-in-the-worklist)). The order of kinds is fixed and
+for review ([below](#corrections-in-the-worklist)), and the `labelled_output` kind the
+runs whose labelled rows, or whose Declared complete writes into a target that asks for
+review, wait for the caller's review ([below](#labelled-outputs-in-the-worklist)), the
+`publication_requested` kind the memories kept for a person who asks the caller to publish
+them to this namespace, the `publication_declined` kind the caller's own declined requests
+to publish memories kept in this namespace
+([publication requests](../architecture/labels.md#publication-requests)), and the
+`label_item_gone` and `kept_person_inactive` kinds the memories that read for nobody, as an
+item of their label left Loom or as they are kept for a person who left
+([below](#memories-that-read-for-nobody-in-the-worklist)). The
+`link_suggestion` kind is the
+pending [link and kind suggestions](memory/link-suggestions.md) that a writer accepts or
+rejects with `memory.suggestion_decide`
+([below](#kinds-and-links-loom-suggested-in-the-worklist)). The `change_request` kind is the
+memories that agents
+[ask a person to change](memory/conflicts-and-refusal.md#asking-for-a-change)
+([below](#changes-agents-ask-for-in-the-worklist)). The `names_replaced` kind is the
+memories that name something a replaced or set-aside decision was about
+([below](#names-of-a-replaced-decision-in-the-worklist)). The order of kinds is fixed and
 every answer keeps it: conflicts, disputed definitions, memories contradicted by users,
-changed evidence, changed upstreams, stale document sections, reports, stale
-verifications, reviews,
-proposals, drafted answers, skill drafts, document drafts, suite drafts, questions,
-then corrections, so
-what is served wrong comes first, then what waits unserved. The
-conflict and proposal totals are the two counts of the Review queue badge. A kind carries
+misleading memories, changed evidence, changed upstreams, entity suggestions, stale document
+sections, possibly stale terms, reports, answer reports, stale verifications, reviews,
+decisions that wait for review, decisions whose owner left, orphaned decisions, decisions
+whose owner lost access, proposals, kinds and links Loom suggested, changes agents ask for,
+duplicates, learnings, drafted answers, proposed live operations, skill drafts, document
+drafts, suite drafts, extractor audits, channels waiting for their notice, channels a
+propose item offered, observed sources where people wait, bindings that need an accountable
+person, sources due an acknowledgement, sources due a declaration, questions, corrections,
+labelled outputs, publication requests, declined publications, memories whose items left,
+memories kept for people who left, then memories that name something of a replaced decision,
+so what is served wrong comes first, then what waits unserved, then what may only need a
+look.
+The conflict total counts conflicted rows, and the kind's `open_conflicts` counts the open
+conflicts as `conflicts.list` counts them: two conflicted rows that name each other are
+one, and a conflicted row that none names back is one on its own. Under every other kind
+`open_conflicts` is null. A kind carries
 its whole count (`total`), `truncated` when it holds more than `limit` lists (10 per kind
 by default, at most 100), why its rows wait (`reason`), the operation and role that
 settle one (`settle_op`, `settle_role`), the lowest role that may list it
 (`listing_role`), and `capped` when its read stopped at a scan cap, so that `total` is a
-floor. An item names one row by its key, id, version and identity columns, with
+floor. On the assistant connection `truncated` is also set when rows of the kind were
+dropped to fit the tool result bound, an answer that lists rows carries each kind it lists
+no row of as its counts, without `reason`, `settle_op`, `settle_role` and `listing_role`,
+and an answer that lists no rows leaves each null count out of every kind and, where it is
+over the bound or the reply budget of its call, carries kinds as their counts until it
+fits, the kinds with nothing waiting first
+([the assistant toolset](../reference/mcp.md#the-assistant-toolset)). An
+item names one row by its key, id, version and identity columns, with
 `source_class`, `sensitivity` and `updated_at`, and never carries its value. Under every
 kind it also carries who verified the row and when (`verified_by`, `verified_at`): empty
 and null when nobody did. Its `state` is empty under every kind except
@@ -982,12 +1774,15 @@ dashboard, the Ask AI panel's starter "What waits for a decision here?" shows th
 as its [Worklist card](dashboard.md#ask-ai).
 
 `kinds` chooses which kinds are listed: omitted, the rows of every kind; an empty list,
-none; otherwise the kinds it names (at most 20 names). Without `count_only`, every kind
+none; otherwise the kinds it names (at most 64 names). Without `count_only`, every kind
 is counted either way, so `kinds: []` answers the totals alone. A name the server does
 not know is skipped and returned in `unknown_kinds`. `count_only: true` counts only the
 kinds `kinds` names and lists none, as a badge asks: the answer leaves out every other
-kind, and no item, entry or served read is read (`served_total` 0). The Review queue
-badge counts document drafts this way.
+kind, and no item, entry or served read is read (`served_total` 0). The dashboard's
+Review queue badge and tab counts are one such read. `fresh: true` reads with sequential
+consistency, so a count asked right after a decision includes that decision whichever
+replica answers; the dashboard sends it on the first count it reads after a decision
+taken in the Review queue, a draft review or a skill's page.
 
 Memory rows are in `items`. A waiting thing that is not a memory row is in `entries`: an
 entry names its kind, what it points at (`target_kind`, `target_key`, `agent`), the id
@@ -1004,17 +1799,26 @@ response's `degraded` list names it too, and the other kinds answer. A kind in
 `not_listed` has no total: nothing in the answer says
 whether anything of it waits. Every kind above is listed to every viewer, except
 `skill_draft`, `document_draft` and `correction`, which are listed to a writer, and
-`report`, `curator_draft` and `suite_draft`, which are listed to an admin.
+`entity_suggestion`, `stale_term`, `report`, `answer_report`, `decision_orphaned`,
+`duplicate`, `curator_draft`, `live_operation`, `suite_draft`, `extractor_audit_due`,
+`channel_pending_notice`, `channel_proposed`, `observed_waiting`,
+`accountable_person_needed`, `kept_person_inactive`, `acknowledgement_due` and
+`declaration_due`, which are listed to an admin.
 
-A server process runs one read of a kind of entries at a time for one namespace, limit
-and read scope (two under the Postgres memory authority, where a call that waited for
-ClickHouse to catch up
+A server process runs one read of a kind of entries at a time for one namespace, limit,
+read scope and label scope (two under the Postgres memory authority, where a call that
+waited for ClickHouse to catch up
 [shares a read only with calls that waited too](../architecture/storage-authority.md)).
-A call that asks while that read runs is answered by the read after it,
-together with every other call that asked meanwhile, whoever made it: forty such calls
-at once, from one member of the namespace or from forty, cost two reads of each kind.
-The `correction` kind is the exception: its answer depends on the caller, so its read is
-shared only by the calls of one caller under one principal.
+A call that asks while that read runs is answered by the read after it, together with
+every other call that asked meanwhile under the same label scope, whoever made it. A call
+whose label scope differs, as another audience's or another caller's can where labels
+apply, runs a read of its own; in a namespace with no labels every caller under one read
+scope shares one, so forty such calls at once, from one member of the namespace or from
+forty, cost two reads of each kind.
+The `upstream_changed`, `link_suggestion`, `change_request`, `learning`,
+`misleading_memory`, `question`, `correction` and `names_replaced` kinds are the
+exception: their answers depend on the caller, so each one's read is shared only by the
+calls of one caller under one principal.
 That read starts after the call asked, so the answer holds what the caller wrote before
 the call. Its statements run under the request of the call that asked first, which is
 the caller whose ClickHouse quota they count against. A read that fails is `unavailable`
@@ -1033,9 +1837,9 @@ steward when the steward cannot) and `steward_problem` (`unassigned`, `steward_r
 is "none" and `null` is "not known". A row that is a user's or a session's, a target with
 no assignment, a target whose stewardship was ended and an entry of another target kind
 name nobody: all three fields are `""`. An item of a memory is matched by its key and its
-agent, a document by its address alone. A report names a memory by its key alone: its
-entry names the steward of that key's rows, and `null` when rows of the key under
-different agents have different stewards. When the `review` kind is in `not_listed`, the
+agent, a document by its address alone. A report and a link suggestion name a memory by
+its key alone: such an entry names the steward of that key's rows, and `null` when rows
+of the key under different agents have different stewards. When the `review` kind is in `not_listed`, the
 stewards were not read: the fields are `null` on every item that is not a user's or a
 session's row and on every entry whose target is a memory or a document, and the two
 fallback fields are `null`. A user's or a session's row keeps `""`: stewardship never
@@ -1048,10 +1852,10 @@ them is derived from another:
 
 | Number                                            | What it proves                                                                                                     | What it does not                                                               | A share of                                                        |
 | ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------ | ----------------------------------------------------------------- |
-| `served_count`, `served_agents`, `last_served_at` | A retrieval read returned a live copy of the key in the window (the daily served rows).                            | That any reader relied on it.                                                  | `served_total`: every served read of the namespace in the window. |
+| `served_count`, `served_agents`, `last_served_at` | A retrieval read returned a live copy of the key in the window (the daily served rows).                            | That any reader used it.                                                       | `served_total`: every served read of the namespace in the window. |
 | `runs`                                            | That many distinct runs were served the key in the window (the [read receipts](../architecture/read-receipts.md)). | That a run used the key.                                                       | The runs that read the key under a run label; `runs` is exact.    |
 | `grades` (`pass`, `fail`, `ungraded`)             | The grade of each readable run, as stored when the call is made.                                                   | That the key caused a pass or a failure: a grade is its run's, not the item's. | `runs_readable`, which the three grades sum to.                   |
-| `used_count`                                      | A client reported relying on this row.                                                                             | That the row was right.                                                        | The row's own reports over all time, not the window, not the key. |
+| `used_count`                                      | A client reported using this row.                                                                                  | That the row was right.                                                        | The row's own reports over all time, not the window, not the key. |
 | `harm_count`                                      | A client reported harm from this row.                                                                              | That the report was reviewed.                                                  | The row's own reports over all time, not the window, not the key. |
 
 A run counts when a read receipt of the key carries its label. A read under no run, a
@@ -1100,6 +1904,136 @@ derives (`INTERNAL_ERROR`), or a memory that changed while its state was read
 (`OVERLOADED`). The kind is then in `not_listed` with `cause: unavailable` and that code,
 and the other kinds answer.
 
+#### Decisions in the worklist
+
+The `discussion_decision` kind lists the decisions of the last 30 days that wait for a
+reviewer, as
+[`decision.review_queue`](tasks-and-decisions.md#decisions-that-wait-for-review) lists
+them by default, newest first: a decision with a pending proposed revision, a decision
+whose kept version a narrowing stated again from the collection's other sources (at
+every date), a decision mined from a meeting, a chat conversation, an email thread, an
+issue or a document that no person confirmed yet, and a decision whose owner or decision
+maker no person confirmed, recorded ones included. Readers are served a mined decision no
+person confirmed as unconfirmed. Each one is an entry: `target_kind` is `memory`,
+`target_key` and `label` the decision's key, `ref` its memory id, which `decision.review`
+takes, `agent` its writer (`loom-decisions` for a mined one), `state` the first kind it
+waits for (`proposed_revision`, `returned`, `unconfirmed` or `people_lead`) and
+`revision` null.
+`waiting_since` is when it was said: the item's time, the revision's statement or the
+version's. An entry carries no quote and no outcome.
+
+`total` counts every decision that waits in the 30 days, whoever took part in its item: it
+is the op's `total` with no filter, before the op's reads drop from its page a decision a
+review settled moments ago, so it can hold such a decision. A collection's per-item
+decisions count only for a caller their item's list admits, and for no one while none of
+the people it admits may review them; they count among the newest 1,000 of them, and past
+that the kind is `capped` and its total a floor once one of them counted. The kind is
+listed to every viewer and matches no caller's items, so every caller is answered the same
+but for those per-item decisions. The dashboard's Decisions tab opens on the decisions the
+caller took part in, owns or confirmed when any wait, and once none of those is left says
+how many others wait. A writer confirms a decision, corrects it, marks it wrong, or
+accepts or declines its revision (`settle_op: decision.review`, `settle_role: writer`),
+and a person who took part in the item confirms it with read access. While a replica runs
+a build that reads no review record, the kind is in `not_listed` with `cause: unavailable`
+and `OVERLOADED`, as the op answers.
+
+#### Decisions whose owner left in the worklist
+
+The `decision_owner_inactive` kind lists the open decisions whose owner's account the
+identity provider deactivated or removed over SCIM: one entry per person and namespace,
+whatever the decisions' dates and whether a person confirmed them. A decision is open
+while it is active (not superseded, rejected, conflicted, deleted, expired or past its
+stated validity) and has no recorded outcome. An owner is matched by the person keys of
+its owner tags, never by a name. Each
+entry has `target_kind` `memory`, `state` `open`, in `open_count` the person's open
+decisions, in `waiting_since` the oldest one's said time, in `target_key`, `agent` and
+`ref` that decision's key, writer agent and id, which `loom review show` reads, and in
+`label` the owner's name as its record quotes it. The entry names in `source_class` the
+class that name is read by: the copied class (`imported` or `external`) of a decision
+copied from outside Loom, and `imported` when a source named the owner, quoted from it or
+read from its own field, or when its record stores no basis for the owner. Over MCP the
+label of such an entry is fenced
+([provenance](provenance.md#copied-text-reaching-a-model)). An entry whose owner a writer
+or a person signed in named, on a decision written in Loom, carries no `source_class`,
+and neither does one whose record quotes no owner. Of the other kinds, only
+`entity_suggestion`, `kept_person_inactive`, `decision_orphaned` and
+`decision_owner_unadmitted` carry `open_count`.
+`loom worklist` names
+`loom review list --kind owner_inactive`, which lists every open decision whose owner
+left. The dashboard's Decisions tab lists each entry above its rows ("Dana Lee left. 3
+open decisions they own need a new owner.") with **Show decisions whose owner left**,
+which filters the tab to them. The kind's `total` counts the entries, one per person, and
+`capped` says that the directory held more deactivated people than one read takes
+(10,000), or that more than 1,000 of their open per-item decisions wait, of which the
+newest 1,000 are counted: each count is then a floor. Only a linked owner counts: an
+owner stored as a name alone carries no person key
+([linked people](tasks-and-decisions.md#who-decided-who-owns-it)).
+
+The kind counts a namespace's own decisions for a writer of the namespace, the role that
+settles them, so a reader below it is not shown who left them, and only the decisions the
+caller's labels let it read. It also counts, for any reader, the collection's per-item
+decisions that reader reviews: those the item's list admits them to, as a writer of the
+collection or as a person who took part in the item
+([reviewing per-item decisions](tasks-and-decisions.md#reviewing-per-item-decisions)).
+A writer reviews each decision with `decision.review` (`settle_role: writer`),
+whose `correct` sets the new owner; `decision.review_queue` with `kind: owner_inactive`,
+and `loom review list --kind owner_inactive`, list the decisions themselves. A decision
+stops counting once its own row names another owner, as when a correction or the writer
+that recorded it records it again with its new owner as the same agent, user and session,
+or once it is superseded, rejected, conflicted, deleted, expired or past its stated
+validity, or has a known outcome; a decision of the same key another writer records is a
+row of its own and leaves it counted. A decision a labelled write stored in the
+namespace's derived shadow is not counted, since `decision.review` corrects no decision
+stored there. When the directory cannot be read the kind is in `not_listed` with
+`cause: unavailable`. After each `decision_cascade` pass, the gauge
+`loom.decision.owners_inactive` counts the open
+decisions whose owner left longer than `memory_decision_owner_inactive_alert_days` ago
+in every org of the namespace directory, and
+[`LoomDecisionOwnersInactive`](../operations/alerts.md#loomdecisionownersinactive) fires
+when it stays above 0 for an hour ([decision lineage](../architecture/decision-lineage.md#owners-who-left)).
+
+#### Orphaned decisions in the worklist
+
+The `decision_orphaned` kind lists, to an admin of a collection, the collection's
+per-item decisions that can't be served to anyone: decisions mined from a source whose
+items each have their own access list, once the item each came from is no longer listed
+([per-item decisions](tasks-and-decisions.md#per-item-decisions-and-orphaned-decisions)).
+It answers one entry for the collection, and none while it holds none: `target_kind`
+`memory`, `label` `Orphaned decisions`, `target_key` and `ref` empty, since the entry
+names no decision and no source, in `open_count` the number of them, and in
+`waiting_since` the oldest one's last write. Past 10,000 the entry's `state` is `capped`
+and `open_count` counts the first 10,000; it is `open` otherwise. The kind's `total` is 1
+or 0 whatever the count, so the Review queue's badge adds one for the collection.
+
+The kind is listed to the collection's admins, the role that settles it
+(`settle_op: decision.purge_orphaned`, `settle_role: admin`); a writer finds it in
+`not_listed` with `cause: role`. An admin deletes them with `decision.purge_orphaned`,
+`loom review purge-orphaned` or **Delete…** on the Decisions tab's line ("3 decisions
+can't be served to anyone: the item each came from is no longer listed."); a decision
+whose item is listed again is served again and leaves the count.
+
+#### Decisions whose owner lost access in the worklist
+
+The `decision_owner_unadmitted` kind lists a collection's open per-item decisions whose
+owner the list of their item no longer admits, counted for the caller over the decisions
+they review
+([reviewing per-item decisions](tasks-and-decisions.md#reviewing-per-item-decisions)). It
+answers one entry for the collection, and none while there are none: `target_kind`
+`memory`, `label` `Decisions whose owner lost access`, `target_key` and `ref` empty,
+since the entry names no person and no decision, `state` `open` (or `capped`, below), in
+`open_count` the number of them, and in `waiting_since` the oldest one's said time. An
+owner who left is counted by `decision_owner_inactive` instead, and an owner whose item
+cannot be judged by neither. The entry counts among the newest 1,000 of the collection's
+open per-item decisions; when more are open, `state` is `capped` and `open_count` is a
+floor, and `decision.review_queue` with `kind: owner_unadmitted` pages through every one.
+
+The kind is listed to a reader of the collection (`settle_op: decision.review`,
+`settle_role: writer`), since a person who took part in the item reviews it below writer.
+`loom worklist` names `loom review list --kind owner_unadmitted`, and the Decisions tab
+shows the entry as "2 private decisions have an owner who can no longer read them." with
+**Show decisions**. A decision stops counting once a reviewer sets or clears its owner,
+or once the list admits its owner again.
+
 #### Disputed definitions in the worklist
 
 The `definition_dispute` kind lists the names that two or more of the namespace's
@@ -1116,8 +2050,15 @@ name (folded, and what `memory.definitions.disputes` takes as `term`), `state` t
 dispute's state, and `label` its names joined by ", ", cut to 120 characters with "…" as
 the last. `agent` is `-`, `revision` null and `ref` empty: no definition of a dispute is
 preferred, so the entry names no memory. `waiting_since` is when the newest of its
-definitions was written. An entry carries nothing of a definition: no key, id, hash,
-term as written, alias, body or declared scope.
+definitions was written. An entry carries nothing else of a definition: no key, id,
+hash, term as written, alias, body or declared scope. The names in `label` are text the
+dispute's definitions hold, so the entry names in `source_class` the class they are read
+by: the strictest copied class of those definitions (`imported` over `external`) when
+one of them was copied from outside Loom. Over MCP the label of such an entry is fenced
+([provenance](provenance.md#copied-text-reaching-a-model)). The `target_key` and `ref`
+of an entry of any kind are addresses, what a caller sends back to act on it, and are
+served as stored. An entry whose definitions were all written in Loom carries no
+`source_class`.
 
 `total` is the disputes listed. The kind is `capped`, and its total a floor, when the
 dispute read compared fewer definitions than the namespace holds (more than
@@ -1152,11 +2093,30 @@ when a writer revises it (`settle_op: memory.update_by_id`, `settle_role: writer
 it is deleted, or when an admin dismisses the corrections with
 `memory.user_corrections.dismiss`.
 
+#### Misleading memories in the worklist
+
+The `misleading_memory` kind lists the `misleading` group of the clean-up report, the most
+misleading first: each memory agents reported as misleading at least twice, and more often
+than they used it, since its text last changed
+([what is never read](memory/retention-and-erasure.md#prune-what-is-never-read)). A caller
+sees the memories inside their read scope.
+
+Each one is an entry: `target_kind` is `memory`, `target_key` and `label` the memory's
+key, `ref` its id, `agent` its agent, `state` `open`, `revision` null and `waiting_since`
+when the memory was last written. An entry carries no text of the memory;
+`loom memory prune --group misleading` shows the counts.
+
+A writer settles one (`settle_op: memory.update_by_id`, `settle_role: writer`) with a new
+text, by expiring it, or by verifying it when it is right: each takes it out of the group.
+The report is kept for 10 minutes, so a count read without its entries can still hold a
+memory settled since. The [automatic clean-up](memory/retention-and-erasure.md#automatic-clean-up)
+expires those of the kind that no person wrote.
+
 #### Changed evidence in the worklist
 
 The `evidence_changed` kind lists the served facts of the namespace whose source document
 changed or is gone. The rule that finds them is the one
-[the curator](../architecture/curator.md) lists its stale facts with: the worklist reads
+[the curator](../architecture/curator.md) lists its `stale` facts with: the worklist reads
 that rule's answer and compares nothing itself. The rule judges three kinds of fact. A
 fact graded `cited` is listed when a shared document it cites holds another title or text
 than the fact cited, or was deleted. A definition taken from a shared document (its
@@ -1192,18 +2152,30 @@ after they were written or last confirmed. A memory rests on another through a
 upstream; a run's reflection links do not count. The upstream changed when one of its
 rows was revised, superseded, retired or expired after the resting row last stood behind
 it: when the link was written, when the row's current text was first written, or when the
-row was verified, whichever is latest.
+row was verified, whichever is latest. A hypothesis upstream also changed when it was
+refuted, and a requirement, hypothesis, experiment or decision upstream when it was set
+aside, even before the link was first declared, unless the resting row's own writer
+declared it after that
+([upstream notes](../concepts/memory.md#when-what-a-fact-rests-on-changes)). A resting
+row set aside with reason `premise` and the upstream's key as its note also waits once
+that upstream is no longer refuted or set aside (`reinstated`). A decision upstream
+restored from a set-aside is not found by the listing, so that note shows only on the
+resting row's reads (`memory.get` and search).
 
 Each note is an entry: one resting row on one link. Its `target_key` and `ref` are the
 row's key and id, `agent`, `user_id` and `session_id` its writer identity, `state` the
-newest change (`revised`, `superseded`, `retired` or `expired`), `waiting_since` when it
-happened, and `upstream` that change as `memory.get` lists it in `upstream_changes`: the
-upstream row, the link's relation, who changed it, the row that replaced it, and
-`also_settles_other_writers`, the live rows at the resting key that someone other than
+newest change (`revised`, `superseded`, `retired`, `expired`, `refuted`, `set_aside` or
+`reinstated`), `waiting_since` when it happened, and `upstream` that change as
+`memory.get` lists it in `upstream_changes`: the upstream row, the link's relation, who
+changed it, the row that replaced it, what refuted it or why it was set aside (`cause`),
+and `also_settles_other_writers`, the live rows at the resting key that someone other than
 the caller wrote with an open note on the same link. `upstream_changed_rows` counts the
 upstream rows that changed on the link, and `upstream_dependents_flagged` the notes the
-upstream key raised in the read. A row resting on two changed upstreams, or on one by two
-relations, is two entries, and two users' copies at one key are an entry each.
+upstream key raised in the read. When the resting row is a requirement, hypothesis,
+experiment or decision, `dependent_kind` names its kind, and `dependent_state` says
+`refuted` or `set_aside` when it is; both are left out otherwise. A row resting on two
+changed upstreams, or on one by two relations, is two entries, and two users' copies at
+one key are an entry each.
 
 Entries come grouped by upstream key: the keys by their newest change, newest first, and
 a page takes one entry of every key before a second of any, so a page of 100 over 120
@@ -1250,27 +2222,87 @@ when its read failed. `memory.backlinks` answers `dependents_total`: the counted
 into its key whose source key holds a live memory the reader can see, one per resting
 key and relation.
 
+#### Names of a replaced decision in the worklist
+
+The `names_replaced` kind lists the memories that were never linked to a decision but name
+something it was about, when that decision was replaced or set aside after they were last
+written or confirmed
+([a name a replaced decision was about](memory/history-and-provenance.md#a-name-a-replaced-decision-was-about)).
+Each memory is one entry, under the newest decision that marks it: `target_key` and `ref` are
+its key and id, `agent`, `user_id` and `session_id` its writer identity, `state` is `replaced`
+or `set_aside`, `waiting_since` when that happened, `replaced` the mark as a search hit
+carries it, and `source_class` the memory's class: over MCP a copied memory's mark is fenced as
+on its search hit. The entries of one decision stand together, those of the newest replacement first,
+and `groups_total` counts the decisions.
+
+The read stops after 1 second, or what is left of the call's budget if that is shorter, after
+100 names or at 1,000 memories. One that stopped early, or that runs before the server process
+listed all the namespace's replaced decisions, is `capped`, and its totals are floors. A
+private note is in no list. Nor is a memory that uses the name only after its first 1,200
+characters, or one that carries a [removal entry](../architecture/labels.md); `memory.get`
+still marks it. As with changed upstreams, a call that lists the kind reads with sequential
+consistency.
+
+A writer settles an entry by correcting the memory's text (`memory.update_by_id`), or, when a
+person says the memory still holds, by confirming it (`memory.verify`). `memory.health` does
+not count the kind.
+
 #### Stale document sections in the worklist
 
 The `stale_section` kind lists the namespace's document sections with an open mark that
 alarms: code the section is anchored to changed, moved or went, or a document it was
 built from changed ([living documents](./living-documents.md#the-stale-list)). A mark
 whose open parts are all back to the text the section was written against is not listed.
-Every viewer is answered the same, the oldest mark first. Each one is an entry: its
-`target_key` is the document's address, `ref` the mark's id, `state` the mark's worst
-state (`changed`, `moved`, `unresolved` or `missing`), `label` the section as
+Every viewer is listed the same sections, the oldest mark first. Each one is an entry:
+its `target_key` is the document's address, `ref` the mark's id, `state` the mark's
+worst state (`changed`, `moved`, `unresolved` or `missing`), `label` the section as
 `knowledge.get`'s `stale_sections` names it (at most 120 characters), or
 `(whole document)`, and `waiting_since` when the mark first alarmed. An entry
 names no commit, author, path or name of the code; `knowledge.get` serves those to a
-caller who reads the repository. A copy of a source that is withheld is neither listed
-nor counted. The count stops at 1,000 and is then `capped`. A writer settles a section
-by fixing the text where it is owned, or by confirming the mark with
+caller who reads the repository. The label spells headings, so an entry names in
+`source_class` the copied class they are read by, and over MCP the label of an entry
+that names one is fenced ([provenance](provenance.md#copied-text-reaching-a-model)). A
+label that the section index of the document's live text spelled is read by the
+document's class: `imported` or `external` for a document copied from outside Loom,
+`imported` for one that stores no class, and none for a document written in Loom. Any
+other label names `imported`: one that spells the path its mark stored, or an index of
+another text than the live one, quotes headings the live document's class does not
+describe. An entry of the whole document names none. A copy of a source that is withheld
+is neither listed nor counted. The count stops at 1,000 and is then `capped`. A writer
+settles a section by fixing the text where it is owned, or by confirming the mark with
 `knowledge.update_metadata` after reading the change. To a writer of the namespace, an
 entry also carries `open_drafts`: the document's drafts that wait for review, each with
 the sections publishing it clears, which the writer leaves to the draft
-([reviewing drafts](./living-documents.md#reviewing-drafts)). It is null to a viewer and
-when the drafts could not be read, which the answer's `degraded` names as
-`open_drafts_unread`.
+([reviewing drafts](./living-documents.md#reviewing-drafts)). The headings in
+`open_drafts[].clears_marks` are section addresses, what a caller sends back to name a
+section, and are never fenced; a draft's `change_note` under an entry that names a
+class is fenced by that class. `open_drafts` is null to a viewer and when the drafts
+could not be read, which the answer's `degraded` names as `open_drafts_unread`. A label
+that spells headings, and each open draft's `change_note` and `clears_marks`, read
+`masked` in place of each value of a
+[field class](../architecture/sharing.md#field-classes) the request does not read in the
+namespace, as the document's outline does, and an address that reads `masked` names no
+section when sent back. A label of 120 characters may be cut inside such a value, so it
+also reads `masked` where it ends with the first three or more characters of one. Where
+the classes cannot be read each reads `masked` whole, and `degraded` names
+`field_classes_unread`.
+
+#### Possibly stale terms in the worklist
+
+The `stale_term` kind lists the namespace's accepted
+[team vocabulary](team-vocabulary.md#when-the-code-changes) terms with a code ref that
+reads renamed, changed or missing, to its admins, every admin answered the same, the
+oldest flag first. Each one is an entry: its `target_kind` is `ontology`, its
+`target_key` and `ref` are `<kind>/<name>`, `state` the worst state of its stale refs
+(`missing`, then `changed`, then `renamed`), `label` the term's name, and
+`waiting_since` when its first stale ref took its state. An entry names no repository,
+path or symbol; `namespace.list_ontology` serves those to a reader of the repository.
+Only the rows of a ref the accepted term still stores are counted, so a term retired or
+a ref removed leaves the list at once. The count stops at 1,000 and is then `capped`. An
+admin settles a term by confirming it with `namespace.confirm_ontology` after reading
+the change, or by editing its refs with `namespace.register_ontology`. `loom worklist`
+names `loom ontology show` to read one, and `loom ontology stale` lists them all with
+the command that confirms each.
 
 #### Reports in the worklist
 
@@ -1308,6 +2340,119 @@ knowledge.reports.update`, `settle_role: admin`), and is listed again when it is
 reopened. The dashboard's review dialog files a report with a stewardship review that
 asks for a correction, so such an item is an entry of the `review` kind and of this one.
 
+#### Answer reports in the worklist
+
+The `answer_report` kind lists the labels on the namespace's assistant answers that wait
+for its admins: a person's `wrong`, `partly_correct` or `unsure` with a note, not closed
+([answer feedback](../architecture/assistant.md#review-drafts-and-answer-reports)). It
+is listed to an admin of the namespace the answer was asked in (`listing_role: admin`). A
+writer or a viewer gets the kind in `not_listed` with `cause: role`.
+
+Each one is an entry: `target_kind` `answer`, `target_key` the answer's run id, `ref` the
+labeler, which `assistant.feedback.close` takes with the run id, `label` the label,
+`state` `open`, `agent` `-` and `revision` null. `waiting_since` is when the label was
+stored, and the entries are ordered by that time, oldest first. `total` is exact. An
+entry carries no note and no name of a namespace the answer read. A label leaves the kind
+when an admin who reads every namespace the answer read closes it (`settle_op:
+assistant.feedback.close`, `settle_role: admin`), and a newer label by the same labeler
+that is a report waits again. The dashboard's Review queue counts the kind on its
+Reports tab and in its badge.
+
+#### Duplicates in the worklist
+
+The `duplicate` kind is the memory rows stored as a
+[duplicate](memory/conflicts-and-refusal.md#duplicates) of another live row of the
+namespace, the same fact in other words, which `memory.dedup_list` lists: readers are
+served the other row in its place. Each one is an item, like a conflicted row. It is
+listed to an admin (`listing_role: admin`), who keeps one of the two, which deletes the
+other (restorable for 14 days), or keeps both (`settle_op: memory.dedup_resolve`,
+`settle_role: admin`). A writer or a viewer gets the kind in `not_listed` with
+`cause: role`.
+
+A duplicate whose other row was deleted is counted too, as `memory.dedup_list` lists it
+under a canonical with no key. No pair holds it, so `memory.dedup_resolve` refuses it;
+`memory.resolve_orphan_duplicates` (the Duplicates tab's Repair orphaned duplicates)
+makes it an active row again, which takes it out of the kind.
+
+The kind counts memory rows alone. The documents of the namespace that hold the same
+content at two addresses, which `knowledge.dedup_list` lists, are found by grouping every
+live document by its content hash, a read that grows with the namespace's documents, so
+no worklist kind counts them.
+
+#### Kinds and links Loom suggested in the worklist
+
+The `link_suggestion` kind is the pending suggestions of the
+[suggestion pass](memory/link-suggestions.md): that a memory a coding session wrote is a
+requirement, hypothesis, experiment or decision, or that it links to another memory. It
+is listed to every viewer; a writer accepts a suggestion, which writes the kind or the
+edge, or rejects it, which stops it coming back (`settle_op: memory.suggestion_decide`,
+`settle_role: writer`). `total` counts them as `memory.suggestions` does with
+`count_only`: a suggestion on a session memory held for review is counted only for a
+caller who sees every held row, and the count can hold a suggestion whose rows the
+caller cannot read or that changed since.
+
+Each one is an entry, newest first, as `memory.suggestions` lists them: `target_kind` is
+`memory`, `target_key` the key the suggestion is listed under, `ref` the suggestion's
+id, `state` `pending`, `agent` `-` and `revision` null. `label` names a kind suggestion
+by its kind and status (`experiment (done)`) and a link by its relation's words and the
+key at its other end (`supports hyp:cache`, or `hyp:cache rests on this` for a link into
+the row). `waiting_since` is when the suggestion was made or last refreshed. A
+suggestion the caller may not be shown, because a row it names is unreadable or changed,
+is counted and never listed. The entries are the first `limit` the caller may be shown
+among the newest 500 pending suggestions: an older one is counted and not listed, and
+`memory.suggestions` reads on to it from its `next_cursor`. An entry carries no text of
+either row, nor the model's reason or quote.
+
+An accept takes the suggestion's `content_sha256` as `approved_sha256`, which no entry
+carries: `loom call memory.suggestions limit:=100` lists the suggestions in the same
+order with their hashes. When no new suggestions are being made, the kind's
+`paused_reason` says why: `off` (switched off for the namespace or the deployment, or no
+model call can be made) or `cost_cap` (the suggestions' cost limit is reached: their
+share of the namespace's daily cost cap, the cap's last share spent by other work, or,
+with no cap, the fallback cap); it is null when they are, and on every other kind. `loom
+worklist` prints it as a sentence under the kind.
+
+#### Changes agents ask for in the worklist
+
+The `change_request` kind is the pinned or protected memories that agents
+[ask a person to change](memory/conflicts-and-refusal.md#asking-for-a-change), one entry a
+memory, however many changes are asked of it. It is listed to every viewer; a person with
+the writer role decides on their own call (`settle_op: memory.change_request_decide`,
+`settle_role: writer`). `total` is the `total` of `memory.change_requests`: a memory the
+caller may not read is not counted.
+
+The memory asked about last comes first. `target_kind` is `memory`, `target_key` its key,
+`ref` its id, `agent` its agent, `state` `open` and `revision` null. `label` names the
+newest change asked for (`An agent asks to change the text`), and `waiting_since` when it
+was asked. No entry carries the text now, the text asked for or the reason: `loom call
+memory.change_requests limit:=100` lists them, with the `fingerprint` and `version_text` a
+decision takes.
+
+#### Learnings in the worklist
+
+The `learning` kind lists the
+[learning candidates](memory/procedures-and-learnings.md#learnings-review-queue) that
+wait for review, of every seeder but the curator's drafted answers, which wait as
+`curator_draft` ([below](#drafted-answers-in-the-worklist)), and the proposed live
+operations, which wait as `live_operation`
+([below](#proposed-operations-in-the-worklist)): a fact several memories
+support (`memory_supporters`), a rule people told an assistant (`assistant_turn`), or a
+definition drafted from the query history or a knowledge gap. A candidate is no fact,
+and no reader is served it until an admin promotes or rejects it (`settle_op:
+learnings.review`, `settle_role: admin`). The kind is listed to every viewer, as
+`learnings.list` is, and holds what that op shows the caller: an admin of the namespace
+every seeder's candidates, a writer or a viewer all but the drafted definitions
+(`knowledge_gap`, `query_history`), which only an admin reads.
+
+Each one is an entry: `target_kind` is `memory`, `target_key` and `label` the key it
+would be written under, `ref` the candidate's id, `agent` the candidate's agent (`-`
+when it stores none), `state` its seeder and `revision` null. `waiting_since` is when it
+was proposed, and the entries are ordered by it, newest first, as `learnings.list` lists
+them, so `loom learnings show <ref> --source-kind <state>` finds each one. An entry
+carries no proposed value and no rationale. `total` counts the open candidates up to
+1,000; past that the kind is `capped` and its total a floor. The stored count is an
+admin's, so `namespace.findings_history` shows it to an admin only.
+
 #### Drafted answers in the worklist
 
 The `curator_draft` kind lists the answers the
@@ -1330,12 +2475,33 @@ A draft leaves the kind when an admin accepts or rejects it (`settle_op:
 learnings.review`, `settle_role: admin`). An admin reads its text with `curator.status`
 or `learnings.list`.
 
+#### Proposed operations in the worklist
+
+The `live_operation` kind lists the
+[operations proposed](live-queries.md#proposed-operations) from a live source's proven
+queries that still wait for review: a candidate that is pending and holds its value. A
+decided draft is not listed, and neither is one an erasure blanked. It is listed to an
+admin of the namespace (`listing_role: admin`), the role that reads a draft. A writer or
+a viewer gets the kind in `not_listed` with `cause: role`, and learns neither a draft nor
+a count.
+
+Each one is an entry: `target_kind` is `live_source`, `target_key` the live source's
+name, `label` `<live source>/<operation id>`, `ref` the candidate's id, which
+`learnings.review` takes, `agent` `-`, `state` `pending` and `revision` null.
+`waiting_since` is when the draft was proposed, and the entries are ordered by it, oldest
+first. An entry carries no statement and no golden parameter. `total` counts the open
+drafts up to 1,000; past that the kind is `capped` and its total a floor.
+
+A draft leaves the kind when an admin approves or rejects it (`settle_op:
+learnings.review`, `settle_role: admin`). An admin reads it, with the golden parameters
+its approval adds, in Review queue → Definitions or with `learnings.list`.
+
 #### Skill drafts in the worklist
 
 The `skill_draft` kind lists the namespace's [skills](../architecture/skills.md) whose
-latest revision is a draft: a saved revision that no reader is served until an admin
-publishes it or sends it back. It is listed to a writer of the namespace
-(`listing_role: writer`), the role `skill.list` shows a draft to. A viewer gets the kind
+latest revision is a draft. Readers see the last published version until someone publishes
+the draft. Writers can approve another person's draft. Both the worklist and `skill.list`
+show drafts to writers and admins (`listing_role: writer`). A viewer gets the kind
 in `not_listed` with `cause: role`, and learns neither a draft nor a count.
 
 Each one is an entry: `target_kind` is `skill`, `target_key`, `ref` and `label` the
@@ -1346,10 +2512,11 @@ by name. `total` is exact: the read is every act of the addressed namespace's sk
 has no cap. Skills of other namespaces the caller reaches and built-in skills are not
 listed.
 
-A draft leaves the kind when an admin publishes or rejects it (`settle_op: skill.decide`,
-`settle_role: admin`) or the skill is deleted. A save over a published or a rejected
-revision is a new draft, listed with its own save time. The draft of an archived skill is
-listed like any other.
+An admin can publish or reject a draft (`settle_op: skill.decide`, `settle_role: admin`).
+An admin can also approve the draft so its author can publish that revision with
+`skill.review`. Publication, rejection or deletion removes the draft from the worklist.
+Saving over a published or rejected revision creates a new draft with its own save time.
+The worklist also includes drafts of archived skills.
 
 #### Document drafts in the worklist
 
@@ -1393,6 +2560,154 @@ and `namespace.findings_history` shows it to an admin only.
 A suite leaves the kind when none of its drafts is pending: an admin publishes a case
 under each draft's id (`settle_op: knowledge.suites.publish`, `settle_role: admin`) or
 dismisses it. The admin's next read no longer lists it.
+
+#### Extractor audits in the worklist
+
+The `extractor_audit_due` kind lists the reference extractor versions of the namespace's
+active sources whose links serve as leads: a rule of the source's own profile until its
+labels pass, and a rule Loom ships once its labels put it below the floor
+([extractor audits](../architecture/links.md#extractor-audits)). The kind is listed to an
+admin of the namespace (`listing_role: admin`), the role that labels samples. A writer or
+a viewer gets the kind in `not_listed` with `cause: role`.
+
+Each version is one entry: `target_kind` is `extractor`, `target_key` and `ref` are
+`<source>/<id>@<version>`, `agent` is `-` and `revision` is the version. `state` says why
+it waits: `too_few_labels`, `below_floor`, or `undecided` when it has enough labels and
+neither passes nor falls below the floor. `label` names the source, the extractor and the
+correct labels that would promote it, or says that no number would and the rule must
+change. `waiting_since` is when the source's profile was last applied, or when the source
+was added for a profile never applied. The entries are ordered by source and extractor;
+`total` is exact and `capped` is never set.
+
+A version leaves the kind when its labels pass it (`settle_op: knowledge.links.audit`,
+`settle_role: admin`), labelled on the dashboard's Review queue → Link audits, or when the
+profile stops running it. Every replica lists the change within 30 seconds. `loom
+worklist` names `loom call knowledge.links.audit action=status` with the version's source,
+extractor and version to read one: its counts and interval, with no label written.
+
+#### Channels waiting for their notice in the worklist
+
+The `channel_pending_notice` kind lists the Slack channels that a Slack source of the
+namespace [follows by name](../guides/slack-channels.md#follow-channels-by-name) and that
+wait for their notice, public ones and those of a
+[private-channel source](../guides/slack-channels.md#private-channels): the source's app
+is in the channel and its follow item matches the channel's name, and nothing of the
+channel is read until an admin posts the source's notice in it and confirms that. The
+kind is listed to an admin of the namespace (`listing_role: admin`), the role that
+confirms a notice. A writer or a viewer gets the kind in `not_listed` with
+`cause: role`, and learns neither a channel's name nor a count.
+
+Each channel is one entry: `target_kind` is `channel`, `target_key` the Slack source's
+name, `ref` the channel's id, `agent` `-`, `revision` null and `state` `pending_notice`.
+`label` is the channel's name after `#` (its id when the name is not known), and
+`waiting_since` is when the channel began to wait for its notice. That time starts again
+when the channel waits again: at the first sync after a confirmation given for a notice
+that has since changed, or on its return from private or shared. An entry carries no
+message and no member. The name and the id in `label` are the workspace's text, which the
+sync stores as `imported` on every copy it writes of a channel, so each entry names
+`imported` in `source_class`, and over MCP its label is fenced
+([provenance](provenance.md#copied-text-reaching-a-model)). The entries are ordered by
+`waiting_since`, oldest first, then by source and channel id. `total` counts the
+channels, not their sources, and is exact: the read has no scan cap, so `capped` is never
+set. The count the curator's scheduled pass [stores each day](#stored-findings) is that
+number of channels, and `namespace.findings_history` shows it to an admin only.
+
+A channel leaves the kind when an admin confirms it: `knowledge.source.update` with its
+id in `confirm_channels` and `members_notified: true` (`settle_op:
+knowledge.source.update`, `settle_role: admin`), from the source's details on the
+dashboard or with `loom knowledge source update --namespace <ns> --name <source>
+--confirm-channel <id>`, which prints the notice to post and the command that confirms
+it, pinned to that notice. A confirmation leaves the list at once, before the next sync
+reads the channel. One given for a notice that has changed since does not: the channel
+stays listed, as the source's details show it, until the notice as it now reads is
+confirmed. A channel not to be read leaves it with nothing read: after two syncs once the
+app is removed from the channel, or at once when an exclude pattern of the follow item
+matches its name.
+
+#### Channels a propose item offered in the worklist
+
+The `channel_proposed` kind lists the public Slack channels that a Slack source of the
+namespace [proposes by name](../guides/slack-channels.md#propose-channels-by-name): the
+source's propose item matches the channel's name, and nothing of the channel is joined
+or read. Loom never joins a channel, so an admin who wants one read posts the source's
+notice in it, confirms that, and a person adds the app to it. The kind is listed to an
+admin of the namespace (`listing_role: admin`), the role that confirms a channel; a
+writer or a viewer gets it in `not_listed` with `cause: role`, and learns neither a
+channel's name nor a count.
+
+Each channel is one entry, as a waiting channel's is, with `state` `proposed` and
+`waiting_since` when the channel was offered, or when it began to wait for its notice
+again after a confirmation for a notice that has since changed. A source of private
+channels offers none. A channel leaves the kind at once when an admin confirms it
+(`settle_op: knowledge.source.update`, `settle_role: admin`), with `confirm_channels` and
+`members_notified: true` from the source's details on the dashboard or with
+`loom knowledge source update --namespace <ns> --name <source> --confirm-channel <id>`; it
+then waits for the app, shown on the source's details and `inspect`, and is read at the
+first sync after a person adds the app. A channel not to be read leaves the kind at once
+when an exclude pattern of the propose item matches its name, nothing joined or read.
+
+#### People waiting on an observed source in the worklist
+
+The `observed_waiting` kind lists the namespace's
+[observed sources](knowledge.md#observed-sources) where people presented their own
+account while the source's rate could not list them beside its presenters at its
+`listing_cadence_s`, so they wait and nothing is listed through their account. The kind
+is listed to an admin of the namespace (`listing_role: admin`), the role that sets a
+source's cadence; a writer or a viewer gets it in `not_listed` with `cause: role`.
+
+Each source is one entry, with `target_kind` `source`, `target_key` the source's name,
+`state` `waiting`, `waiting_since` when the first of those waiting presented, and a
+`label` that names the smallest cadence, in seconds, that lists every presenter and every
+waiting person, as inspect's `observed.smallest_cadence_s` does. It names no person and
+counts none. An admin settles it (`settle_op: knowledge.source.update`,
+`settle_role: admin`) by setting `kind_options.listing_cadence_s` to at least that
+cadence; the next sync pass admits those waiting, in the order they presented, and the
+source leaves the kind once nobody waits. When that cadence is above the most an update
+takes, half of `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS` and a day at most, the label says
+instead that no cadence lists everyone: the admin declares a higher rate for the source,
+or, while the bound is what holds the cadence below a day, an operator raises the bound.
+
+#### Bindings that need an accountable person in the worklist
+
+The `accountable_person_needed` kind lists the bindings of the bots enrolled on the
+namespace's sources
+([per-item content under an audience bound to a bot](../architecture/security.md#per-item-content-under-an-audience-bound-to-a-bot))
+whose accountable person is no longer an active person of the org: their account has no
+verified address, SCIM deactivated one, or a user erasure wrote `<erased>` in their place.
+While a binding's accountable person is inactive the bot reads none of the source's per-item
+items under that binding's group audience. The kind is listed to an admin of the namespace
+(`listing_role: admin`); a writer or a viewer gets it in `not_listed` with `cause: role`.
+
+Each source, bot and group audience with such a binding is one entry, with `target_kind`
+`binding`, the source as `target_key`, the bot as `ref`, the group audience as `label`,
+`state` `accountable_person_inactive`, and `waiting_since` when the source's registration
+was last written. Two such bindings of a bot under one group audience on a source are one
+entry, counted once. No entry names the person. A binding leaves the kind when an admin
+names a new accountable person for it or removes it (`settle_op: knowledge.source.update`
+with `audience_admission`, after its dry run; `settle_role: admin`).
+
+#### Sources due an acknowledgement in the worklist
+
+The `acknowledgement_due` kind lists the namespace's sources that every reader of it
+reads and that need a person's acknowledgement of what they expose, holding none that
+covers them now; the `declaration_due` kind lists its sources assigned to a worker that
+have not declared whether their upstream restricts items per reader (`upstream_rights`).
+Both are listed to an admin of the namespace (`listing_role: admin`); a writer or a viewer
+gets them in `not_listed` with `cause: role`.
+
+Each source is one entry, the earliest deadline first, with `target_kind` `source`,
+`target_key` the source's name, `state` `ack_due` or `declaration_due` before its
+deadline and `withheld` from it, `waiting_since` when the source was added, and a `label`
+that names the deadline. A source stored before every live process kept
+acknowledgements is due with no deadline until the first `knowledge_source_retire` pass
+after that stamps one, `knowledge_collection_wide_ack_grace_days` ahead. Past it the
+source is withheld: it serves nothing, its sync stores nothing new and no decision is
+mined from it, while its deletions still apply, and a search of the namespace names it
+in a `source_withheld` coverage note. A person admin settles it over HTTP
+(`settle_op: knowledge.source.update`, `settle_role: admin`): Renew on the source's card,
+or `knowledge.source.update` with `dry_run` and then `collection_wide_ack`, acknowledges
+it; a declaration in the source's Edit assignment, or `upstream_rights` on the update,
+declares it. The source serves again within 30 seconds.
 
 #### Questions in the worklist
 
@@ -1448,6 +2763,59 @@ A correction leaves the kind when its plan is accepted whole
 signed-in admin who did not prepare the plan), when its opener or an admin rejects the
 plan or cancels a correction that stopped, or when its host writes to it again.
 
+#### Memories that read for nobody in the worklist
+
+The `label_item_gone` kind lists the memories whose label carries an item that left Loom:
+its document was deleted, its source or mirror removed, or an erasure took it
+([labels](../architecture/labels.md#when-items-leave)). Such a memory reads for nobody,
+the person it is kept for included, until the item is shared again with a list that admits
+them. An entry is one memory, named by its id (`target_key` and `ref`) and never by its
+key, content or item, with its writer agent, `state` `kept` or `labelled`, and since when
+the `label_item_upkeep` worker found it in `waiting_since`. A memory kept for the caller
+is listed to the caller, with the label "kept in your own scope"; an admin of the
+namespace also sees each labelled one, with no label, each one kept for a writer that
+names no person, and each one kept for a person who left, labelled with the person. When
+the read of who left fails, those last are left out, the kind is `capped`, and `degraded`
+names `departed_unread`. The `kept_person_inactive` kind lists to the namespace's admins
+one entry per memory kept in the namespace for a person whose account was deactivated or
+removed, whether or not its items are there: named by its id in `target_key` and `ref`,
+with the person in `label` and when the person left in `waiting_since`, the person's first
+entry counting the person's memories in `open_count`.
+
+Both are settled by `memory.delete_unreadable`: `label_item_gone` declares
+`settle_role: viewer` and `kept_person_inactive` `admin`. The op deletes one memory by its
+id without reading its content, only for the memory's person or an admin of the namespace
+as the kind says, and answers `deleted: false`, as for a missing memory, to anyone else.
+Unlike `memory.delete`, it does not refuse the memory's content to later writes: the
+memory goes because nobody can read it, not because its writer took it back. A lock on the
+memory does not stop it, since nobody can read the memory to unlock it. Its audit row
+takes the memory's label, so it is served only to the readers the memory is. It is not
+served over MCP and the dashboard deletes nothing: `loom worklist --kind label_item_gone`
+and `--kind kept_person_inactive` print under each entry the `settle:` command that
+deletes it.
+
+#### Labelled outputs in the worklist
+
+The `labelled_output` kind lists what waits for the caller's review among the rows agents
+derived from other namespaces ([labels](../architecture/labels.md#labelled-outputs)). On a
+namespace whose declassify role the caller holds, an entry is one run's live rows, under
+one label naming that namespace, in the derived shadow of a target that sets
+`declassify_review` (`target_kind: labelled_rows`). On such a target, for its admins and
+the holders of its declassify role, an entry is one run's Declared complete writes since
+the run was last marked reviewed (`target_kind: declared_complete`). `target_key` is the
+target, `ref` and `label` the run (empty for writes outside a run), `agent` `-`,
+`revision` null and `waiting_since` the oldest such row's write. An entry carries no
+title, count or label. The kind is listed to a viewer (`listing_role: viewer`), with a
+total of 0 for a caller who reviews nothing there; a token narrowed below the namespace,
+and a bot's token, review nothing.
+
+A run's rows leave the kind once they are declassified (`settle_op:
+governance.declassify`), and its Declared complete writes once a `reviewed` confirm marks
+the run reviewed. The `label_upkeep` worker reports how many entries wait in every org
+and how long the oldest has waited (`loom.governance.labelled_awaiting_review`,
+`..._oldest_s`; the alert is
+[LoomLabelledReviewBacklog](../operations/alerts.md#loomlabelledreviewbacklog)).
+
 An admin settles a conflict or a proposal; an agent of a workload trust also settles the
 conflicts of its own namespace
 ([resolving conflicts](memory/conflicts-and-refusal.md#resolving-conflicts)). The
@@ -1477,7 +2845,8 @@ count is 0 and the order is by last write. `used_count` and `harm_count` are the
 own all-time totals.
 
 ```bash
-loom worklist --namespace <ns>                             # each kind's total, reason and settling role
+loom worklist --namespace <ns>                             # each waiting kind's total, reason and settling role
+loom worklist --namespace <ns> -v                          # and the kinds with nothing waiting, with their reasons
 loom worklist --namespace <ns> --kind conflict --limit 20  # and that kind's rows
 loom call namespace.worklist namespace=<ns> kinds:='[]'    # the same totals, as JSON
 loom call namespace.worklist namespace=<ns> kinds:='["review"]'  # the reviews that wait, as entries
@@ -1485,12 +2854,25 @@ loom call namespace.worklist namespace=<ns> kinds:='["definition_dispute"]'  # t
 loom worklist --namespace <ns> --kind evidence_changed     # the facts whose cited document changed or is gone
 loom worklist --namespace <ns> --kind upstream_changed     # the memories resting on a changed upstream, by upstream
 loom worklist --namespace <ns> --upstream <key>            # the memories resting on one changed upstream
+loom worklist --namespace <ns> --kind names_replaced       # the memories that name something of a replaced decision
 loom worklist --namespace <ns> --kind stale_section        # the document sections that may be stale
 loom call namespace.worklist namespace=<ns> kinds:='["curator_draft"]'  # the curator's drafted answers, for an admin
+loom call namespace.worklist namespace=<ns> kinds:='["live_operation"]'  # the proposed live operations, for an admin
 loom call namespace.worklist namespace=<ns> kinds:='["skill_draft"]'  # the skill drafts, for a writer
 loom worklist --namespace <ns> --kind suite_draft          # the suites whose draft cases wait, for an admin
+loom worklist --namespace <ns> --kind extractor_audit_due  # the source extractors whose links serve as leads, for an admin
+loom worklist --namespace <ns> --kind channel_pending_notice  # the followed channels waiting for their notice, for an admin
+loom worklist --namespace <ns> --kind channel_proposed     # the channels a propose item offered, for an admin
+loom worklist --namespace <ns> --kind observed_waiting     # the observed sources where people wait to be listed, for an admin
+loom worklist --namespace <ns> --kind accountable_person_needed  # the audience bindings whose accountable person left, for an admin
+loom worklist --namespace <ns> --kind acknowledgement_due  # the sources due an acknowledgement, for an admin
+loom worklist --namespace <ns> --kind declaration_due      # the worker sources due a declaration, for an admin
+loom worklist --namespace <ns> --kind link_suggestion      # the pending link and kind suggestions
+loom worklist --namespace <ns> --kind change_request       # the memories agents ask a person to change
 loom call namespace.worklist namespace=<ns> kinds:='["report"]'  # the open reports, for an admin
 loom call namespace.worklist namespace=<ns> kinds:='["correction"]'  # the corrections that wait, for a writer
+loom call namespace.worklist namespace=<ns> kinds:='["labelled_output"]'  # the labelled outputs waiting for your review
+loom worklist --namespace <ns> --kind label_item_gone      # the memories that read for nobody, each with its delete command
 ```
 
 `loom worklist` prints the kinds that were not listed with their cause and no number,
@@ -1501,8 +2883,14 @@ prints its key, its link's relation and its writer, and the user and session whe
 row names them. Under each memory a `settle:` line is its entry's `keep_call` as a
 ready `loom call memory.link ... reaffirm:=true`, and under a memory whose upstream was
 retired or expired a `remove:` line is a ready `loom call memory.link ...
-tombstone:=true` that removes the link; both name the namespace and each `--org`,
-`--server` and `--profile` given.
+tombstone:=true` that removes the link. Under a memory set aside for its premise whose
+upstream holds again (`reinstated`), the `settle:` line keeps it set aside and a
+`restore:` line is a ready `loom call memory.set_aside ... restore:=true` that brings it
+back. Each names the namespace and each `--org`, `--server` and `--profile` given.
+Under `names_replaced` a row prints its id, its key, its writer, what it names, when the
+decision was replaced and the key that reads it.
+Without `--json`, a last line counts the join requests of the org that wait for you to
+decide them, with `loom namespace requests`, which lists them.
 
 The call writes nothing. A token whose read scope is narrower than the namespace is
 refused (403 `AUTH_INSUFFICIENT`): the served counts have no user or session to narrow
@@ -1525,15 +2913,15 @@ days, ending today (30 by default, 90 at most), newest first:
 loom call namespace.findings_history namespace=<ns> days:=30
 ```
 
-| Field            | Holds                                                                                                                                                                                                            |
-| ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `codes`          | Every code an answered day counted, once: its `key` (`<source>.<code>`, the source `audit`, `validate`, `worklist` or `knowledge`), its severity, its rule version and what the code means.                      |
-| `days[].counts`  | Each key counted above zero. A key of `codes` that is in neither `counts` nor `not_run` counted zero that day.                                                                                                   |
-| `days[].not_run` | The keys of `codes` whose rule did not run that day: not counted, which is not zero. `complete` is false on a day a rule or a whole report was skipped, named in `rules_skipped`.                                |
-| `days[].rose`    | The keys counted higher than on the previous stored day, whatever the gap between the two, under the same rule version. The oldest answered day is compared only with a row stored on the day before the window. |
-| `rule_changed`   | Per day, the keys whose rule version differs from the previous stored day's: the two counts do not compare, and the key is never in `rose`.                                                                      |
-| `not_shown`      | The worklist kinds the caller is not shown, by key: those above the caller's role, and `correction` below admin. Their counts are in no other field, and a day that skipped only such kinds is `complete`.       |
-| `scheduled`      | Whether a count is stored from now on. The days already stored are answered either way; `cadence_seconds` is the time between two passes.                                                                        |
+| Field            | Holds                                                                                                                                                                                                                                                                                                                                                                     |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `codes`          | Every code an answered day counted, once: its `key` (`<source>.<code>`, the source `audit`, `validate`, `worklist` or `knowledge`), its severity, its rule version and what the code means.                                                                                                                                                                               |
+| `days[].counts`  | Each key counted above zero. A key of `codes` that is in neither `counts` nor `not_run` counted zero that day.                                                                                                                                                                                                                                                            |
+| `days[].not_run` | The keys of `codes` whose rule did not run that day: not counted, which is not zero. `complete` is false on a day a rule or a whole report was skipped, named in `rules_skipped`.                                                                                                                                                                                         |
+| `days[].rose`    | The keys counted higher than on the previous stored day, whatever the gap between the two, under the same rule version. The oldest answered day is compared only with a row stored on the day before the window.                                                                                                                                                          |
+| `rule_changed`   | Per day, the keys whose rule version differs from the previous stored day's: the two counts do not compare, and the key is never in `rose`.                                                                                                                                                                                                                               |
+| `not_shown`      | The worklist kinds the caller is not shown, by key: those above the caller's role, `learning`, `question` and `correction` below admin, whose stored count is an admin's, and `decision_owner_inactive` below writer, which counts none of the namespace's own decisions there. Their counts are in no other field, and a day that skipped only such kinds is `complete`. |
+| `scheduled`      | Whether a count is stored from now on. The days already stored are answered either way; `cadence_seconds` is the time between two passes.                                                                                                                                                                                                                                 |
 
 The dashboard's audit card shows the stored days of the last 30 days as a table,
 **Over time**, or of the last 90 when its **Over time** select says so
@@ -1608,7 +2996,11 @@ or an admin of the namespace, the operator extraction policy in force, and draft
 to the settings that create its memories. It reads the whole namespace, not one user,
 agent or session (`memory.inspect` shows one), and applies nothing. It calls no model,
 except for the entity types an admin asks for ([ontology drafts](#ontology-drafts)), and
-`model_used` says when it did. Each proposal names:
+`model_used` says when it did. `sources` says where the drafts come from: `memories` (the
+default), every draft below, and `code`, entity types from the domain types in the code
+index of the namespace's repositories ([drafts from code](#drafts-from-code)). With
+`["code"]` alone, the audit and every read of the namespace's rows are skipped. Each
+proposal names:
 
 - **`target`**: the setting it changes. `extraction_instructions.request` (the
   instructions a `memory.set_from_messages` request sends; no user, agent or session
@@ -1629,9 +3021,10 @@ except for the entity types an admin asks for ([ontology drafts](#ontology-draft
   none of them flagged, or the tagged rows another category already holds; null when that
   count could not be read, and for a guide, which changes no stored row).
 - **`affected_agents`**: the writers the change shapes, at most 20, with
-  `affected_agents_total`: for extraction instructions, the agents whose rows extraction
-  wrote; for a category or the guide, every agent that wrote live rows;
-  `affected_agents_total` is null when the namespace's writers could not be read.
+  `affected_agents_total`: for extraction instructions and an ontology draft, the agents
+  whose rows extraction wrote; for a category or the guide, every agent that wrote live
+  rows; `affected_agents_total` is null when the namespace's writers were not read: their
+  read failed, or `sources` is `["code"]` alone.
 - **`effect`** (`future`) and **`historical`**: a setting shapes the memories written
   after it changes; reworking stored rows (`memory.move`, `memory.assign_category`) is a
   separate action with its own approval.
@@ -1684,31 +3077,33 @@ still proposes, through the draft's own op (`namespace.guide_set`,
 `namespace.register_category`) with the arguments and the guard it computed. `results`
 holds one entry per proposal, in the order sent:
 
-| `status`         | Meaning                                                                                                                                                                                                                                                                                            |
-| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `applied`        | The draft's write ran. A guide draft answers the new `revision` and its `undo`.                                                                                                                                                                                                                    |
-| `noop`           | The namespace already holds what the draft sets.                                                                                                                                                                                                                                                   |
-| `refused`        | `code` is `PRECONDITION_FAILED`: the guide is at another revision than the draft was read at, or a category of that name was registered after the drafts were read. Read the drafts again.                                                                                                         |
-| `not_proposed`   | No draft of this target has this id now: the guide, the tags or the key layout changed, or the draft is applied already.                                                                                                                                                                           |
-| `not_applicable` | The target is not applied here, and no read is made for it: extraction instructions go with each writer's own requests, an admin accepts or rejects an ontology draft with `namespace.register_ontology`, and the two deployment settings keep their own route. `detail` says where it is applied. |
-| `failed`         | A read the target's drafts depend on failed (`detail` names it as `skipped` does), or the write raised (`code` and `detail` carry its error code and message, or the error's kind and the request id to look up).                                                                                  |
+| `status`         | Meaning                                                                                                                                                                                                           |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `applied`        | The draft's write ran. A guide draft answers the new `revision` and its `undo`, a category draft its `undo_category`.                                                                                             |
+| `noop`           | The namespace already holds what the draft sets.                                                                                                                                                                  |
+| `refused`        | `code` is `PRECONDITION_FAILED`: the guide is at another revision than the draft was read at, or a category of that name was registered after the drafts were read. Read the drafts again.                        |
+| `not_proposed`   | No draft of this target has this id now: the guide, the tags or the key layout changed, or the draft is applied already.                                                                                          |
+| `not_applicable` | The target is not applied by this op, and no read is made for it. `detail` says who applies it ([who applies each kind of draft](#who-applies-each-kind-of-draft)).                                               |
+| `failed`         | A read the target's drafts depend on failed (`detail` names it as `skipped` does), or the write raised (`code` and `detail` carry its error code and message, or the error's kind and the request id to look up). |
 
 One proposal's status never stops the next, nothing is rolled back, and the answer counts
 each status. `revision` is the guide's revision after the proposal whenever the guide's
 write ran, so a refused caller knows what to read. Under the Postgres memory authority a
 call made while the namespace's projection is behind, or Postgres is down, fails with
 that 503 before any write. The answer and the audit row hold ids, statuses and revisions,
-never the guide's text, a category's description or a drafted value. A token narrowed
-below the namespace (`read_scope`) cannot call it, and no MCP toolset lists it: an agent
-reaches it by name, after a person approved the drafts.
+never the guide's text, a category's description or a drafted value; the answer of an
+applied category draft also holds the SHA-256 of the description it registered. A token
+narrowed below the namespace (`read_scope`) cannot call it, and no MCP toolset lists it:
+an agent reaches it by name, after a person approved the drafts.
 
 An applied guide draft answers `undo`: the `op` (`namespace.guide_set`),
 `restore_revision` (the revision the guide was at) and `expected_revision` (the revision
 the draft wrote). To undo, read the earlier text with `namespace.guide_get` and that
 `revision`, and send it to `namespace.guide_set` with that `expected_revision`; a
 `restore_revision` of 0 means there was no guide, and the undo sends an empty `content`.
-A category has no undo: registering it again corrects its description, and it is not
-removed.
+An applied category draft answers `undo_category`: the `op` (`namespace.remove_category`)
+and the `if_match_sha256` to send with the draft's name. The removal is refused when the
+category's description changed since, or while a memory is filed under it.
 
 A repeat under the same `Idempotency-Key` answers the stored answer and writes nothing. A
 repeat without one finds each applied draft no longer proposed, or refused by its guard,
@@ -1717,7 +3112,37 @@ and writes nothing either.
 From a terminal, `loom namespace tune <namespace>` prints one line a draft and writes
 nothing, `--out <file>` keeps the drafts with the values they were read with, and
 `loom namespace tune <namespace> --from <file> --only <index>` prints the chosen drafts
-and with `--apply` sends their ids, never a text.
+and with `--apply` sends the guide and category drafts' ids, never a text. `--only` takes
+a list of indexes and ranges (`--only 3,5,10-24`) and is repeated for more. An ontology
+draft is chosen only by `--only`, so the default set stays the guide and category drafts:
+with `--apply` each chosen one is one `namespace.register_ontology` with the draft's
+`apply` arguments, which accepts it, or with `--reject` its `reject` arguments, and the
+command prints `registered customer (accepted)` or `rejected customer` per draft, or the
+refusal. With `--from`, `--json` prints
+`{"tune_apply": …, "register_ontology": [...]}`: the bodies a dry run would send, or the
+answers once sent. Under an applied category draft the command prints the
+`loom call namespace.remove_category` that undoes it.
+
+### Who applies each kind of draft
+
+`namespace.tune_apply` writes the two kinds of draft a writer of the namespace owns, the
+guide and the categories. Every other kind is applied by its owner through the write the
+draft names, and `namespace.tune_apply` answers `not_applicable` for it.
+
+| `target`                            | Who applies it, and how                                                                                                                                                                                                | What refuses a draft read earlier                                                                                                                             | How it is taken back                                                                                                                                       |
+| ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `namespace.guide`                   | A writer, with `namespace.tune_apply` (which calls `namespace.guide_set`).                                                                                                                                             | The guide is at another revision than the draft was read at.                                                                                                  | The `undo` its answer carries.                                                                                                                             |
+| `namespace.category`                | A writer, with `namespace.tune_apply` (which calls `namespace.register_category`).                                                                                                                                     | A category of that name was registered after the drafts were read.                                                                                            | The `undo_category` its answer carries, while no memory is filed under the category.                                                                       |
+| `namespace.ontology`                | An admin, with the draft's own `namespace.register_ontology` write: **Accept** and **Reject** on the tune card, or `loom namespace tune <namespace> --from <file> --only <index> --apply`, with `--reject` to decline. | The namespace stored an entry of that kind and name, at any status, after the drafts were read (409 `PRECONDITION_FAILED`, `reason: "ontology_entry_moved"`). | An accepted entry is retired in Settings → Structure or with `loom ontology retire`, and a rejected one is restored there or with `loom ontology restore`. |
+| `extraction_instructions.request`   | Each writer, in the `extraction_instructions` of its own `memory.set_from_messages` requests.                                                                                                                          | Nothing: the instructions apply only to the request that carries them.                                                                                        | The writer stops sending them; nothing stored changes.                                                                                                     |
+| `settings.knowledge_chunking`       | A platform admin, with `settings.set` on `POST /v1/admin/settings.set`.                                                                                                                                                | The value in force is no longer the one the draft was read against (`expected`).                                                                              | `settings.set` of the earlier value.                                                                                                                       |
+| `settings.document_extractors_json` | A platform admin, in the deployment's `LOOM_DOCUMENT_EXTRACTORS_JSON` environment variable, in force once each server and worker restarts.                                                                             | Nothing: an environment setting has no revision, so compare the deployment's value with the draft's `current` first.                                          | The earlier value of the variable and a restart.                                                                                                           |
+
+Extraction instructions are not stored for a namespace. The only stored extraction rules
+are the operator extraction policy, which the org's admin sets, and a rule placed there
+overrides every other instruction and turns off extraction's recovery passes. The document
+window and the extractor routes are the deployment's and apply to every namespace of it,
+so a write authorized on one namespace does not change them.
 
 ### Ontology drafts
 
@@ -1725,7 +3150,10 @@ The entity types and relation verbs extraction is offered are the namespace's ac
 ontology entries ([entity types](entity-graph.md#entity-types)). `namespace.tune` drafts
 them as `namespace.ontology` proposals, at most `max_ontology_proposals` of each kind
 (default 5; at most 8 entity types). A drafted name is one no entry of the namespace
-holds at any status, so a name an admin rejected is not drafted again. Each draft names
+holds at any status, so a name an admin rejected is not drafted again, and one that does
+not fold as an accepted entry's name or alias, of any kind (`customers` beside an accepted
+`customer`), which `namespace.register_ontology` would refuse to accept
+([team vocabulary](team-vocabulary.md#finding-a-term-by-name)). Each draft names
 as affected the agents whose rows extraction wrote, the only writes an accepted entry
 reaches. The graph reads behind the drafts count a row as the facts reads do: while it
 holds the value that gave its triples and types, its status is live, it has not expired,
@@ -1734,23 +3162,44 @@ its triples. Each graph read scans the namespace's live rows and its triple rows
 stops at 5,000,000 rows read: where one row in ten states a triple, the type sample
 (which scans the live rows twice) stops near 2,000,000 live rows and the verb count near
 3,500,000, and where every row states two, near 700,000 and 1,000,000. Past it the
-section is named in `skipped` as past a row cap. Once a namespace accepts any verb,
-extraction answers its writers with an `ontology_warnings` entry for each verb it uses
-that is not accepted. The built-in assistant's `namespace.tune` call drafts no ontology
-entries; the tune card's own read drafts them, shows each with Accept and Reject, and asks
-for entity type drafts when an admin presses its **Draft entity types**.
+section is named in `skipped` as past a row cap. Once a namespace accepts any verb or
+entity type, each memory write that stores a fact answers a note for each verb and entity
+type it uses that the vocabulary does not hold as written, an accepted relation's alias
+included (its fact is stored under the relation's own form), and for each end typed other
+than its relation expects ([notes on a write](team-vocabulary.md#notes-on-a-write)). The
+built-in assistant's `namespace.tune` call drafts no ontology
+entries and reads no code; the tune card's own read drafts them, shows each with Accept,
+Reject and a tick box for Accept selected and Reject selected, asks for entity type drafts
+when an admin presses its **Draft entity types**, and for [drafts from
+code](#drafts-from-code) when one presses **Draft from code**. A reject, of one draft or
+many, is held while its Undo notice shows and sent when the notice leaves, before the card
+is read again, when the card closes, or as the page goes; Undo sends nothing.
 
 - **Relation verbs**, with no model: each relation the triples of at least `min_rows`
   rows state, across at least `min_rows` distinct subject and object pairs, most rows
   first. Inferred facts are not counted, and a relation that is not a plain ASCII name
   (letters, digits, `_`, `.` and `-`) is not drafted, so a verb in another script gets no
   draft. The evidence cites the rows. The name is the stemmed form triples store
-  (`managed by` is stored as `manag_by`). A point write stems a verb once and extraction
-  twice (`founded by` is `found_by` from a point write and `find_by` from extraction), so
-  a registered name blocks the draft of each form: a registered `founded_by` keeps both
-  `found_by` and `find_by` from being drafted. Extraction compares a fact's verb, stemmed
-  once, with the accepted names as written, so an accepted `find_by` still draws an
-  `ontology_warnings` entry for `founded by`.
+  (`managed by` is stored as `manag_by`, and `founded by` as `found_by`, from a point
+  write and from extraction alike). Stored triples can also hold a verb stemmed twice
+  (`find_by` for `founded by`), so a registered name blocks the draft of each form: a
+  registered `founded_by` keeps both `found_by` and `find_by` from being drafted. A seed
+  relation's own name, such as `member_of`, is not drafted: rejecting it would retire the
+  relation for links. Extraction reads only the namespace's own entries, so `member_of` is
+  among the namespace's accepted verbs only once registered with
+  `namespace.register_ontology`; send the seed's `description` to keep it on the entry.
+  While the namespace holds no entry of a seed's name, a form triples store the seed in,
+  such as `block` for `blocks`, is drafted, since an entry of another name leaves the
+  relation as it is. An entry of the seed's name, which Settings → Structure stores on a
+  retire, a restore or an edit, blocks each form as any registered name does. A write
+  compares the form triples store a fact's verb in with each accepted name and alias,
+  read as a stated verb and stemmed once, as a cardinality and a transitive mark read it:
+  an accepted draft `manag_by`, or a registered `founded_by`, draws no `unregistered`
+  note for `managed by` or `founded by`. A draft whose stored form stems again covers
+  that second stem: an accepted `found_by` covers the `find_by` triples, so it draws no
+  note for `found by` (located), which triples store as `find_by`, and still draws one
+  for `founded by`, whose triples it counted. The draft's limits say so, and the verb as
+  stated (`founded_by`) added as an alias covers them.
 - **Entity types**, only with `draft_entity_types: true` and for the org's admin or an
   admin of the namespace: one model call over the 200 entities the most rows state facts
   about (as the subject or object of a stated triple), leaving out those the facts reads
@@ -1783,10 +3232,78 @@ for entity type drafts when an admin presses its **Draft entity types**.
   timeout each draft nothing and are listed in `skipped` under `ontology.entity_types`.
 
 A draft's `apply` is `namespace.register_ontology` with `status: "accepted"` and its
-`reject` the same write with `status: "tombstoned"`, both an admin's. Neither has a guard:
-registering a name again replaces its entry. Accepting changes no stored row; memories
-written after it are extracted with the new entry. `namespace.tune_apply` answers
-`not_applicable` for these drafts.
+`reject` the same write with `status: "tombstoned"`, both an admin's and both with the
+drafted description, so a rejected draft restored from Settings → Structure comes back as
+it was drafted. Both send `if_match_sha256: "absent"`: a drafted name is one the namespace
+stores no entry of, so once the namespace stores an entry of that kind and name, at any
+status, the write is refused with 409 `PRECONDITION_FAILED`
+(`reason: "ontology_entry_moved"`, with who changed the entry and when) and nothing is
+written. A repeat of an accept or a reject that landed writes nothing and answers
+`written: false`. A server a release behind stores the entry without the check and names
+`if_match_sha256` in `ignored_args`. Accepting a verb
+draft is refused with 422 `relations_max` once the namespace holds
+`knowledge_relations_max` live relation verbs; rejecting one is not. Either write of a
+verb stores a new entry with the drafted status and description; over an entry stored
+since the drafts were read it is refused as above, or with 422 `relation_unreadable` when
+that entry holds relation fields this server cannot read
+([relation registry](../architecture/links.md#relation-registry)).
+Accepting changes no stored row; memories written after it are extracted with the new
+entry. `namespace.tune_apply` answers `not_applicable` for these drafts.
+
+### Drafts from code
+
+With `"code"` in `sources`, `namespace.tune` drafts entity types from the code index, with
+no model call: a table, view or model, any type a schema file (SQL, proto, Thrift,
+GraphQL, Prisma) defines, and a struct or record qualify as they are, and a class, enum,
+type or interface once 5 definitions outside tests use it, since most classes are
+machinery, not domain terms. Definitions in tests, fixtures, vendored, generated and build
+paths, and infrastructure names (`…Config`, `…Client`, `…Error`, `Base…`, a leading `_`),
+are left out. Each definition drafts its name folded as vocabulary names compare
+([team vocabulary](team-vocabulary.md#finding-a-term-by-name)): a `customers` table, a
+`Customer` Prisma model and a `Customer` message all draft `customer`, one draft whose
+members, at most 8 and at most 2 from one file, become its code refs. A member scores
+its weight times log2(2 + uses), the weight 3 for a schema type, 2 for a struct or record
+and 1 for a class, enum, type or interface, and a draft ranks by its highest-scoring
+member, so a class used from enough places ranks above a table nothing uses. That member
+need not be the one its refs list first: a `customers` table nothing uses and a
+`Customer` class used from 100 definitions draft one `customer`, whose refs list the
+table first and whose score, log2(102) ≈ 6.7, comes from the class. Equal scores rank by
+name, so the order is the same on every read. A `.sql` file's tables are in the index
+only with `LOOM_CODE_SQL_STATEMENT_RECORDS` on ([code index](code-index/overview.md)).
+
+- **Repositories.** The namespace's own repository, the document repository of its anchor
+  rules and the repositories its terms' refs point at, those the caller can read, at most
+  8; `code_repos` names others instead: at most 8, each the id, `owner/name`,
+  `host/owner/name`, a code namespace or a remote URL of a repository,
+  [read without its user info](code-index/repositories.md#how-loom-reads-a-repository-reference).
+- **Names.** A name the namespace holds at any status, of any kind, as a name or an alias,
+  is never drafted, and neither is a name a draft from memories holds in the same answer:
+  the two share their ids. An Accept of a name the namespace stores as an entity type, at
+  any status, would be refused.
+- **Count.** At most `max_code_proposals` drafts (default 20, at most 50). A repository's
+  first 20000 candidate types are read, schema types first; past that, `skipped` says so.
+  The candidates are read without merging each definition's versions, so one can be
+  listed from an older version; then each draft's members are read again by key, and a
+  member that is gone or no longer qualifies leaves its draft, so twice
+  `max_code_proposals` drafts are read again and the first left are drafted.
+- **A draft.** Its `proposed` is the name and its `current` is empty, as for a draft from
+  memories; `apply.args` carry the description (the first sentence of the first member's
+  doc comment, printable ASCII, at most 160 characters) and `code_refs` in id form, so
+  each ref names the repository it was drafted from. `evidence.code_symbols` lists the
+  members (repository, path, qualified name, kind and uses), `evidence.supporting_count`
+  counts them, and `evidence.code_only` is true for a common-word name (`order`), which
+  a prompt names to agents only as code. Its `reject` registers the name tombstoned with
+  the same description and refs. `affected_agents` names extraction's writers when
+  `sources` holds `"memories"` too; with code alone, which reads no memory row, it is
+  empty and `affected_agents_total` is null.
+
+Each cause of drafting nothing, or less, is a `skipped` line starting `code:` and a
+`code_skipped` entry: `rollout_incomplete` (a replica cannot store code refs yet),
+`no_repository`, `repository_unknown` (a `code_repos` entry names no repository you can
+read; its `skipped` line and `code_skipped` entry quote it as read), `not_indexed`,
+`all_taken` (every name the code suggests is registered) and `none_qualify`. A repository
+whose read fails is named in `skipped` as `code.<repo>` and the others still draft. A
+server a release behind names `sources` in `ignored_args`.
 
 ### Document drafts
 
@@ -1794,29 +3311,27 @@ The settings that cut and extract documents are the deployment's, the only place
 live: a document draft's `scope` is every namespace of the deployment, its evidence is
 this namespace's, and its `apply` names how the setting is changed (`via`).
 
-- **Chunk size and stride** (`settings.knowledge_chunking`): up to
+- **Document window** (`settings.knowledge_chunking`): up to
   `namespace_tune_document_sample` live documents (default 50, picked by a hash of their
-  `source_uri`) are cut again in process at the current `knowledge_chunk_size` and
-  `knowledge_chunk_stride`, each by the chunker its write path uses: a text document's
-  text, an ingested document's stored artifact, until 8 MiB of text and artifact is
-  loaded; a document past that, a text over 2,000,000 characters or an artifact over 8
-  MiB counts as `unread`, and `load_cap` states the total. Nothing is written, no model
-  is called and no text is returned. `chunking` reports the cut: chunk count, characters
-  per chunk, the sections the size cuts into more chunks than their structure makes
-  (`sections_cut`), the largest embedding input in tokens and how many inputs are over
-  the embedder's limit (null when its provider states none Loom checks). A size is
-  drafted when an input is over the limit (the largest smaller size that fits, down to
-  200), or when more than a quarter of the sampled sections are cut over at least five
-  documents and the limit is known (the smallest larger size, up to four times the
-  current, that keeps three quarters whole within it); each candidate size is tried
-  once, nearest first, and the stride keeps its ratio to the size. `preview` holds the
-  sample cut at both values. `apply` is `settings.set` (`POST /v1/admin/settings.set`, a
-  platform admin) with `expected`, and `apply_also` sets the stride. A sample that
-  breaks neither rule drafts nothing, and stands as the evidence. So does a
-  `knowledge_chunk_size` of 0 or less, which cuts no window (a text document is one
-  chunk, an ingested one a chunk per block), and a `knowledge_chunk_stride` of 0 or
-  less, which windows no section or block longer than the size: no size is drafted for
-  either.
+  `source_uri`) are classed as their write path classes them and cut again in process at
+  their class's `knowledge_window_tokens_<class>` and `knowledge_window_stride_share`, in
+  the serving embedder's tokens, each by the chunker its write path uses: a text
+  document's text, an ingested document's stored artifact, until 1 MiB of text and
+  artifact is loaded; a document past that, or one over a fifth of it (a text over
+  209,715 characters or an artifact over 209,715 bytes, so the five documents the rule
+  needs always fit), counts as `unread`, and `load_cap` states the total. Nothing is written, no model is called and no text is returned.
+  `chunking` counts the sampled documents of each content class (`classes`) and reports
+  the cut of the class with the most: its window, chunk count, characters per chunk, the
+  sections the window cuts into more chunks than the largest window the embedder allows
+  would (`sections_cut`) and the largest window in the embedder's own tokens. A larger
+  window is drafted when more than a quarter of that class's sampled sections are cut
+  over at least five documents and the embedder's limit is known: the smallest larger
+  window, up to four times the current and at most the embedder's limit less 10%, that
+  keeps three quarters whole; each candidate is tried once, nearest first, in steps of 16
+  tokens. `preview` holds the sample cut at both values. `apply` is `settings.set`
+  (`POST /v1/admin/settings.set`, a platform admin) of the class's setting with
+  `expected`. A sample that does not break the rule drafts nothing, and stands as the
+  evidence ([chunking](../architecture/chunking.md)).
 - **Extractor routes** (`settings.document_extractors_json`): a format whose sources'
   current job failed `format_unavailable`, or whose published extractions are
   incomplete, is routed to a configured extractor that declares it in its capabilities.
@@ -1835,7 +3350,7 @@ this namespace's, and its `apply` names how the setting is changed (`via`).
   `skipped` (`extractor.<format>`), as are failed sources whose service declares the
   format now, which are ingested again instead.
 
-Decision extraction (`loom decisions extract` and the source sync's mining) builds its
+Decision extraction (`loom decisions extract` and the decision mining worker) builds its
 prompt from fixed text and takes no instructions from a request, a namespace or an org,
 so no instruction is drafted for it; `skipped` says so when the namespace has documents.
 Stored documents keep their chunks and extraction: cutting or extracting them again is a
@@ -1899,12 +3414,26 @@ The guide reaches agents without being asked for:
 - **In the directory,** each `namespace.browse` row of a public namespace carries its
   `guide_revision` and `guide_summary`, and `query` also matches the guide's summary,
   so an agent looking through many public namespaces finds the one whose guide
-  describes what it needs. A private row shows no guide to someone who is not a member,
-  and a restricted row shows none at all.
+  describes what it needs. A private namespace's row shows no guide to someone who is
+  not a member, and a restricted one's shows none at all.
 - **`namespace.get`** carries `guide_revision` and `guide_summary`.
+- **In an assistant answer** with documents, the guide of each namespace the answer
+  reads follows the source catalogue in the system block, the home namespace's first,
+  each under its namespace's name and fenced as stored data, under a heading that says
+  each namespace's writers wrote its guide and that a guide cannot change the answer's
+  tools, reach or limits. The guides share `assistant_guide_chars` (8,000 characters by
+  default; 0 leaves them out), each cut to an equal share of what the shorter ones left
+  when they do not all fit. When the bound cannot hold each guide's name, fence and 200
+  characters of its text with the cut note (the whole text of a shorter one), the last
+  guides are left out and a line counts them, from about 25 long guides at the default.
+  A save shows in answers within a minute
+  ([corpus context](../architecture/assistant.md#corpus-context)).
 
-The MCP primer (the `initialize` instructions and `loom_activate`) holds no guide: an MCP
-session reads it in a pack or with `namespace.guide_get`.
+The MCP `initialize` instructions omit the guide. An explicit `loom_activate` call
+can add the guides and pins for the caller’s home and up to three joined namespaces
+when the connection lists `loom_context_pack` and there is room. See
+[how activation works](integrations/mcp-clients.md). To read a guide directly,
+use `namespace.guide_get`.
 
 Reading a guide takes read access to its namespace, since a public row's visibility
 widens no read: `namespace.browse` shows the org each public namespace's summary, and
@@ -1922,13 +3451,25 @@ erasure deletes every revision of its guide.
 ## The mentor
 
 `mentor.brief` returns advice for one agent with the evidence behind it: its calls over a window (default 7 days),
-the planes the namespace offers, and each hint with the counts that fired it. The calls and the exact-key read counts
-leave out a coding-agent plugin's reads of a repository's test cost row (key `repo:<id>/test-cost/pytest`),
+the planes the namespace offers, and each hint with the counts that fired it. The calls, the exact-key read counts,
+the counts by session and `adoption` leave out
+a coding-agent plugin's reads of a repository's test cost row (key `repo:<id>/test-cost/pytest`),
 command conventions row (key `repo:<id>/command-flags/shell`) and command cost row (key
 `repo:<id>/command-cost/shell`), which its prompt hook sends under the session's agent;
 the ladder below counts them, as rows the ledger records under the agent.
-`context.pack` renders up to three hints at session start, and a successful response carries at most one (`hint` on
-MCP, `X-Loom-Hint` on HTTP), capped by `LOOM_MENTOR_MAX_HINTS_PER_SESSION`.
+A search, get or pack sent across agents over HTTP is filed under `*`, or `-` when it names no agent
+(the SDKs' `Agent` searches every agent's rows), so the agent's calls do not hold it. An MCP call
+that names no agent is filed under the agent of its connection, a read across agents included
+([sessions and identity](../reference/mcp.md#sessions-and-identity)), so the agent's calls hold
+it. `writes_never_read` alone adds to the agent's reads the ones made in
+the namespace by the subjects the agent called under: at most eight of them, the first by name, and
+with authentication off, where no subject is recorded, the reads that carry none. No other rule
+and no count in `usage` includes them. When they cannot be read, `skipped` names
+`every_agent_reads` and `writes_never_read` is not told. The agent `*` or `-` holds those rows as
+its own.
+`context.pack` renders up to three hints at session start, from the token's profile. A pack whose other sections finish
+before the profile's read leaves the section out, and the read goes on for the packs after it. A successful response
+carries at most one hint (`hint` on MCP, `X-Loom-Hint` on HTTP), capped by `LOOM_MENTOR_MAX_HINTS_PER_SESSION`.
 A call carries a hint only for a namespace the role gate checked or the namespace its handler admitted the caller
 on: an op that skips the gate's namespace check carries one only once its handler has admitted the caller on a
 namespace (`memory.verify`, `decision.review`, `audit.list`, `extraction_policy.get`, `namespace.register`, `code.why`,
@@ -1939,19 +3480,30 @@ A hint from the agent's profile that reached the agent in at least 5 sessions of
 in those sessions, is muted: `context.pack`, the response hint and the MCP handshake line skip it, and `mentor.brief`
 still lists it with its adoption counts. The window is the memory, so a muted hint returns once the agent has been
 told it in fewer than 5 sessions of the window. Hints fired by one call's own arguments and result are not muted.
-A session's hints are counted per namespace and user, so a session that works in two namespaces, or for two users of
-one, can be told a code once in each and the cap applies in each.
+A session's hints are counted per namespace, per subject the call acts as and per user, so a session that works in two
+namespaces, as two subjects or for two users of one, can be told a code once in each and the cap applies in each. A call
+sent with the `X-Loom-On-Behalf-Of` header counts under the subject it acts for.
 A hint from the agent's profile quotes counts from the calls every user made under the agent,
 so it reaches only a call that reads the whole namespace. A call narrowed to one user or
 session ([read scope](../concepts/identities-and-namespaces.md#read-scope-inside-a-namespace)) is told only the hints
-fired by its own arguments and result, and its session's earlier calls for the same user, and gets no `mentor` section
-in `context.pack`; a token narrowed to one user or session gets no mentor line at the MCP handshake and is refused
-`mentor.brief`.
+fired by its own arguments and result, and its session's earlier calls as the same subject for the same user,
+and gets no `mentor` section in `context.pack`; a token narrowed to one user or session gets no mentor line at the MCP
+handshake and is refused `mentor.brief`.
 Of the hints its own arguments and result fire, a narrowed call is not told one that points at an operation the read
 scope list refuses to a token narrowed to one user or session (`AUTH_INSUFFICIENT`): `set_stack_trace`,
 `set_issue_reference` and `set_duplicate`, which point at `context.offload`, at `memory_schema.register` and
-`memory.record.write`, and at `memory.link`. The next hint that applies takes its place.
-`loom mentor --org … --namespace … --agent …` prints the whole brief. See the
+`memory.record.write`, and at `memory.link`. Nor is it told one that points at an operation that refuses its own read
+scope as incomplete (`IDENTITY_INCOMPLETE`): `get_miss` points at `search.query`, which takes no `user_id` or
+`session_id`, so a token that has to name its user or session on each call is not told it. `set_large_value` is told
+to no narrowed call: its advice moves the text into a namespace document, which every reader of the namespace reads.
+The next hint that applies takes its place.
+`loom mentor --org … --namespace … --agent …` prints the whole brief, headed by when the agent's
+read was made: like a server, it serves the stored read until it is `LOOM_MENTOR_TTL_SECONDS` old
+(twice that while another process reads the agent again), and otherwise reads the agent and stores
+the read. Since it stores, it is an org-free write: on a cell (`LOOM_CELL`) it runs only when the
+cell's state in Postgres can be read
+([cells](../architecture/cells.md#the-tenancy-check-and-placement)). Run on the server with the
+store's credentials, it counts every repository of the org. See the
 [mentor ops](../reference/operations/mentor.md).
 
 `planes` lists every plane the mentor knows: its name, the agent's calls to it in the window,
@@ -1962,11 +3514,47 @@ use it. The mentor has a rule for a plane with `mentored: true`. The others (`sk
 `conversations`, `profile`, `namespace` and `erasure`) are listed and counted, never reported as
 unused. `skills` counts the `skill.*` calls; `tasks` counts the `task.*` and `inbox.*` calls, among
 them the `task.counts` a coding-agent plugin sends at session start under the session's agent.
-`code index` is available when the org has an indexed repository that is the namespace's own,
-readable to the whole org, or granted to a subject the agent called under; its hint gives their
-number and names none, since `code.repos` lists to each caller the repositories it can read.
-`tracker` is available only in the org the tracker sources belong to (`LOOM_TRACKER_ORG`), and
-only there does a hint name a tracker source.
+`code index` is available when `code.repos` lists at least one of the org's repositories as
+readable to the calling token; its hint gives their number and names none.
+The number, the plane's `available` and `calls`, and the `code.*` counts of `usage` are the
+caller's: they count the repositories `code.repos` lists as readable to the token that asks, and
+the `code.*` calls the subjects the agent called under (at most eight of them, the first by
+name) made over MCP in those code namespaces. With authentication off no subject is recorded,
+and the `code.*` calls made over MCP in those code namespaces count as the caller's own.
+`adoption` lists the hints told only to a caller that reads a repository (`code_index_unused`,
+`search_abstain_code`, `search_identifier_query`) only for such a caller.
+A server process keeps them for each token, and for each host its requests come in on, for at
+most `LOOM_MENTOR_TTL_SECONDS`, so a grant given or ended, or a repository added, restricted or
+removed, shows within that time of `code.repos` showing it; when the mentor cannot tell what the
+token reads, or a read its answer rests on failed, `available` is `null` and no code hint is
+told, and when it could not count the `code.*` calls, `code_index_unused` is not told.
+The namespace's rows are counted as the caller's labels let it read them
+([labels](../architecture/labels.md#reading-labelled-rows)): its live and conflicted rows,
+the rows that carry entities, its documents and records (the `available` of `conflicts`,
+`graph`, `documents` and `records`), the rows this agent wrote that are documents or
+checkpoints, its writes marked duplicates after their answer, the credited keys no live row
+answers, and the length of the most read key's value. A reader from whom a teammate's
+private notes are hidden is told the counts of a namespace without them. These counts and
+the repository count are the token's for one audience: its audience claim on every call
+when it holds one, else the audience its request reads for (the `audience` it sends or the
+person a bot reads for), so one token is told each audience's counts apart. When a claim
+does not resolve, neither is counted, and both are named in `skipped`. Callers share a read
+of the agent only when their scopes match whole (`LabelScope.cache_key`: the rows left out,
+the label holders let in, the org and the audience's admission), every plain scope as one: a
+plain scope leaves out no row and reads no derived shadow. The read is the deployment's,
+made again once per `LOOM_MENTOR_TTL_SECONDS` and stored for each scope: in
+`loom.stored_advice` under a plain scope, in `loom.scoped_advice` under a digest of any
+other scope. When the caller's scope cannot be worked out, or rests on label state or a
+grant that could not be read, no labelled row is counted: those counts are left out and
+`skipped` names each one (`namespace_rows: LabelScopeUnresolved`), the four planes'
+`available` is `null`, no hint that rests on them is told, and the read is not stored and is
+made again within five minutes. In an org past `LOOM_LABEL_REMOVALS_MAX`, where every row
+that carries a removal is hidden from every reader, the rows are counted without those rows,
+and that read is not stored and is made again within five minutes too. A label or grant
+change shows in a token's profile within `LOOM_MENTOR_TTL_SECONDS`.
+`tracker` is available only in an org that has a tracker source, and a hint names only that
+org's own sources. A tracker source added to or removed from the
+configuration shows in a profile within `LOOM_MENTOR_TTL_SECONDS`.
 
 A response's hint never waits for a read. A call that finds no profile cached starts the
 profile read in the background, and a later call carries the profile's hints. Each server
@@ -1974,22 +3562,34 @@ process runs at most an eighth of `LOOM_CH_POOL_MAXSIZE` of these background rea
 (8 at the default of 64, at least 1, and 8 when the pool is unbounded), so the reads of a
 burst of new namespaces do not queue ahead of requests. A call that finds that many in
 flight starts none; a later call of the same agent starts it, and its profile hints arrive
-later.
+later. A `context.pack` that stops waiting for a profile's read leaves it running outside
+this bound, one read per agent, window, token and host.
 
 A hint from the agent's profile gives counts and names no memory key, on a response, in a
 pack and at the MCP handshake. A hint fired by a call's own arguments can name the key
 that call sent (`set_churn`). `coordination_loop` says how often one key was written or
 read in one session, and `records_for_identities` how many numbered writes share one
-prefix. `mentor.brief` names that key (`evidence.key`) and that prefix
-(`evidence.top_prefix`): it reads them from the request ledger at each brief, so it names
-what the ledger holds at that moment. `evidence.key` is the most written key when the hint
+prefix; both count calls that returned without an error, so a refused write is no write
+of its key. `mentor.brief` names that key (`evidence.key`) and that prefix
+(`evidence.top_prefix`): it reads them at each brief from the request ledger's rows of
+calls that returned without an error, and names a key only while a live row of the
+namespace holds it, and a prefix only while a live row has a numbered key under it.
+`evidence.key` is the most written key when the hint
 fired on writes and the most read key when it fired on reads alone; for a hint about two
 keys (`one key was written N× and another was read M×`), `evidence.key` is the written one
 and the read key is not named. `evidence.key` is absent when the side the hint fired on is
-under its count in that read, or when a read key's live value is not short (160 characters
-or more); `evidence.top_prefix` is absent when the shared prefix is empty or under its
-count; both are absent when a read fails (`mentor.brief: keys_unread` in `degraded`). A
-profile kept by a server process holds counts, never a key.
+under its count in that read, when no live row holds the key, or when a read key's live
+value is not short (160 characters or more); `evidence.top_prefix` is absent when the
+shared prefix is empty or under its count, or when no live row has a numbered key under
+it; both are absent when a read fails (`mentor.brief: keys_unread` in `degraded`). A hint
+whose key or prefix is not named keeps its counts and its text. A profile kept by a server
+process, like the agent's read stored for the deployment (`loom.stored_advice` and
+`loom.scoped_advice`, dropped 7 days after it was made), holds counts, never a key. A
+process keeps a session's hint state for use during the six hours after the session's first
+call there, filed under the org, namespace, the subject the call acts as, user id and
+session id of its calls: the hint codes told, how many, and how often each key was set,
+counted under a digest of the key and never under the key. Two subjects that send the same
+user id and session id share no state.
 
 A brief's `usage_evidence` lists what the agent's use of Loom shows, one rung each, with
 who recorded it (`server`: Loom saw it; `client`: a caller reported it, unverified). The
@@ -1997,22 +3597,27 @@ rungs are read at each brief, not from the cached profile, over the window the b
 reports. Those read from the call ledger
 (`attempt`, `success`, `committed_write`, `returned_hit` and the `memory.outcome` labels)
 count the rows it records under the agent, which is the agent a call's body names (for a
-call by key, the row's writer, whoever calls): a call whose body names no agent (a read by
-id, an MCP `memory.update`, the Python SDK's `memory.update` by default) or that reads
-across agents and is recorded under `*` (`memory.search` and `memory.ask` from the SDKs,
-MCP's cross-agent reads, a `memory.outcome` that names no agent) is not counted. The
+call by key, the row's writer, whoever calls) and, over MCP, the agent of the connection
+for a call that names none: an HTTP call whose body names no agent (a read by id, the Python
+SDK's `memory.update` by default) or that reads across agents and is recorded under `*`
+(`memory.search` and `memory.ask` from the SDKs, a `memory.outcome` that names no agent)
+is not counted. The
 ladder uses none of the profile's counts, so it answers when the mentor is off too; a
-brief about no agent in particular has no ladder.
+brief about no agent in particular has no ladder. `indexed_write`, `client_acknowledged`,
+the key evidence above and `conflict_backlog` count the rows the caller's labels let it read
+for the audience its profile is counted for, resolved once per brief; when a claim does not
+resolve, the two rungs have no count and are named in `skipped`, no key is named and
+`conflict_backlog` is empty, each noted in `degraded`.
 
-| Rung                  | Source   | Counts                                                                                                                                                                                                                                                                                              |
-| --------------------- | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `attempt`             | `server` | calls made, answered or not; not the dashboard's or the assistant's, a brief, or the verdict a deferred `memory.ask` leaves                                                                                                                                                                         |
-| `success`             | `server` | those that returned without an error; a read that found nothing counts                                                                                                                                                                                                                              |
-| `committed_write`     | `server` | `memory.set` calls that stored a row: not a no-op, a dry run or a replay                                                                                                                                                                                                                            |
-| `indexed_write`       | `server` | memories first created in the window (one per user, session and key), by any write op, with a vector from the current embedder, in a served status and not expired                                                                                                                                  |
-| `returned_hit`        | `server` | a `memory.search` or `memory.ask` that did not abstain, a `search.query` with a memory, document or conversation hit, a get that found its key                                                                                                                                                      |
-| `client_acknowledged` | `client` | distinct memory keys the agent reported relying on: `run.complete` `memories_used` and a `memory.outcome` by id that said `used` or `positive` and landed on a row; not a label by key (recorded under the row writer's agent), the Python SDK's `outcome` calls (no agent) or `memory.outcome_run` |
-| `task_outcome`        | `client` | the agent's runs graded `pass` or `fail` (`run.grade`), as the grader reported it                                                                                                                                                                                                                   |
+| Rung                  | Source   | Counts                                                                                                                                                                                                                                                                                         |
+| --------------------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `attempt`             | `server` | calls made, answered or not; not the dashboard's or the assistant's, a brief, or the verdict a deferred `memory.ask` leaves                                                                                                                                                                    |
+| `success`             | `server` | those that returned without an error; a read that found nothing counts                                                                                                                                                                                                                         |
+| `committed_write`     | `server` | `memory.set` calls that stored a row: not a no-op, a dry run or a replay                                                                                                                                                                                                                       |
+| `indexed_write`       | `server` | memories first created in the window (one per user, session and key), by any write op, with a vector from the current embedder, in a served status and not expired                                                                                                                             |
+| `returned_hit`        | `server` | a `memory.search` or `memory.ask` that did not abstain, a `search.query` with a memory, document or conversation hit, a get that found its key                                                                                                                                                 |
+| `client_acknowledged` | `client` | distinct memory keys the agent reported using: `run.complete` `memories_used` and a `memory.outcome` by id that said `used` or `positive` and landed on a row; not a label by key (recorded under the row writer's agent), the Python SDK's `outcome` calls (no agent) or `memory.outcome_run` |
+| `task_outcome`        | `client` | the agent's runs graded `pass` or `fail` (`run.grade`), as the grader reported it                                                                                                                                                                                                              |
 
 A returned hit does not show that the answer reached the model or changed its work.
 `ledger_from` is the agent's oldest ledger row in the window, and `ledger_retention_days`
@@ -2026,13 +3631,28 @@ window longer than that leaves the rungs read from the ledger covering less than
 ## Throwaway namespaces
 
 Benchmarks and harnesses write into namespaces under the prefixes in
-`LOOM_NAMESPACE_BENCH_PREFIXES`; auto-register stamps them `kind = bench`. The
+`LOOM_NAMESPACE_BENCH_PREFIXES`; a token's first write stamps them `kind = bench`,
+a write without a token on a single-user server never does. The
 `namespace_gc` worker purges bench namespaces with live memory and no write for
 `LOOM_NAMESPACE_GC_IDLE_HOURS` (default 24) through one list-scoped erasure saga per
 batch. A pass reads the namespace registry and the write marks and memory rows of
 registered bench namespaces only; it does not read other namespaces' memory.
 `loom namespaces-gc --org <org>` lists candidates, and `--erase` purges them by hand;
 `loom namespaces-adopt` gives namespaces that hold memory but no registry row an owner row.
+
+A namespace is `bench` from its first registration.
+[`namespace.register`](../reference/operations/namespace.md#namespaceregister) gives a
+new name that kind for `kind: bench`, for a `traffic_class` of `bench` sent with no
+kind, or for a name under a `LOOM_NAMESPACE_BENCH_PREFIXES` prefix sent with no kind. A
+name with no registry row that already holds rows takes `bench` from its name only,
+under a prefix, as a token's first write gives it; `kind: memory` or `kind: code` is
+written as sent. Outside the prefixes `kind: bench` answers 422 (`reason`
+`bench_on_in_use`) and writes nothing, and a `traffic_class` of `bench` sent with no
+kind sets the class and registers a memory namespace. For a registered namespace of
+another kind, active or soft-deleted, `kind: bench` answers 422 (`reason`
+`bench_on_registered`) and writes nothing, and a `traffic_class` of `bench` sent with no
+kind sets the class and leaves the kind. `kind: memory` sent to a bench namespace makes
+it a memory namespace, which the worker leaves.
 
 ## Settings
 
@@ -2048,7 +3668,38 @@ and [configuration: context](../reference/configuration.md#context).
 
 ## Limits
 
-- A namespace name is 1–128 characters; kebab-case is recommended.
+- A namespace name is 1–128 characters. A new one takes lowercase letters, digits and
+  hyphens, starting with a letter or digit (`team-alpha`): a registration, a restore into
+  a fresh target, a first write that registers the name, a grant, a copy into it and a
+  saved default answer `422 VALIDATION_FAILED` for another name with no rows or live grant
+  under it ([what a new name may claim](../architecture/security.md#what-a-new-name-may-claim)).
+  A namespace of another name that already holds rows or a grant is still read, written,
+  shared, erased and kept as a default.
+- A call that names a namespace of more than 128 characters in `namespace`,
+  `from_namespace`, `to_namespace` or `target_namespace` is refused 422
+  `VALIDATION_FAILED` on HTTP and MCP, with auth on and off, and so is a call whose
+  `org` or `from_org` is longer than 2,048 UTF-8 bytes; `field` names the argument and
+  the message gives the size sent and the bound. The bound counts length only, for a new
+  name and for one in use. A name past the bound is refused by the bound, before anything
+  is read, whatever its characters; a name within the bound follows the rule for new
+  names above, must still encode as UTF-8 and is still subject to the reserved names. The
+  value is measured as sent, so padding counts. No call can name a longer namespace in
+  `namespace`, `from_namespace`, `to_namespace` or `target_namespace`; an erasure names
+  it in `scope_value`, which is how its rows are removed
+  ([who each erasure call answers](memory/retention-and-erasure.md#a-namespace-longer-than-128-characters)),
+  and with auth off its export is served. No call names a longer org, `erasure.request`
+  included.
+- `*` names every namespace a token reaches, never one namespace. A call that files
+  something new under `*` is refused; rows already under `*` can be read, settled,
+  finished, removed or moved out. An op that needs the `writer` role or above, below
+  `org_admin`, answers `422 VALIDATION_FAILED` when its namespace is `*`, unless it only
+  reads, removes, ends, settles or holds what is stored there, or continues a knowledge
+  source registered there. A registration, a copy into `*`, an upload, a task or question
+  filed into an inbox `*` owns, a write by id of a memory row stored under `*` and a saved
+  default that name `*` answer the same, and a call that names no namespace never lands in
+  `*`. A task or question already under `*` is still answered and moved. Rows already
+  stored under `*` stay readable, a copy, a copy rule or a snapshot and restore may take
+  them to a named namespace, and a delete or `erasure.request` removes them.
 - `namespace.delete` is a soft delete. It never removes memory; an erasure does.
 - Changing `default_conflict_policy` or `retrieval_defaults` changes how later writes and
   searches behave; rows already stored are not re-judged.

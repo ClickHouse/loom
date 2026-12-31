@@ -18,7 +18,7 @@ from starlette.testclient import TestClient
 from server.cli import router as router_cli
 from server.core import cell
 from server.router import app as router_app
-from server.router import directory
+from server.router import bodies, directory
 from server.router.limits import MAX_KEYS, Limiter
 from server.settings import settings
 from tests.unit.clock_fake import ManualClock
@@ -311,6 +311,21 @@ def test_a_body_past_the_bound_is_refused_unread(fake: _Directory) -> None:
         headers={"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json"},
     )
     assert r.status_code == 400
+
+
+@pytest.mark.parametrize("size", ["\u00b2", "9" * 20, "9" * 5000, "-1"])
+async def test_a_content_length_that_is_no_size_is_past_the_bound(size: str) -> None:
+    """Fails when a Content-Length in digits `int` refuses, or in more digits than `int`
+    converts, raises out of the body read: such a body is refused unread, as one past
+    the bound is."""
+    from starlette.requests import Request
+
+    async def receive() -> dict[str, Any]:
+        raise AssertionError("the body is not read")
+
+    headers = [(b"content-length", size.encode("latin-1"))]
+    request = Request({"type": "http", "method": "POST", "path": "/", "headers": headers}, receive)
+    assert await bodies.bounded(request) is None
 
 
 @pytest.mark.parametrize(

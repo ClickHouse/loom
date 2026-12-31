@@ -21,16 +21,18 @@ class _FakeConflictsRepo:
     def __init__(self) -> None:
         self.counts = 0
         self.backlog_reads = 0
+        self.labels: list[Any] = []
         self.lists = 0
 
-    async def count_review(self, org: str, namespace: str, **_: Any) -> tuple[int, int]:
+    async def count_review(self, org: str, namespace: str, **_: Any) -> tuple[int, int, int]:
         self.counts += 1
-        return 4, 2
+        return 4, 2, 3
 
     async def count_conflict_backlog(
-        self, org: str, namespace: str, scope: Any = None
+        self, org: str, namespace: str, scope: Any = None, label: Any = None, ch: Any = None
     ) -> dict[str, dict[str, int]]:
         self.backlog_reads += 1
+        self.labels.append(label)
         return {
             "pending_judgement": {"plugin_captured": 1, "caller_written": 0, "unknown": 0},
             "resolver_judged": {"plugin_captured": 0, "caller_written": 1, "unknown": 0},
@@ -70,6 +72,8 @@ async def test_count_only_answers_the_number_from_one_cached_count(
         ConflictsListInput(org="acme", namespace="team", count_only=True)
     )
     assert (out1.total, out1.proposals) == (out2.total, out2.proposals) == (4, 2)
+    # Four conflicted rows, two of them a pair that names each other: three conflicts.
+    assert out1.open_conflicts == out2.open_conflicts == 3
     assert out1.backlog.pending_judgement.plugin_captured == 1
     assert out1.backlog.resolver_judged.caller_written == 1
     assert out1.backlog.cosine_only.unknown == 1
@@ -113,6 +117,78 @@ async def test_a_fresh_count_skips_the_cache_and_refills_it(
 
 
 @pytest.mark.asyncio
+async def test_a_count_for_one_audience_is_not_served_for_another(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the counts are cached per token alone: the token's read for `group:x`,
+    whose label scope leaves a conflicted row out, would answer with the totals and the
+    backlog split counted for the caller alone."""
+    from server.auth import reach
+    from server.auth.context import set_current_auth
+    from server.auth.jwt import AuthInfo
+    from server.core import label_scope
+    from server.core.label_scope import LabelScope
+    from server.memory.api.models_conflicts import ConflictsListInput
+    from server.memory.app import capture_review
+    from server.memory.store import conflicts as conflicts_repo
+    from server.operations.base import Role
+
+    entry = "finance#0:default_label"
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        # The caller holds the entry; the group does not, so a row carrying it is hidden.
+        bound = reach.current()
+        hides = bound is not None and bound.audience.kind == "group"
+        return LabelScope(
+            targets=targets, unheld={t: (entry,) for t in targets or ()} if hides else {}
+        )
+
+    async def count_review(org: str, namespace: str, **_: Any) -> tuple[int, int, int]:
+        held = await label_scope.scope(org, [namespace])
+        return (1, 0, 1) if held.unheld else (2, 0, 1)
+
+    async def count_conflict_backlog(
+        org: str, namespace: str, scope: Any = None, label: Any = None, ch: Any = None
+    ) -> dict[str, dict[str, int]]:
+        held = label or await label_scope.scope(org, [namespace])
+        return {"pending_judgement": {"caller_written": 1 if held.unheld else 2}}
+
+    async def visible_to(org: str, namespace: str) -> str | None:
+        return None
+
+    monkeypatch.setattr(label_scope, "_loader", loader)
+    monkeypatch.setattr(capture_review, "visible_to", visible_to)
+    monkeypatch.setattr(conflicts_repo, "count_review", count_review)
+    monkeypatch.setattr(conflicts_repo, "count_conflict_backlog", count_conflict_backlog)
+    token = AuthInfo(
+        subject="ana",
+        org="acme",
+        namespaces=("team",),
+        roles=(Role.VIEWER,),
+        is_service_account=False,
+        token_id="t1",
+    )
+    alone = reach.Reach(org="acme", person="ana")
+    group = reach.Reach(org="acme", person="ana", audience=reach.Audience("group", "x", "group:x"))
+    badge = ConflictsListInput(org="acme", namespace="team", count_only=True)
+    set_current_auth(token)
+    try:
+        with reach.bound(alone):
+            own = await conflicts_mod.handle_conflicts_list(badge)
+        with reach.bound(group):
+            shared = await conflicts_mod.handle_conflicts_list(badge)
+        with reach.bound(alone):
+            again = await conflicts_mod.handle_conflicts_list(badge)
+    finally:
+        set_current_auth(None)
+    counted = [
+        (out.total, out.backlog and out.backlog.pending_judgement.caller_written)
+        for out in (own, shared, again)
+    ]
+    assert counted == [(2, 2), (1, 1), (2, 2)], "each audience is counted under its own scope"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("decided", [True, False], ids=["after-a-decision", "after-a-refresh"])
 async def test_an_overtaken_count_does_not_put_its_old_number_back(
     monkeypatch: pytest.MonkeyPatch, decided: bool
@@ -124,19 +200,19 @@ async def test_an_overtaken_count_does_not_put_its_old_number_back(
     reads = 0
     held_read, release = asyncio.Event(), asyncio.Event()
 
-    async def count_review(org: str, namespace: str, **_: Any) -> tuple[int, int]:
+    async def count_review(org: str, namespace: str, **_: Any) -> tuple[int, int, int]:
         nonlocal reads
         reads += 1
         seen = pending
         if reads == 1:  # the badge's tick reads one pending proposal, then stalls
             held_read.set()
             await release.wait()
-        return 0, seen
+        return 0, seen, 0
 
     monkeypatch.setattr(conflicts_repo, "count_review", count_review)
 
     async def count_conflict_backlog(
-        org: str, namespace: str, scope: Any = None
+        org: str, namespace: str, scope: Any = None, label: Any = None, ch: Any = None
     ) -> dict[str, dict[str, int]]:
         return {}
 
@@ -166,19 +242,19 @@ async def test_a_decision_elsewhere_lets_a_fresh_count_replace_the_cached_one(
     reads = 0
     held_read, release = asyncio.Event(), asyncio.Event()
 
-    async def count_review(org: str, namespace: str, **_: Any) -> tuple[int, int]:
+    async def count_review(org: str, namespace: str, **_: Any) -> tuple[int, int, int]:
         nonlocal reads
         reads += 1
         seen = pending
         if reads == 2:  # the queue's fresh count reads zero, then stalls
             held_read.set()
             await release.wait()
-        return 0, seen
+        return 0, seen, 0
 
     monkeypatch.setattr(conflicts_repo, "count_review", count_review)
 
     async def count_conflict_backlog(
-        org: str, namespace: str, scope: Any = None
+        org: str, namespace: str, scope: Any = None, label: Any = None, ch: Any = None
     ) -> dict[str, dict[str, int]]:
         return {}
 
@@ -232,17 +308,17 @@ async def test_a_read_before_a_decision_caches_nothing_after_the_cap_drops_its_t
     reads = 0
     held_read, release = asyncio.Event(), asyncio.Event()
 
-    async def count_review(org: str, namespace: str, **_: Any) -> tuple[int, int]:
+    async def count_review(org: str, namespace: str, **_: Any) -> tuple[int, int, int]:
         nonlocal reads
         reads += 1
         seen = pending
         if reads == 1:  # the badge's tick reads five pending proposals, then stalls
             held_read.set()
             await release.wait()
-        return 0, seen
+        return 0, seen, 0
 
     async def count_conflict_backlog(
-        org: str, namespace: str, scope: Any = None
+        org: str, namespace: str, scope: Any = None, label: Any = None, ch: Any = None
     ) -> dict[str, dict[str, int]]:
         return {}
 
@@ -272,9 +348,9 @@ async def test_a_fresh_count_reads_with_sequential_consistency(
 
     modes: list[bool] = []
 
-    async def count_review(org: str, namespace: str, **_: Any) -> tuple[int, int]:
+    async def count_review(org: str, namespace: str, **_: Any) -> tuple[int, int, int]:
         modes.append(sequential_reads_active())
-        return 0, 0
+        return 0, 0, 0
 
     monkeypatch.setattr(conflicts_repo, "count_review", count_review)
 
@@ -392,8 +468,8 @@ async def test_a_failed_backlog_read_still_answers_the_counts_and_a_decision_rea
 
     backlog_reads = 0
 
-    async def count_review(org: str, namespace: str, **_: Any) -> tuple[int, int]:
-        return 3, 1
+    async def count_review(org: str, namespace: str, **_: Any) -> tuple[int, int, int]:
+        return 3, 1, 2
 
     async def count_conflict_backlog(*_: Any, **__: Any) -> dict[str, dict[str, int]]:
         nonlocal backlog_reads
@@ -405,9 +481,20 @@ async def test_a_failed_backlog_read_still_answers_the_counts_and_a_decision_rea
     out = await conflicts_mod.handle_conflicts_list(
         ConflictsListInput(org="acme", namespace="team", count_only=True, fresh=True)
     )
-    assert (out.total, out.proposals, out.backlog) == (3, 1, None)
+    assert (out.total, out.open_conflicts, out.proposals, out.backlog) == (3, 2, 1, None)
     assert backlog_reads == 1
-    total, _, split = await conflicts_mod._review_counts_cached(
+    total, _, _, split = await conflicts_mod._review_counts_cached(
         conflicts_repo, "acme", "team", conflicts_mod.WHOLE_NAMESPACE, fresh=True
     )
     assert (total, split, backlog_reads) == (3, None, 1)
+
+
+@pytest.mark.asyncio
+async def test_a_backlog_read_through_a_repo_keeps_the_label_scope_it_was_given() -> None:
+    """Fails when `conflict_backlog` reads through `repo` under the request's label scope in
+    place of the one its caller passed, which would count rows that scope leaves out."""
+    fake = _FakeConflictsRepo()
+    given: Any = object()
+    assert await conflicts_mod.conflict_backlog("acme", "team", repo=fake, label=given)
+    assert await conflicts_mod.conflict_backlog("acme", "team", repo=fake)
+    assert fake.labels == [given, None]

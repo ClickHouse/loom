@@ -5,12 +5,13 @@ import {
   attestationLabel,
   canReadAgain,
   channelStatusWords,
+  rateLimitLine,
   slackErrorShown,
   slackFollowLine,
-  slackLimitLine,
   syncBadge,
   type KnowledgeSourceSync,
   channelPhrase,
+  excludedAuthors,
   credentialLabel,
   emptySourceForm,
   KIND_FORM,
@@ -19,6 +20,7 @@ import {
   missingScopeLine,
   noticeWithContact,
   slackChannelIds,
+  slackChannelsOf,
   slackFormChange,
   slackRefusalLines,
   slackRowLine,
@@ -87,9 +89,9 @@ describe("a slack source's form", () => {
     expect(sourceFormProblems(slackForm({ channels: "#design" }))).toContain(
       "Not a public channel link or id: #design",
     );
-    for (const days of ["", "-1", "366", "2.5"])
-      expect(sourceFormProblems(slackForm({ backfillDays: days }))).toContain("Read back 0 to 365 days.");
-    expect(sourceFormProblems(slackForm({ backfillDays: "0" }))).toEqual([]);
+    for (const days of ["", "-1", "3651", "2.5"])
+      expect(sourceFormProblems(slackForm({ backfillDays: days }))).toContain("Read back 0 to 3,650 days.");
+    for (const days of ["0", "366", "3650"]) expect(sourceFormProblems(slackForm({ backfillDays: days }))).toEqual([]);
     expect(sourceFormProblems(slackForm({ credential: "xoxp-123" }))).toContain(
       "Paste a bot token: it starts with xoxb-.",
     );
@@ -110,7 +112,7 @@ describe("a slack source's form", () => {
       dry_run: false,
     });
     expect(JSON.stringify(body)).not.toContain("privacy@acme.io");
-    expect(sourceAddBody("acme", "eng", slackForm({ mineDecisions: false }), true)).toMatchObject({
+    expect(sourceAddBody("acme", "eng", slackForm({ mineDecisions: "off" }), true)).toMatchObject({
       mine_decisions: false,
       members_notified: false,
       dry_run: true,
@@ -235,6 +237,24 @@ describe("a slack source's scopes and row", () => {
       }),
     ).toBe("2 channels");
   });
+
+  // Fails when a channel the follow item found is offered as one the source names.
+  it("leaves the follow item's channels out of the channels it names", () => {
+    const at = "2026-12-01T00:00:00Z";
+    const channels = [
+      { id: "C1", name: "design", status: "ok", read_from: at },
+      { id: "C0000ENG1", name: "eng-api", status: "ok", read_from: at, follow: "reading" },
+      { id: "C0000ENG2", name: "eng-web", status: "ok", read_from: "", follow: "pending_notice" },
+    ];
+    expect(slackChannelsOf({ channels }).map((c) => c.id)).toEqual(["C1"]);
+    expect(slackRowLine({ channels })).toBe("1 channel");
+    const items = [
+      { type: "follow", include: ["eng-*"] },
+      { type: "channel", id: "C1" },
+    ];
+    expect(slackChannelsOf({ items }).map((c) => c.id)).toEqual(["C1"]);
+    expect(slackRowLine({ items: [{ type: "follow" }] })).toBe("0 channels");
+  });
 });
 
 describe("a slack source that follows Slack", () => {
@@ -297,17 +317,19 @@ describe("a slack source that follows Slack", () => {
 
   it("says when a rate-limited source continues, and keeps that time in the badge's tip", () => {
     const due = new Date(Date.now() + 12 * 60_000).toISOString();
-    const limited = sync({ status: "rate_limited", next_due_at: due });
-    expect(slackLimitLine(limited)).toMatch(
-      new RegExp(`^Slack limited the requests; continues at ${listTimeTitle(due)} \\(in 1[12]m\\)\\.$`),
+    const limited = sync({ status: "rate_limited", paused_until: due });
+    expect(rateLimitLine(limited)).toMatch(
+      new RegExp(`^Rate limited; continues at ${listTimeTitle(due)} \\(in 1[12]m\\)\\.$`),
     );
     expect(syncBadge(limited).tip).toBe(`Stopped by the source's rate limit; continues at ${listTimeTitle(due)}.`);
-    const past = sync({ status: "rate_limited", next_due_at: "2026-12-15T11:00:00+00:00" });
-    expect(slackLimitLine(past, NOW)).toBe("");
-    expect(syncBadge(past, undefined, 0, "", NOW).tip).toBe(
+    const past = sync({ status: "rate_limited", paused_until: "2026-12-15T11:00:00+00:00" });
+    expect(rateLimitLine(past, NOW)).toBe("");
+    expect(syncBadge(past, undefined, 0, "", { now: NOW }).tip).toBe(
       "Stopped by the source's rate limit; continues at the next sync pass.",
     );
-    expect(slackLimitLine(sync({ next_due_at: due }))).toBe("");
+    expect(rateLimitLine(sync({ paused_until: due }))).toBe("");
+    // The time an older server named in next_due_at is no pause.
+    expect(rateLimitLine(sync({ status: "rate_limited", next_due_at: due }))).toBe("");
   });
 
   it("leaves out the error a channel the app left failed the turn with, which the channel line says", () => {
@@ -318,5 +340,20 @@ describe("a slack source that follows Slack", () => {
     ).toBe(false);
     expect(slackErrorShown(sync({ error: "rate_limited" }), left)).toBe(true);
     expect(slackErrorShown(sync({ error: "not_in_channel: #design" }), [])).toBe(true);
+  });
+});
+
+describe("excludedAuthors", () => {
+  it("sends the loom_answer entry first, then each typed id once", () => {
+    expect(excludedAuthors(true, "U0123ABCD\n\nB0BUILD01\nU0123ABCD")).toEqual([
+      "answer_app",
+      "U0123ABCD",
+      "B0BUILD01",
+    ]);
+  });
+
+  it("sends an empty list when nothing is left out", () => {
+    expect(excludedAuthors(false, " \n")).toEqual([]);
+    expect(excludedAuthors(false, "answer_app")).toEqual([]);
   });
 });

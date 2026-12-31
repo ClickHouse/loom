@@ -25,10 +25,9 @@ async def test_a_rejected_head_is_reopened_with_its_vectors(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     ch = _CH(emb_status="rejected")
-    rejected = _existing("rejected")
     # A reject's version keeps the head's review flag: no proposal, which only a
     # reviewer's permit serves.
-    rejected.requires_review = False
+    rejected = _existing("rejected").model_copy(update={"requires_review": False})
     _wire(monkeypatch, ch, rejected)
     (head,) = ch.heads.values()
 
@@ -41,7 +40,7 @@ async def test_a_rejected_head_is_reopened_with_its_vectors(
     async def head_versions(org: str, rows: list[dict[str, object]], **kw: object) -> object:
         return {lifecycle._key_in_org(r): int(r["version"]) for r in rows}  # type: ignore[call-overload]
 
-    monkeypatch.setattr(lifecycle, "heads_by_ids", heads_by_ids)
+    monkeypatch.setattr(lifecycle, "heads_by_ids_for_write", heads_by_ids)
     monkeypatch.setattr(lifecycle, "_head_versions", head_versions)
     monkeypatch.setattr("server.memory.store.write_fence.memory_rows_by_identity_keys", current)
     assert await lifecycle.reopen_by_id("o", "n", "m1", ch=ch) is True

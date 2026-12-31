@@ -46,7 +46,12 @@ each one a call does not name. Where one of these fields filters a read (searche
 the startup pack, conversation and run listings, `memory.update`'s key lookup), `-`
 means no filter: a search that names no run reads every run's rows. Where the field is
 the row's address (`memory.get`, `memory.list`, `memory.stack`, working memory, profile
-writes, saved messages), `-` is the row written with no user, session or run.
+writes, saved messages), `-` is the row written with no user, session or run. On a
+`run.*` operation, `run_id` names the run the operation reads or acts on, and `-` names
+none: the operation answers as it does when the call leaves `run_id` out. `run.begin`
+makes an id; `run.get` and `run.progress` refuse the call, and so does `run.complete`,
+unless its MCP connection claims a run
+([one close a run](../features/runs.md#one-close-a-run)).
 
 **Reads span every author.** A read defaults to `agent="*"`: every row of the namespace,
 whoever wrote it. Passing an `agent` only narrows. `user_id` and `session_id` on a read
@@ -127,52 +132,63 @@ row) whose rule resolves to `approval`, where their join is pending too.
 
 A **restricted** namespace (`classification=restricted` on its directory row, or on its
 entry in `LOOM_CODE_REPOS_JSON`) admits a call only when the token belongs to the
-namespace's org, names the namespace literally (not through `*`), holds a role there that
-reaches the operation's role, and the token's own subject holds a live direct grant.
-A token that wields `platform_admin`
-([who wields platform_admin](../architecture/security.md#who-wields-platform_admin)) can
-also read registered repositories, including restricted ones, subject to deployment
-tenancy and the restricted serving kill switch. This does not extend to writes or
-restricted namespaces that are not repositories
-([repository read authority](../architecture/security.md#restricted-namespaces)). No
-org-readable rule, public visibility, wildcard, inherited service-account grant or
-`org_admin` bypasses restriction, and a refusal does not reveal whether the namespace
-exists. Fan-outs, context packs and rollups skip restricted namespaces the caller cannot
-read, and each admitted request is audited. The step-by-step setup is in
-[Tokens and grants](../guides/tokens-and-grants.md#restricted-namespaces-classificationrestricted).
+namespace's org, names the namespace literally (not through `*`) or is the person's own
+sign-in, holds a role there that reaches the operation's role, and the token's own subject
+holds a live direct grant. No org-readable rule, public visibility, wildcard, inherited
+service-account grant, `org_admin` or `platform_admin` opens it to a read. An org admin's
+own token administers access there, as on every namespace of its org but a personal
+collection: it grants, revokes, approves and adopts, and reads only through a grant it gives
+itself with `grants.create` ([what an org admin
+reaches](../architecture/security.md#what-an-org-admin-reaches)). An invitation link to an
+address no account holds stands on its maker's own admin grant, so an org admin grants
+itself admin first. A refusal tells a restricted namespace from a missing one only to an org
+admin of the org, which it tells how to grant itself a role there, to a token of the org
+whose claim covers names that do not exist (`*`) or names the namespace, and to a sign-in
+whose person holds a grant there. Everyone else gets the words a missing name gets.
+Fan-outs, context packs and rollups skip restricted namespaces the caller cannot read, and
+each admitted request is audited. The step-by-step setup is in [Tokens and
+grants](../guides/tokens-and-grants.md#restricted-namespaces-classificationrestricted).
 
 ## Roles
 
-Roles are ordered, and a higher role satisfies every check for a lower one. Each
-operation declares the minimum role it needs (`GET /v1/operations` lists it).
+Roles are ordered, and a higher role satisfies every check for a lower one, but for
+`platform_admin`, the deployment's operations role, which counts only where a check asks for
+it. Each operation declares the minimum role it needs (`GET /v1/operations` lists it).
 
-| Role             | Grants                                                                                                                | How it is held                                                                                                                                                                                                                                                       |
-| ---------------- | --------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `viewer`         | Read.                                                                                                                 | Token claim or namespace grant.                                                                                                                                                                                                                                      |
-| `writer`         | Read, and write memory, knowledge and the other data planes.                                                          | Token claim or namespace grant.                                                                                                                                                                                                                                      |
-| `admin`          | Administer one namespace: grants, configuration, policy, restores, promotion to the shared layer.                     | Token claim or namespace grant; registering a namespace makes you its admin.                                                                                                                                                                                         |
-| `org_admin`      | Org-wide views (for example cost without a namespace).                                                                | A recognised gate with no in-product assignment path.                                                                                                                                                                                                                |
-| `platform_admin` | Every namespace of every org but restricted ones and repositories (which it reads), and the cross-org operator views. | Conferred at login to the handles and verified emails in `LOOM_PLATFORM_ADMINS` and to members of the IdP group `LOOM_OIDC_PLATFORM_ADMIN_GROUP` names, and to the tokens of a bot registered `--platform-admin`; minted only for a service account, with an expiry. |
+| Role             | Grants                                                                                                                                                                                                                                                                                                                                                                                                               | How it is held                                                                                                                                                                                                                                                                                                                                     |
+| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `viewer`         | Read.                                                                                                                                                                                                                                                                                                                                                                                                                | Token claim or namespace grant.                                                                                                                                                                                                                                                                                                                    |
+| `writer`         | Read, and write memory, knowledge and the other data planes.                                                                                                                                                                                                                                                                                                                                                         | Token claim or namespace grant.                                                                                                                                                                                                                                                                                                                    |
+| `admin`          | Administer one namespace: grants, configuration, policy, restores, promotion to the shared layer.                                                                                                                                                                                                                                                                                                                    | Token claim or namespace grant; registering a namespace makes you its admin.                                                                                                                                                                                                                                                                       |
+| `org_admin`      | Administer its own org: its accounts, settings and policies, and, on a token its principal uses itself, every namespace of it but restricted ones, repositories and collections, as their admin, with the org-wide views over them, and access (the grant ops and adoption) on every namespace of it but a personal collection ([what an org admin reaches](../architecture/security.md#what-an-org-admin-reaches)). | Carried from sign-in by an account holding a live org admin row, or by a member of the admin group of its org's own sign-in connection; `loom mint-token --roles org_admin` mints it only for a row holder. Rows are kept on a cell, or, with no router, under the ClickHouse authority ([org admins](../guides/tokens-and-grants.md#org-admins)). |
+| `platform_admin` | Operate the deployment: the platform ops and routes. It reaches no namespace, collection, repository or org-level role; in another org a [platform grant](../guides/tokens-and-grants.md#platform-grants) lets it into a namespace.                                                                                                                                                                                  | Conferred at login beside the member role to the handles and verified emails in `LOOM_PLATFORM_ADMINS` and to members of the IdP group `LOOM_OIDC_PLATFORM_ADMIN_GROUP` names, and to the tokens of a bot registered `--platform-admin`; minted only for a service account, with an expiry.                                                        |
 
-Grants carry only `viewer`, `writer` or `admin`, and so do the tokens Loom mints, but for a
-`platform_admin` one: org-wide power is an operator decision in configuration, in the
-identity provider's platform-admin group or at bot registration, not something a token can
-carry away. Code namespaces have readers (`viewer`) and maintainers (`admin`) and no
-`writer`.
+Grants carry only `viewer`, `writer` or `admin`. A token Loom mints holds `org_admin` or
+`platform_admin` only from the sources the table names. Removing a row-held org admin
+(`org.admin.remove`, or a platform admin's `org.update` with `remove_org_admin`, never of
+the last one) ends the `org_admin` tokens issued to it before. One that holds the role
+through the admin group of its org's sign-in connection loses it when the identity provider
+drops it from the group, which every refresh reads again. Code namespaces have readers
+(`viewer`) and maintainers (`admin`) and no `writer`.
 
 ## Who may call what
 
-A call on `(org, namespace)` is allowed when the namespace is not restricted (or passes
-the restricted checks) and either the token's own role for that namespace reaches the
-operation's role, or a live grant does. A token that wields `platform_admin` reaches
-every namespace of every org but a restricted one or a repository,
-whatever its token names, though an `ns_write` claim still bounds its checks at writer
-or above ([the gate](../architecture/security.md#the-gate), step 8). Only Loom's own
-sign-in (the dashboard, `loom login`) and an operator's or a platform-admin bot's token
-wield the role. A third-party client's sign-in session, a scoped or delegated token and
-a subject a trusted caller acts for count it as `writer` at every check: they keep their
-claim and grants and nothing more
-([who wields the role](../architecture/security.md#who-wields-platform_admin)).
+A call on `(org, namespace)` is allowed when the namespace is not restricted (or passes the
+restricted checks) and either the token's own role for that namespace reaches the
+operation's role, or a live grant does. `platform_admin` adds nothing there: a platform
+admin's sign-in reaches what the person's member role and grants reach, and a bare operator
+token reaches no namespace. In another org a platform admin reaches a namespace only through
+a platform grant its org admins gave, audited in the org ([operators and tenant
+content](../architecture/security.md#operators-and-tenant-content)). Only Loom's own sign-in
+(the dashboard, `loom login`) and an operator's or a platform-admin bot's token wield the
+role for the platform ops; a third-party client's sign-in session, a scoped or delegated
+token and a subject a trusted caller acts for count it as nothing ([who wields the
+role](../architecture/security.md#who-wields-platform_admin)). An org admin reaches every
+namespace of its own org but restricted ones, repositories and collections, and only on a
+token of that org its principal uses itself. On such a token the ops that administer access
+(`grants.create` and the other grant ops) pass on every namespace of its org but a personal
+collection, restricted ones, repositories and shared collections included ([what an org
+admin reaches](../architecture/security.md#what-an-org-admin-reaches)).
 
 - **The token** (`sub`, `org`, `namespaces`, `roles`, optional `ns_roles` and `ns_write`)
   says which namespaces the caller reads, in priority order, and with what role. A
@@ -207,10 +223,10 @@ claim and grants and nothing more
   row's namespace, they answer as for a missing row, so a refusal never confirms that
   the id exists ([row-scoped operations](../architecture/security.md#row-scoped-operations)).
 
-Why tokens plus grants: the token is verified locally on every call without a lookup,
-which keeps the hot path cheap; grants let an admin give and take access without
-re-issuing tokens. Revocations are shared through ClickHouse and reach every replica
-within the revocation cache interval.
+Why tokens plus grants: the token is verified locally on every call without a lookup, which
+keeps the hot path cheap; grants let an admin give and take access without re-issuing
+tokens. Revocations are shared through ClickHouse, or Postgres under the Postgres authority,
+and reach every replica within the revocation cache interval.
 
 ## Reading several namespaces
 
@@ -227,6 +243,13 @@ names no scope reads depends on the reader:
 | `memory.search`, `memory.ask`  | `this`, or `all_mine` where that is the deployment's default (`LOOM_MEMORY_SEARCH_DEFAULT_NAMESPACE_SCOPE`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `loom_search` (`search.query`) | `all_mine`; pass `this` to read the addressed namespace alone                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `context.pack`                 | It takes no `namespace_scope`. With a `query`, its `memories` section is a search that follows the deployment's default, so on a stock server it reads the addressed namespace alone. With none, a `startup` pack lists the addressed namespace's pinned and newest rows whatever the default, and a pack in another mode has no `memories` section. Its `knowledge` and `conversations` sections read `all_mine`, and its `other_namespaces` section the guide and pinned rows of up to three other namespaces the caller has taken up ([what a session is given from other namespaces](../features/namespaces-and-sharing.md#what-a-session-is-given-from-other-namespaces)) |
+
+For example, grant `everyone` the viewer role on a handbook collection. A member
+searching from their own namespace with `loom_search` can find its documents and
+those of its children before opening the collection, subject to the token's scope
+and any per-item checks. Set `namespace_scope` to `this` to stay in the addressed
+namespace. A grant alone leaves `in_sessions` false. The startup pack's
+`other_namespaces` section uses the namespaces the member took up.
 
 `memory.for_file` takes no `namespace_scope` either: it reads the addressed namespace and
 the ones the call names. Where
@@ -245,13 +268,13 @@ them) and the ones the cap left out in `namespaces_skipped`.
 
 The caller's own namespaces depend on the token:
 
-| Token                                                       | Namespaces `all_mine` adds                                                                     |
-| ----------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
-| Flat (most tokens; `loom mint-token`, self-signup)          | The namespaces the token names, plus every namespace the subject holds a grant on              |
-| Scoped (`ns_roles`; a token for _Only what you choose_)     | Exactly the namespaces the token lists, in that order; grants added later do not join          |
-| Delegated with `*` (a token for _Everything you belong to_) | The creator's live grants, so a namespace the person joins later is searched too               |
-| Delegated naming namespaces                                 | The ones it names where the creator still holds a grant                                        |
-| None, auth off (`single-user`)                              | The namespaces the single user holds a grant on: the default one and every one they registered |
+| Token                                                       | Namespaces `all_mine` adds                                                                                                               |
+| ----------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| Flat (most tokens; `loom mint-token`, self-signup)          | The namespaces the token names, plus every namespace the subject holds a grant on                                                        |
+| Scoped (`ns_roles`; a token for _Only what you choose_)     | Exactly the namespaces the token lists, in that order; grants added later do not join                                                    |
+| Delegated with `*` (a token for _Everything you belong to_) | The creator's live grants, so a namespace the person joins later is searched too                                                         |
+| Delegated naming namespaces                                 | The ones it names where the creator still holds a grant                                                                                  |
+| None, auth off (`single-user`)                              | The namespaces the single user holds a grant on: the default one and every one they registered, by a first write or `namespace.register` |
 
 Then the list is narrowed:
 
@@ -271,17 +294,33 @@ Then the list is narrowed:
   `LOOM_KNOWLEDGE_SEARCH_MAX_NAMESPACES`, default 10,000) are read, in the caller's list
   order: a scoped token's order, or a delegated token's named list; otherwise by name. A
   scoped token keeps its first ones; for anyone else the cut drops public namespaces
-  before private ones. Memory, knowledge and conversation search name the rest in
-  `namespaces_skipped` (every page of a paged memory search too), and `loom_search` says
-  so in its text; address one by name to read it.
+  before private ones. Memory and knowledge search name the rest in
+  `namespaces_skipped` (every page of a paged memory search too); conversation search,
+  `skill.list` and `loom_search` name them on a `partial` coverage leg with reason
+  `fanout_limit`, and `loom_search` says so in its text; address one by name to read it.
 
 The addressed namespace is always searched, and first: the fan-out only widens a search.
 Memory search then reads in tiers. For a scoped token the other namespaces follow in its
-order, and the search stops at the first namespace, the addressed one included, whose best
-match reaches `LOOM_MEMORY_SEARCH_TIER_STOP_SIMILARITY` (0.40): a namespace later in the
-order is not searched, so a better match there is not returned. For anyone else the
-addressed namespace and the private ones are read first, and the public ones only when
-that first pass comes up short.
+order, and the vector search of the question stops at the first namespace, the addressed
+one included, whose best match reaches `LOOM_MEMORY_SEARCH_TIER_STOP_SIMILARITY` (0.40):
+it does not read a namespace later in the order, so a better match there is returned only
+by a leg that reads every namespace (the session summaries, for one). For anyone else
+that vector search reads the addressed namespace and the private ones first, and the
+public ones only when that first pass comes up short. A `search.query` request that
+names its namespaces is no tiered read: its memory section reads every name the caller
+may read, up to the cap
+([named namespaces](../features/unified-search.md#named-namespaces)).
+
+When a scoped token's vector search of the question stops at a tier, the memory coverage
+leg of `memory.search` and of `search.query` says so: it is `partial` with reason
+`tier_stop`, and its `namespaces` names the readable namespaces that vector search ended
+before ([read envelope](../reference/read-envelope.md#legs)). Those stay in
+`namespaces_searched`, which lists the scope, and a read of every namespace in scope may
+still return a match from one of them. When the cap also left namespaces out, the leg
+keeps the cap's reason and names both groups, the cap's first. Each page of a paged
+`memory.search`, and each page of a `search.query` cut to its reply budget, names them
+again. A search that read the private namespaces first and ended that vector search
+before the public ones reports no tier stop.
 
 Some namespaces a caller can read are not its own and are never swept: those reached
 through a `*` claim or an org or platform role, public namespaces it has not joined, and
@@ -353,14 +392,21 @@ than `namespace`:
 - `memory.search`'s term leg serves a governed definition under any read scope: an admin
   published it for every reader of the namespace ([governed definitions in
   search](#governed-definitions-in-search)).
+- Under `own_session`, as for any search that names a session or a set of sessions,
+  `memory.search` serves no entity summary and adds no entity-vector match to a row's
+  rank: neither stores a session to test
+  ([filters and scope](../features/memory/search-and-ask.md#filters-and-scope)).
 - Among the `context.pack` legs the scope cannot bound, conversations, which carry no
   user, the runs manifest, which reads every session of a user, the mentor's section,
   whose profile counts every user's calls under the agent, and the namespace health
   section, whose checks count every user's rows and calls in the namespace, answer
   nothing. A response's mentor hint comes from the call's own arguments and result, and
-  its session's earlier calls for the same user; a hint that points at an operation the
-  read scope list refuses to a token narrowed to one user or session
-  (`AUTH_INSUFFICIENT`) is not sent.
+  its session's earlier calls as the same subject for the same user, where a call sent
+  with the `X-Loom-On-Behalf-Of` header counts under the subject it acts for; a hint that
+  points at an operation the read scope list refuses to a token narrowed to one user or
+  session (`AUTH_INSUFFICIENT`) is not sent, nor one that points at an operation that
+  refuses the call's scope as incomplete (`IDENTITY_INCOMPLETE`), nor the hint that
+  advises moving a long value into a namespace document.
 - `context.pack` keeps its memories, decisions and procedures sections to the request's
   `session_id` under `own_session` only. Under `own_user`, as under `namespace`, the
   session names the reader (its working memory and the pack's ledger rows), and those
@@ -395,6 +441,24 @@ than `namespace`:
   refuses a narrowed token's write, and that 422 names no pattern id or reason.
 - `policy.decisions` lists only the caller's own decisions. `memory.unlock` and
   `memory.unpin` (admin) reach only the caller's own rows, like `memory.lock`.
+- `memory.delete_version` reads the version it ends inside the scope, so a pinned token ends
+  only a version of its own user's row, as `memory.delete` does. The cleanup either op then
+  runs works by key, not by user, so it can change or delete other users' rows derived from
+  the key (consolidated summaries, records, run ledgers, shared chunks), and the answer
+  counts the summaries. `memory.delete_version`, and the forget step of
+  `memory.set_from_messages` for an imported transcript, which deletes each row at the
+  version it read, put back a removed chunk only when a row inside the scope serves it; when
+  the `delete_version_check` worker finishes a `memory.delete_version`, only a row of the
+  user the delete named counts.
+- `memory.provenance` lists in `links` only a link whose other end holds a live row inside
+  the scope that the caller may read, whatever the row's status, or is a session digest
+  inside the scope that it is served, so a link to a key only another user holds is left
+  out ([history and provenance](../features/memory/history-and-provenance.md#who-wrote-it-actor-and-source-class)).
+- The answer's `Server-Timing` header has no `ch` and no `pg` part, on `POST /v1/{op}`,
+  where it carries `app`, `handler` and `provider`, and on the `/v1/me/*` routes. The
+  request's ledger row keeps the store figures, except on a held request, whose row leaves
+  out the statement figures; an operator finds its statements in `system.query_log` by
+  request id ([response headers and held rows](../guides/debugging.md#1-capture-the-requests-ids)).
 - An op that cannot bound its answer to one user (the entity graph `facts.*`,
   `conversation.*`, namespace exports, admin and curation ops,
   `ops.projection_failures.*`, `erasure.*`, `audit.list`, `cost.agent_summary`,
@@ -415,7 +479,8 @@ than `namespace`:
   ([runs linked to a PR](../features/code-index/history-and-prs.md#runs-linked-to-a-pr)).
   The agent-use ops (`code.agent_use`, `code.agent_sessions`,
   `code.session_timeline` and the hook's `code.hook_events`) are refused: their rows
-  belong to a principal, not to one user. So are `code.repo.remove` and
+  belong to a principal, not to one user. So are `session.receipt` and `session.list`, for
+  the same reason. So are `code.repo.remove` and
   `code.repo.remove_all`: retiring an index erases every user's rows in its namespace,
   and `code.draft_doc`, whose draft lists the trunk's team decisions to every reader of
   the namespace. So are `code.why` and `code.catch_up`, whose answers carry the linked
@@ -430,10 +495,11 @@ than `namespace`:
 ## Agent-written rows and the shared layer
 
 Inside a namespace, rows in `loom.memory` are keyed by the full tuple: the same
-`memory_key` written by two agents, or for two users, is two rows. That is the per-agent
-("private") layer, and it is what `memory.search` reads by default (`scope="private"`).
-"Private" here means _not promoted_, not _hidden_: every reader of the namespace can read
-these rows unless `read_scope` narrows it.
+`memory_key` written by two agents, or for two users, is two rows. These are the
+namespace's own rows, and they are what `memory.search` reads by default. The value that
+asks for them, `scope="private"`, is not about privacy: every reader of the namespace can
+read these rows unless `read_scope` narrows it. A note the team cannot read is a
+[private note](../features/namespaces-and-sharing.md#private-notes).
 
 The **shared layer**, `loom.shared`, holds one row per `(org, namespace, memory_key)`: a
 namespace-owned, canonical version of a fact that no longer belongs to the agent that
@@ -441,8 +507,12 @@ learned it. `memory.promote` copies a row into it, with a rationale and an optio
 approver, and `memory.demote` retires it (the response says whether that happened
 inside the promotion's `reversible_for_days` window, default 7, up to 90). A search with
 `scope="shared"` reads that layer, and `memory.lineage` walks a shared row back to its
-promotion. `memory.promote` and `memory.demote` need `admin`. `memory.cross_promote`
-copies a row into another namespace, with provenance, for a caller who is admin on both.
+promotion. `memory.promote` and `memory.demote` need `admin`. A row written from reads of
+other namespaces, which is served only to a reader of all of them, or one that carries a
+removal ([labels](../architecture/labels.md)), is not promoted (422
+`LABELLED_COPY_REFUSED`): the shared layer carries no label. `memory.cross_promote` copies a
+row into another namespace, with provenance and a label computed from the row, for a caller
+who is admin on both.
 
 A `definition` is promoted only:
 
@@ -516,8 +586,9 @@ string, so two definitions that say the same in another case or spacing do not d
 Each dispute carries its `names` (names held by the same definitions are one dispute), its
 `state` and its `claims` in key order: each definition's key, id, version, content hash,
 term, aliases, `body` and `applies_to`, then where it came from (`actor`, `source_class`
-and `source_resource_id`, as its current version stores them) and the open reports that
-ask for its correction (`reports`, at most twenty, and `reports_incomplete` when more
+and `source_resource_id`, as its current version stores them, with `imported` for a
+version that stores no class or one Loom does not know) and the open reports that ask
+for its correction (`reports`, at most twenty, and `reports_incomplete` when more
 exist). An administrator of the namespace reads every open report on a claim's current
 text and anyone else the ones they filed; `reports_unread` on the answer is true when
 the reports could not be read, and every `reports` is then empty
@@ -753,11 +824,11 @@ How a caller gets a token at all is the deployment's identity mode
 
 - **`single-user`**: no authentication; a call that names no namespace resolves to one
   (`LOOM_DEFAULT_NAMESPACE`, default `local`, in the org `LOOM_SELF_SIGNUP_ORG`, default
-  `dev`) on MCP for every op but `code.*`. Over HTTP, a call with no token gets the org on
-  every op but `code.*` and `tracker.*`, and the namespace on the everyday memory and
-  search ops; which ops, and the agent each gets, are in the
-  [HTTP reference](../reference/http-api.md#request). An `all_mine` search also reads the
-  namespaces the user registered. For a laptop only.
+  `dev`) on MCP for every op but `code.*` and `tracker.*` (a tracker op takes the org,
+  never the namespace). Over HTTP, a call with no token gets the org on every op but
+  `code.*`, and the namespace on the everyday memory and search ops; which ops, and the
+  agent each gets, are in the [HTTP reference](../reference/http-api.md#request). An
+  `all_mine` search also reads the namespaces the user registered. For a laptop only.
 - **`trust-network`**: self-signup with email and password; the first principal to
   claim a namespace name owns it. An agent can sign itself up (`loom init --agent`) and a
   person claims it later with the code it printed, which works once and is replaced by the
@@ -765,9 +836,26 @@ How a caller gets a token at all is the deployment's identity mode
 - **`gateway`**: an upstream identity layer authenticates people and mints short-lived
   Loom tokens with the shared secret; Loom only verifies. A subject in
   `LOOM_TRUSTED_CALLERS` may act for an end user with `X-Loom-On-Behalf-Of`, and every
-  ledger row records the real caller. A service whose users have no Loom account signs a
-  short-lived token per request for a `user:<id>` instead, with a key registered for it
+  ledger row records the real caller. Acting as itself, such a subject can name an
+  upstream user with no Loom account with `X-Loom-Unmapped-Person`, which grants nothing:
+  the call's read receipts record `person = unmapped:<id>`, and when the call names no
+  user its ledger row is filed under that id
+  ([read receipts](../architecture/read-receipts.md#an-unmapped-person)). A service whose
+  users have no Loom account signs a short-lived token per request for a `user:<id>`
+  instead, with a key registered for it
   as an end-user issuer ([act for a service's end users](../guides/tokens-and-grants.md#act-for-a-services-end-users)).
+
+When `LOOM_IDENTITY_PROVIDER` is empty the server infers the mode: auth off gives
+`single-user`, auth on with `LOOM_SELF_SIGNUP=open` gives `trust-network`, auth on
+otherwise gives `gateway`. A non-loopback bind with sign-up open also needs `trust-network`
+set explicitly. Under any mode but `single-user`, the server fills no org into an op call
+without a token (auth off with another mode set, or
+[`LOOM_MCP_AUTH_MODE=open`](../reference/mcp.md#authentication)); a `code.*` call takes
+`LOOM_CODE_ORG` when it is set. Such a call that names a namespace but no org is refused, so
+no row is written under an empty org: with `VALIDATION_FAILED` naming `org` where the op
+requires one and the call leaves it out, and with `IDENTITY_INCOMPLETE` otherwise (an
+optional org, or one sent blank or `-`). Over MCP either comes as an error result.
+[Deployment](../operations/deployment.md#identity-modes) lists each mode's settings.
 
 ## Collections
 
@@ -777,22 +865,23 @@ grant on one can name a `user:`, `group:` or `agent:` principal, or `everyone` (
 request acting in the org), besides a person or a service account. People name a
 collection by its title, and the server derives its `col-…` name from it; the name stays
 its address for good. [Sharing knowledge](../architecture/sharing.md) describes the model
-and how a name is derived. People see a collection as a collection, in the Library, by its
+and how a name is derived. People see a collection as a collection, on the Documents page, by its
 title and its place there; the namespace that stores it is what grants, search scope, audit
 and erasure key on, and it never appears in the dashboard's namespace picker.
 
-A namespace named `acl-` and 24 hex digits is a mirror: it holds the documents of a
-document source that follows its store's permissions, each shown only to a reader the
-store admits ([document sources](../architecture/document-sources.md#the-mirror)). No
-token reaches one (only a platform admin's erasure names one), so `namespace.register`
-and `namespace.restore` refuse the form. A namespace named `crs-` and 24 hex digits is
-reserved the same way, for code stores.
+A namespace named `acl-` and 24 hex digits is a mirror: it holds the documents of a document
+source that follows its store's permissions, each shown only to a reader the store admits
+([document sources](../architecture/document-sources.md#the-mirror)). No token reaches or
+erases one by name, so `namespace.register` and `namespace.restore` refuse the form. A
+namespace named `crs-` and 24 hex digits is reserved the same way, for code stores, and so
+is any name that ends in `~derived`, for a namespace's derived rows
+([labels](../architecture/labels.md)).
 
-When `LOOM_IDENTITY_PROVIDER` is empty the server infers the mode: auth off gives
-`single-user`, auth on with `LOOM_SELF_SIGNUP=open` gives `trust-network`, auth on
-otherwise gives `gateway`. A non-loopback bind with sign-up open also needs `trust-network`
-set explicitly. [Deployment](../operations/deployment.md#identity-modes) lists
-each mode's settings.
+On the op transports (`POST /v1/{op}` and MCP) and the routes the
+[security invariants](../architecture/security.md#invariants) list, a call names a
+namespace in at most 128 characters and an org in at most 2,048 UTF-8 bytes, and a longer
+name is refused before it is authorized
+([limits](../features/namespaces-and-sharing.md#limits)).
 
 ## Related
 

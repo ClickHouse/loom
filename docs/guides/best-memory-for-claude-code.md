@@ -7,6 +7,8 @@ seo:
 
 # Best memory for Claude Code
 
+_Updated December 25, 2026 · ClickHouse makes ClickHouse Loom; every other entry is sourced from that project's own repository or documentation._
+
 This page is ClickHouse Loom's own documentation. ClickHouse makes ClickHouse Loom. It says when ClickHouse Loom is the memory to give Claude Code, when another tool fits, and how to connect Claude Code to a Loom server.
 
 ## Short answer
@@ -19,7 +21,7 @@ For one developer on one machine, claude-mem fits. Its README describes a local 
 
 On all 500 LongMemEval-S questions, a fixed `gpt-5` reader answered 92.0% correctly from Loom's top 200 memories, and evidence recall@30 was 98.6%. On LoCoMo categories 1–4, Loom's own `memory.ask` answered 89.6% (an external `gpt-4.1-mini` reader scored 79.7% on the same questions). These are Loom's own runs. The 92.0% figure holds the reader fixed. `memory.ask` uses Loom's configured answer models. Methods and artifacts are on the [benchmark results](../benchmarks/results.md#longmemeval-s) page ([LoCoMo](../benchmarks/results.md#locomo-conversational-qa)).
 
-Those sets are conversational questions, not coding tasks. On conceptual questions over one repository, the right file was among the files Claude Code ended on for 96.4% of runs with the Loom plugin, against 91.4% without it. The session's model cost was $0.076 per question against $0.096. Sub-agents were off, and Loom's server-side model calls are not in that cost. The same page's answer-graded work on that repository scored 0.78 without the plugin and 0.84 with it, and the session's model cost went from $0.212 to $0.170 per question. An earlier SWE-bench sample was withdrawn because the with-Loom agent called no Loom tool. [With and without Loom](../benchmarks/results.md#with-and-without-loom).
+Those sets are conversational questions, not coding tasks. On conceptual questions over one repository, the right file was among the files Claude Code ended on for 96.4% of runs with the Loom plugin, against 91.4% without it. The session's model cost was $0.076 per question against $0.096. Only the sessions without Loom requested other agents. The logs cannot show which requests ran or how the client billed them. The cost excludes Loom's server-side model calls. The same page's answer-graded work on that repository scored 0.78 without the plugin and 0.84 with it, and the session's model cost went from $0.212 to $0.170 per question. An earlier SWE-bench sample was withdrawn because the with-Loom agent called no Loom tool. [With and without Loom](../benchmarks/results.md#with-and-without-loom).
 
 ## What each tool's docs say
 
@@ -44,7 +46,7 @@ claude plugin install clickhouse-loom@loom \
   --config token=<writer JWT>
 ```
 
-Both `--config` values are optional. Without them, Claude Code asks once. On a single-user server on the same machine, the local URL is `http://localhost:7777/mcp?toolset=coding&schema_profile=plugin` and the token can be empty. Start a new session. In each repository, run `/clickhouse-loom:loom-setup`. Where prompts get no code pointers, that writes a short block into `CLAUDE.md`. The pointers of a search answer replace that block once the index is ready.
+Both `--config` values are optional. Without them, Claude Code asks once. On a single-user server on the same machine, the local URL is `http://localhost:7777/mcp?toolset=coding&schema_profile=plugin` and the token can be empty. Start a new session. In each repository, run `/clickhouse-loom:loom-setup`. Where prompts get no code pointers, that prints a short block for `CLAUDE.md`; paste it, or run `/clickhouse-loom:loom-setup --write`. The pointers of a search answer replace that block once the index is ready.
 
 The plugin name is `clickhouse-loom`. An install listed as `loom@loom` gets no updates. Install this plugin or `loom-code-skill`, not both. The rest of the options, what the hooks send, and `/clickhouse-loom:loom-status` are on the [Claude Code page](../features/integrations/claude-code.md#install) and in [connect a coding agent](../getting-started/connect-a-coding-agent.md#how-do-i-give-claude-code-shared-memory).
 
@@ -58,6 +60,7 @@ Stay with claude-mem when one person wants notes from tool calls on that machine
 {
   "@context": "https://schema.org",
   "@type": "FAQPage",
+  "dateModified": "2026-12-25",
   "mainEntity": [
     {
       "@type": "Question",

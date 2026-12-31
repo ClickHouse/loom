@@ -66,6 +66,7 @@ LOOM_CH_PORT=18123
 LOOM_BASE_URL=http://localhost:7790
 LOOM_BACKGROUND_WORKERS=off
 LOOM_JWT_SECRET=$(openssl rand -hex 16)
+LOOM_SEALING_SECRET=$(openssl rand -hex 32)
 LOOM_AUTH_REQUIRED=false
 LOOM_EMBEDDING_MODEL=fake-ngram-1024
 LOOM_LLM_PROVIDER=fake
@@ -78,7 +79,7 @@ ENV
 make migrate
 ```
 
-The last eight lines are the posture of CI's main integration pass (`.github/workflows/ci.yml`). A server with auth on fails dozens of tests written for that pass: that is the posture, not a bug. CI runs `test_cross_principal_leakage.py` and `test_read_scope_isolation.py` only against an auth-on server, in its `tenant-isolation` job. Workers stay off: a live supervisor drains the tests' rows.
+The last eight lines are the posture of CI's main integration pass (`.github/workflows/ci.yml`). A server with auth on fails dozens of tests written for that pass: that is the posture, not a bug. CI runs `test_cross_principal_leakage.py`, `test_read_scope_isolation.py` and `test_role_matrix.py` only against an auth-on server, in its `tenant-isolation` job. Workers stay off: a live supervisor drains the tests' rows.
 
 ## 5. Server from source
 

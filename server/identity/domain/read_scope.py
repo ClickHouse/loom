@@ -191,6 +191,18 @@ def scope_and(scope: ReadFilters, params: dict[str, Any], alias: str = "") -> st
     return "".join(f" AND {p}" for p in scope_where(scope, params, alias))
 
 
+def pg_scope_and(scope: ReadFilters, args: list[Any]) -> str:
+    """`scope_and` for a Postgres statement; its values go on the end of `args`."""
+    if not scope.narrowed:
+        return ""
+    args.append(scope.user_id)
+    sql = f" AND user_id = ${len(args)}"
+    if scope.scope == "own_session":
+        args.append(scope.session_id)
+        sql += f" AND session_id = ${len(args)}"
+    return sql
+
+
 def row_in_read_scope(scope: ReadFilters, user_id: Any, session_id: Any) -> bool:
     """Whether a row already fetched (by id, or by a wildcard lookup) lies inside `scope`."""
     if not scope.narrowed:
@@ -251,6 +263,18 @@ def request_read_narrowed(auth: Any) -> bool:
         return True
 
 
+def token_read_narrowed(auth: Any) -> bool:
+    """Whether the token alone reads below the whole namespace, whatever scope the request
+    bound: a narrowed audience binds one of its own (`gates.read_scope`). A scope that
+    does not resolve counts as narrowed (fail closed)."""
+    try:
+        return resolve_read_filters(
+            requested=None, user_id=None, session_id=None, auth=auth
+        ).narrowed
+    except (AuthInsufficientError, IdentityIncompleteError):
+        return True
+
+
 def pin_read_filters[M: BaseModel](input: M, auth: Any) -> tuple[M, bool]:
     """`input` with `resolve_read_filters`' predicates pinned on its
     `user_id` / `session_id` / `read_scope`, and whether pinning changed
@@ -301,8 +325,15 @@ SCOPED_OPS = frozenset(
         # Each retired entry is kept only when its user and session lie inside the scope.
         "memory.auto_retirements",
         "memory.bulk_get",
+        # A reached key is shown and walked on only when a row in the scope holds it, and
+        # every row read about the shown keys carries the scope; the rest are a count.
+        "memory.chain",
+        # A card is listed and counted only when its memory lies inside the scope.
+        "memory.change_requests",
         # Every statement carries the scope, the counts too.
         "memory.changes",
+        # The report is the namespace's; its rows and totals are cut to the scope's.
+        "memory.clean_up",
         "memory.digests",
         "memory.evidence",
         "memory.extraction_retry_mine",
@@ -317,6 +348,7 @@ SCOPED_OPS = frozenset(
         "memory.list",
         "memory.owner_report",
         "memory.proposals",
+        # A link is kept only beside a key a live row in the scope holds, or a session digest in it.
         "memory.provenance",
         "memory.recall",
         "memory.related",
@@ -411,6 +443,8 @@ NARROW_SAFE_OPS: dict[str, str] = {
     "code.outcome": _CODE_INDEX,
     "code.outline": _CODE_LESSONS,
     "code.path_guards": _CODE_INDEX,
+    "code.paths_ingest": _CODE_INDEX,
+    "code.paths_status": _CODE_INDEX,
     "code.pr_check": _CODE_INDEX,
     "code.read": _CODE_INDEX,
     "code.recent_commits": _CODE_INDEX,
@@ -424,6 +458,7 @@ NARROW_SAFE_OPS: dict[str, str] = {
     "code.repo.set_documents": _CODE_INDEX,
     "code.repo.set_pr_decisions": _CODE_INDEX,
     "code.repo.set_source": _CODE_INDEX,
+    "code.repo.update": _CODE_INDEX,
     "code.repo_group.delete": _CODE_INDEX,
     "code.repo_group.list": _CODE_INDEX,
     "code.repo_group.set": _CODE_INDEX,
@@ -442,6 +477,11 @@ NARROW_SAFE_OPS: dict[str, str] = {
     "code.trace": _CODE_INDEX,
     "code.verify": _CODE_INDEX,
     "code.verify_citations": _CODE_INDEX,
+    # Apart from `knowledge.`: a draft's memory citations read memory rows.
+    "knowledge.citations.check": (
+        "namespace documents, and a draft's memory citations read through memory.get under "
+        "the caller's read scope, so a narrowed token reads only its own user's rows"
+    ),
     # The groups below are planes with no path to memory rows.
     "tracker.": "tracker records: issues and their sources, no user's memory",
     "knowledge.": "namespace documents: access is the namespace's; the user column is authorship",
@@ -504,13 +544,16 @@ NARROW_SAFE_OPS: dict[str, str] = {
     "namespace.list_categories": "registered category names",
     "namespace.register_category": "registers a category",
     "namespace.list_ontology": "the registered ontology",
+    "namespace.try_ontology": "the registered vocabulary's lines; no memory",
     "namespace.register_ontology": "registers an ontology",
-    # Writes that answer with what they wrote (ids, versions, counts). Each looks
-    # its target row up inside the read scope, so another user's row is absent,
-    # and the transport refuses a body naming a user other than the token's pin.
-    # Not here: writes to tables keyed without a user (records, decisions,
-    # procedure_runs, conversation threads, context blobs), which would fold
-    # into or overwrite another user's row.
+    "namespace.confirm_ontology": "confirms an ontology entry against its code",
+    # Writes that answer with what they wrote (ids, versions, counts). Each looks its target
+    # row up inside the read scope, so another user's row is absent, and the transport
+    # refuses a body naming a user other than the token's pin. Not here: writes to tables
+    # keyed without a user (records, decisions, procedure_runs, conversation threads,
+    # context blobs), which would fold into or overwrite another user's row. The two
+    # deletes' cleanup by key and a suggestion's reject write such tables anyway, as their
+    # entries say.
     "conversation.save_message": "a write: the turn is saved as the pinned user, and a "
     "stored turn another user owns is refused, not claimed",
     "conversation.unsave_message": "a write: only the pinned user's saved row changes; "
@@ -524,22 +567,39 @@ NARROW_SAFE_OPS: dict[str, str] = {
         "scope; it links no category, since a link has no user axis and "
         "memory.assign_category is refused to such a token"
     ),
+    "memory.import_evidence": (
+        "a write: chunks and digests land as the pinned user, and digest source proof "
+        "reads only that user's rows"
+    ),
     "memory.set_from_messages": (
         "a write: the facts it extracted from the caller's messages; a bot rule it "
         "files is a learnings candidate, never a memory: for the token's signed agent "
         "when the token is pinned to one user (`read_user_id`), else for the body's agent"
     ),
-    "memory.delete": "a write",
+    "memory.delete": "a write: its cleanup by key reaches the rows every user derived from "
+    "the key (summaries, records, run ledgers, shared chunks)",
+    "memory.delete_version": "a write: it reads the version it ends under the read scope, "
+    "and puts back a removed chunk only for a row inside the scope (of the user the delete "
+    "named when the worker finishes it); its other cleanup by key is memory.delete's",
     "memory.touch": "a write",
     "memory.lock": "a write",
     "memory.unlock": "a write",
     "memory.unpin": "a write",
     "memory.set_aside": "a write: the pinned user's rows and the team's rows at the key "
     "change; another user's reads as missing",
+    "memory.suggestion_decide": "a write: a suggestion is decided only while both its rows "
+    "lie inside the scope, else it reads as not found; a kind is set only on the pinned "
+    "user's rows, and a link is accepted only by a namespace-wide token, since an edge has "
+    "no user axis; a reject refuses the pair at its keys for every user of the namespace",
+    "memory.suggest_change": "a write: a memory outside the scope reads as missing; the "
+    "answer counts how many sessions and agents asked for the same change, and names none",
+    "memory.change_request_decide": "a write: a request on a memory outside the scope reads "
+    "as missing",
     "memory.outcome": "a write",
     "working_memory.set": "a write",
     "working_memory.append": "a write",
     "working_memory.replace": "a write",
+    "working_memory.compact": "a write",
     "working_memory.delete": "a write",
     "profile.set": "a write",
     "profile.append": "a write",
@@ -572,6 +632,9 @@ def with_read_identity[M: BaseModel](input: M, scope: ReadFilters) -> M:
 # gap lists other people's questions, a knowledge report holds other people's words, a
 # correction names reports and other users' rows, and a regression suite, a schema
 # check and a legal hold are the namespace's record, kept by its administrators only.
+# A source worker's turn and its setup (`knowledge.source.worker.*`,
+# `knowledge.source.worker_*`) read and write the whole namespace's copies, users and
+# group members, so they answer only a namespace-scoped caller.
 NARROW_REFUSED_PREFIXES: tuple[str, ...] = (
     "knowledge.corrections.",
     "knowledge.gaps.",
@@ -579,10 +642,12 @@ NARROW_REFUSED_PREFIXES: tuple[str, ...] = (
     "knowledge.query_history.",
     "knowledge.reports.",
     "knowledge.schema_checks.",
+    "knowledge.source.worker.",
+    "knowledge.source.worker_",
     "knowledge.suites.",
 )
-# Single ops refused the same way: a live source read and worker setup answer only a
-# namespace-scoped caller, and so do the agent-use ops.
+# Single ops refused the same way: a live source read answers only a namespace-scoped
+# caller, and so do the agent-use ops.
 NARROW_REFUSED_OPS = frozenset(
     {
         # An agent-use row belongs to the principal that wrote it, never to a user: the
@@ -594,6 +659,9 @@ NARROW_REFUSED_OPS = frozenset(
         "code.agent_use",
         "code.hook_events",
         "code.session_timeline",
+        # As those: a session's receipt and list go by principal, never by user.
+        "session.list",
+        "session.receipt",
         # The answers carry the runs linked to the lines or the area, with their goals,
         # checks and decisions, read with no user filter: a token of one user would read
         # the runs of every user of the namespaces its principal reads.
@@ -615,23 +683,13 @@ NARROW_REFUSED_OPS = frozenset(
         "knowledge.source.set_retention",
         # A source's exclusion rules delete every reader's copies: the same.
         "knowledge.source.set_rules",
-        "knowledge.source.worker.claim",
-        "knowledge.source.worker.commit",
-        "knowledge.source.worker.put",
-        "knowledge.source.worker.stored",
-        "knowledge.source.worker_accounts",
-        "knowledge.source.worker_approve",
-        "knowledge.source.worker_assign",
-        "knowledge.source.worker_assign_preview",
-        "knowledge.source.worker_capabilities",
-        "knowledge.source.worker_disconnect",
-        "knowledge.source.worker_enroll",
-        "knowledge.source.worker_link",
-        "knowledge.source.worker_preview",
-        "knowledge.source.worker_profiles",
-        "knowledge.source.worker_register",
-        "knowledge.source.worker_resources",
-        "knowledge.source.worker_unlink",
+        # A finding belongs to the record's user; a token bounded to one user confirms no
+        # other's.
+        "knowledge.links.confirm",
+        # A present or a stop is a person's own act, taken only from their primary sign-in
+        # session (`sessions.is_primary_session`); no sign-in session is minted with a read
+        # scope or a user pin.
+        "knowledge.source.presenter_set",
     }
 )
 
@@ -643,3 +701,36 @@ def honours_read_scope(op_name: str) -> bool:
     if op_name in SCOPED_OPS or op_name in NARROW_SAFE_OPS:
         return True
     return any(k.endswith(".") and op_name.startswith(k) for k in NARROW_SAFE_OPS)
+
+
+_RECORDS_FOR_AUDIENCE = (
+    "records written for no one user, under the label scope of what both the caller and "
+    "the audience read; what that cut is counted (server.memory.app.records)"
+)
+# Ops a read for an audience may call though a token pinned to one user may not
+# (`honours_read_scope`: their rows carry no user to narrow by, or, as records, are keyed
+# without one), with the reason.
+AUDIENCE_SCOPED_OPS: dict[str, str] = {
+    "live.query": "each call reads only what the audience reads (server.live.app.reach)",
+    "memory.record.history": _RECORDS_FOR_AUDIENCE,
+    "memory.record.query": _RECORDS_FOR_AUDIENCE,
+}
+
+
+def keeps_audience(op_name: str) -> bool:
+    """Whether `op_name` may be served under an audience that narrows the read."""
+    return honours_read_scope(op_name) or op_name in AUDIENCE_SCOPED_OPS
+
+
+def nested_call_served(op_name: str, auth: Any, *, audience: bool) -> bool:
+    """Whether the transports' read-scope step (`gates.read_scope`) would serve a call of
+    `op_name` that a handler makes in this request on its caller's behalf, naming no user,
+    session or scope of its own (a composite read's part). Under an audience that narrows
+    the read (`audience`): an op that keeps its answer to the audience, for a token that
+    reads the whole namespace, since the step refuses every call under one to a token
+    pinned to a user or whose scope does not resolve. Without one: under a read scope
+    below the namespace (one that does not resolve counts), an op that keeps its answer
+    inside it."""
+    if audience:
+        return keeps_audience(op_name) and not token_read_narrowed(auth)
+    return not request_read_narrowed(auth) or honours_read_scope(op_name)

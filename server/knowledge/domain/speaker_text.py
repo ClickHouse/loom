@@ -1,7 +1,7 @@
 """A meeting's or chat's text as a speaker erasure reads and writes it: turns read back
 from a transcript stored with no turn map (or a turnless `section` map), and the text,
-map and title with one person's turns removed (docs/architecture/speaker-erasure.md).
-Pure: no I/O."""
+map and title with one person's turns removed (docs/architecture/speaker-erasure.md), or
+with their turns relabelled for an attribution opt-out. Pure: no I/O."""
 
 from __future__ import annotations
 
@@ -12,8 +12,13 @@ from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
+from server.knowledge.domain import unfurl
 from server.knowledge.domain.discussion import Participant, Turn, TurnMap, normalize_name
-from server.knowledge.domain.transcripts import HEADING_WORDS, is_drive_transcript_markdown
+from server.knowledge.domain.transcripts import (
+    HEADING_WORDS,
+    OPTED_OUT_LABEL,
+    is_drive_transcript_markdown,
+)
 
 PLACEHOLDER = "[A turn was removed]"  # names no one
 NEUTRAL_TITLE = "Meeting · {:%Y-%m-%d %H:%M} UTC"
@@ -76,6 +81,19 @@ class Rewrite:
     turns_removed: int
     participants_removed: int
     retitled: bool
+    # The quoted sections over `text` (`unfurl.rewritten`), None for none: the ones its
+    # write stores.
+    unfurled: unfurl.Sections | None
+
+
+def _quoting(
+    unfurled: unfurl.Sections | None, old: str, new: str
+) -> tuple[str, unfurl.Sections | None]:
+    """`new`, the rewrite of `old`, with the quoted pages only removed turns linked cut,
+    and the sections left (`unfurl.rewritten`); as it is when `old` quotes none."""
+    if unfurled is None:
+        return new, None
+    return unfurl.rewritten(unfurled, old, new)
 
 
 # (start, end, replacement) over the original text; disjoint.
@@ -109,10 +127,15 @@ def _first_words(text: str, turn: Turn) -> str:
 
 
 def _heading_edits(
-    text: str, turns: Sequence[Turn], removed: Collection[int], paras: Sequence[tuple[int, int]]
+    text: str,
+    turns: Sequence[Turn],
+    removed: Collection[int],
+    paras: Sequence[tuple[int, int]],
+    placeholder: str,
 ) -> list[_Edit]:
     """Each section heading over a removed turn, rebuilt from its first kept turn's
-    first words, or the placeholder when the section keeps none."""
+    first words, or the placeholder when the section keeps none (no edit with no
+    placeholder: `_bare_headings` cuts that heading)."""
     headings = [(a, b, m) for a, b in paras if (m := _HEADING.match(text[a:b]))]
     edits: list[_Edit] = []
     for n, (a, b, m) in enumerate(headings):
@@ -121,16 +144,63 @@ def _heading_edits(
         if not any(t.turn_id in removed for t in inside):
             continue
         kept = next((t for t in inside if t.turn_id not in removed), None)
-        words = _first_words(text, kept) if kept is not None else PLACEHOLDER
+        if kept is None and not placeholder:
+            continue
+        words = _first_words(text, kept) if kept is not None else placeholder
         edits.append((a, b, f"# {m.group(1)}–{m.group(2)}: {words}"))
     return edits
 
 
+def _bare_headings(
+    turn_map: TurnMap, removed: Collection[int], paras: Sequence[tuple[int, int]]
+) -> list[tuple[int, int]]:
+    """Each paragraph outside every turn (a section or day heading) whose section, up to
+    the next such paragraph, holds turns and keeps none of them."""
+    out: list[tuple[int, int]] = []
+    heading: tuple[int, int] | None = None
+    turned = kept = False
+    for a, b in paras:
+        inside = turn_map.overlapping(a, b)
+        if inside:
+            turned = True
+            kept = kept or any(t.turn_id not in removed for t in inside)
+            continue
+        if heading is not None and turned and not kept:
+            out.append(heading)
+        heading, turned, kept = (a, b), False, False
+    if heading is not None and turned and not kept:
+        out.append(heading)
+    return out
+
+
+def _cut_edits(text: str, spans: Sequence[tuple[int, int]]) -> list[_Edit]:
+    """`spans` cut out: each run of them (apart by blank space only) goes with the blank
+    space after it, or before it at the end of the text, so no empty paragraph is left."""
+    runs: list[list[int]] = []
+    for start, end in sorted(spans):
+        if runs and not text[runs[-1][1] : start].strip():
+            runs[-1][1] = max(runs[-1][1], end)
+        else:
+            runs.append([start, end])
+    edits: list[_Edit] = []
+    for start, end in runs:
+        after = len(text) - len(text[end:].lstrip())
+        if after < len(text):
+            edits.append((start, after, ""))
+        else:
+            edits.append((len(text[:start].rstrip()), len(text), ""))
+    return edits
+
+
 def _drive_edits(
-    text: str, paras: Sequence[tuple[int, int]], gone: Collection[str], title: str | None
+    text: str,
+    paras: Sequence[tuple[int, int]],
+    gone: Collection[str],
+    title: str | None,
+    empty: str = PLACEHOLDER,
 ) -> list[_Edit]:
-    """A Meet export's Attendees without the removed names, and its title paragraph
-    with the new title."""
+    """A Meet export's Attendees without the removed names (`empty` when none is left),
+    and its title paragraph with the new title."""
     edits: list[_Edit] = []
     if title is not None and _DRIVE_TITLE.fullmatch(text[paras[0][0] : paras[0][1]]):
         edits.append((paras[0][0], paras[0][1], f"## **{title}**"))
@@ -138,8 +208,26 @@ def _drive_edits(
     names = [n.strip() for n in text[a:b].split(",")]
     kept = [n for n in names if n and normalize_name(n) not in gone]
     if len(kept) != len([n for n in names if n]):
-        edits.append((a, b, ", ".join(kept) or PLACEHOLDER))
+        edits.append((a, b, ", ".join(kept) or empty))
     return edits
+
+
+def _mail_head_edits(
+    text: str, head: tuple[int, int], turn_map: TurnMap, gone: Collection[int]
+) -> list[_Edit]:
+    """A mail thread's head line of participants without the removed ones, left out when
+    none is left: the line names each by their address."""
+    # kinds imports this module through its notion kind
+    from server.knowledge.domain.kinds import mail
+
+    a, b = head
+    at = text.find("\n" + mail.PARTICIPANTS_HEAD, a, b)
+    if turn_map.item_type != mail.ITEM_TYPE or at < 0:
+        return []
+    end = text.find("\n", at + 1, b)
+    kept = (p for i, p in enumerate(turn_map.participants) if i not in gone)
+    line = mail.participants_line(kept)
+    return [(at, b if end < 0 else end, "\n" + line if line else "")]
 
 
 def _apply(text: str, edits: Sequence[_Edit]) -> tuple[str, Callable[[int], int | None]]:
@@ -177,6 +265,7 @@ def _remapped(
     moved: Callable[[int], int | None],
     spans: dict[int, int],
     topic: str,
+    placeholder: str,
 ) -> TurnMap:
     index = {
         old: new
@@ -185,6 +274,8 @@ def _remapped(
     turns: list[Turn] = []
     for t in turn_map.turns:
         if t.turn_id in removed:
+            if not placeholder:
+                continue
             start = spans[t.turn_id]
             turns.append(
                 dataclasses.replace(
@@ -193,7 +284,7 @@ def _remapped(
                     speaker_ref=-1,
                     permalink="",
                     char_start=start,
-                    char_end=start + len(PLACEHOLDER),
+                    char_end=start + len(placeholder),
                 )
             )
             continue
@@ -227,40 +318,111 @@ def remove_turns(
     turn_ids: Collection[int],
     participants: Collection[int],
     retitle_at: datetime | None,
+    unfurled: unfurl.Sections | None,
+    placeholder: str = PLACEHOLDER,
 ) -> Rewrite:
     """The text, map and title with the turns `turn_ids` and the participants
-    `participants` (indexes) removed: each removed turn's paragraph reads PLACEHOLDER, a
-    section heading over one is rebuilt from the section's first kept turn, a Meet
-    export's Attendees lose the removed names, and with `retitle_at` the title reads
-    NEUTRAL_TITLE and the topic is cleared. Idempotent on its own output."""
+    `participants` (indexes) removed: each removed turn's paragraph reads `placeholder`,
+    a section heading over one is rebuilt from the section's first kept turn, a Meet
+    export's Attendees and a mail thread's head lose the removed participants, and with
+    `retitle_at` the title reads
+    NEUTRAL_TITLE and the topic is cleared. An empty `placeholder` cuts each removed
+    turn, and each heading whose section keeps no turn, with its blank line, and leaves
+    the removed turns out of the map; the kept turns keep their ids. `unfurled`: the
+    quoted sections of `text`, None for none, always given so that no caller keeps a
+    page by leaving them out; the page of each whose link only removed turns stated is
+    cut, its header and URL with it (`unfurl.rewritten`). Idempotent on its own output."""
     removed = {t.turn_id for t in turn_map.turns if t.turn_id in set(turn_ids)}
     gone = {i for i in participants if 0 <= i < len(turn_map.participants)}
     new_title = NEUTRAL_TITLE.format(retitle_at) if retitle_at is not None else title
     turns = turn_map.turns
-    edits: list[_Edit] = []
-    for i, t in enumerate(turns):
-        if t.turn_id in removed:
-            start, end = _widened(text, turns, i)
-            edits.append((start, end, PLACEHOLDER))
     paras = _paragraphs(text)
-    edits += _heading_edits(text, turns, removed, paras)
+    edits: list[_Edit] = []
+    cuts: list[_Edit] = []
+    if placeholder:
+        for i, t in enumerate(turns):
+            if t.turn_id in removed:
+                start, end = _widened(text, turns, i)
+                edits.append((start, end, placeholder))
+    elif removed:
+        spans = [(t.char_start, t.char_end) for t in turns if t.turn_id in removed]
+        cuts = _cut_edits(text, spans + _bare_headings(turn_map, removed, paras))
+        edits += cuts
+    edits += _heading_edits(text, turns, removed, paras, placeholder)
+    heads: list[_Edit] = []
     if is_drive_transcript_markdown(text):
         names = {normalize_name(turn_map.participants[i].name) for i in gone}
-        edits += _drive_edits(text, paras, names, new_title if retitle_at is not None else None)
+        heads += _drive_edits(text, paras, names, new_title if retitle_at is not None else None)
+    if gone and paras:
+        heads += _mail_head_edits(text, paras[0], turn_map, gone)
+    # a paragraph cut whole takes no edit of its own
+    edits += [e for e in heads if not any(a < e[1] and e[0] < b for a, b, _ in cuts)]
     new_text, moved = _apply(text, edits)
-    spans = {}
+    marks = {}
     for i, t in enumerate(turns):
-        if t.turn_id in removed:
+        if t.turn_id in removed and placeholder:
             at = moved(_widened(text, turns, i)[0])
-            spans[t.turn_id] = 0 if at is None else at
+            marks[t.turn_id] = 0 if at is None else at
     topic = "" if retitle_at is not None else turn_map.topic
+    # The pages follow the turns: cutting one moves no turn.
+    quoted, pages = _quoting(unfurled, text, new_text)
     return Rewrite(
-        text=new_text,
-        turn_map=_remapped(turn_map, removed, gone, moved, spans, topic),
+        text=quoted,
+        turn_map=_remapped(turn_map, removed, gone, moved, marks, topic, placeholder),
         title=new_title,
         turns_removed=sum(1 for t in turns if t.turn_id in removed and t.speaker),
         participants_removed=len(gone),
         retitled=retitle_at is not None,
+        unfurled=pages,
+    )
+
+
+def relabel_turns(
+    text: str,
+    turn_map: TurnMap,
+    title: str,
+    *,
+    turn_ids: Collection[int],
+    participants: Collection[int],
+    unfurled: unfurl.Sections | None,
+    label: str = OPTED_OUT_LABEL,
+) -> Rewrite:
+    """The text and map with the turns `turn_ids` read as `label` and the participants
+    `participants` (indexes) removed: each such turn's leading `<speaker>: ` reads
+    `<label>: `, its speaker is `label` and it is tied to no participant; the other
+    turns keep their participants by their new indexes, and a Meet export's Attendees
+    lose the removed names. The title, the topic and every turn's words are unchanged.
+    `turns_removed` counts the turns relabelled. `unfurled`: the quoted sections of
+    `text`, None for none, moved with it. Idempotent on its own output."""
+    wanted = set(turn_ids)
+    relabelled = {t.turn_id for t in turn_map.turns if t.turn_id in wanted}
+    gone = {i for i in participants if 0 <= i < len(turn_map.participants)}
+    edits: list[_Edit] = []
+    for t in turn_map.turns:
+        head = f"{t.speaker}: "
+        if t.turn_id in relabelled and t.speaker and t.speaker != label:
+            if text.startswith(head, t.char_start):
+                edits.append((t.char_start, t.char_start + len(t.speaker), label))
+    if gone and is_drive_transcript_markdown(text):
+        names = {normalize_name(turn_map.participants[i].name) for i in gone}
+        edits += _drive_edits(text, _paragraphs(text), names, None, label)
+    new_text, moved = _apply(text, edits)
+    remapped = _remapped(turn_map, (), gone, moved, {}, turn_map.topic, "")
+    turns = tuple(
+        dataclasses.replace(t, speaker=label, speaker_ref=-1) if t.turn_id in relabelled else t
+        for t in remapped.turns
+    )
+    quoted, pages = _quoting(unfurled, text, new_text)
+    return Rewrite(
+        text=quoted,
+        turn_map=dataclasses.replace(remapped, turns=turns),
+        title=title,
+        turns_removed=sum(
+            1 for t in turn_map.turns if t.turn_id in relabelled and t.speaker != label
+        ),
+        participants_removed=len(gone),
+        retitled=False,
+        unfurled=pages,
     )
 
 
@@ -277,5 +439,6 @@ __all__ = [
     "Rewrite",
     "neutral_title_time",
     "paragraph_turn_map",
+    "relabel_turns",
     "remove_turns",
 ]

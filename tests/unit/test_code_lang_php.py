@@ -100,7 +100,7 @@ def test_detects_php() -> None:
     assert {qualified_name_class(s.qualified_name) for s in pf.symbols} == {"script"}
     root = parse_php("index.php", b"<?php function boot() {}\n").symbols
     assert [(s.qualified_name, qualified_name_class(s.qualified_name)) for s in root] == [
-        ("root.index::boot", "script")
+        ("/.index::boot", "script")
     ]
 
 
@@ -470,9 +470,9 @@ def test_a_type_or_function_named_in_256_bytes_is_not_read() -> None:
     pf = parse_php("a.php", src.encode())
     # nothing inside a name past the cap is read: no member, no call, no include
     assert [s.qualified_name for s in pf.symbols] == [
-        f"root.a::{fits}",
-        f"root.a::{fits}::m",
-        f"root.a::{fits}",
+        f"/.a::{fits}",
+        f"/.a::{fits}::m",
+        f"/.a::{fits}",
     ]
     assert _sites(pf) == [("a", "bare"), ("d", "bare")]
     assert pf.includes == []
@@ -654,8 +654,8 @@ function money(float $v): string { return sprintf('%.2f', $v); }
     ]
     edges = lane_edges(lang_php, pf)
     assert {(e.from_symbol_id, e.from_qualified_name, e.to_qualified_name) for e in edges} == {
-        (file_symbol_id("bootstrap.php"), "bootstrap.php", "root.bootstrap::build"),
-        (file_symbol_id("bootstrap.php"), "bootstrap.php", "root.bootstrap::money"),
+        (file_symbol_id("bootstrap.php"), "bootstrap.php", "/.bootstrap::build"),
+        (file_symbol_id("bootstrap.php"), "bootstrap.php", "/.bootstrap::money"),
     }
 
 

@@ -6,7 +6,8 @@
 // to do, when it ended and what the agent said last; they never say which
 // memories the agent relied on (memories_used stays the agent's own report
 // through run.complete): a guess there would poison the signal the ledger
-// exists to clean.
+// exists to clean. What they judge from the agent's commands goes under its own
+// name, memories_likely_used, which ranks nothing (lib/likely-used.mjs).
 
 import os from "node:os";
 import path from "node:path";
@@ -22,8 +23,10 @@ import {
   runPrefixFor,
 } from "./loom-client.mjs";
 import { OFF_GOAL } from "./off-record-gate.mjs";
+import { recallLabels } from "./recall-labels.mjs";
 import { readNamespaceState, readRecording } from "./recording.mjs";
 import { presenceFor } from "./run-presence.mjs";
+import { sessionParent } from "./session-lineage.mjs";
 import { applyPromptSwitch, stripSwitch } from "./session-switches.mjs";
 import { readPrivateFile, readSessionState, sessionStatePath, touchPrivateFile, writeJsonFile } from "./tmp-state.mjs";
 
@@ -75,6 +78,34 @@ export function sessionRunId(sessionId, { tmp = os.tmpdir(), client = hookClient
   return typeof stored === "string" && RUN_ID_RE.test(stored) ? stored : runIdFor(sessionId, client);
 }
 
+/** The run a session's begin continues (`parent_run`), so the reads that run
+ *  recorded are this run's too: for a resumed session, a resumed fork's
+ *  included, the run its earlier begin answered (endedRunOf), which already
+ *  continues any run before it; else, for a fork, the run of the session it was
+ *  made from, as its record names it, by the id that session's begin answered,
+ *  else the one derived from it. "" for a new session, and where that run is
+ *  the id this begin asks for (a compaction keeps its run, and a resume asking
+ *  the same id opens that run again). Where the earlier begin was answered the
+ *  server's own id for the one asked, derived from the session, the resume is
+ *  answered that run again: the link names the run itself (`parent_is_self`),
+ *  and the begin goes again without it (loom-run.mjs). */
+export function parentRunOf(sessionId, { tmp = os.tmpdir(), client = hookClient(), env = process.env } = {}) {
+  const own = runIdFor(sessionId, client);
+  const ended = endedRunOf(sessionId, tmp);
+  if (ended && ended !== own) return ended;
+  const parent = sessionParent(sessionId, { env });
+  const run = parent ? sessionRunId(parent, { tmp, client }) : "";
+  return run && run !== own ? run : "";
+}
+
+/** The run a session's SessionEnd closed, which a resume of the session begins
+ *  after: the id kept in its run state, no longer begun (a resumed session's
+ *  first prompt keeps it beside the begin it asks); "" for none. */
+function endedRunOf(sessionId, tmp) {
+  const state = readRunState(sessionId, tmp);
+  return !state.begun && typeof state.run_id === "string" && RUN_ID_RE.test(state.run_id) ? state.run_id : "";
+}
+
 /** The subagent that made a call, as a run's report names it: its id whole,
  *  or "" when redaction would change it or it is too long to send whole. */
 export function subagentOf(id) {
@@ -109,6 +140,7 @@ function beginBodyFor(scope, payload, text, view) {
       ...(scope.repo ? { repo_id: scope.repo.id, repo_slug: scope.repo.slug } : {}),
       cwd: String(payload.cwd || ""),
       tags: scope.tags || [],
+      ...recallLabels(process.env, payload.session_id),
     },
   };
 }
@@ -205,10 +237,11 @@ export function promptHookWired(client) {
  * of it got no final answer. A begin may commit before its answer arrives,
  * so `body` is the first one kept, which every retry re-sends, marked for
  * `view` (`markedBegin`). Null when the session's run is begun or refused.
- * `scopeOf` is called only for a first body.
+ * `scopeOf` is called only for a first body. A resumed session's prompt asks
+ * again, so the mark of an end that asked it with no answer (`ended`) goes.
  */
 export function keepRunBegin(payload, scopeOf, { tmp = os.tmpdir(), now = Date.now(), view = null } = {}) {
-  const prior = readRunState(payload.session_id, tmp);
+  const { ended: _ended, ...prior } = readRunState(payload.session_id, tmp);
   if (prior.begun || prior.refused) return null;
   const body =
     prior.attempted && prior.body
@@ -245,7 +278,8 @@ export function retainFor(env = process.env) {
  *  keys and no `extras`; any other carries which store it saved to,
  *  `storeWrites` (lib/store-writes.mjs's storeWritesAtEnd, which the caller
  *  loads so that this module's other importers do not), and the fields of
- *  `extras` (the session's checks and commits). */
+ *  `extras` (the session's checks, commits and likely used keys), of which `recall`
+ *  (lib/recall-gate.mjs's recallRecord) goes in the metadata. */
 export function completeBody(
   scope,
   payload,
@@ -267,13 +301,14 @@ export function completeBody(
     outcome: "none",
     metadata: { session_end_reason: String(payload.reason || "") },
   };
+  const { recall, ...fields } = extras;
   const retain = retainFor(env);
   if (retain) body.retain = retain;
   if (view?.off || view?.everOff) {
     body.metadata.off_record = true;
     body.metadata.off_record_spans = view.spans.length;
-  } else if (storeWrites) {
-    body.metadata.store_writes = storeWrites;
+  } else {
+    Object.assign(body.metadata, storeWrites && { store_writes: storeWrites }, recall);
   }
   if (view?.off) {
     body.final_response = "";
@@ -283,7 +318,7 @@ export function completeBody(
   // memories_used, which is the agent's own reliance label.
   const recalled = [...new Set((recalledKeys || []).map((k) => String(k || "").trim()).filter(Boolean))];
   if (recalled.length) body.recalled_keys = recalled.slice(0, 500);
-  return { ...body, ...extras };
+  return { ...body, ...fields };
 }
 
 // --- recalled-key stash ---------------------------------
@@ -312,24 +347,27 @@ export function appendRecalledStash(sessionId, keys, tmp = os.tmpdir()) {
   return merged.length;
 }
 
-/** The memory keys a Loom tool result served, whatever the envelope: a
- *  loom_search structured payload (`memory.results[].memory_key`), a
- *  memory.get result (`memory_key` when found), or a bare results list. */
-export function servedMemoryKeys(body) {
-  const out = [];
-  const take = (rows) => {
-    if (!Array.isArray(rows)) return;
-    for (const r of rows) {
-      const k = r && typeof r === "object" ? r.memory_key : null;
-      if (typeof k === "string" && k && !k.startsWith("chunk:")) out.push(k);
-    }
-  };
-  if (!body || typeof body !== "object") return out;
+/** The memories a Loom tool result served, whatever the envelope: the rows of a
+ *  loom_search structured payload or of a bare results list, the person's private
+ *  notes beside them (`private: true`), or a memory.get result when found. */
+export function servedMemoryRows(body) {
+  if (!body || typeof body !== "object") return [];
   const b = body.structuredContent && typeof body.structuredContent === "object" ? body.structuredContent : body;
-  take(b.memory && b.memory.results);
-  take(b.results);
-  if (b.found && typeof b.memory_key === "string" && b.memory_key) out.push(b.memory_key);
-  return [...new Set(out)];
+  const lists = [b.memory?.results, b.memory?.private_results, b.results, b.private_results];
+  return [...lists.filter(Array.isArray).flat(), ...(b.found ? [b] : [])].filter(
+    (row) => typeof row?.memory_key === "string" && row.memory_key && !row.memory_key.startsWith("chunk:"),
+  );
+}
+
+/** Whether a run may name the served memory `row`: not a per-item decision
+ *  (`access: per_item`), which only the people its item's list admits may read, while every
+ *  viewer of the namespace reads the run. */
+export const runMayName = (row) => row.access !== "per_item";
+
+/** The keys of those memories that the run may name, less the private notes'. */
+export function servedMemoryKeys(body) {
+  const rows = servedMemoryRows(body).filter((row) => !row.private && runMayName(row));
+  return [...new Set(rows.map((row) => row.memory_key))];
 }
 
 /** The last assistant text block in transcript JSONL objects; "" when none.

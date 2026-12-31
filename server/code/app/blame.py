@@ -39,6 +39,7 @@ from datetime import UTC, datetime
 from typing import Any, cast
 
 from server.code.api.models_history import CodeBlameRangeOutput
+from server.code.app import closing
 from server.code.app import search_fanout as fanout
 from server.code.app.common import (
     new_trace_run_id,
@@ -53,8 +54,9 @@ from server.code.domain.index import blame_introduced as intro
 from server.code.domain.index import blame_range as br
 from server.code.domain.index import symbol_history as sh
 from server.code.domain.index.compiler_tiers import state_value
+from server.code.domain.index.git_history import git_lines, unix_time
 from server.code.store.index import CodeRepo
-from server.core.ttl_cache import TtlCache
+from server.core.ttl_cache import ENTRY_LIFE_MAX_S, TtlCache
 from server.observability import degradations
 from server.settings import settings
 from server.tracker.domain import bisect as bi
@@ -74,9 +76,10 @@ _CACHE: TtlCache[tuple[Any, ...], Any] = TtlCache(
 # far for that base. History does not change, so a narrower window is derived from
 # it in memory (`br.subgraph`) and a newer tip adds only its own commits.
 # Four bases are held at once (each a graph of up to `code_blame_max_graph_commits` commits);
-# a caller's good_version picks the base, so the least recently used one is dropped.
+# a caller's good_version picks the base, so the least recently used one is dropped. A
+# graph holds commit subjects, so its TTL is the server caches' erasure bound.
 _WIDE: TtlCache[tuple[str, str], tuple[str, br.WindowGraph]] = TtlCache(
-    math.inf, name="code.blame_wide", maxsize=4
+    ENTRY_LIFE_MAX_S, name="code.blame_wide", maxsize=4
 )
 # One build per (git_dir, base) at a time: concurrent ranges of one bisect (same
 # base, same parent) wait for the first instead of each walking history. A lock dropped
@@ -322,10 +325,12 @@ async def _resolve_window(
         degradations.partial("git_mirror", "window_unread", e)
         w.error = "window commits unread"
         return w
-    pairs = [ln.split() for ln in times.splitlines()]
-    by_sha = {p[0]: int(p[1]) for p in pairs if len(p) == 2}
+    # A commit whose time is no Unix time is left out, as one git did not list.
+    pairs = [line.partition(" ") for line in git_lines(times)]
+    by_sha = {sha: when for sha, _, text in pairs if (when := unix_time(text)) is not None}
     w.from_time, w.to_time = by_sha.get(w.base_sha, 0), by_sha.get(w.to_sha, 0)
-    w.ok = bool(w.base_sha and w.to_time)
+    # Both ends dated: a base with no time would start the ledger's read at the epoch.
+    w.ok = bool(w.to_time) and w.base_sha in by_sha
     if not w.ok:
         w.error = "window commits unread"
     return w
@@ -445,12 +450,20 @@ async def _blame_leg(git_dir: str, path: str, w: Window, start: int, end: int) -
 
 
 async def _ledger_leg(
-    repo: CodeRepo, org: str, ns: str, siblings: list[Any], path: str, w: Window
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    siblings: list[Any],
+    path: str,
+    w: Window,
+    *,
+    closure: bool = False,
 ) -> tuple[list[dict[str, Any]], bool, list[dict[str, str]]]:
     """(rows, ok, skipped): ledger rows from this namespace and from the mirror's trunk
     namespace (a release-branch namespace holds its own backports only; the trunk entry
-    holds the PR record), merged by PR number. The transport gated only `ns`, so the
-    trunk is read only when the caller may read it, and named in `skipped` otherwise."""
+    holds the PR record), merged by PR number, with `closure` each with the issues it
+    closes in its own namespace. The transport gated only `ns`, so the trunk is read only
+    when the caller may read it, and named in `skipped` otherwise."""
     from server.code.domain.index.repos import trunk_entry
 
     namespaces = [ns]
@@ -463,23 +476,18 @@ async def _ledger_leg(
         namespaces.extend(readable)
     since = datetime.fromtimestamp(w.from_time, tz=UTC).replace(tzinfo=None)
     until = datetime.fromtimestamp(w.to_time, tz=UTC).replace(tzinfo=None)
+
     # Each namespace's rows must name its own branch (a backport filed under the master
     # namespace is not a master candidate).
-    results = await asyncio.gather(
-        *(
-            repo.pr_history_in_window(
-                org,
-                n,
-                path,
-                since=since,
-                until=until,
-                limit=_LEDGER_LIMIT,
-                branch=branch_of.get(n, ""),
-            )
-            for n in namespaces
-        ),
-        return_exceptions=True,
-    )
+    async def read(n: str) -> list[dict[str, Any]]:
+        rows = await repo.pr_history_in_window(
+            org, n, path, since=since, until=until, limit=_LEDGER_LIMIT, branch=branch_of.get(n, "")
+        )
+        if closure:
+            await closing.attach(org, n, rows)
+        return rows
+
+    results = await asyncio.gather(*(read(n) for n in namespaces), return_exceptions=True)
     rows: list[dict[str, Any]] = []
     ok = True
     for res in results:
@@ -699,10 +707,7 @@ async def _introduced_stage(
     out.last_touched = _order_view(candidates)
     span = (int(out.symbol.get("start_line") or rng[0]), int(out.symbol.get("end_line") or rng[1]))
     bodies = {int(r.get("pr_number") or 0): str(r.get("body_excerpt") or "") for r in ledger_rows}
-    linked = {
-        int(r.get("pr_number") or 0): [int(x) for x in (r.get("linked_issues") or []) if int(x) > 0]
-        for r in ledger_rows
-    }
+    linked = {int(r.get("pr_number") or 0): list(r.get("linked_issues") or ()) for r in ledger_rows}
     words = intro.behaviour_words(mentions)
     span_prs = {
         int(c.get("pr_number") or 0)
@@ -821,7 +826,7 @@ async def handle_code_blame_range(input: Any, *, lines_only: bool = False) -> An
             points,
             (sym, comments),
         ) = await asyncio.gather(
-            _ledger_leg(repo, org, ns, siblings, path, w),
+            _ledger_leg(repo, org, ns, siblings, path, w, closure=introduced),
             _blame_leg(git_dir, path, w, start, end),
             _indexed(repo, org, ns, path),
             _no_points() if lines_only else _branch_points(git_dir, "release_points_unread"),

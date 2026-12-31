@@ -15,6 +15,8 @@ import pytest
 from server.clients import _http, _vendor
 from server.core.capped_body import read_capped
 
+pytestmark = pytest.mark.usefixtures("draw_scope")
+
 URL = "https://vendor.example/v1/thing"
 SECRET = "doc-title-from-the-body"
 
@@ -52,6 +54,18 @@ def _google_reason(reason: str) -> dict[str, Any]:
         ),
         (
             403,
+            _google_reason("insufficientFilePermissions"),
+            _vendor.CredentialRefused,
+            "thing: http_403",
+        ),
+        (
+            403,
+            _google_reason("exportSizeLimitExceeded"),
+            _vendor.TooLarge,
+            "thing: export_too_large",
+        ),
+        (
+            403,
             {"code": "restricted_resource", "message": SECRET},
             _vendor.CredentialRefused,
             "thing: http_403",
@@ -68,6 +82,28 @@ def test_an_error_answer_maps_to_its_error_without_the_body(
     with pytest.raises(raised, match=f"^{re.escape(text)}$") as caught:
         _vendor.raise_for_status(httpx.Response(status, json=body), "thing")
     assert caught.value.status == status
+    assert SECRET not in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    ("answer", "code"),
+    [
+        (httpx.Response(404, json={"code": 3301, "message": SECRET}), 3301),
+        (httpx.Response(400, json={"code": 1010, "message": SECRET}), 1010),
+        (httpx.Response(429, json={"code": 429}), 429),
+        (httpx.Response(404, json={"code": "3301"}), None),  # not an integer
+        (httpx.Response(404, json={"code": True}), None),
+        (httpx.Response(404, json=[3301]), None),
+        (httpx.Response(404, text="not json"), None),
+        (httpx.Response(404), None),
+    ],
+)
+def test_an_error_carries_its_body_s_integer_code_alone(
+    answer: httpx.Response, code: int | None
+) -> None:
+    with pytest.raises(_vendor.VendorError) as caught:
+        _vendor.raise_for_status(answer, "thing")
+    assert caught.value.error_code == code
     assert SECRET not in str(caught.value)
 
 
@@ -237,6 +273,10 @@ def test_a_capped_get_reads_the_error_body_to_tell_a_rate_limit_from_a_refusal()
     refused = _client(_answer(403, _google_reason("cannotDownloadFile")))
     with pytest.raises(_vendor.CredentialRefused, match="^download: http_403$"):
         asyncio.run(_vendor.get_capped(refused, URL, "tok", "download", max_bytes=10))
+    # An export past the store's own limit is too large, not a refused credential.
+    over = _client(_answer(403, _google_reason("exportSizeLimitExceeded")))
+    with pytest.raises(_vendor.TooLarge, match="^export: export_too_large$"):
+        asyncio.run(_vendor.get_capped(over, URL, "tok", "export", max_bytes=10))
 
 
 def test_a_capped_get_without_a_token_sends_no_authorization() -> None:

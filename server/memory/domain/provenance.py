@@ -4,7 +4,7 @@ Two columns on `loom.memory`, stamped by the server on every
 write and never taken from the request body:
 
 * `actor` — `human:<subject>` or `process:<subject>`, the kind decided by the
-  token (`memory.domain.trust.actor_for`), exactly as memory.verify already does.
+  token (`core.principals.actor_for`), exactly as memory.verify already does.
   A worker whose rows a read must tell from any caller's writes as its own kind
   (`worker:structured-profile`). Empty only when no auth context exists (dev mode,
   internal workers that pass no fallback).
@@ -26,12 +26,14 @@ otherwise dropped before the row.
 from __future__ import annotations
 
 import uuid
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import Final, Literal, NamedTuple, TypeGuard, get_args
+from typing import Any, Final, Literal, NamedTuple, TypeGuard, get_args
 
+from server.core.document_formats import MAIL_FORMAT
 from server.core.errors import ValidationError
+from server.core.ifc import UNKNOWN, UNTRUSTED_CLASSES, copied_class
 from server.memory.domain.delete_marks import AMEND_TRACE, trace_body
 
 SOURCE_CLASSES: Final[frozenset[str]] = frozenset(
@@ -47,6 +49,127 @@ CALLER_DECLARABLE: Final[frozenset[str]] = frozenset(get_args(DeclaredSourceClas
 def is_declarable(source_class: str) -> TypeGuard[DeclaredSourceClass]:
     return source_class in CALLER_DECLARABLE
 
+
+def fenced_class(stored: str) -> str:
+    """The class a read names so the fence can read a record: `stored` when it is one of
+    `SOURCE_CLASSES`, else `imported`, so a row written before rows stored a class, or
+    one a read names `unknown`, is fenced as copied text."""
+    return stored if stored in SOURCE_CLASSES else "imported"
+
+
+def copied_of(*stored: str) -> str:
+    """The class text built from records of the `stored` classes is served under, the
+    copied class only (`ifc.copied_class`): `imported` when one of them names it or no
+    known class (`fenced_class`), else `external` when one names it, else '' (every one
+    was written in Loom, or there is none)."""
+    copied = {copied_class(fenced_class(s)) for s in stored} - {""}
+    return "imported" if "imported" in copied else "external" if copied else ""
+
+
+def copied_with(record_class: str, named: str) -> str:
+    """The copied class (`copied_of`) of the class a record stores (`record_class`) and of
+    the one an item served with that record's text names (`named`), where it names one:
+    an item's '' adds no class, where a stored '' is read as copied."""
+    return copied_of(record_class, *([named] if named else ()))
+
+
+def names_class(named: Any) -> bool:
+    """Whether a served item names a class of its own: a string that is not empty and not
+    `unknown` (`ifc.UNKNOWN`), which a label names for a row that stores no class."""
+    return isinstance(named, str) and bool(named) and named != UNKNOWN
+
+
+def names_copied(named: Any, *, unnamed: bool = False) -> bool:
+    """Whether a served item that names the class `named` is read as text copied from
+    outside Loom. One that names none (`names_class`) is answered by `unnamed`: False for
+    a reader of an item whose `''` names text of Loom's own (a memory hit, a stack entry,
+    a decision row), True for a reader of a stored row or a knowledge passage, whose `''`
+    names no class, and for the prompt fence whether the record that holds the item is
+    copied. Any other string is read as a read names it (`copied_of`), so a class this
+    build does not know is copied."""
+    if not names_class(named):
+        return unnamed
+    return bool(copied_of(named))
+
+
+# The memory hits whose `source_class` names only the copied class of the text they
+# repeat, '' for Loom's own text: a chunk and the neighbour served beside it, a session
+# digest, an entity summary and a current-state observation (`chunk_class`,
+# `summary_sources._classed`), and a governed definition (`definitions._name_class`),
+# which no `source` marks. Any other hit's '' names no class (a row that stores none, a
+# computed date interval) and is read as copied text; a record hit names the class its
+# typed record is read by (`fenced_class`).
+COPIED_FORM_SOURCES: Final[frozenset[str]] = frozenset(
+    {"chunk", "summary", "entity_summary", "observation"}
+)
+
+
+def hit_class(hit: Any) -> str | None:
+    """The class a memory hit adds to text built from it, as `copied_of` reads it: the
+    `source_class` it names, or None for a hit that names only a copied class (of
+    `COPIED_FORM_SOURCES` by its `source`, or `governed`) and names none, its text being
+    Loom's own."""
+    stored = str(getattr(hit, "source_class", "") or "")
+    copied_form = str(getattr(hit, "source", "") or "") in COPIED_FORM_SOURCES or bool(
+        getattr(hit, "governed", False)
+    )
+    return None if copied_form and not stored else stored
+
+
+def hits_copied_class(hits: Iterable[Any]) -> str:
+    """The copied class of text built from memory `hits` (`copied_of` over `hit_class`):
+    '' when every one is Loom's own text, or there is none."""
+    return copied_of(*(c for h in hits if (c := hit_class(h)) is not None))
+
+
+# The classes strictest first: copied text, named `imported` over `external` as
+# `copied_of` names a mix (both are fenced alike), a model's inference over memories,
+# what a model lifted from a conversation, what Loom observed, and what a writer stated.
+_STRICTEST_FIRST: Final = ("imported", "external", "derived", "extracted", "observed", "asserted")
+
+
+def strictest_of(own: str, *others: str) -> str:
+    """The class text a write of class `own` builds with text of the `others` classes is
+    stored with: the strictest of them (`_STRICTEST_FIRST`), a class that is none of
+    `SOURCE_CLASSES` read as `imported` (`fenced_class`), so text kept from a copied
+    record stays copied and text kept from a model's inference is not stored as Loom's
+    own statement."""
+    classes = {fenced_class(c) for c in (own, *others)}
+    return next(c for c in _STRICTEST_FIRST if c in classes)
+
+
+def stricter_class(declared: str, held: str) -> str:
+    """The stricter of the class a write declares and the class the live document holds
+    (`strictest_of`). A class Loom does not know is read as copied text (`fenced_class`)
+    and names none: beside a copied class the other side names, that class is stored,
+    so the text stays fenced and is `imported` only where a writer said so; beside any
+    other class it stays as it is stored, a write that declares no copied class saying
+    nothing of where that text came from."""
+    unknown = next((c for c in (held, declared) if fenced_class(c) != c), None)
+    if unknown is None:
+        return strictest_of(declared, held)
+    return next((c for c in (declared, held) if c in UNTRUSTED_CLASSES), unknown)
+
+
+def kept_text_class(own: str, held: str) -> str:
+    """The class a write that would store `own` stores when its text is the text of a
+    live document that holds `held`: the stricter of the two (`stricter_class`) when
+    either is a copied class or the document holds none Loom knows (`copied_of`), so
+    kept copied text stays copied and a copied class the document names is never
+    weakened; else `own`."""
+    return stricter_class(own, held) if copied_of(own, held) else own
+
+
+# The mark of an OKF import (`loom import`). It starts the `source_trace` of every row
+# the import writes (`okf:<the concept's path in the bundle>`), the `source_url` of
+# every raw chunk it writes (`okf:<the chunk's file>`), and the tags it adds to a row,
+# such as `okf:type:<type>` and `okf:verified_by:<actor>`.
+OKF_TRACE_PREFIX: Final = "okf:"
+
+# A source some stored chunks carry from an evidence import of a chunk sent with none;
+# `memory.import_evidence` stores `okf:import` there (`okf_evidence.imported_trace`). It is
+# no `okf:` mark (`is_okf_trace`), but the chunk it names was imported.
+OKF_IMPORT_SOURCE: Final = "okf-import"
 
 # source_trace conventions already in the data → class.
 _TRACE_PREFIXES: Final[tuple[tuple[str, str], ...]] = (
@@ -68,7 +191,7 @@ _TRACE_PREFIXES: Final[tuple[tuple[str, str], ...]] = (
     ("memory.consolidate", "derived"),
     ("profile.fold", "derived"),
     ("reflection:", "derived"),
-    ("okf:", "imported"),
+    (OKF_TRACE_PREFIX, "imported"),
     ("curated_doc://", "imported"),
 )
 
@@ -81,7 +204,7 @@ _REF_MAX_CHARS = 512
 
 # The kinds whose references a read can look up.
 LOOKUP_KINDS: Final[frozenset[str]] = frozenset(
-    {"conversation", "learning", "run", "contrast", "document"}
+    {"conversation", "learning", "run", "contrast", "document", "memory"}
 )
 # What a read of a stated source answers; "" when the state could not be read.
 SourceState = Literal["readable", "unavailable", "none", "not_recorded", ""]
@@ -118,6 +241,21 @@ def _contrast_refs(text: str) -> tuple[str, ...]:
     return refs if all(r and r != "-" for r in refs) else ()
 
 
+def _states_memory(trace: str) -> bool:
+    """Whether `trace` states a memory of another namespace its writer took the text from,
+    `memory:<namespace>/<key>`: `memory:` then a namespace, so an app's `memory://` address
+    is no memory source."""
+    return trace.startswith("memory:") and trace[7:8] not in ("", "/")
+
+
+def _memory_ref(text: str) -> str:
+    """`<namespace>/<key>` as a reference: '' unless both are named. A namespace name holds
+    no `/`, so the key is everything after the first one."""
+    ref = _ref(text)
+    namespace, _, key = ref.partition("/")
+    return ref if namespace and key else ""
+
+
 def _document_refs(text: str) -> tuple[str, ...]:
     """The address of `<address>#<heading>`: the text up to the first `#`."""
     address = _ref(text.partition("#")[0])
@@ -147,6 +285,9 @@ def classify_trace(source_trace: str) -> TraceSource:
         return TraceSource("contrast", _contrast_refs(s.removeprefix("contrast:")))
     if s.startswith("curated_doc://"):
         return TraceSource("document", _document_refs(s.removeprefix("curated_doc://")))
+    if _states_memory(s):
+        ref = _memory_ref(s.removeprefix("memory:"))
+        return TraceSource("memory", (ref,) if ref else ())
     if s.startswith(("extract:", "pipeline:set_from_messages")):
         return TraceSource("extracted", ())
     if s.startswith("observe"):
@@ -190,6 +331,11 @@ pipeline_session_owner_var: ContextVar[str] = ContextVar("loom_pipeline_session_
 EXTRACTION_WORKER_ACTOR: Final = "process:extraction-worker"
 # The opener of every correction the curator's pass prepares.
 CURATOR_ACTOR: Final = "process:curator"
+# The suggestion pass's own principal when a job names no enqueuer.
+LINK_SUGGESTIONS_ACTOR: Final = "process:link-suggestions-worker"
+# The writer of the review drafts a person's `wrong` label on an assistant answer files;
+# each draft names the labeler as its reporter.
+ANSWER_FEEDBACK_ACTOR: Final = "process:answer-feedback"
 
 
 @contextmanager
@@ -224,23 +370,51 @@ def cli_actor(command: str) -> str:
 # pipeline, never a principal. A model call for such a row is made for the row's namespace
 # (server/llm/identity.py), not for the pipeline. Every `process:<name>` literal under
 # server/ is one of these, or a `loom` command's (tests/unit/test_model_call_writers.py).
+# A source's identity stream, which records the source's users as entity records.
+IDENTITY_STREAM_ACTOR: Final = "process:identity-stream"
+# An entity catalogue's refresh, which records a live operation's rows as entity records.
+ENTITY_CATALOG_ACTOR: Final = "process:entity-catalog"
 PIPELINE_ACTORS: Final = frozenset(
     {
+        IDENTITY_STREAM_ACTOR,
+        ENTITY_CATALOG_ACTOR,
         "process:memory_refusal",
         "process:session_contrast",
+        # The rewrite of the stored meeting maps a namespace's attribution opt-out names.
+        "process:attribution-opt-out",
+        # The online answer judge's rows (`answer_judge.JUDGE_ACTOR`).
+        "process:answer-judge",
+        ANSWER_FEEDBACK_ACTOR,
         EXTRACTION_WORKER_ACTOR,
+        "process:boot-copy",
         "process:budget_warning",
         "process:capture_review",
+        "process:code-vector-index",
         "process:code_coverage_notify",
+        # The code-repos refresher's decision of a branch's inheritance.
+        "process:code_inheritance",
         "process:code_rename",
         "process:consolidation",
+        "process:conversations-vector-index",
         "process:copy-rule-runs",
         CURATOR_ACTOR,
         "process:embedding-rebuild",
+        "process:entities-vector-index",
+        # The alias rows an entity address decision owns, and the suggestion rows it settles.
+        "process:entity-decision",
+        # The entity suggestion pass's suggestion rows.
+        "process:entity-resolution",
         "process:erasure",
+        # The rewrite of a document whose held value an admin released or purged.
+        "process:held-values",
         "process:knowledge-chunk-terms",
         "process:knowledge-vector-index",
         "process:knowledge-write",
+        # The label upkeep worker's summary entries (`label_upkeep.ACTOR`).
+        "process:label-upkeep",
+        LINK_SUGGESTIONS_ACTOR,
+        # The live_registration_check worker's notice of a refused live source.
+        "process:live_check",
         "process:loom",
         # The decision_cascade worker's review leg (`decision_review.RECONCILE_ACTOR`).
         "process:loom-review-reconcile",
@@ -248,6 +422,7 @@ PIPELINE_ACTORS: Final = frozenset(
         "process:memory-refusals",
         "process:memory-vector-index",
         "process:namespace_reminder",
+        "process:other-vector-index",
         "process:period_digest",
         "process:proposal_policy",
         "process:session_brief",
@@ -255,6 +430,7 @@ PIPELINE_ACTORS: Final = frozenset(
         "process:task_lease_sweep",
         "process:tracker-github-feed",
         "process:tracker-linear-feed",
+        "process:tracker-vector-index",
         "process:user_corrections",
     }
 )
@@ -265,15 +441,45 @@ def is_pipeline_actor(actor: str) -> bool:
     return actor in PIPELINE_ACTORS or actor.startswith(CLI_ACTOR_PREFIX)
 
 
+def _class_body(source_trace: str) -> str:
+    """The part of `source_trace` its class is read from: behind an `amend:` or a set-aside
+    prefix."""
+    return trace_body(source_trace).strip().removeprefix(AMEND_TRACE).strip()
+
+
+def _class_prefix(s: str) -> tuple[str, str]:
+    """The entry of `_TRACE_PREFIXES` that `s`, a `_class_body`, starts with; two '' for
+    none."""
+    return next((entry for entry in _TRACE_PREFIXES if s.startswith(entry[0])), ("", ""))
+
+
 def class_from_trace(source_trace: str) -> str:
     """Class implied by a source_trace convention, or '' when it says nothing. The
     trace of a bounded correction is read behind its `amend:` prefix, and that of a
     set-aside version (a moved set-aside decision's) behind memory.set_aside's."""
-    s = trace_body(source_trace).strip().removeprefix(AMEND_TRACE).strip()
-    for prefix, cls in _TRACE_PREFIXES:
-        if s.startswith(prefix):
-            return cls
-    return ""
+    s = _class_body(source_trace)
+    if s == OKF_IMPORT_SOURCE:
+        return "imported"
+    _, cls = _class_prefix(s)
+    return cls or ("imported" if _states_memory(s) else "")
+
+
+def class_marker(source_trace: str) -> str:
+    """The prefix of `source_trace` that implies its class, without what the trace names;
+    '' for a trace that implies none by its prefix."""
+    return _class_prefix(_class_body(source_trace))[0]
+
+
+def is_okf_trace(source_trace: str | None) -> bool:
+    """Whether `source_trace` is an OKF import's: its body starts with `OKF_TRACE_PREFIX`,
+    behind a set-aside prefix and before a move marker. The trace of another import, such
+    as a curated document's, is not one."""
+    return trace_body(source_trace).startswith(OKF_TRACE_PREFIX)
+
+
+# The formats a file is ingested as whose text is other people's words as received, never
+# the uploader's own statement: a mail upload's threads hold every sender's messages.
+IMPORTED_FORMATS: Final[frozenset[str]] = frozenset({MAIL_FORMAT})
 
 
 def source_class_for(
@@ -281,12 +487,14 @@ def source_class_for(
     default: str,
     requested: str | None = None,
     source_trace: str = "",
+    ingested_format: str = "",
 ) -> str:
     """Decide the stored class for one write.
 
     Precedence: a caller-declared downgrade (`external` / `imported` / `derived`) wins;
-    then the class the source_trace convention implies; then the operation's
-    default. Any other requested value is a 422 — the body may not promote.
+    then the class the source_trace convention implies; then `imported` for a file
+    ingested as one of `IMPORTED_FORMATS`; then the operation's default. Any other
+    requested value is a 422 — the body may not promote.
     """
     req = (requested or "").strip()
     if req:
@@ -301,6 +509,8 @@ def source_class_for(
     implied = class_from_trace(source_trace)
     if implied:
         return implied
+    if ingested_format in IMPORTED_FORMATS:
+        return "imported"
     if default not in SOURCE_CLASSES:
         raise ValueError(f"bad default source_class {default!r}")
     return default
@@ -318,3 +528,18 @@ def repo_from_tags(tags: Iterable[str]) -> str:
         if text.startswith(REPO_TAG_PREFIX) and len(text) > len(REPO_TAG_PREFIX):
             return text[len(REPO_TAG_PREFIX) :]
     return ""
+
+
+def chunk_class(*chunks: Mapping[str, Any]) -> str:
+    """The class the text of verbatim chunks is served under, each chunk a row of a chunk
+    statement: the strictest (`copied_of`) of the classes its parent key's live rows store
+    (`parent_classes`), since a chunk is cut from a memory's value or from the messages its
+    memories were extracted from, and of the class its own trace (`source_url`) implies
+    (`class_from_trace`, such as an OKF import's `okf:<file>`); a trace that implies none
+    adds none. `imported` when the read found no live row of a chunk's parent, so a chunk
+    no readable memory stands behind is fenced as copied text."""
+    parents = [list(c.get("parent_classes") or ()) for c in chunks]
+    if not parents or not all(parents):
+        return "imported"
+    traced = [t for c in chunks if (t := class_from_trace(str(c.get("source_url") or "")))]
+    return copied_of(*(stored for classes in parents for stored in classes), *traced)

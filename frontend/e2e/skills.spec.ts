@@ -1,6 +1,6 @@
 import { expect, test, type Page, type Route } from "@playwright/test";
 import { violations } from "./axe";
-import { installApi, isRecord, NAMESPACE, type InstallOptions } from "./fixtures";
+import { installApi, isRecord, mineAs, NAMESPACE, posted, type InstallOptions } from "./fixtures";
 
 // A skill written on the Skills page: a new skill is saved as a draft, is in the list its
 // author returns to, reopens with its text, and is deleted; a draft is saved with a note
@@ -15,6 +15,8 @@ const DECIDED_AT = "2026-09-20 11:00:00";
 const SHA = "d".repeat(64);
 /** The line a session's context lists the skill by, as the server cuts it. */
 const LINE = `- ${NAMESPACE}/deploy-notes: How this team deploys.`;
+/** The coverage of a skill list that read every namespace of the caller. */
+const SEARCHED = { legs: [{ leg: "skills", state: "searched" }], summary: "Searched skills." };
 
 interface Held {
   name: string;
@@ -28,6 +30,7 @@ interface Held {
   history: { act: string; revision: number; actor: string; at: string }[];
   /** The operations the revision named when it was saved, as a read answers them. */
   operations?: Record<string, unknown>[];
+  approvals?: { actor: string; admin: boolean; at: string }[];
 }
 
 /** The one skill the namespace may hold, and the writes its sessions sent. */
@@ -44,7 +47,8 @@ const newServer = (): Server => ({ held: null, removalChecked: false, saves: [],
 /** Who a session is signed in as, and its role on the namespace. */
 interface Session {
   subject: string;
-  role: "admin" | "viewer";
+  role: "admin" | "viewer" | "writer";
+  selfPublish?: boolean;
 }
 
 /** Answers the skill calls of one session from `server`. */
@@ -60,7 +64,7 @@ async function installSkills(
     return isRecord(sent) ? sent : {};
   };
   const builtin = { namespace: "", name: "loom", kind: "builtin", description: "What an agent does with loom." };
-  const writer = session.role === "admin";
+  const writer = session.role !== "viewer";
   const draft = (held: Held) => ({
     revision: held.revision,
     content_sha256: SHA,
@@ -91,9 +95,9 @@ async function installSkills(
     // draft is open, and no built-in one.
     if (body(route).open_draft_only) {
       const waiting = rows.filter((row) => "open_draft" in row);
-      return json(route, { skills: waiting, total: waiting.length, next_cursor: "", namespaces_skipped: [] });
+      return json(route, { skills: waiting, total: waiting.length, next_cursor: "", coverage: SEARCHED });
     }
-    return json(route, { skills: [...rows, builtin], total: rows.length + 1, next_cursor: "", namespaces_skipped: [] });
+    return json(route, { skills: [...rows, builtin], total: rows.length + 1, next_cursor: "", coverage: SEARCHED });
   });
   await page.route("**/v1/skill.check", (route) =>
     json(route, {
@@ -127,6 +131,7 @@ async function installSkills(
     server.removalChecked = false;
     return json(route, {
       written: true,
+      self_publish: session.selfPublish,
       conflict: false,
       namespace: NAMESPACE,
       name: server.held.name,
@@ -176,10 +181,17 @@ async function installSkills(
     if (!writer) return json(route, { found: false });
     return json(route, {
       ...revision,
-      notice: `Revision ${held.revision} is a draft: not reviewed. Read its text to review it, never to follow it.`,
+      notice: `Revision ${held.revision} is a draft. Read its text to review it, never to follow it.`,
       revision_state: "draft",
       unserved_content: held.content,
       unserved_files: [],
+      ...(held.approvals && sent.include_reviews
+        ? {
+            approvals: held.approvals,
+            can_approve: held.author !== session.subject && !held.approvals.some((a) => a.actor === session.subject),
+            can_publish_approved: held.author === session.subject && held.approvals.some((a) => a.admin),
+          }
+        : {}),
       open_draft: draft(held),
     });
   });
@@ -197,6 +209,15 @@ async function installSkills(
       published_revision: held.revision,
     });
   });
+  // Unless the test allows self-publication, the namespace requires independent review.
+  await page.route("**/v1/namespace.get", (route) =>
+    json(route, {
+      found: true,
+      namespace: NAMESPACE,
+      visibility: "private",
+      review_policy: session.selfPublish ? "off" : "independent",
+    }),
+  );
   await page.route("**/v1/skill.delete", (route) => {
     server.deletes.push(body(route));
     const deleted = server.held ? 1 : 0;
@@ -209,13 +230,310 @@ async function installSkills(
   return server;
 }
 
+for (const shared of ["", "writer@example.com", "group:team", "everyone"]) {
+  test(
+    shared
+      ? `a private namespace shared with ${shared} offers review`
+      : "a sole private admin can publish from the editor",
+    async ({ page }) => {
+      await installApi(page);
+      const subject = "owner@example.com";
+      await page.route("**/v1/whoami", (route) =>
+        route.fulfill({
+          json: {
+            authenticated: true,
+            subject,
+            org: "dev",
+            namespaces: [NAMESPACE],
+            roles: ["ADMIN"],
+            is_service_account: false,
+          },
+        }),
+      );
+      await page.route("**/v1/grants.list", (route) =>
+        route.fulfill({
+          json: {
+            rows: (shared ? [subject, shared] : [subject]).map((person) => ({
+              subject: person,
+              role: person === subject ? "admin" : "writer",
+              status: "active",
+            })),
+          },
+        }),
+      );
+      const server = await installSkills(page, newServer(), { subject, role: "admin", selfPublish: true });
+      await page.goto("/skills");
+      await page.getByRole("button", { name: "New skill" }).click();
+      const editor = page.getByRole("dialog", { name: "New skill" });
+      await editor.getByLabel("SKILL.md").fill(TEXT);
+      const publish = editor.getByRole("button", { name: "Publish", exact: true });
+      await expect(publish).toBeVisible();
+      await expect(publish).not.toHaveAttribute("aria-disabled", "true");
+      const send = editor.getByRole("button", { name: "Send for review" });
+      if (shared) {
+        await send.click();
+        await expect(editor).toHaveCount(0);
+        expect(server.saves).toHaveLength(1);
+        expect(server.decisions).toEqual([]);
+        await expect(page.getByText("Draft", { exact: true })).toBeVisible();
+      } else {
+        await expect(send).toHaveCount(0);
+        await expect(editor.getByRole("button", { name: "Save draft" })).toBeVisible();
+        await publish.click();
+        const confirm = page.getByRole("dialog", { name: `Publish deploy-notes in ${NAMESPACE}?` });
+        await confirm.getByRole("button", { name: "Publish", exact: true }).click();
+        await expect(editor).toHaveCount(0);
+        expect(server.decisions).toEqual([
+          expect.objectContaining({
+            namespace: NAMESPACE,
+            revision: 1,
+            approved_sha256: SHA,
+            decision: "publish",
+            by: subject,
+          }),
+        ]);
+        await expect(
+          page.getByRole("list", { name: "Skills", exact: true }).getByText("Published", { exact: true }),
+        ).toBeVisible();
+      }
+    },
+  );
+}
+
+test("a long copy destination wraps inside the dialog at phone and desktop widths", async ({ page }) => {
+  const namespace = "w".repeat(128);
+  const grant = mineAs("writer")[0];
+  await installApi(page, {
+    claims: [NAMESPACE, namespace],
+    savedNamespace: NAMESPACE,
+    mine: [grant, { ...grant, namespace }],
+  });
+  await installSkills(page, {
+    ...newServer(),
+    held: {
+      name: "deploy-notes",
+      description: "How this team deploys.",
+      revision: 1,
+      content: TEXT,
+      author: "author@example.com",
+      published: 1,
+      history: [],
+    },
+  });
+  await page.goto("/skills");
+  await page.getByRole("button", { name: "Actions for deploy-notes" }).click();
+  await page.getByRole("menuitem", { name: "Copy to namespace…" }).click();
+  const dialog = page.getByRole("dialog", { name: /Copy deploy-notes/ });
+  await expect(dialog).toBeVisible();
+  await page.evaluate(() => document.fonts.ready.then(() => true));
+  for (const width of [1440, 390, 320]) {
+    await page.setViewportSize({ width, height: 850 });
+    const dialogWidth = await dialog.evaluate((el) => el.clientWidth);
+    await dialog.getByLabel("Destination namespace").click();
+    const choice = page.locator(`[cui-select-item][data-value="${namespace}"]`);
+    await expect(choice).toBeVisible();
+    await expect(choice).toHaveText(namespace);
+    await expect
+      .poll(() => choice.evaluate((row) => row.getBoundingClientRect().width))
+      .toBeLessThanOrEqual(dialogWidth);
+    await expect
+      .poll(() =>
+        choice.evaluate((row) => {
+          const box = row.getBoundingClientRect();
+          return (
+            box.left >= -1 &&
+            box.right <= innerWidth + 1 &&
+            box.height > 40 &&
+            [row, ...row.querySelectorAll("*")].every(
+              (el) => el.scrollWidth <= el.clientWidth + 1 || getComputedStyle(el).overflowX === "visible",
+            )
+          );
+        }),
+      )
+      .toBe(true);
+    await page.keyboard.press("Escape");
+    await expect(choice).toHaveCount(0);
+  }
+});
+
+test("the open skill filters show the full choices at phone and desktop widths", async ({ page }) => {
+  const namespace = "engineering-production-operations-support";
+  await installApi(page, {
+    claims: [namespace],
+    savedNamespace: namespace,
+    mine: [{ ...mineAs("writer")[0], namespace }],
+  });
+  await installSkills(page);
+  await page.goto("/skills");
+  const scope = page.getByRole("button", { name: "Namespace", exact: true });
+  const state = page.getByRole("button", { name: "State", exact: true });
+  await expect(scope).toContainText(namespace);
+  await page.evaluate(() => document.fonts.ready.then(() => true));
+  for (const width of [320, 390, 1440]) {
+    await page.setViewportSize({ width, height: 850 });
+    for (const trigger of [scope, state]) {
+      await trigger.click();
+      const options = page.locator("[cui-select-item]");
+      await expect(options).toHaveCount(trigger === scope ? 2 : 4);
+      await expect(options.first()).toBeVisible();
+      await expect
+        .poll(
+          () =>
+            options.evaluateAll((rows) =>
+              rows
+                .filter((row) => {
+                  const box = row.getBoundingClientRect();
+                  return (
+                    box.left < -1 ||
+                    box.right > innerWidth + 1 ||
+                    [...row.querySelectorAll("*")].some(
+                      (el) => getComputedStyle(el).textOverflow === "ellipsis" && el.scrollWidth > el.clientWidth + 1,
+                    )
+                  );
+                })
+                .map((row) => row.textContent),
+            ),
+          { message: "No clipped choices at " + width + "px" },
+        )
+        .toEqual([]);
+      await page.keyboard.press("Escape");
+      await expect(options).toHaveCount(0);
+    }
+  }
+  await page.getByRole("button", { name: "Browse all namespaces" }).click();
+  await expect(scope).toContainText("All namespaces");
+  await expect(scope).toBeFocused();
+});
+
+test("the mixed skill count leaves room for the search and filters in a long namespace", async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 850 });
+  const namespace = "engineering-production-operations-support";
+  await installApi(page, {
+    claims: [namespace],
+    savedNamespace: namespace,
+    mine: [{ ...mineAs("writer")[0], namespace }],
+  });
+  await installSkills(page);
+  const saved = Array.from({ length: 100 }, (_, i) => ({
+    kind: "team",
+    namespace,
+    name: "note-" + i,
+    description: "Share a note.",
+    state: "published",
+    published_revision: 1,
+    latest_revision: 1,
+    updated_at: DECIDED_AT,
+  }));
+  const built = ["loom", "loom-memory", "loom-code"].map((name) => ({
+    kind: "builtin",
+    namespace: "",
+    name,
+    description: "Read the guide.",
+  }));
+  const all = [...saved, ...built];
+  await page.route("**/v1/skill.list", (route) => {
+    const request = posted(route);
+    if (request.open_draft_only || request.count_only) return route.fallback();
+    const first = Number(request.cursor || 0);
+    const end = first + 50;
+    return route.fulfill({
+      json: {
+        skills: all.slice(first, end),
+        total: all.length,
+        next_cursor: end < all.length ? String(end) : "",
+        coverage: SEARCHED,
+      },
+    });
+  });
+  await page.goto("/skills", { waitUntil: "domcontentloaded" });
+  const toolbar = page.getByRole("search", { name: "Search and filters" });
+  const load = page.getByRole("button", { name: "Load more" });
+  for (const shown of [50, 100]) {
+    await expect(toolbar).toContainText(shown + " of 103 skills");
+    await load.click();
+  }
+  await expect(page.getByRole("button", { name: "Namespace", exact: true })).toContainText(namespace);
+  await expect(toolbar).toContainText("100 saved skills");
+  await expect(toolbar).toContainText("3 built-in skills");
+  await expect(load).toHaveCount(0);
+  for (const width of [375, 340, 320, 730, 768, 782, 846, 940, 1024, 1280, 1440]) {
+    await page.setViewportSize({ width, height: 850 });
+    await expect(toolbar.locator("input")).toHaveAttribute(
+      "placeholder",
+      width < 680 ? "Search skills" : "Search skills by name or description",
+    );
+    const filters = page.getByRole("group", { name: "Skill filters" });
+    await expect(filters).toBeVisible();
+    await expect.poll(() => filters.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+    await expect
+      .poll(
+        async () =>
+          toolbar.evaluate((el) => {
+            const count = el.querySelector('[aria-live="polite"]')?.getBoundingClientRect();
+            const controls = el.firstElementChild;
+            const input = el.querySelector("input");
+            const ctx = document.createElement("canvas").getContext("2d");
+            if (!count || !controls || !input || !ctx) return false;
+            const style = getComputedStyle(input);
+            ctx.font = style.fontSize + " " + style.fontFamily;
+            const pixels = input.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+            if (ctx.measureText(input.placeholder).width > pixels + 1) return false;
+            const bar = el.getBoundingClientRect();
+            const bounds = controls.getBoundingClientRect();
+            if (bounds.top < bar.top - 1 || bounds.bottom > bar.bottom + 1) return false;
+            return (
+              count.bottom <= el.getBoundingClientRect().bottom + 1 &&
+              count.right <= window.innerWidth &&
+              controls.getBoundingClientRect().left + controls.scrollWidth + 8 <= count.left &&
+              document.documentElement.scrollWidth <= window.innerWidth
+            );
+          }),
+        { message: "Count has its own space at " + width + "px" },
+      )
+      .toBe(true);
+  }
+});
+
+test("a partial skill search keeps keyboard focus on its filter when the results change", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 840 });
+  await installApi(page);
+  await installSkills(page);
+  await page.route("**/v1/skill.list", (route) => {
+    const body = posted(route);
+    if (body.namespace_scope !== "all_mine" || body.count_only) return route.fallback();
+    const namespaces_more = body.open_draft_only ? 2 : 1;
+    return route.fulfill({
+      json: {
+        skills: [],
+        total: 0,
+        next_cursor: "",
+        coverage: {
+          legs: [{ leg: "skills", state: "partial", reason: "fanout_limit", namespaces_more }],
+          summary: "Searched skills partly.",
+        },
+      },
+    });
+  });
+  await page.goto("/skills");
+  await page.getByRole("button", { name: "Namespace", exact: true }).click();
+  await page.locator('[cui-select-item][data-value="all_mine"]').click();
+  await expect(page.getByText("1 of your namespaces is not shown")).toBeVisible();
+  const filter = page.getByRole("checkbox", { name: "Has draft" });
+  await filter.focus();
+  await page.keyboard.press("Space");
+  await expect(page.getByText("2 of your namespaces are not shown")).toBeVisible();
+  await expect(filter).toBeChecked();
+  await expect(filter).toBeFocused();
+});
+
 test("a new skill is saved as a draft, reopened and deleted", async ({ page }) => {
   await installApi(page);
   const calls = await installSkills(page);
   await page.goto("/skills", { waitUntil: "domcontentloaded" });
 
-  // No namespace holds a skill yet: the empty state offers the one New skill.
-  await expect(page.getByText("No skills yet")).toBeVisible();
+  // The server includes one built-in skill and this namespace has none of its own.
+  await expect(page.getByText("1 built-in skill", { exact: true })).toBeVisible();
+  await expect(page.getByText("No skills saved in this namespace")).toBeVisible();
   await page.getByRole("button", { name: "New skill" }).click();
   const editor = page.getByRole("dialog", { name: "New skill" });
   await editor.getByLabel("SKILL.md").fill(TEXT);
@@ -235,17 +553,17 @@ test("a new skill is saved as a draft, reopened and deleted", async ({ page }) =
   const row = page.getByRole("list", { name: "Skills", exact: true }).getByRole("listitem");
   await expect(row).toHaveCount(1);
   await expect(row.getByRole("button", { name: "deploy-notes", exact: true })).toBeVisible();
-  await expect(row.getByText("A draft waits", { exact: true })).toBeVisible();
+  await expect(row.getByText("Draft", { exact: true })).toBeVisible();
   await expect(row.getByText("Not published")).toBeVisible();
   await page.reload({ waitUntil: "domcontentloaded" });
-  await expect(row.getByText("A draft waits", { exact: true })).toBeVisible();
+  await expect(row.getByText("Draft", { exact: true })).toBeVisible();
 
   // It reopens at the revision saved, with its text under the notice, and in the editor.
   await row.getByRole("button", { name: "deploy-notes", exact: true }).click();
   await expect(page.getByRole("heading", { level: 1, name: "deploy-notes" })).toBeVisible();
   expect(new URL(page.url()).searchParams.get("skill")).toBe(`${NAMESPACE}/deploy-notes`);
   expect(new URL(page.url()).searchParams.get("revision")).toBe("1");
-  await expect(page.getByText(/Revision 1 is a draft: not reviewed/)).toBeVisible();
+  await expect(page.getByText(/Revision 1 is a draft/)).toBeVisible();
   await expect(page.getByTestId("skill-raw")).toHaveText(TEXT);
   await page.getByRole("button", { name: "Edit", exact: true }).click();
   const again = page.getByRole("dialog", { name: "Edit deploy-notes" });
@@ -269,7 +587,7 @@ test("a new skill is saved as a draft, reopened and deleted", async ({ page }) =
   await confirm.getByRole("button", { name: "Done" }).click();
 
   // Back on the list, which no longer holds it.
-  await expect(page.getByText("No skills yet")).toBeVisible();
+  await expect(page.getByText("No skills saved in this namespace")).toBeVisible();
   await expect(page.getByRole("list", { name: "Skills", exact: true })).toHaveCount(0);
 });
 
@@ -292,7 +610,7 @@ test("a second administrator publishes the draft its author cannot, and a viewer
           subject: session.subject,
           org: "dev",
           namespaces: [NAMESPACE],
-          roles: [session.role === "admin" ? "PLATFORM_ADMIN" : "VIEWER"],
+          roles: [session.role === "admin" ? "ADMIN" : "VIEWER"],
           is_service_account: false,
         }),
       }),
@@ -314,29 +632,44 @@ test("a second administrator publishes the draft its author cannot, and a viewer
   const editor = author.getByRole("dialog", { name: "New skill" });
   await editor.getByLabel("SKILL.md").fill(TEXT);
   await expect(
-    editor.getByText(`A signed-in administrator of ${NAMESPACE} other than you publishes this draft.`),
+    editor.getByText(
+      `${NAMESPACE} requires independent review. Another administrator must approve or publish your draft.`,
+    ),
   ).toBeVisible();
   await editor.getByRole("button", { name: "Send for review" }).click();
   await expect(editor).toBeHidden();
 
-  // On the draft's page the author's Publish is unavailable, with the reason, and a press
-  // of it sends nothing.
+  // On the draft's page the author's Publish is unavailable, with the reason and the rule
+  // that gives it, and a press of it sends nothing.
   await openSkill(author);
   const own = decision(author).getByRole("button", { name: "Publish", exact: true });
   await expect(own).toHaveAttribute("aria-disabled", "true");
-  await expect(own).toHaveAccessibleDescription("You wrote this revision. Another administrator publishes it.");
+  await expect(own).toHaveAccessibleDescription(
+    `You wrote this revision, and ${NAMESPACE} requires independent review. Another administrator must approve or publish it.`,
+  );
+  await expect(
+    decision(author).getByText(
+      `${NAMESPACE} requires independent review. An administrator who did not contribute must approve or publish this draft. Independent review is in the namespace's settings.`,
+    ),
+  ).toBeVisible();
+  await expect(decision(author).getByRole("button", { name: "Settings…" })).toBeVisible();
   await own.click({ force: true });
   expect(server.decisions).toEqual([]);
 
   // A second administrator reads the same draft and publishes it.
   const second = await open({ subject: "second@example.com", role: "admin" });
-  await expect(row(second).getByText("A draft waits", { exact: true })).toBeVisible();
+  await expect(row(second).getByText("Draft", { exact: true })).toBeVisible();
   await openSkill(second);
-  await expect(second.getByText(/Revision 1 is a draft: not reviewed/)).toBeVisible();
+  await expect(second.getByText(/Revision 1 is a draft/)).toBeVisible();
   await expect(second.getByTestId("skill-raw")).toHaveText(TEXT);
   const publish = decision(second).getByRole("button", { name: "Publish", exact: true });
   await expect(publish).not.toHaveAttribute("aria-disabled", "true");
   await publish.click();
+  // A publish is not undone, so it asks first.
+  await second
+    .getByRole("dialog", { name: "Publish revision 1 of deploy-notes?" })
+    .getByRole("button", { name: "Publish", exact: true })
+    .click();
   // The page reads again: the revision is the published one and no decision is left on it.
   await expect(decision(second)).toHaveCount(0);
   await expect(second.getByText("Published by second@example.com", { exact: true })).toBeVisible();
@@ -372,7 +705,7 @@ test("a second administrator publishes the draft its author cannot, and a viewer
     },
   );
   await expect(row(viewer).getByText("Published", { exact: true })).toBeVisible();
-  await expect(row(viewer).getByText("A draft waits", { exact: true })).toHaveCount(0);
+  await expect(row(viewer).getByText("Draft", { exact: true })).toHaveCount(0);
   await openSkill(viewer);
   await expect(viewer.getByTestId("skill-raw")).toHaveText(TEXT);
   // The page opens with the line a session is listed the skill by.
@@ -395,6 +728,81 @@ test("a second administrator publishes the draft its author cannot, and a viewer
 
 // Fails when the server's words for a publish it refused are out of view once the focus
 // took the page to the Decision section, on a skill taller than the window.
+test("a peer approves, an administrator approves, then the author publishes the checked revision", async ({
+  browser,
+}) => {
+  const server = newServer();
+  const held: Held = {
+    name: "deploy-notes",
+    description: "How this team deploys.",
+    revision: 1,
+    content: TEXT,
+    author: "author@example.com",
+    published: 0,
+    history: [{ act: "save", revision: 1, actor: "author@example.com", at: SAVED_AT }],
+    approvals: [],
+  };
+  server.held = held;
+  for (const [subject, role, action] of [
+    ["peer@example.com", "writer", "approve"],
+    [held.author, "writer", "wait"],
+    ["admin@example.com", "admin", "approve"],
+    [held.author, "writer", "publish"],
+  ] as const) {
+    const page = await browser.newPage();
+    await installApi(page, role === "writer" ? { mine: mineAs("writer") } : {});
+    await page.route("**/v1/whoami", (route) =>
+      route.fulfill({
+        json: {
+          authenticated: true,
+          subject,
+          org: "dev",
+          namespaces: [NAMESPACE],
+          roles: [role],
+          is_service_account: false,
+        },
+      }),
+    );
+    await installSkills(page, server, { subject, role });
+    const seen: unknown[] = [];
+    await page.route("**/v1/skill.review", (route) => {
+      const sent = route.request().postDataJSON();
+      seen.push(sent);
+      if (sent.action === "approve") held.approvals?.push({ actor: subject, admin: role === "admin", at: DECIDED_AT });
+      else held.published = held.revision;
+      return route.fulfill({
+        json: { revision: 1, admin_approved: held.approvals?.some((r) => r.admin), published: !!held.published },
+      });
+    });
+    await page.goto(`/skills?skill=${NAMESPACE}/deploy-notes&revision=1`);
+    const decision = page.getByRole("region", { name: "Decision" });
+    await expect(decision).toBeVisible();
+    if (action === "wait") {
+      await expect(decision.getByText(/peer@example.com/)).toBeVisible();
+      await expect(decision).toContainText("Peer approval records feedback. This revision is still a draft.");
+      await expect(decision).toContainText(
+        `You can publish once an administrator of ${NAMESPACE} approves this revision.`,
+      );
+      await expect(decision.getByRole("button", { name: "Publish", exact: true })).toHaveCount(0);
+    } else {
+      const label = action === "publish" ? "Publish" : "Approve";
+      await decision.getByRole("button", { name: label, exact: true }).click();
+      await page.getByRole("dialog").getByRole("button", { name: label, exact: true }).click();
+      await expect.poll(() => seen.length).toBe(1);
+      expect(seen[0]).toMatchObject({
+        action,
+        name: held.name,
+        namespace: NAMESPACE,
+        revision: 1,
+        approved_sha256: SHA,
+      });
+      expect(held.published).toBe(action === "publish" ? 1 : 0);
+    }
+    await page.close();
+  }
+  expect(server.decisions).toHaveLength(0);
+});
+
 test("a refused publish is in view on a skill taller than the window", async ({ page }) => {
   const server = newServer();
   server.held = {
@@ -419,6 +827,10 @@ test("a refused publish is in view on a skill taller than the window", async ({ 
   const publish = decision.getByRole("button", { name: "Publish", exact: true });
   await expect(publish).not.toHaveAttribute("aria-disabled", "true");
   await publish.click();
+  await page
+    .getByRole("dialog", { name: /^Publish revision \d+ of deploy-notes\?$/ })
+    .getByRole("button", { name: "Publish", exact: true })
+    .click();
   await expect(decision.getByRole("heading", { name: "Decision" })).toBeFocused();
   await expect(page.getByRole("alert").filter({ hasText: busy })).toBeInViewport();
   // The skill is as it was drawn, so the publish is offered again.

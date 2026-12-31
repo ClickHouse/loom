@@ -1,13 +1,16 @@
-import type { ReactNode } from "react";
+import { useId, useState, type ReactNode } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { Select } from "@clickhouse/click-ui/Select";
-import type { TaxonomyResponse } from "../../api";
-import { Chip, SectionHeading, TipTarget } from "../../components/ui";
+import type { EntityTypeOption, TaxonomyResponse } from "../../api";
+import { Chip, Loading, SectionHeading, TipTarget } from "../../components/ui";
+import { ListState } from "../../components/ui/ListState";
 import { COMMUNITY_PALETTE, HOP_COLORS, HOP_EMPHASIS, type LabelMode } from "./Canvas";
+import { OpenStructure } from "./FollowRelation";
 import { PROVENANCE_TIERS, relationLabel, today, type EdgeFilters, type Provenance } from "./model";
 import { communitiesCopy, type GraphDateNotice } from "./notices";
+import { NO_TYPES, useEntityTypes } from "./useEntityTypes";
 import { oneOf } from "../../lib/oneOf";
 
 /**
@@ -28,6 +31,9 @@ import { oneOf } from "../../lib/oneOf";
  * The Communities section says how many are shown and when they were computed (absolute
  * time in a tooltip); with none, the Colour section says what computes them and when, in
  * a sentence that wraps and is never clamped.
+ *
+ * The Entity type section is closed at first: its first open reads the accepted types and
+ * about how many entities each holds, and its picks ride the walk as `node_types`.
  */
 
 export interface FacetsProps {
@@ -56,9 +62,14 @@ export interface FacetsProps {
   onWalk: (entity: string) => void;
   /** One short line when the namespace has no QA binding. */
   patternsNote?: string | null;
+  /** Where the Entity type section reads the accepted types. */
+  identity: { org: string; namespace: string };
+  /** The entity types picked: the walk keeps the nodes of these types or their subtypes. */
+  nodeTypes: ReadonlySet<string>;
+  onNodeTypes: (s: Set<string>) => void;
 }
 
-function toggle<T>(s: Set<T>, v: T): Set<T> {
+function toggle<T>(s: ReadonlySet<T>, v: T): Set<T> {
   const n = new Set(s);
   if (n.has(v)) n.delete(v);
   else n.add(v);
@@ -71,6 +82,7 @@ function Section({
   caption,
   hint,
   actions,
+  collapsible,
   children,
 }: {
   label: string;
@@ -78,13 +90,133 @@ function Section({
   caption?: string;
   hint?: string;
   actions?: ReactNode;
+  /** The heading folds the section, closed at first; `onOpen` runs on each open. */
+  collapsible?: { onOpen: () => void };
   children: ReactNode;
 }) {
+  const [open, setOpen] = useState(false);
+  const bodyId = useId();
+  const fold = collapsible
+    ? {
+        open,
+        controls: bodyId,
+        onToggle: () => {
+          if (!open) collapsible.onOpen();
+          setOpen(!open);
+        },
+      }
+    : undefined;
   return (
     <section className="pb-3 mb-3 border-b border-border last:border-b-0" aria-label={label}>
-      <SectionHeading level={2} label={label} count={count} caption={caption} hint={hint} actions={actions} />
-      {children}
+      <SectionHeading
+        level={2}
+        label={label}
+        count={count}
+        caption={caption}
+        hint={hint}
+        actions={actions}
+        fold={fold}
+      />
+      {fold ? (
+        <div id={bodyId} hidden={!open}>
+          {open && children}
+        </div>
+      ) : (
+        children
+      )}
     </section>
+  );
+}
+
+/** The most types the walk takes at once (`node_types` holds at most 8). */
+export const MAX_TYPE_PICKS = 8;
+export const TYPE_COUNT_TIP = "Counted from type rows; a filtered read may find fewer.";
+export const COUNTS_UNREAD = "Could not count entities per type.";
+export const COUNTS_UNSUPPORTED = "This server does not count entities per type yet.";
+
+/** What the picks leave unfiltered: Expand filters by one type, and Path by none. */
+export function typePicksLine(picks: number): string {
+  return picks === 1
+    ? "Type picks filter the walk and Expand; Path shows every type."
+    : "Type picks filter the walk; Expand and Path show every type.";
+}
+
+/** A type chip's spoken name: "microservice, a kind of service, about 12 entities". */
+function typeChipName(t: EntityTypeOption, count: number | undefined): string {
+  const kind = t.parent_type ? `, a kind of ${t.parent_type}` : "";
+  const about = count === undefined ? "" : `, about ${count} ${count === 1 ? "entity" : "entities"}`;
+  return `${t.name}${kind}${about}`;
+}
+
+function EntityTypeSection({
+  identity,
+  nodeTypes,
+  onNodeTypes,
+}: Pick<FacetsProps, "identity" | "nodeTypes" | "onNodeTypes">) {
+  const [opened, setOpened] = useState(false);
+  const { read, error, retry } = useEntityTypes(identity, opened, { counts: true });
+  const full = nodeTypes.size >= MAX_TYPE_PICKS;
+  let body: ReactNode;
+  if (error !== null) body = <ListState kind="error" things="entity types" error={error} onRetry={retry} />;
+  else if (read === null) body = <Loading layout="inline" label="Loading entity types" />;
+  else if (read.types.length === 0)
+    body = (
+      <p className="text-text-muted">
+        {NO_TYPES} <OpenStructure />
+      </p>
+    );
+  else
+    body = (
+      <>
+        <div className="flex flex-wrap gap-1">
+          {read.types.map((t) => {
+            const count = read.counts?.[t.name];
+            const picked = nodeTypes.has(t.name);
+            const locked = full && !picked;
+            return (
+              <Chip
+                key={t.name}
+                label={t.name}
+                count={count}
+                approx
+                ariaLabel={typeChipName(t, count)}
+                selected={picked}
+                disabled={locked}
+                tip={locked ? `At most ${MAX_TYPE_PICKS} types` : count !== undefined ? TYPE_COUNT_TIP : undefined}
+                onClick={() => onNodeTypes(toggle(nodeTypes, t.name))}
+              />
+            );
+          })}
+        </div>
+        {!read.countsApplied ? (
+          <p className="caption mt-1.5">{COUNTS_UNSUPPORTED}</p>
+        ) : read.counts === null ? (
+          <p className="caption mt-1.5">
+            {COUNTS_UNREAD}{" "}
+            <Button type="empty" htmlType="button" onClick={retry}>
+              Retry
+            </Button>
+          </p>
+        ) : null}
+        {nodeTypes.size > 0 && <p className="caption mt-1.5 break-words">{typePicksLine(nodeTypes.size)}</p>}
+      </>
+    );
+  return (
+    <Section
+      label="Entity type"
+      caption={nodeTypes.size ? `${nodeTypes.size} on` : undefined}
+      hint="Walks only through entities of the picked types or their subtypes; the seed is always shown."
+      actions={
+        nodeTypes.size > 0 ? (
+          <Button type="empty" htmlType="button" onClick={() => onNodeTypes(new Set())}>
+            Clear
+          </Button>
+        ) : undefined
+      }
+      collapsible={{ onOpen: () => setOpened(true) }}
+    >
+      {body}
+    </Section>
   );
 }
 
@@ -121,6 +253,9 @@ export function Facets({
   onLabels,
   onWalk,
   patternsNote,
+  identity,
+  nodeTypes,
+  onNodeTypes,
 }: FacetsProps) {
   const communities = taxonomy?.communities || [];
   const commCopy = communitiesCopy(taxonomy);
@@ -346,6 +481,8 @@ export function Facets({
           </p>
         )}
       </Section>
+
+      <EntityTypeSection identity={identity} nodeTypes={nodeTypes} onNodeTypes={onNodeTypes} />
 
       {taxonomy && taxonomy.memory_types.length > 0 && (
         <Section label="Memory types" caption="in namespace" hint={IN_NAMESPACE_HINT}>

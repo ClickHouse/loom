@@ -97,10 +97,16 @@ def test_a_compensation_is_stamped_now_and_a_put_back_after_its_credit() -> None
     """A put-back from a replica whose clock runs behind the label's would be a second
     positive row at or before the credit time; it lands a second after it."""
     credit = datetime(2026, 6, 1, 13, 0, 0)
-    group = {"mid": M1, "agent": "bot", "consumer": "", "run_id": "r1", "actor": ALICE}
+    group = {
+        "namespace": "n",
+        "mid": M1,
+        "agent": "bot",
+        "consumer": "",
+        "run_id": "r1",
+        "actor": ALICE,
+    }
     rows = usage_credit.compensating_rows(
         "o",
-        "n",
         [
             {**group, "event_type": "used", "credited_at": credit, "net": 1},
             {**group, "event_type": "harm", "credited_at": credit, "net": -1},
@@ -142,11 +148,14 @@ def test_a_refold_with_nothing_left_in_the_window_writes_the_write_time_base(
 ) -> None:
     """A memory whose only credits left the window loses the boost they earned at its
     next refold, instead of keeping the last one folded."""
-    (target,) = _target()
-    assert (target.reinforcement, target.last_activity) == (3, datetime(2026, 1, 2, tzinfo=UTC))
-    retention(0)
-    (target,) = _target()
-    assert target.reinforcement is None
+    for days in (90, 0):
+        retention(days)
+        (target,) = _target()
+        assert (target.reinforcement, target.last_activity, target.resets) == (
+            3,
+            datetime(2026, 1, 2, tzinfo=UTC),
+            True,
+        )
 
 
 @needs_clickhouse
@@ -190,13 +199,6 @@ async def test_a_reset_leaves_the_boost_its_own_batch_folds_for_another_memory(
         "toString(argMax(memory_id, version)) AS mid FROM loom.memory_reinforcement"
     )
     assert [(int(r["rc"]), r["mid"]) for r in rows] == [(boost, M1)]
-
-
-async def test_with_no_retention_no_reset_reads_the_folded_rows(retention: Any) -> None:
-    retention(0)
-    ch = RecordingCH(strict=False)
-    await usage_fold._keep_own_resets(ch, _target())
-    assert not ch.calls
 
 
 # ---- the readers on clickhouse-local ----

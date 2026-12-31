@@ -58,7 +58,7 @@ jobs:
           uv pip install --python "$RUNNER_TEMP/source-worker/bin/python" --no-deps \
             "$RUNNER_TEMP/source-worker-wheel"/*.whl
           uv pip install --python "$RUNNER_TEMP/source-worker/bin/python" pytest==9.2.0 pytest-asyncio==1.5.0 \
-            ruff==0.16.9 mypy==2.3.1 types-jsonschema==4.26.0.20261006
+            hypothesis==6.170.36 ruff==0.16.9 mypy==2.3.1 types-jsonschema==4.26.0.20261006
       - name: Lint and type-check the worker
         run: |
           "$RUNNER_TEMP/source-worker/bin/ruff" check source_worker
@@ -66,7 +66,7 @@ jobs:
       - name: Verify the installed worker with owned SDK servers
         run: |
           git rev-parse HEAD
-          "$RUNNER_TEMP/source-worker/bin/python" -m pytest -q source_worker/tests
+          "$RUNNER_TEMP/source-worker/bin/python" -m pytest -q -m "not mcp_suite" source_worker/tests
       - name: Verify the installed worker over owned TLS sockets
         if: runner.environment == 'github-hosted'
         timeout-minutes: 2
@@ -78,3 +78,46 @@ jobs:
           test "$RUNNER_ENVIRONMENT" = github-hosted
           test "$(git rev-parse HEAD)" = "$QUALIFICATION_SHA"
           "$RUNNER_TEMP/source-worker/bin/python" -I -m pytest -q source_worker/qualification/test_real_tls.py
+
+  mcp-conformance:
+    name: MCP conformance suite
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            /source_worker/
+            /pyproject.toml
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.12.19"
+          enable-cache: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Build and install the worker wheel
+        run: |
+          uv build --wheel source_worker --out-dir "$RUNNER_TEMP/source-worker-wheel"
+          uv venv "$RUNNER_TEMP/source-worker"
+          uv export --frozen --project source_worker --no-emit-project \
+            -o "$RUNNER_TEMP/source-worker-locked.txt"
+          uv pip install --python "$RUNNER_TEMP/source-worker/bin/python" \
+            -r "$RUNNER_TEMP/source-worker-locked.txt"
+          uv pip install --python "$RUNNER_TEMP/source-worker/bin/python" --no-deps \
+            "$RUNNER_TEMP/source-worker-wheel"/*.whl
+          uv pip install --python "$RUNNER_TEMP/source-worker/bin/python" pytest==9.2.0 pytest-asyncio==1.5.0
+      - name: Install the pinned suite
+        run: |
+          npm ci --prefix source_worker/conformance-suite --ignore-scripts --no-audit --no-fund
+          test -x source_worker/conformance-suite/node_modules/.bin/conformance
+      - name: Run the suite against the model upstream and through the relay
+        run: |
+          "$RUNNER_TEMP/source-worker/bin/python" -m pytest -q -m mcp_suite source_worker/tests/test_mcp_suite.py

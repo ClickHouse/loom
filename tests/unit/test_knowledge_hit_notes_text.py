@@ -10,7 +10,6 @@ from typing import Any
 from server.knowledge.domain import mark_notes
 from server.memory.domain import code_change
 from server.memory.domain.use_guidance import document_guidance
-from server.transport.mcp_runs import caller_session
 from server.transport.mcp_tools import search_answer
 
 NOTE = " (code_state=changed) (the code this section describes changed: …; fix it with knowledge.upsert)"
@@ -22,6 +21,9 @@ def _knowledge_hit(**over: Any) -> dict[str, Any]:
         "source_uri": "doc://auth.md",
         "content": "Tokens are checked by validateToken.",
         "namespace": "docs",
+        # The class its guidance is drawn for: a hit that names none is read as copied,
+        # and its line is fenced.
+        "source_class": "asserted",
         "code_state": "changed",
         "stale_anchors": [{"key": "p1", "state": "changed"}],
         "stale_note": NOTE,
@@ -38,7 +40,7 @@ def _text(memory: list[dict[str, Any]], knowledge: list[dict[str, Any]]) -> list
         "profile": {"results": []},
         "conversations": {"results": []},
     }
-    answer = search_answer(payload, {"query": "token checks"}, "docs", caller_session(None, ""))
+    answer = search_answer(payload, {"query": "token checks"}, "docs")
     return str(answer["content"][0]["text"]).splitlines()
 
 

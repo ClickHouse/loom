@@ -4,13 +4,19 @@ POSTGRES_UNAVAILABLE and writes nothing to ClickHouse: it never falls back to a
 ClickHouse-only path.
 
 Every memory.* and knowledge.* op of the registry is sent here (`BODIES`) or exempt with
-its reason (`EXEMPT`), so a new op fails the census until it is classified. ClickHouse
-answers a live shared copy, a matching chunk, a matching document and its clock, an anchor
-of the configured repository, and the caller's open user-correction offers, a correction
-event and a decline, so a demotion, a document search, a grep, a covering read, a move and
-a user-correction decision reach the step that asks Postgres, and no other row. The only
-ClickHouse write allowed is a lease in `loom._migration_lock`, such as the per-key lease a
-write takes in ClickHouse, which the Postgres head replaces.
+its reason (`EXEMPT`), so a new op fails the census until it is classified. The five
+ops of a source worker's turn that refuse a caller that is no worker before any row
+(`_TURNS`), and the worker's poll, are sent as that caller and once more as a worker,
+where each answers 503 the same way. ClickHouse answers a matching chunk, a matching
+document and its clock, an anchor of the configured repository, and the caller's open
+user-correction offers, a correction event and a decline, so a document search, a grep,
+a covering read, a move and a user-correction decision reach the step that asks
+Postgres, and no other row. A search, a grep, a covering read and one of a Markdown file
+are sent once more over a ClickHouse that holds no row (`_FINDING_NOTHING`), where each
+answers 503 the same way: an empty page rests on Postgres as a full one does. So is a
+file read with its documents part, which it drops with a note. The only ClickHouse write
+allowed is a lease in `loom._migration_lock`, such as the per-key lease a write takes in
+ClickHouse, which the Postgres head replaces.
 """
 
 from __future__ import annotations
@@ -25,9 +31,13 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from server.core import ch, pg
+from server.core import ch, instances, pg
 from server.core.leases import LOCK_TABLE
+from server.knowledge.app import source_worker_turns
+from server.knowledge.store import source_candidates
+from server.memory.app import for_file
 from server.memory.store import user_corrections
+from server.observability import capture_consent
 from server.operations.registry import ALL_OPERATIONS
 from server.settings import settings
 from tests.unit.ch_fake import RecordingCH, Statement
@@ -118,6 +128,18 @@ BODIES: dict[str, tuple[str, dict[str, Any]]] = {
     "memory.reject": ("memory.reject", _KEY),
     "memory.verify": ("memory.verify", {**_IDENT, "memory_id": _ID}),
     "memory.outcome": ("memory.outcome", {**_KEY, "outcome": "positive"}),
+    # A publication request is Postgres's under its authority, as the kept row it names is:
+    # asking for one reads that row's head first, and a decline reads the request it names.
+    "memory.publish_request": (
+        "memory.publish_request",
+        {"org": "o", "memory_id": _ID, "target": "n2"},
+    ),
+    "memory.publish_decline": ("memory.publish_decline", {"org": "o", "request_id": "r"}),
+    # A delete of a memory that reads for nobody reads the row's head first.
+    "memory.delete_unreadable": (
+        "memory.delete_unreadable",
+        {"org": "o", "namespace": "n", "memory_id": _ID},
+    ),
     "memory.get": ("memory.get", _KEY),
     "memory.get_by_id": ("memory.get_by_id", {"org": "o", "memory_id": _ID}),
     "memory.bulk_get": ("memory.bulk_get", {**_IDENT, "memory_keys": ["k"]}),
@@ -125,9 +147,14 @@ BODIES: dict[str, tuple[str, dict[str, Any]]] = {
     "memory.provenance": ("memory.provenance", _KEY),
     "memory.evidence": ("memory.evidence", _KEY),
     "memory.related": ("memory.related", _KEY),
+    "memory.chain": ("memory.chain", _KEY),
     "memory.changes": ("memory.changes", {**_IDENT, "since": "2020-01-01T00:00:00Z"}),
     "memory.list": ("memory.list", _IDENT),
+    "memory.dedup_list": ("memory.dedup_list", {"org": "o", "namespace": "n"}),
     "memory.definitions.disputes": ("memory.definitions.disputes", _IDENT),
+    # The shared heads hold the definitions it lists and the copy it traces.
+    "memory.definitions.list": ("memory.definitions.list", {"org": "o", "namespace": "n"}),
+    "memory.lineage": ("memory.lineage", _KEY),
     "memory.search": ("memory.search", _QUERY),
     "memory.search_trace": ("memory.search_trace", _QUERY),
     "memory.ask": ("memory.ask", _QUERY),
@@ -185,6 +212,12 @@ BODIES: dict[str, tuple[str, dict[str, Any]]] = {
         "knowledge.covering",
         {"org": "o", "namespace": "n", "repo": _TRUNK, "path": _FILE},
     ),
+    # A report is a Postgres head under its authority: both read it there.
+    "knowledge.reports.get": (
+        "knowledge.reports.get",
+        {"org": "o", "namespace": "n", "report_id": "r"},
+    ),
+    "knowledge.reports.list": ("knowledge.reports.list", {"org": "o", "namespace": "n"}),
     "knowledge.dataset_get": ("knowledge.dataset_get", _DOC),
     "knowledge.dataset_approve": (
         "knowledge.dataset_approve",
@@ -194,6 +227,46 @@ BODIES: dict[str, tuple[str, dict[str, Any]]] = {
     "knowledge.ingest": ("knowledge.ingest", {**_DOC, "upload_id": _ID}),
     "knowledge.ingest_status": ("knowledge.ingest_status", _JOB),
     "knowledge.ingest_cancel": ("knowledge.ingest_cancel", _JOB),
+    "knowledge.ingest_retry": ("knowledge.ingest_retry", _JOB),
+    # The registry its cards are read from is Postgres's under its authority.
+    "knowledge.catalog": ("knowledge.catalog", {"org": "o", "namespace": "n"}),
+    # The registry its pages are read from is Postgres's under its authority.
+    "knowledge.source.list_org": ("knowledge.source.list_org", {"org": "o"}),
+    # The registrations it names are read from the registry, Postgres's under its
+    # authority, before any copy is counted.
+    "knowledge.source.consolidate": (
+        "knowledge.source.consolidate",
+        {
+            "org": "o",
+            "survivor": {"namespace": "n", "name": "wiki"},
+            "retiring": [{"namespace": "m", "name": "wiki"}],
+        },
+    ),
+    # The namespace's mirrored sources are read from the registry, Postgres's under its
+    # authority, before the item's document head.
+    "knowledge.access.explain": (
+        "knowledge.access.explain",
+        {"org": "o", "namespace": "n", "item": "doc.md", "principal": "carol@example.com"},
+    ),
+    # The namespace's sources are read from the registry, Postgres's under its authority,
+    # before any document head or stored link.
+    "knowledge.source.locate": (
+        "knowledge.source.locate",
+        {"org": "o", "namespace": "n", "entries": ["notion:x"]},
+    ),
+    # The source it names is read from the registry, Postgres's under its authority,
+    # before any held row is read or written.
+    "knowledge.source.held": (
+        "knowledge.source.held",
+        {
+            "org": "o",
+            "namespace": "n",
+            "name": "src",
+            "action": "purge",
+            "item_id": "ab",
+            "confirm": "ab",
+        },
+    ),
     "knowledge.source.remove": (
         "knowledge.source.remove",
         {"org": "o", "namespace": "n", "name": "src", "confirm": "src"},
@@ -201,6 +274,12 @@ BODIES: dict[str, tuple[str, dict[str, Any]]] = {
     "knowledge.source.worker.commit": (
         "knowledge.source.worker.commit",
         {"org": "o", "namespace": "n", "name": "src", "claim": "c", "seq": 1},
+    ),
+    # The status reads the source it names from the registry, Postgres's under its
+    # authority, before its label counts.
+    "knowledge.links.audit": (
+        "knowledge.links.audit",
+        {"org": "o", "namespace": "n", "source": "src", "extractor": "e1"},
     ),
     # The namespace's index state is Postgres's under its authority: each op reads it
     # first, and a set writes its method there.
@@ -211,6 +290,14 @@ BODIES: dict[str, tuple[str, dict[str, Any]]] = {
     "knowledge.vector_search_status": (
         "knowledge.vector_search_status",
         {"org": "o", "namespace": "n"},
+    ),
+    # The watch keeps its findings beside each index's state, Postgres's for the document
+    # index under its authority. A caller whose restricted namespaces cannot be read is
+    # answered an empty report that says so (test_an_unread_restricted_set_answers_no_entry
+    # in test_vector_method_watch.py).
+    "knowledge.vector_search_report": (
+        "knowledge.vector_search_report",
+        {"org": "o"},
     ),
 }
 
@@ -230,6 +317,15 @@ _SIGNED_IN = (
     "writes its rows"
 )
 _STATIC = "answers from the deployment's configuration"
+_NO_WORKER = (
+    "its turn proof refuses a caller that is no service account, as the test's is, with "
+    "CLAIM_LOST before it reads the registry or any other row"
+)
+_NO_WORKER_CLAIM = (
+    "answers a caller that is no service account, as the test's is, `none` before it reads "
+    "a source; the features it adds for a fleet at a migration are read from the "
+    "heartbeats, Postgres's under its authority, and a fleet it could not read adds none"
+)
 _DOCUMENTS_DROPPED = (
     "finds no memory row for the file in the test's ClickHouse, so it asks Postgres for no "
     "head of one (a row found is kept only by its Postgres head, and the read answers 503); "
@@ -240,6 +336,10 @@ _DOCUMENTS_DROPPED = (
 EXEMPT: dict[str, str] = {
     **dict.fromkeys(
         (
+            # A namespace's composite reads are rows of `loom.knowledge_composites`.
+            "knowledge.composite.list",
+            "knowledge.composite.remove",
+            "knowledge.composite.set",
             "knowledge.corrections.get",
             "knowledge.corrections.list",
             "knowledge.dedup_resolve",
@@ -253,8 +353,6 @@ EXEMPT: dict[str, str] = {
             "knowledge.query_history.list",
             "knowledge.query_history.remove",
             "knowledge.reads",
-            "knowledge.reports.get",
-            "knowledge.reports.list",
             "knowledge.schema_checks.get",
             "knowledge.schema_checks.list",
             "knowledge.source.add",
@@ -270,9 +368,6 @@ EXEMPT: dict[str, str] = {
             "knowledge.source.rotate",
             "knowledge.source.sync_now",
             "knowledge.source.update",
-            "knowledge.source.worker.claim",
-            "knowledge.source.worker.put",
-            "knowledge.source.worker.stored",
             "knowledge.suites.add_draft",
             "knowledge.suites.dismiss_drafts",
             "knowledge.suites.get",
@@ -284,12 +379,10 @@ EXEMPT: dict[str, str] = {
             "memory.copy_rule.list",
             "memory.copy_rule.run",
             "memory.copy_rule.set",
-            "memory.definitions.list",
             "memory.digests",
             "memory.extraction_retry_mine",
             "memory.extraction_status",
             "memory.extraction_status_mine",
-            "memory.lineage",
             "memory.link",
             "memory.recall",
             "memory.record.conflicts",
@@ -308,7 +401,6 @@ EXEMPT: dict[str, str] = {
             "memory.agents_list",
             "memory.aggregate",
             "memory.backlinks",
-            "memory.dedup_list",
             "memory.export_evidence",
             "memory.exposure_summary",
             "memory.health",
@@ -330,6 +422,7 @@ EXEMPT: dict[str, str] = {
             "knowledge.source.set_rules",
             "knowledge.synthesize",
             "memory.assign_category",
+            "memory.clean_up",
             "memory.consolidate",
             "memory.consolidate_apply",
             "memory.dedup_collapse",
@@ -339,6 +432,11 @@ EXEMPT: dict[str, str] = {
             "memory.outcome_run",
             "memory.reindex",
             "memory.resolve_orphan_duplicates",
+            # It reads the heads of the memories its rows name, and the test's ClickHouse
+            # holds no such row.
+            "memory.change_requests",
+            # Its ids name suggestions, which the test's ClickHouse does not hold.
+            "memory.suggestion_decide",
             "memory.sweep_expired",
         ),
         _NO_ROW_FOUND,
@@ -358,13 +456,27 @@ EXEMPT: dict[str, str] = {
             "knowledge.reports.update",
             "knowledge.schema_checks.run",
             "knowledge.schema_checks.set",
+            "knowledge.source.import_archive",
+            # Every action passes the fleet gate first.
+            "knowledge.suites.decision_label",
+            # A draw and a close pass the fleet gate first, which reads the heartbeats; a get
+            # reads the task's rows, ClickHouse's alone, then its items' document heads and
+            # decision records, Postgres's under its authority.
+            "knowledge.suites.decision_sample",
             "knowledge.suites.publish",
+            # Its kinds gate reads the heartbeats, Postgres's under its authority, and an
+            # unread fleet refuses.
+            "memory.set_aside",
+            "memory.suggest_change",
         ),
         _ROLLOUT,
     ),
     **dict.fromkeys(
         (
+            "knowledge.composite.approve",
             "knowledge.draft_decide",
+            "knowledge.links.confirm",
+            "knowledge.source.presenter_set",
             "knowledge.source.worker_accounts",
             "knowledge.source.worker_approve",
             "knowledge.source.worker_assign",
@@ -378,29 +490,27 @@ EXEMPT: dict[str, str] = {
             "knowledge.source.worker_register",
             "knowledge.source.worker_resources",
             "knowledge.source.worker_unlink",
+            "memory.change_request_decide",
+            "memory.move_to_team",
             "memory.proposal_decide",
         ),
         _SIGNED_IN,
     ),
     "knowledge.formats": _STATIC,
+    "knowledge.source.worker.claim": _NO_WORKER_CLAIM,
+    **dict.fromkeys(
+        (
+            "knowledge.source.worker.put",
+            "knowledge.source.worker.put_batch",
+            "knowledge.source.worker.put_identities",
+            "knowledge.source.worker.renew",
+            "knowledge.source.worker.stored",
+        ),
+        _NO_WORKER,
+    ),
     "memory.for_file": _DOCUMENTS_DROPPED,
 }
 
-_SHARED = {
-    "memory_key": "k",
-    "value": '"a stored text"',
-    "memory_type": "semantic",
-    "confidence": 1.0,
-    "promoted_from": [],
-    "promotion_event": "manual",
-    "promoted_from_candidate_id": None,
-    "promoted_by": "a",
-    "rationale": "",
-    "promoted_at": datetime(2026, 1, 1),
-    "reversible_until": None,
-    "tombstoned_at": None,
-    "version": 1,
-}
 _DOCUMENT = {
     "namespace": "n",
     "source_uri": _URI,
@@ -409,6 +519,7 @@ _DOCUMENT = {
     "hit": 1,
     "hidden_json": "",
     "hidden_visible": [],
+    "source_class": "asserted",
     "content": "a document",
 }
 _OFFERS = [
@@ -421,6 +532,7 @@ _OFFERS = [
         "stated_key": stated_key,
         "repo_tag": "",
         "reopened": 0,
+        "source_class": "derived",
     }
     for group, stated_key in ((_GROUP, ""), (_STATED_GROUP, "k"))
 ]
@@ -479,7 +591,7 @@ _CHUNK = {
     "context": "",
     "tags": [],
     "chunk_metadata": "",
-    "ingested_at": None,
+    "ingested_at": datetime(2026, 1, 1),
     "agent": "-",
     "session_id": "-",
     "source_class": "",
@@ -490,9 +602,9 @@ _CHUNK = {
 @pytest.fixture
 def down(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, Any]]:
     """A Postgres-authority server whose Postgres refuses every connection, over a
-    ClickHouse that answers a live shared copy, a chunk, a document, its clock, an anchor
-    of the configured repository, the caller's open user-correction offers, a correction
-    event and a decline, and no other row, and records each call."""
+    ClickHouse that answers a chunk, a document, its clock, an anchor of the configured
+    repository, the caller's open user-correction offers, a correction event and a
+    decline, and no other row, and records each call."""
     import asyncpg
 
     from server.transport import http as http_mod
@@ -506,10 +618,15 @@ def down(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, Any]]:
     async def admit(*_a: Any, **_k: Any) -> None:
         return None
 
+    async def consent_off(*_a: Any, **_k: Any) -> str:
+        return "off"
+
     recording = (
         RecordingCH(strict=False)
-        .on("FROM loom.shared FINAL", [_SHARED])
-        .on(re.compile(r"AS distance\s+FROM loom\.chunks\b"), [_CHUNK])
+        # knowledge.search's ranking of the chunks' coded copies, then its read of the
+        # hit's chunk row at its key.
+        .on(re.compile(r"AS distance\s+FROM loom\.chunk_ivf\b"), [_CHUNK])
+        .on(f"AS revision, {source_candidates.HIT_FIELDS} FROM loom.chunks", [_CHUNK])
         # knowledge.grep's key, size and text reads of the document.
         .on(re.compile(r"SELECT namespace, source_uri\s+FROM loom\.documents FINAL"), [_DOCUMENT])
         .on("length(content) AS text_bytes", [_DOCUMENT])
@@ -533,6 +650,10 @@ def down(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, Any]]:
     monkeypatch.setattr(asyncpg, "connect", refused)
     monkeypatch.setattr(pg, "_pools", {})
     # The admission gates read their own registries; the op's storage path is the subject.
+    # So does the transport's read of a namespace's capture consent, Postgres's under
+    # its authority, for an op that keeps a payload: an unanswered one reads as off, and
+    # with it in, an attempt a case records need not be the handler's.
+    monkeypatch.setattr(capture_consent, "resolve_or_off", consent_off)
     monkeypatch.setattr("server.transport.gates.admitted", admit)
     monkeypatch.setattr("server.knowledge.app.session_admission.require", admit)
     monkeypatch.setattr(http_mod, "_emit_event", lambda *a, **k: None)
@@ -581,9 +702,45 @@ def test_an_op_postgres_backs_answers_503_and_writes_no_clickhouse_row(
     assert _writes(down["ch"].calls) == []
 
 
-def test_a_file_read_serves_no_document_while_postgres_is_down(down: dict[str, Any]) -> None:
+# The reads sent again over a ClickHouse that holds no row. A covering read of a Markdown
+# file checks the heads itself, though the file hook leaves that check to the document read
+# that follows it there.
+_FINDING_NOTHING = {
+    **{c: BODIES[c] for c in ("knowledge.search", "memory.search", "knowledge.grep")},
+    "knowledge.covering": BODIES["knowledge.covering"],
+    "knowledge.covering of a Markdown file": (
+        "knowledge.covering",
+        {"org": "o", "namespace": "n", "repo": _TRUNK, "path": "docs/shapes.md"},
+    ),
+}
+
+
+@pytest.mark.parametrize("case", list(_FINDING_NOTHING))
+def test_a_read_that_finds_no_row_answers_503_and_writes_no_clickhouse_row(
+    down: dict[str, Any], monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    # Fails when a read whose ClickHouse leg finds nothing (no chunk ranked, no document
+    # to scan, no anchor on the file) answers an empty page while Postgres, which holds
+    # the heads a page is checked by, is unreachable: the answer would read as a
+    # namespace with nothing to find.
+    empty = RecordingCH(strict=False)
+    monkeypatch.setattr(ch, "_ch", empty)
+    op, body = _FINDING_NOTHING[case]
+    r = down["client"].post(f"/v1/{op}", json=body)
+    assert r.status_code == 503, r.text
+    assert r.json()["detail"]["code"] == "POSTGRES_UNAVAILABLE", r.text
+    assert down["attempts"], f"{case} answered 503 without trying Postgres"
+    assert _writes(empty.calls) == []
+
+
+def test_a_file_read_serves_no_document_while_postgres_is_down(
+    down: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
     # Fails when memory.for_file serves a covering row from ClickHouse alone: its documents
     # part asks Postgres for the heads of its page, and is dropped when none answers.
+    # The part's time limit is out of the way: on a slow host it ends the part before
+    # Postgres is asked, and the note names the time, not the store.
+    monkeypatch.setattr(for_file, "_DOCUMENTS_SECONDS", 60.0)
     body = {**_IDENT, "path": _FILE, "include_documents": True, "extra_namespaces": [_TRUNK]}
     r = down["client"].post("/v1/memory.for_file", json=body)
     assert r.status_code == 200, r.text
@@ -593,3 +750,168 @@ def test_a_file_read_serves_no_document_while_postgres_is_down(down: dict[str, A
     assert any("documents_dropped (POSTGRES_UNAVAILABLE" in n for n in noted), answer
     assert down["attempts"], "the documents part answered without trying Postgres"
     assert _writes(down["ch"].calls) == []
+
+
+@pytest.mark.parametrize("path", [_FILE, "docs/shapes.md"])
+def test_a_file_read_no_anchor_names_drops_its_documents_while_postgres_is_down(
+    down: dict[str, Any], monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    # Fails when memory.for_file serves its documents part over a ClickHouse that holds no
+    # anchor on the file while Postgres, which holds the heads the part rests on, is
+    # unreachable: the part would read as a file no document covers. A Markdown file's
+    # part reads the head of its repository document, any other file's the org's heads.
+    monkeypatch.setattr(for_file, "_DOCUMENTS_SECONDS", 60.0)
+    empty = RecordingCH(strict=False)
+    monkeypatch.setattr(ch, "_ch", empty)
+    body = {**_IDENT, "path": path, "include_documents": True, "extra_namespaces": [_TRUNK]}
+    r = down["client"].post("/v1/memory.for_file", json=body)
+    assert r.status_code == 200, r.text
+    answer = r.json()
+    assert "documents" not in answer, answer
+    noted = answer.get("degraded", [])
+    assert any("documents_dropped (POSTGRES_UNAVAILABLE" in n for n in noted), answer
+    assert _writes(empty.calls) == []
+
+
+_SOURCE = {"org": "o", "namespace": "n", "name": "src"}
+# Each claim is in the form of its turn's kind, so the caller rule is the one refusal
+# left to a caller that is no worker, and the registry read the next step of one that is.
+_TURNS: dict[str, dict[str, Any]] = {
+    "knowledge.source.worker.put": {
+        **_SOURCE,
+        "claim": "w1.1.c",
+        "document_id": "d",
+        "revision": "r",
+        "text_sha256": "0" * 64,
+        "title": "t",
+        "mime_type": "text/plain",
+        "payload": "p",
+    },
+    "knowledge.source.worker.put_batch": {
+        **_SOURCE,
+        "claim": "w1.1.c",
+        "entries": [
+            {
+                "document_id": "d",
+                "revision": "r",
+                "text_sha256": "0" * 64,
+                "title": "t",
+                "mime_type": "text/plain",
+                "payload": "p",
+            }
+        ],
+    },
+    "knowledge.source.worker.put_identities": {**_SOURCE, "claim": "i1.1.c", "seq": 1},
+    "knowledge.source.worker.renew": {**_SOURCE, "claim": "w1.1.c", "budget_want_rps": 1.0},
+    "knowledge.source.worker.stored": {**_SOURCE, "claim": "w1.1.c"},
+}
+_POLL = {"org": "o", "readers": ["r"], "profile_digests": ["d"]}
+
+
+def test_every_op_exempt_as_no_worker_has_a_turn_to_send() -> None:
+    # Fails when an op takes the reason with no case below that measures it.
+    assert sorted(_TURNS) == sorted(op for op, why in EXEMPT.items() if why == _NO_WORKER)
+
+
+@pytest.mark.parametrize("op", list(_TURNS))
+def test_a_turn_op_of_no_worker_is_refused_before_any_row(down: dict[str, Any], op: str) -> None:
+    # Fails when the op reads the registry or the turn's state, Postgres's under its
+    # authority, or writes a ClickHouse row, before it has refused a caller that is no
+    # service account.
+    r = down["client"].post(f"/v1/{op}", json=_TURNS[op])
+    assert r.status_code == 409, r.text
+    assert r.json()["detail"]["code"] == "CLAIM_LOST", r.text
+    assert down["attempts"] == []
+    assert _writes(down["ch"].calls) == []
+
+
+@pytest.mark.parametrize("op", list(_TURNS))
+def test_a_turn_op_of_a_worker_answers_503_and_writes_no_clickhouse_row(
+    down: dict[str, Any], monkeypatch: pytest.MonkeyPatch, op: str
+) -> None:
+    # Fails when a worker's op answers from ClickHouse alone, or writes a ClickHouse row,
+    # while Postgres is unreachable. The caller rule is made to pass, so the proof goes
+    # on to the registry read, Postgres's under its authority.
+    monkeypatch.setattr(source_worker_turns, "_worker_subject", lambda _org: "svc")
+    r = down["client"].post(f"/v1/{op}", json=_TURNS[op])
+    assert r.status_code == 503, r.text
+    assert r.json()["detail"]["code"] == "POSTGRES_UNAVAILABLE", r.text
+    assert down["attempts"], f"{op} answered 503 without trying Postgres"
+    assert _writes(down["ch"].calls) == []
+
+
+def _no_fleet_question(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Leaves out the poll's question whether the fleet is at a migration, a read of the
+    heartbeats that tries Postgres and answers False unread, so the attempts a case
+    counts are those of the poll's own reads."""
+
+    async def not_asked(_migration: int) -> bool:
+        return False
+
+    monkeypatch.setattr(instances, "fleet_at_cached", not_asked)
+
+
+def test_a_poll_of_no_worker_is_answered_none_and_writes_no_row(
+    down: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Fails when knowledge.source.worker.claim offers a caller that is no service account
+    # a turn, reads a source for it, or writes a ClickHouse row for it.
+    _no_fleet_question(monkeypatch)
+    r = down["client"].post("/v1/knowledge.source.worker.claim", json=_POLL)
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "none", r.text
+    assert down["attempts"] == [], "the poll of no worker tried a Postgres read"
+    assert _writes(down["ch"].calls) == []
+
+
+def test_a_poll_whose_fleet_is_unread_is_answered_and_adds_no_feature(
+    down: dict[str, Any],
+) -> None:
+    # The poll asks whether the fleet is at a migration by reading the heartbeats, which
+    # are Postgres's under its authority. Fails when that question fails the poll while
+    # Postgres is unreachable, is answered without trying Postgres, or adds a feature
+    # for a fleet it could not read.
+    r = down["client"].post("/v1/knowledge.source.worker.claim", json=_POLL)
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "none", r.text
+    assert down["attempts"], "the fleet's question was answered without trying Postgres"
+    assert r.json()["server_features"] == list(source_worker_turns.WORKER_FEATURES), r.text
+
+
+def test_a_poll_of_a_worker_answers_503_and_writes_no_clickhouse_row(
+    down: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Fails when a worker's poll is answered from ClickHouse alone, or writes a ClickHouse
+    # row, while Postgres is unreachable. The caller rule is made to pass, so the poll
+    # goes on to read the sources assigned to the worker, Postgres's under its authority:
+    # with the fleet's question left out, the attempt asserted is that read's.
+    _no_fleet_question(monkeypatch)
+    monkeypatch.setattr(source_worker_turns, "_worker_subject", lambda _org: "svc")
+    r = down["client"].post("/v1/knowledge.source.worker.claim", json=_POLL)
+    assert r.status_code == 503, r.text
+    assert r.json()["detail"]["code"] == "POSTGRES_UNAVAILABLE", r.text
+    assert down["attempts"], "the poll answered 503 without trying Postgres"
+    assert _writes(down["ch"].calls) == []
+
+
+_THREAD = {**_IDENT, "thread_id": "t"}
+
+
+@pytest.mark.parametrize(
+    ("op", "body"),
+    [
+        ("conversation.create", {**_THREAD, "title": "a title"}),
+        ("conversation.update", {**_THREAD, "title": "a title"}),
+        ("conversation.get", _THREAD),
+    ],
+)
+def test_a_thread_op_answers_503_and_sends_no_thread_statement(
+    down: dict[str, Any], op: str, body: dict[str, Any]
+) -> None:
+    # Fails when the op reads or writes ClickHouse's thread table, the heads' projection,
+    # while Postgres, which holds the thread heads, is unreachable.
+    r = down["client"].post(f"/v1/{op}", json=body)
+    assert r.status_code == 503, r.text
+    assert r.json()["detail"]["code"] == "POSTGRES_UNAVAILABLE", r.text
+    assert down["attempts"], f"{op} answered 503 without trying Postgres"
+    assert [s for s in down["ch"].calls if "conversation_threads" in s.sql + str(s.table)] == []

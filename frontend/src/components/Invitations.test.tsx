@@ -26,6 +26,7 @@ const sent = {
   url: "",
   expires_at: "2026-12-11T12:00:00Z",
   emailed: false,
+  signs_up: false,
 };
 
 describe("InviteLinks", () => {
@@ -47,6 +48,27 @@ describe("InviteLinks", () => {
     );
     expect(screen.getByRole("status")).toHaveTextContent("Emailed an invitation to pat@example.com.");
     expect(screen.getByText("https://loom.example.com/spaces#x")).toBeInTheDocument();
+  });
+
+  it("says until when the link works, in UTC", () => {
+    render(<InviteLinks links={[{ email: "pat@example.com", result: sent }]} />);
+    expect(screen.getByText(/^It works once, until Dec 11, 2026, 12:00 UTC:/)).toBeInTheDocument();
+  });
+
+  it("says whether someone with no account can sign up through the link", () => {
+    const { unmount } = render(
+      <InviteLinks links={[{ email: "pat@example.com", result: { ...sent, signs_up: true } }]} />,
+    );
+    expect(screen.getByRole("status")).toHaveTextContent("someone with no account signs up through it.");
+    unmount();
+    render(<InviteLinks links={[{ email: "pat@example.com", result: sent }]} />);
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "No account in this org has verified pat@example.com. If they have an account here, send them this link:",
+    );
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "under the account they sign in with. It makes no new account.",
+    );
+    expect(screen.getByRole("status")).not.toHaveTextContent("signs up through it");
   });
 
   it("keeps Copy link in the link's row, not placed over the dialog", () => {
@@ -92,7 +114,8 @@ describe("OpenInvitations", () => {
         roleWord={repoRoleWord}
       />,
     );
-    expect(await screen.findByText(/^maintainer, by ann, until /)).toBeInTheDocument();
+    // In UTC, with its zone, as the dialog's other times are.
+    expect(await screen.findByText("maintainer, by ann, until Dec 11, 2026, 12:00 UTC")).toBeInTheDocument();
   });
 
   it("lists the open invitations and cancels one", async () => {

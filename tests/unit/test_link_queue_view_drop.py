@@ -16,7 +16,7 @@ import pytest
 
 from server.code.app import memory_links
 from server.core import pg
-from server.core.schema import link_queue_view
+from server.core.schema import link_queue_view, mode_views
 from server.core.schema import migrate as _migrate
 from server.core.schema.replicated_mergetree import LEDGER_ENGINE_SQL
 from server.memory.app import code_link_cursors
@@ -54,6 +54,8 @@ class _CH:
             return _Result([(int(self.marked),)])
         if "_migrations" in sql and "WHERE filename" not in sql:
             return _Result(list(self.ledger.items()))
+        if sql == mode_views._CHECK:  # no table of a Postgres-mode view exists here
+            return _Result([(0, 0)])
         return _Result([])
 
     def command(self, stmt: str, settings: Any = None) -> None:

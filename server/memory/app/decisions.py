@@ -4,29 +4,29 @@ A decision is a typed record (schema `decision`, built in and registered on
 first use per namespace) PLUS a searchable memory row under the same key
 (memory_type="decision") PLUS authored edges to what caused or influenced it.
 Nothing here is a new store: precedents are memory.search over the decision
-type, the chain is a walk over loom.operator_edges, the outcome is a record
-revision that also credits the memories the deciding run relied on.
+type, the outcome is a record revision that also credits the memories the
+deciding run relied on.
 
-Pure helpers (key, field shaping, chain BFS over an edge fetcher) are kept
-free of ClickHouse so they are unit-testable; the handlers own the I/O.
+Pure helpers (key, field shaping) are kept free of ClickHouse so they are
+unit-testable; the handlers own the I/O.
 """
 
 from __future__ import annotations
 
 import json
 import unicodedata
-from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
 from typing import Any
 
-from server.memory.domain.decision_schema import SCHEMA_FIELDS, SCHEMA_NAME, Stage
-from server.memory.domain.decision_statement import alternatives, collapse_ws
-from server.memory.domain.files import detect_value_files
+from fastapi import HTTPException
 
-CHAIN_RELATIONS: tuple[str, ...] = ("caused", "influenced", "derived_from", "depends_on")
-# The chain relations whose upstream is the edge's to_key: the from_key rests on it. A
-# causal edge points from the cause to what it caused, so its from_key is upstream.
-UPSTREAM_IS_TO: frozenset[str] = frozenset({"derived_from", "depends_on"})
+from server.memory.domain.decision_schema import SCHEMA_FIELDS, Stage
+from server.memory.domain.decision_statement import alternatives, collapse_ws
+from server.memory.domain.entity_sentinels import public_entities
+from server.memory.domain.files import detect_value_files
+from server.memory.domain.record_values import coerce_record_value, same_value
+from server.memory.domain.triples_follow_rows import named_in
+
 MAX_ALTERNATIVES = 10
 ALTERNATIVE_CHARS = 300
 # What a cut alternative ends in, so a reader and a re-extraction know it was cut.
@@ -34,15 +34,6 @@ CUT_MARK = "…"
 # What a cut drops before the mark: spaces, ASCII and full-width clause punctuation, the
 # ideographic space, and the dashes and slashes a cut may leave.
 _CUT_ENDINGS = " .,;:。，、；：\u3000—-/"
-MAX_CHAIN_NODES = 200
-
-
-def decision_key(category: str, scenario: str) -> str:
-    """The logical key: the same derivation the record plane uses for identity
-    fields, so record and memory row share one key."""
-    from server.memory.domain.record_identity import canonical_record_key
-
-    return canonical_record_key(SCHEMA_NAME, {"category": category, "scenario": scenario})
 
 
 def fields_without_key_text(category: str, scenario: str) -> list[str]:
@@ -129,6 +120,35 @@ def record_fields(payload: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return fields
 
 
+def restated(payload: Mapping[str, Any], stored: Mapping[str, Any] | None) -> dict[str, Any]:
+    """`payload`, the record of a version written over the stored record `stored` it was
+    read from (None for none), as the version restates it: a value it keeps from `stored`
+    that its field refuses is left out (None, which the record stores `absent`). A record
+    write refuses such a value for what its caller sends; one read back from a stored
+    record is the record's, and a version restates only what its fields take. A value the
+    payload sets itself stays, for the write to judge."""
+    out = dict(payload)
+    if not stored:
+        return out
+    for spec in SCHEMA_FIELDS:
+        name = spec["name"]
+        value = out.get(name)
+        if name not in stored or not same_value(value, stored[name]):
+            continue
+        if not isinstance(value, (str, int, float)) or value == "":
+            continue
+        try:
+            coerce_record_value(
+                value,
+                str(spec["type"]),
+                field_name=name,
+                enum_values=list(spec.get("enum_values") or []),
+            )
+        except HTTPException:
+            out[name] = None
+    return out
+
+
 _TEXT_FIELDS = ("category", "scenario", "outcome", "reasoning")
 
 
@@ -141,8 +161,8 @@ def label_fields(payload: dict[str, Any]) -> list[str]:
 
 def blacklist_fields(payload: dict[str, Any]) -> list[str]:
     """Every caller-written field of the decision as the record stores it: what the
-    blacklist reads, the label fields plus `decision_maker` and `run_id`."""
-    extra = [str(payload.get(f) or "") for f in ("decision_maker", "run_id")]
+    blacklist reads, the label fields plus `decision_maker`, `owner` and `run_id`."""
+    extra = [str(payload.get(f) or "") for f in ("decision_maker", "owner", "run_id")]
     return label_fields(payload) + [t for t in extra if t.strip()]
 
 
@@ -151,6 +171,17 @@ def decision_files(payload: dict[str, Any]) -> list[str] | None:
     outcome's); None when it names none, so a re-record keeps the row's files."""
     texts = [str(payload.get(f) or "") for f in _TEXT_FIELDS] + alternatives(payload)
     return detect_value_files("\n".join(texts)) or None
+
+
+def kept_names(stored: Sequence[str], before: Sequence[str], after: Sequence[str]) -> list[str]:
+    """The names on a decision's row (`stored`) that a rewrite of its texts from `before` to
+    `after` keeps: each one except those `before` writes and `after` no longer does, by the
+    name test a revision keeps a row's entities by (`named_in`). A name neither side
+    writes stays: one a quote the rewrite leaves alone writes, or one the entity extractor
+    read into the text."""
+    names = public_entities(stored)
+    gone = set(named_in("\n".join(before), names)) - set(named_in("\n".join(after), names))
+    return [n for n in names if n not in gone]
 
 
 def has_outcome(record: dict[str, Any]) -> bool:
@@ -171,61 +202,3 @@ def parse_record_json(raw: Any) -> dict[str, Any]:
     except (TypeError, ValueError):
         return {}
     return v if isinstance(v, dict) else {}
-
-
-@dataclass
-class ChainNode:
-    memory_key: str
-    hop: int
-    relation: str
-    # "upstream" (this caused the seed, or the seed rests on it) | "downstream" (the seed
-    # caused this, or this rests on the seed)
-    direction: str
-    via: str  # the node this one was reached from
-
-
-EdgeFetcher = Callable[[list[str], str], Awaitable[list[tuple[str, str, str]]]]
-"""(frontier keys, direction) -> [(from_key, to_key, relation)] for edges whose
-downstream end (direction "upstream") or upstream end ("downstream") is in the
-frontier (`chain_ends`)."""
-
-
-def chain_ends(from_key: str, to_key: str, relation: str) -> tuple[str, str]:
-    """The (upstream, downstream) ends of a chain edge."""
-    return (to_key, from_key) if relation in UPSTREAM_IS_TO else (from_key, to_key)
-
-
-async def walk_chain(
-    seed: str,
-    *,
-    fetch: EdgeFetcher,
-    direction: str = "both",
-    max_hops: int = 3,
-    max_nodes: int = MAX_CHAIN_NODES,
-) -> list[ChainNode]:
-    """BFS over chain edges. upstream follows each edge from its downstream end in the
-    frontier to its upstream end (what caused it, what it rests on); downstream the
-    other way (what it caused, what rests on it). Each key appears once, at its
-    shortest hop; bounded by max_nodes."""
-    dirs = ["upstream", "downstream"] if direction == "both" else [direction]
-    out: list[ChainNode] = []
-    for d in dirs:
-        seen: set[str] = {seed}
-        frontier = [seed]
-        for hop in range(1, max_hops + 1):
-            if not frontier or len(out) >= max_nodes:
-                break
-            edges = await fetch(frontier, d)
-            nxt: list[str] = []
-            for from_key, to_key, rel in edges:
-                up, down = chain_ends(from_key, to_key, rel)
-                via, node = (down, up) if d == "upstream" else (up, down)
-                if node in seen or via not in seen:
-                    continue
-                seen.add(node)
-                out.append(ChainNode(memory_key=node, hop=hop, relation=rel, direction=d, via=via))
-                nxt.append(node)
-                if len(out) >= max_nodes:
-                    break
-            frontier = nxt
-    return out

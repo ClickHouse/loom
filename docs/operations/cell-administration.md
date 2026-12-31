@@ -259,14 +259,36 @@ During a rolling upgrade a server of the previous release answers 404 and keeps 
 for the org, so set the cap once every server runs the new release. Moving an org to
 another cell or importing it does not carry its cap: set it again there.
 
+### Set one org's content embedding
+
+Under the Postgres authority, `POST /v1/admin/content_embedding.set` with `{"org": "acme",
+"weight": 2, "daily_tokens": 50000000}` gives one org twice the default share of each
+content shard's embedding drain and a daily budget of 50 million tokens; `{"org": "acme",
+"clear": true}` removes its controls. `window_days` and `sources` (source ids; the zero id
+for direct writes and uploads) cap the documents whose chunks are embedded at all: a writer
+queues no chunk of a document outside them, which stays searchable by its words alone. Each
+control left out takes its default: weight 1 (from 0.01 to 1,000), no budget, no cap; a
+field the route does not take answers 422. The route stores them as a `content.embedding`
+row of `loom.runtime_overrides`, applies them in the process that answered, and every other
+process adopts them within `LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS`. Run it on the cell that
+holds the org, with that cell's platform-admin token. A wider cap applies to later writes.
+The drain reads an org's spend at most once a minute by default
+(`LOOM_CONTENT_EMBED_BUDGET_READ_SECONDS`) and sees another process's sends only at its next
+read, so each process draining the org's shards can send what the budget had left at its
+read: with P of them at once the org can pass its budget by up to P - 1 times that, plus a
+batch each. Lower the setting for a tighter budget ([the embedding
+drain](../architecture/content-shards.md#fair-shares-and-budgets)). During a rolling upgrade
+a server of the previous release answers 404 and its writers queue every chunk, so set the
+controls once every server runs the new release.
+
 ### Size a cell's search scan slots
 
 Under the Postgres authority every ClickHouse read of an org's memory, document and
-conversation searches runs under one of its scan slots, counted across the cell in
-`loom.org_scan_slots` ([search cost per
-tenant](../architecture/failure-and-recovery.md#search-cost-per-tenant)). The cell overlay
-(`deploy/helm/loom/values-cell.yaml`) sets them for a cell under that authority; all are
-live.
+conversation searches but a streamed one runs under one of its scan slots, counted across
+the cell in `loom.org_scan_slots`
+([search cost per tenant](../architecture/failure-and-recovery.md#search-cost-per-tenant)).
+The cell overlay (`deploy/helm/loom/values-cell.yaml`) sets them for a cell under that
+authority; all are live.
 
 | Setting                               | Cell value | Why                                                                                                                                  |
 | ------------------------------------- | ---------- | ------------------------------------------------------------------------------------------------------------------------------------ |
@@ -278,12 +300,14 @@ live.
 
 A slot then runs at most 2 statements of 2 threads, so one org runs at most (8 + 30) × 4 =
 152 ClickHouse threads, whatever the size of the namespaces it searches, and every org past
-its own slots at most the pool's 30 × 4 = 120 together. Size the cell's ClickHouse for its
-peak plus those 120 threads, at the busy share its peak is sized at, until a load test with
-the pool held shows that a quiet org's searches keep their latency without the headroom.
-Pinned this way, a search runs longer than an unpinned one and no longer fits the 200 ms
-budget of a full-precision search at any namespace size, so measure its latency on the cell
-with these values.
+its own slots at most the pool's 30 × 4 = 120 together. A search's streamed reads run
+outside the slots, at most four a process ([search cost per
+tenant](../architecture/failure-and-recovery.md#search-cost-per-tenant)). Size the cell's
+ClickHouse for its peak plus those 120 threads, at the busy share its peak is sized at,
+until a load test with the pool held shows that a quiet org's searches keep their latency
+without the headroom. Pinned this way, a search runs longer than an unpinned one and no
+longer fits the 200 ms budget of a full-precision search at any namespace size, so measure
+its latency on the cell with these values.
 
 ### Check a cell's scan slots under load
 
@@ -346,15 +370,15 @@ Under the Postgres authority a cell's web pods and their Postgres connections co
 deployment](clickhouse-cloud.md#a-multi-org-deployment)). A ClickHouse-only deployment keeps
 the chart's.
 
-| Value                                                                        | Cell value        | Why                                                                                                                                                      |
-| ---------------------------------------------------------------------------- | ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `webWorkers`                                                                 | `2`               | Two processes a pod, at the chart's 1-CPU request and 2-CPU limit.                                                                                       |
-| `autoscaling.targetCPUUtilizationPercentage`                                 | `30`              | 30% of the pod's request over its 2 processes keeps each main thread at most 15% busy, so a get waits little behind another call's work.                 |
-| `autoscaling.maxReplicas`                                                    | `211`             | The processes the cell's peak needs at that share, two to a pod.                                                                                         |
-| `strategy.rollingUpdate.maxSurge`                                            | `12%`             | A rollout holds 1.25 times the pods: the surge beside them, and as many old ones still exiting.                                                          |
-| `postgres.poolMaxSize`, `postgres.dedicatedMax`, `postgres.dedicatedLongMax` | `2, 1, 1`         | 9 connections a web process, with the tenant reserve's 2, the latch proof connection, the retirement proof and the listen session.                       |
-| `postgres.connectionBudget`                                                  | `4798`            | 1.25 × 422 processes × 9 + 50 for the workers pods, a hook Job, the workers election's session and operator commands, under a `max_connections` of 5000. |
-| `cache.volume`, `cache.sizeLimit`                                            | `emptyDir`, `2Gi` | A web pod clones no git mirror in a cell, so its cache needs no volume of its own.                                                                       |
+| Value                                                                        | Cell value        | Why                                                                                                                                                                                        |
+| ---------------------------------------------------------------------------- | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `webWorkers`                                                                 | `2`               | Two processes a pod, at the chart's 1-CPU request and 2-CPU limit.                                                                                                                         |
+| `autoscaling.targetCPUUtilizationPercentage`                                 | `30`              | 30% of the pod's request over its 2 processes keeps each main thread at most 15% busy, so a get waits little behind another call's work.                                                   |
+| `autoscaling.maxReplicas`                                                    | `211`             | The processes the cell's peak needs at that share, two to a pod.                                                                                                                           |
+| `strategy.rollingUpdate.maxSurge`                                            | `12%`             | A rollout holds 1.25 times the pods: the surge beside them, and as many old ones still exiting.                                                                                            |
+| `postgres.poolMaxSize`, `postgres.dedicatedMax`, `postgres.dedicatedLongMax` | `2, 1, 1`         | 10 connections a web process, with the tenant reserve's 2, the latch proof and heartbeat connections, the retirement proof and the listen session.                                         |
+| `postgres.connectionBudget`                                                  | `5357`            | 1.25 × 422 processes × 10 + 50 for the workers pods, a hook Job, the workers election's session and operator commands, + 32 for the SQL surface's role, under a `max_connections` of 5600. |
+| `cache.volume`, `cache.sizeLimit`                                            | `emptyDir`, `2Gi` | A web pod clones no git mirror in a cell, so its cache needs no volume of its own.                                                                                                         |
 
 One web Deployment serves every op and `/mcp`. An MCP tool call reaches the server as one
 `POST /mcp`, so a get sent through MCP runs on the same processes as a search, and the busy
@@ -398,6 +422,53 @@ calls still running at three quarters of it. It writes what its calls found by t
 stub's vectors, or the stub's own error, which spends one of its five embedding attempts.
 It leaves the other stubs, their attempts unspent, to the next pass, and counts them in its
 `deferred` outcome (`workers.status`). Size the provider key's rate limit for four calls at
-once: past it, a request refused with 429 is retried `LOOM_EMBEDDING_RETRY_ATTEMPTS` times,
-and a call that still fails is split down to its stubs, each failed stub spending one of
-its five embedding attempts.
+once: past it, a request refused with 429 is retried within `LOOM_EMBEDDING_RETRY_TOTAL_S`
+and the provider's retry share (`LOOM_UPSTREAM_RETRY_BUDGET_RATIO`), and a call that still
+fails is split down to its stubs, each failed stub spending one of its five embedding
+attempts.
+
+## Size a content warehouse's services
+
+A cell with content shards keeps its documents in ClickHouse Cloud warehouses apart from its
+own service, a few shards to a warehouse ([content
+shards](../architecture/content-shards.md)). Each warehouse serves its shards in two roles,
+and the cell's content directory records each warehouse's endpoints for both ([warehouse
+services](../architecture/content-directory.md#warehouse-services)):
+
+| Service                               | Mode       | Takes                                                                                               | Size                                                                                                                                                     |
+| ------------------------------------- | ---------- | --------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Writer, the warehouse's first service | Read-write | Every insert, merge, masking pass, compaction, mutation and schema change of the warehouse's shards | Two replicas, each able to take the busiest hour's inserts alone, and the two together the busiest hour's inserts, merges, masking passes and compaction |
+| Search                                | Read-only  | Every search statement                                                                              | Replicas scaled to the measured search CPU                                                                                                               |
+
+The writer runs two replicas so that replacing or upgrading one never stops its warehouse's
+writes. With one replica lost, writes continue, and merges, masking passes and compaction
+run slower until it returns. Inserts take little of the writer's CPU; the erasure compaction
+and the masking passes take most of it. At the load a hosted cell is sized for, a warehouse
+of four shards of about a billion chunks each takes about 6 vCPU a replica, 12 for the pair.
+
+The search service merges nothing. A merge writes its output through the merging service's
+cache, and on the search service it would evict the parts its searches keep warm. A
+read-only service loads a new part when a query first reads it, so the first searches after
+a write read the new part from object storage. Searches scale by the search service's
+replicas; while the whole service is down, the warehouse's searches fail, and none goes to
+the writer.
+
+Set the search service's autoscaling bounds on the service itself. The warehouse's row in
+the content directory records the same bounds when the warehouse is registered, as a record
+beside its endpoints: no Loom process reads them, and Loom runs no scaler of its own. A
+replica that scaling adds answers from object storage until its cache fills, slower and with
+the same answers, so nothing needs warming first.
+
+Each content service needs two settings that Loom's statements do not send:
+
+- `enable_filesystem_cache_on_write_operations = 1` in the service's default profile, so the
+  writer service's merges, which take the server's settings rather than an insert's, write
+  their parts through its cache.
+- ClickHouse Cloud's distributed cache off (`enable_read_through_distributed_cache` and
+  `enable_write_through_distributed_cache`, set by support): it can be cleared only whole,
+  so an erasure could not clear an erased document's parts from it.
+
+A small deployment, or a self-managed shard on one server, may run one service in both
+roles: the content directory names its one endpoint as the writer and the search service,
+and its merges share that service's cache with its searches. A ClickHouse-only deployment
+has no content shards.

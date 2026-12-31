@@ -21,6 +21,7 @@ from server.memory.app import read_receipts as rr
 from server.memory.domain.read_receipts import CODE_CATCH_UP, MEMORY
 from server.memory.store import read_receipts as store
 from server.settings import settings
+from tests.unit.bot_auth_shapes import person
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -43,13 +44,21 @@ class _Ch:
 # ------------------------------------------------------------------- the store
 
 
-def test_the_ttl_constant_is_the_migrations() -> None:
-    sql = (ROOT / "schemas" / "migrations" / f"{store.MIGRATION}_read_receipts.sql").read_text()
-    (days,) = re.findall(r"TTL ts \+ INTERVAL (\d+) DAY", sql)
-    assert int(days) == store.RECEIPT_TTL_DAYS
+def test_the_table_ttl_is_gone_and_the_retention_setting_bounds_the_watermark() -> None:
+    migrations = ROOT / "schemas" / "migrations"
+    [removal] = migrations.glob("*_read_receipts_remove_ttl.sql")
+    # Alone in its file: the file's tolerance of a rerun's code 36 covers it and no other.
+    statements = [s for s in removal.read_text().splitlines() if s and not s.startswith("--")]
+    assert statements == ["ALTER TABLE loom.read_receipts REMOVE TTL;"]
+    assert int(removal.name.split("_", 1)[0]) > store.MIGRATION_V2
+    for sql in (removal, migrations / f"{store.MIGRATION_V2}_read_receipts_private.sql"):
+        assert not re.findall(r"TTL ts \+ INTERVAL", sql.read_text())
 
 
-def test_the_watermark_is_the_actors_highest_version_inside_the_ttl() -> None:
+def test_the_watermark_is_the_actors_highest_version_inside_the_ttl(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "retention_read_receipts_days", 365)
     ch = _Ch({"watermark": 42})
     got = asyncio.run(
         store.cursor_watermark("o", "code-acme", CODE_CATCH_UP, "prefix:src/", "alice", ch=ch)
@@ -64,7 +73,7 @@ def test_the_watermark_is_the_actors_highest_version_inside_the_ttl() -> None:
         "kind": CODE_CATCH_UP,
         "key": "prefix:src/",
         "actor": "alice",
-        "ttl": store.RECEIPT_TTL_DAYS,
+        "ttl": 365,
     }
 
 
@@ -85,9 +94,13 @@ def test_a_position_is_a_waited_insert(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
-def test_the_watermark_reads_the_callers_own_positions_of_one_scope() -> None:
+def test_the_watermark_reads_the_callers_own_positions_of_one_scope(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Run against the table: only the same org, namespace, kind, key and actor count,
-    inside the TTL, and the highest version wins whatever was written last."""
+    inside the receipt retention as set now, and the highest version wins whatever was
+    written last."""
+    monkeypatch.setattr(settings, "retention_read_receipts_days", 365)
 
     def receipt(version: int, **other: str) -> str:
         row = {
@@ -114,10 +127,11 @@ def test_the_watermark_reads_the_callers_own_positions_of_one_scope() -> None:
         receipt(92, kind=f"'{MEMORY}'"),
         receipt(93, item_key="'prefix:src/api/'"),
         receipt(94, actor="'bob'"),
-        receipt(95, ts=f"now() - INTERVAL {store.RECEIPT_TTL_DAYS + 1} DAY"),
+        receipt(40, ts="now() - INTERVAL 300 DAY"),  # past the default 190, inside 365
+        receipt(95, ts="now() - INTERVAL 366 DAY"),
     )
     read = store.cursor_watermark("o", "code-acme", CODE_CATCH_UP, "prefix:src/", "alice", ch=ch)
-    assert asyncio.run(read) == 30
+    assert asyncio.run(read) == 40
     other = store.cursor_watermark("o", "code-acme", CODE_CATCH_UP, "path:a.py", "alice", ch=ch)
     assert asyncio.run(other) == 0
 
@@ -127,8 +141,8 @@ def test_the_watermark_reads_the_callers_own_positions_of_one_scope() -> None:
 
 @pytest.fixture
 def kept(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[list[dict[str, Any]]]]:
-    """Receipts on, every live replica able to erase them, a token `Alice@Example.com`:
-    the rows of each position insert."""
+    """Receipts on, every live replica able to erase them, the person `Alice@Example.com`'s
+    own token: the rows of each position insert."""
     from server.auth import context as auth_context
     from server.observability import genai
 
@@ -138,9 +152,9 @@ def kept(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[list[dict[str, Any]]]
         batches.append(rows)
 
     monkeypatch.setattr(store, "insert_cursor", insert_cursor)
-    monkeypatch.setattr(instances, "live_rows", lambda: [{"schema_version": store.MIGRATION}])
+    monkeypatch.setattr(instances, "live_rows", lambda: [{"schema_version": store.MIGRATION_V2}])
     monkeypatch.setattr(settings, "read_receipts_enabled", True)
-    token = SimpleNamespace(subject="Alice@Example.com", token_id="tok-1")
+    token = person("Alice@Example.com", token_id="tok-1")
     monkeypatch.setattr(auth_context, "current_auth", lambda: token)
     monkeypatch.setattr(genai, "current_operation", lambda: "code.catch_up")
     yield batches
@@ -177,8 +191,9 @@ def test_a_kept_position_is_one_receipt_of_the_subject_and_no_run(kept) -> None:
         "item_key": "prefix:src/",
         "version": 77,
     }
-    assert (row["run_id"], row["actor"], row["token_id"], row["operation"]) == (
+    assert (row["run_id"], row["actor"], row["person"], row["token_id"], row["operation"]) == (
         "-",
+        "Alice@Example.com",
         "Alice@Example.com",
         "tok-1",
         "code.catch_up",
@@ -193,7 +208,9 @@ def test_no_position_is_kept_with_receipts_off(kept, monkeypatch) -> None:
 
 
 def test_no_position_is_kept_while_a_replica_cannot_erase_it(kept, monkeypatch) -> None:
-    monkeypatch.setattr(instances, "live_rows", lambda: [{"schema_version": store.MIGRATION - 1}])
+    monkeypatch.setattr(
+        instances, "live_rows", lambda: [{"schema_version": store.MIGRATION_V2 - 1}]
+    )
     got = _note()
     assert got == (False, "replicas_behind") and kept == []
 
@@ -214,7 +231,7 @@ def test_a_failed_insert_is_named_and_does_not_raise(kept, monkeypatch, caplog) 
         got = _note()
     assert got == (False, "write_failed")
     assert noted == [("code_catch_up", "cursor_write_failed")]
-    assert "catch-up position of code-acme not kept" in caplog.text
+    assert "catch-up position of code-acme not confirmed" in caplog.text
 
 
 @pytest.mark.parametrize(

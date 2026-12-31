@@ -178,6 +178,53 @@ def test_a_grants_row_as_newer_servers_write_it() -> None:
     ]
 
 
+_EVERY_SOURCE: list[dict[str, Any]] = [
+    {"user_name": "u", "access_type": access, "access_object": "", "database": None}
+    for access in ("READ", "WRITE")
+]
+_READ, _WRITE = _EVERY_SOURCE
+_ALL_BUT_READ = [{**_READ, "access_type": "ALL"}, {**_READ, "is_partial_revoke": 1}]
+
+
+def test_a_grant_of_every_source_lets_attach_read_its_cluster() -> None:
+    """`system.grants` lists `GRANT SOURCES ON *.*` as READ and WRITE with no object, and
+    SHOW GRANTS prints it as written."""
+    shown = parse_show_grants(["GRANT SOURCES ON *.* TO u"])
+    listed = cell_catalog.resolve_grants("u", _EVERY_SOURCE, [])
+    for grants in (shown, listed):
+        assert "READ ON REMOTE" not in cell_catalog.own_problems(grants, TWO, DBS)
+
+
+@pytest.mark.parametrize(
+    ("rows", "problem"),
+    [
+        ([_WRITE], "READ ON REMOTE"),
+        (_ALL_BUT_READ, "READ ON REMOTE (narrowed by REVOKE READ ON *.*)"),
+        (
+            [*_EVERY_SOURCE, {**_READ, "access_object": "REMOTE", "is_partial_revoke": 1}],
+            "READ ON REMOTE (narrowed by REVOKE REMOTE ON *.*)",
+        ),
+        # A revoke that one default role holds narrows what another grants.
+        (
+            [
+                {**_READ, "user_name": None, "role_name": "reads", "access_object": "REMOTE"},
+                *({**r, "user_name": None, "role_name": "rest"} for r in _ALL_BUT_READ),
+            ],
+            "READ ON REMOTE (narrowed by REVOKE READ ON *.*)",
+        ),
+    ],
+)
+def test_attach_refuses_grants_that_do_not_give_read_on_remote(
+    rows: list[dict[str, Any]], problem: str
+) -> None:
+    roles = [
+        {"user_name": "u", "granted_role_name": r, "granted_role_is_default": 1}
+        for r in ("reads", "rest")
+    ]
+    grants = cell_catalog.resolve_grants("u", rows, roles, default_only=True)
+    assert problem in cell_catalog.own_problems(grants, TWO, DBS)
+
+
 def test_attachs_own_sessions_have_only_its_default_roles() -> None:
     grant_rows = [
         {"user_name": None, "role_name": "kept", "access_type": "SHOW"},
@@ -940,3 +987,26 @@ def test_the_policies_loom_s_analyst_setup_writes_pass() -> None:
             "no permissive policy `USING 1` covers attach: it reads no row",
         )
     ]
+
+
+def test_the_sql_surfaces_own_postgres_tables_are_the_only_ones_admitted() -> None:
+    """Under the Postgres authority the SQL surface's tables read Postgres views over this
+    deployment's collection (server/insights/app/sql_surface_pg.py); any other PostgreSQL
+    table reads outside the configured databases."""
+    from server.insights.domain import sql_surface_pg as surface_pg
+
+    name = surface_pg.collection("loom")
+    table = surface_pg.SCOPE_TABLE
+    own = _inside("PostgreSQL", name=table, engine_full=surface_pg.engine_full(name, table))
+    elsewhere = {**own, "engine_full": surface_pg.engine_full("other_sql_surface", table)}
+    renamed = {**own, "name": "copied_pg"}
+    for row, admitted in ((own, True), (elsewhere, False), (renamed, False)):
+        found = cell_writers.object_problems([row], DBS).get(f"loom.{row['name']}", "")
+        assert (found == "") is admitted, row
+    # The scan leaves the surface's tables to this check; another PostgreSQL table refuses.
+    tables = [
+        cell_scan.Table("loom", table, "PostgreSQL"),
+        cell_scan.Table("loom", "x", "PostgreSQL"),
+    ]
+    scanned, refusals = cell_scan.judge_clickhouse(tables, set(), ONE)
+    assert scanned == [] and [r.subject for r in refusals] == ["clickhouse loom.x"]

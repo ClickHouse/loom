@@ -4,6 +4,7 @@ gets, and a profile's credential leaves only for the profile's own origin."""
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -11,6 +12,7 @@ from typing import Any
 
 import httpx
 import pytest
+from loom_source_worker._syntax import ProfileRefused
 from loom_source_worker.service_backend import (
     Profile,
     ServiceBackend,
@@ -18,7 +20,9 @@ from loom_source_worker.service_backend import (
     parse_profile,
 )
 from loom_source_worker.sync import SyncLimits, run_turn
+from loom_source_worker.sync_binding import SyncBinding
 from loom_source_worker.sync_types import ReaderError
+from site_fakes import BINDING
 from turn_fakes import Loom, Pages
 
 _PAGES = {"reader": "pages", "documents": {"a": "text a"}}
@@ -55,6 +59,23 @@ async def test_a_claimed_source_gets_the_reader_of_its_profile() -> None:
     ]
     assert [put["document_id"] for put in loom.sent("put")] == ["a"]
     assert loom.sent("commit")[-1]["error"] == ""
+
+
+async def test_a_claim_that_names_no_access_binds_a_namespace_source() -> None:
+    """Fails when the claim of a server that names no access mode or permission lag bound
+    binds its source as mirrored, or with a bound: the reader would send each document's
+    access list to a server that stores none."""
+    profile = _profile(_PAGES)
+    built: list[Pages] = []
+
+    def pages(held: Profile) -> Pages:
+        built.append(Pages(held))
+        return built[-1]
+
+    backend = ServiceBackend([profile], {"pages": pages})
+    assert await _turn(Loom(digest=profile.digest), backend) == "done"
+    [[binding]] = [reader.bound for reader in built]
+    assert (binding.access, binding.permission_lag_bound_s) == ("namespace", 0)
 
 
 async def test_a_digest_the_worker_does_not_hold_ends_the_turn_with_mapping_changed() -> None:
@@ -218,3 +239,82 @@ async def test_an_upstream_that_answers_slowly_ends_at_the_deadline() -> None:
 
     assert loop.time() - started < 1
     await slow.aclose()
+
+
+_CLAIMS = {"words": ["listing"], "fixtures": "/srv/fixtures", "fixtures_sha256": "0" * 64}
+
+
+def test_a_conformance_block_is_part_of_the_digest_and_not_of_the_config() -> None:
+    """Fails when a profile's `conformance` block reaches its reader's configuration,
+    leaves its digest unchanged, or is admitted malformed."""
+    plain, claiming = _profile(_PAGES), _profile({**_PAGES, "conformance": _CLAIMS})
+    assert claiming.config == plain.config and "conformance" not in claiming.config
+    assert claiming.digest != plain.digest
+    assert claiming.conformance is not None and claiming.conformance.words == ("listing",)
+    moved = _profile({**_PAGES, "conformance": {**_CLAIMS, "fixtures_sha256": "1" * 64}})
+    assert moved.digest != claiming.digest
+    for block in (
+        {**_CLAIMS, "words": ["listing", "listing"]},
+        {**_CLAIMS, "words": ["reading"]},
+        {**_CLAIMS, "fixtures": "fixtures"},
+        {"words": ["listing"], "fixtures": "/srv/fixtures"},
+        {**_CLAIMS, "extra": True},
+        ["listing"],
+    ):
+        with pytest.raises(ValueError, match="conformance block is malformed"):
+            _profile({**_PAGES, "conformance": block})
+
+
+def test_a_link_pattern_is_part_of_the_digest_and_not_of_the_config() -> None:
+    """Fails when a profile's `link_pattern` reaches its reader's configuration, leaves
+    its digest unchanged, or is admitted when the pattern breaks a rule; a refusal names
+    the rule and never the pattern."""
+    plain = _profile(_PAGES)
+    linked = _profile({**_PAGES, "link_pattern": "https://wiki.example.com/pages/{id}"})
+    assert linked.config == plain.config and "link_pattern" not in linked.config
+    assert linked.digest != plain.digest
+    assert (linked.link_pattern, plain.link_pattern) == ("https://wiki.example.com/pages/{id}", "")
+    backend = ServiceBackend([linked, plain], readers={"pages": Pages})
+    assert backend.link_pattern(dataclasses.replace(BINDING, profile_digest=linked.digest)) == (
+        linked.link_pattern
+    )
+    assert backend.link_pattern(dataclasses.replace(BINDING, profile_digest=plain.digest)) == ""
+    with pytest.raises(ProfileRefused, match="breaks the id rule") as refused:
+        _profile({**_PAGES, "link_pattern": "https://wiki.example.com/{id}/{id}"})
+    assert refused.value.where == "$.link_pattern" and "wiki.example.com" not in str(refused.value)
+    with pytest.raises(ProfileRefused, match="one {id}"):
+        _profile({**_PAGES, "link_pattern": ["https://wiki.example.com/{id}"]})
+
+
+async def test_a_qualification_plan_needs_a_block_and_a_reader(tmp_path: Path) -> None:
+    """Fails when a profile without a block, or one whose reader this service does not
+    run, gets a plan, or when a plan names another digest or credential mode."""
+    token = tmp_path / "token"
+    token.write_text("a-token")
+    claiming = _profile({**_PAGES, "conformance": _CLAIMS})
+    served = _profile(
+        {
+            **_PAGES,
+            "origin": "https://wiki.example.com",
+            "credential_file": str(token),
+            "conformance": _CLAIMS,
+        }
+    )
+    unrun = _profile({"reader": "feeds", "conformance": _CLAIMS})
+    plain = _profile(_PAGES)
+    backend = ServiceBackend([claiming, served, unrun, plain], readers={"pages": Pages})
+
+    def binding(profile: Profile) -> SyncBinding:
+        return dataclasses.replace(BINDING, reader=profile.reader, profile_digest=profile.digest)
+
+    try:
+        assert backend.qualification_plan(binding(plain)) is None
+        assert backend.qualification_plan(binding(unrun)) is None
+        plan = backend.qualification_plan(binding(claiming))
+        assert plan is not None
+        assert (plan.spec_digest, plan.credential_mode) == (claiming.digest, "none")
+        plan = backend.qualification_plan(binding(served))
+        assert plan is not None
+        assert (plan.spec_digest, plan.credential_mode) == (served.digest, "service")
+    finally:
+        await backend.aclose()

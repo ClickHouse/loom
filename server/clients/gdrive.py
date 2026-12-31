@@ -15,13 +15,17 @@ import asyncio
 import json
 import re
 import time
+from collections.abc import AsyncIterator, Callable, Mapping
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
+from urllib.parse import urlsplit
 
 from server.clients._checked_access import Credential
 from server.clients._http import get_client
 from server.clients._vendor import (
+    CappedStream,
     CredentialRefused,
     NotFound,
     RateLimited,
@@ -31,11 +35,16 @@ from server.clients._vendor import (
     exchange_token,
     get_capped,
     json_object,
+    stream_capped,
 )
 
 _TOKEN_URL = "https://oauth2.googleapis.com/token"
-_FILES_URL = "https://www.googleapis.com/drive/v3/files"
+_FILES_HOST = "www.googleapis.com"
+_FILES_URL = f"https://{_FILES_HOST}/drive/v3/files"
+# The upstream a source of this kind reads, as an evidence pack's governance file names it.
+ORIGIN = _FILES_URL
 _DRIVES_URL = "https://www.googleapis.com/drive/v3/drives"
+_CHANGES_URL = f"https://{_FILES_HOST}/drive/v3/changes"
 _SLIDES_URL = "https://slides.googleapis.com/v1/presentations"
 _SCOPE = "https://www.googleapis.com/auth/drive.readonly"
 _FOLDER_MIME = "application/vnd.google-apps.folder"
@@ -50,8 +59,11 @@ _FILE_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,256}")
 # Parent folders one listing query names, at most, so a query stays well inside the
 # store's query length.
 MAX_PARENTS = 50  # not a setting: a bound on one query, the same on every deployment
-# What a listing reads of each file.
-LISTED = "id,name,mimeType,modifiedTime,webViewLink,size"
+# What a listing reads of each file but its owners and permissions.
+_FILE_FIELDS = "id,name,mimeType,modifiedTime,webViewLink,size,createdTime"
+# What a listing reads of each file: its creation time and first owner's name are stamped
+# on its copy (a shared drive's files list no owner).
+LISTED = f"{_FILE_FIELDS},owners(displayName)"
 # What a probe's first listing page reads of each file.
 _PAGE_FIELDS = "id,name,mimeType,modifiedTime"
 # What a mirrored source reads of each permission (`domain.access_list`).
@@ -59,6 +71,23 @@ _PERMISSION_FIELDS = "type,role,emailAddress,domain,allowFileDiscovery,deleted,v
 # A listing that also reads each file's permissions; the store leaves them out for a
 # file the account cannot share, and for a shared drive's files (`file_permissions`).
 LISTED_WITH_PERMISSIONS = f"{LISTED},permissions({_PERMISSION_FIELDS})"
+# The most of a native spreadsheet's export read: the store refuses larger exports itself.
+SHEETS_EXPORT_MAX_BYTES = 10 * 1024 * 1024  # not a setting: the store's own export limit
+_XLSX_EXPORT = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+# The comments one file's copy holds; the rest are counted, not read.
+COMMENTS_MAX = 500  # not a setting: a bound on one document's comments section
+_COMMENTS_PAGE = 100  # not a setting: the store's largest comments page
+# What a comment read asks for: author display names only, so a comment never brings an
+# email address into the text.
+COMMENT_FIELDS = (
+    "nextPageToken,comments(author(displayName),createdTime,content,deleted,"
+    "replies(author(displayName),createdTime,content,deleted))"
+)
+# A crawl's listing, which also reads whether the listing person owns each file
+# (`source_crawl.crawl_access`): one `owners` selector, never two on the same field.
+CRAWL_LISTED = (
+    f"{_FILE_FIELDS},permissions({_PERMISSION_FIELDS}),owners(displayName,me,emailAddress)"
+)
 
 
 @dataclass(frozen=True)
@@ -85,7 +114,7 @@ def parse_service_account(credential: str) -> ServiceAccount:
     """The service account a JSON key names; CredentialRefused when it is not one."""
     try:
         data = json.loads(credential)
-    except ValueError:
+    except (ValueError, RecursionError):
         raise CredentialRefused("the credential is not a service account JSON key") from None
     if not isinstance(data, dict) or data.get("type") != "service_account":
         raise CredentialRefused("the credential is not a service account JSON key")
@@ -163,31 +192,48 @@ async def require_drive(token: Credential, drive_id: str) -> None:
     await bearer_get(get_client(), f"{_DRIVES_URL}/{drive_id}", token, f"shared drive {drive_id}")
 
 
+def owner_name(listed: Mapping[str, Any]) -> str:
+    """A listed file's first owner's display name; '' when the listing names none."""
+    owners = listed.get("owners")
+    first = owners[0] if isinstance(owners, list) and owners else None
+    return str(first.get("displayName") or "") if isinstance(first, Mapping) else ""
+
+
 def quoted(value: str) -> str:
     """`value` as a quoted string of the store's query language."""
     return "'" + value.replace("\\", "\\\\").replace("'", "\\'") + "'"
 
 
-def _mime_clause(mime_types: list[str]) -> str:
-    return "(" + " or ".join(f"mimeType = {quoted(m)}" for m in mime_types) + ")"
+def _mime_clause(mime_types: list[str], prefixes: list[str] | tuple[str, ...] = ()) -> str:
+    """The query's file-type clause: each of `mime_types` exactly, and each media type
+    starting with one of `prefixes` (`audio/`), which names a family of types."""
+    terms = [f"mimeType = {quoted(m)}" for m in mime_types]
+    terms += [f"mimeType contains {quoted(p)}" for p in prefixes]
+    return "(" + " or ".join(terms) + ")"
 
 
-def folder_query(folder_ids: list[str], mime_types: list[str]) -> str:
-    """The listing query for files of `mime_types` in any of `folder_ids`, not trashed.
-    The ids were checked by the caller (`parse_items`)."""
+def folder_query(
+    folder_ids: list[str], mime_types: list[str], prefixes: list[str] | tuple[str, ...] = ()
+) -> str:
+    """The listing query for files of `mime_types` (or of a type under one of `prefixes`)
+    in any of `folder_ids`, not trashed. The ids were checked by the caller
+    (`parse_items`)."""
     parents = " or ".join(f"{quoted(f)} in parents" for f in folder_ids)
-    return f"({parents}) and trashed = false and {_mime_clause(mime_types)}"
+    return f"({parents}) and trashed = false and {_mime_clause(mime_types, prefixes)}"
 
 
-def drive_query(mime_types: list[str]) -> str:
-    """The listing query for a shared drive's files of `mime_types`, not trashed."""
-    return f"trashed = false and {_mime_clause(mime_types)}"
+def drive_query(mime_types: list[str], prefixes: list[str] | tuple[str, ...] = ()) -> str:
+    """The listing query for a shared drive's files of `mime_types` (or of a type under one
+    of `prefixes`), not trashed."""
+    return f"trashed = false and {_mime_clause(mime_types, prefixes)}"
 
 
-def filter_query(item: dict[str, Any], mime_types: list[str]) -> str:
+def filter_query(
+    item: dict[str, Any], mime_types: list[str], prefixes: list[str] | tuple[str, ...] = ()
+) -> str:
     """The listing query of a `filter` item: each field it names, every value
     quoted, so a field never widens the query past what it says."""
-    parts = ["trashed = false", _mime_clause(mime_types)]
+    parts = ["trashed = false", _mime_clause(mime_types, prefixes)]
     if "name_contains" in item:
         parts.append(f"name contains {quoted(item['name_contains'])}")
     if "modified_after" in item:
@@ -252,22 +298,26 @@ async def list_all(
     folder_ids: list[str],
     mime_types: list[str],
     *,
+    prefixes: list[str] | tuple[str, ...] = (),
     modified_after: str = "",
     fields: str = LISTED,
     pace_s: float = PAGE_PACE_S,
     limit: int | None = None,
+    until: Callable[[list[dict[str, Any]]], bool] | None = None,
 ) -> tuple[list[dict[str, Any]], bool]:
-    """Every file of `mime_types` in any of `folder_ids`, oldest change first, or only
+    """Every file of `mime_types` (or of a type under one of `prefixes`) in any of
+    `folder_ids`, oldest change first, or only
     those changed after `modified_after` (a `valid_stamp`), and whether the store
     searched everything (`list_query`); MAX_PARENTS folders per query. With `limit`,
     no folder is searched once more than `limit` files are in, and the flag does not
-    say so: a caller compares the count with its bound."""
+    say so: a caller compares the count with its bound. With `until`, each query stops
+    paging once `until` holds for the files it found (`list_query`)."""
     files: list[dict[str, Any]] = []
     whole = True
     for start in range(0, len(folder_ids), MAX_PARENTS):
         if limit is not None and len(files) > limit:
             break
-        query = folder_query(folder_ids[start : start + MAX_PARENTS], mime_types)
+        query = folder_query(folder_ids[start : start + MAX_PARENTS], mime_types, prefixes)
         found, complete = await list_query(
             token,
             query,
@@ -275,6 +325,7 @@ async def list_all(
             fields=fields,
             pace_s=pace_s,
             limit=None if limit is None else limit - len(files),
+            until=until,
         )
         files.extend(found)
         whole = whole and complete
@@ -290,13 +341,15 @@ async def list_query(
     fields: str = LISTED,
     pace_s: float = PAGE_PACE_S,
     limit: int | None = None,
+    until: Callable[[list[dict[str, Any]]], bool] | None = None,
 ) -> tuple[list[dict[str, Any]], bool]:
     """Every file `query` matches (with `drive_id`, in that shared drive), oldest
     change first, or only those changed after `modified_after` (a `valid_stamp`),
     and whether the store searched everything: False when any page says
     `incompleteSearch`. Pages are paced; a failure on any page raises, so every page
-    was read. With `limit`, paging stops once more than `limit` files are in; the flag
-    then does not say pages were left, so a caller compares the count with its bound."""
+    was read. With `limit`, paging stops once more than `limit` files are in, and with
+    `until` once `until` holds for the files found; the flag then does not say pages
+    were left, so a caller compares what it found with its bound."""
     if modified_after and not valid_stamp(modified_after):
         raise ValueError("modified_after is not a modification stamp")
     if modified_after:
@@ -319,7 +372,107 @@ async def list_query(
             return files, whole
         if limit is not None and len(files) > limit:
             return files, whole
+        if until is not None and until(files):
+            return files, whole
         params = {**params, "pageToken": page_token}
+        await asyncio.sleep(pace_s)
+
+
+# What a change list reads of each changed file, beside what a listing reads: whether it is
+# in the trash, and what says whether an item still reaches it.
+CHANGE_FIELDS = f"{LISTED},trashed,parents,driveId"
+# A change list that also reads each changed file's permissions, which the store leaves out
+# where a listing's would (`LISTED_WITH_PERMISSIONS`).
+CHANGE_FIELDS_WITH_PERMISSIONS = f"{CHANGE_FIELDS},permissions({_PERMISSION_FIELDS})"
+
+
+class PageTokenRefused(VendorError):
+    """The change list no longer honours a page token: the changes since it cannot be read,
+    a gap that only a listing closes."""
+
+
+@dataclass(frozen=True)
+class ChangePage:
+    """What a read of the change list from a page token found: its changes in order, the
+    token to read on from, and whether that token is the list's end (`newStartPageToken`) or
+    where a read cut at its bound stopped."""
+
+    changes: list[dict[str, Any]]
+    token: str
+    ended: bool
+
+
+def _change_corpus(drive_id: str) -> dict[str, str]:
+    """The change list's corpus: the account's own, or with `drive_id` that shared drive
+    alone."""
+    params = {"supportsAllDrives": "true"}
+    if drive_id:
+        if not valid_file_id(drive_id):
+            raise ValueError("not a drive id")
+        params["driveId"] = drive_id
+    return params
+
+
+async def start_page_token(token: Credential, *, drive_id: str = "") -> str:
+    """The page token from which the change list reports the changes made from now on."""
+    data = await bearer_get(
+        get_client(),
+        f"{_CHANGES_URL}/startPageToken",
+        token,
+        "change list start",
+        params=_change_corpus(drive_id),
+    )
+    found = data.get("startPageToken")
+    if not isinstance(found, str) or not found:
+        raise VendorError("change list start: no page token")
+    return found
+
+
+async def changes(
+    token: Credential,
+    page_token: str,
+    *,
+    drive_id: str = "",
+    fields: str = CHANGE_FIELDS,
+    pace_s: float = PAGE_PACE_S,
+    limit: int,
+) -> ChangePage:
+    """The changes since `page_token`, page by page, until the list's end or once more than
+    `limit` are in (`ChangePage`). A removed file (deleted, or no longer visible to the
+    account) comes with `removed` and no file. PageTokenRefused when the store refuses the
+    token (400 or 410); NotFound for a shared drive the account no longer sees, and every
+    other failure, as a listing raises it."""
+    params = {
+        **_change_corpus(drive_id),
+        # The account's own corpus brings the items of every shared drive it is a member of.
+        "includeItemsFromAllDrives": "true",
+        "pageToken": page_token,
+        "pageSize": "1000",
+        "includeRemoved": "true",
+        "fields": (
+            f"nextPageToken,newStartPageToken,changes(changeType,fileId,removed,file({fields}))"
+        ),
+    }
+    found: list[dict[str, Any]] = []
+    while True:
+        try:
+            data = await bearer_get(get_client(), _CHANGES_URL, token, "change list", params=params)
+        except VendorError as e:
+            if e.status in (400, 410):
+                raise PageTokenRefused(
+                    "change list: the page token is refused", status=e.status
+                ) from e
+            raise
+        found.extend(c for c in data.get("changes") or [] if isinstance(c, dict))
+        start = data.get("newStartPageToken")
+        if isinstance(start, str) and start:
+            return ChangePage(found, start, ended=True)
+        following = data.get("nextPageToken")
+        if not isinstance(following, str) or not following:
+            raise VendorError("change list: a page names no next token")
+        if len(found) > limit:
+            return ChangePage(found, following, ended=False)
+        params = {**params, "pageToken": following}
         await asyncio.sleep(pace_s)
 
 
@@ -404,6 +557,27 @@ async def file_permissions(
         await asyncio.sleep(pace_s)
 
 
+async def sharing_shown(token: Credential, file_id: str) -> bool | None:
+    """Whether the store tells the account who the file is shared with, from one entry of
+    its permission list: False when it refuses (a 403: the account may not share the
+    file), None when the file is gone. A rate limit or a refused credential raises."""
+    try:
+        await bearer_get(
+            get_client(),
+            _file_url(file_id, "/permissions"),
+            token,
+            f"file {file_id}",
+            params={"fields": "permissions(id)", "pageSize": "1", "supportsAllDrives": "true"},
+        )
+    except NotFound:
+        return None
+    except CredentialRefused as e:
+        if e.status == 403:
+            return False
+        raise
+    return True
+
+
 async def file_state(token: Credential, file_id: str) -> dict[str, Any]:
     """What says whether a file is still a source's: `trashed`, `parents`, `driveId`,
     and what a filter matches (`name`, `mimeType`, `modifiedTime`); NotFound when the
@@ -433,6 +607,61 @@ async def export_markdown(token: Credential, file_id: str, *, max_bytes: int) ->
     return data.decode("utf-8", errors="replace")
 
 
+async def export_xlsx(token: Credential, file_id: str, *, max_bytes: int) -> bytes:
+    """A native spreadsheet exported as XLSX, every tab of it; TooLarge past `max_bytes`
+    or past the store's own export limit."""
+    return await get_capped(
+        get_client(),
+        _file_url(file_id, "/export"),
+        token,
+        f"export {file_id}",
+        max_bytes=max_bytes,
+        params={"mimeType": _XLSX_EXPORT},
+    )
+
+
+async def comments(
+    token: Credential, file_id: str, *, limit: int = COMMENTS_MAX, pace_s: float = PAGE_PACE_S
+) -> tuple[list[dict[str, Any]], bool]:
+    """The file's comments that are not deleted, oldest first, each with its replies that
+    are not deleted: at most `limit`, and whether the file holds more. A page asks for no
+    more than `limit`, and no page is read once `limit` are in. Pages are paced; a failure
+    on any page raises."""
+    params = {"fields": COMMENT_FIELDS, "pageSize": str(min(limit, _COMMENTS_PAGE))}
+    found: list[dict[str, Any]] = []
+    unread = False  # a page left unread once `limit` are in
+    while True:
+        data = await bearer_get(
+            get_client(),
+            _file_url(file_id, "/comments"),
+            token,
+            f"comments {file_id}",
+            params=params,
+        )
+        found.extend(_live(c) for c in data.get("comments") or [] if _shown(c))
+        page_token = data.get("nextPageToken")
+        if not isinstance(page_token, str) or not page_token:
+            break
+        if len(found) >= limit:
+            unread = True
+            break
+        params = {**params, "pageToken": page_token}
+        await asyncio.sleep(pace_s)
+    found.sort(key=lambda c: str(c.get("createdTime") or ""))
+    return found[:limit], unread or len(found) > limit
+
+
+def _shown(comment: Any) -> bool:
+    return isinstance(comment, dict) and not comment.get("deleted")
+
+
+def _live(comment: dict[str, Any]) -> dict[str, Any]:
+    """A comment with its deleted replies left out."""
+    replies = comment.get("replies")
+    kept = [r for r in replies if _shown(r)] if isinstance(replies, list) else []
+    return {**comment, "replies": kept}
+
+
 async def presentation(token: Credential, file_id: str, *, max_bytes: int) -> dict[str, Any]:
     """A native presentation's slides, shapes and speaker notes, its description
     read up to `max_bytes`."""
@@ -457,11 +686,40 @@ async def download(token: Credential, file_id: str, *, max_bytes: int) -> bytes:
     )
 
 
+def _store_host(url: str) -> bool:
+    """Whether `url` is on the store's file host over https, the only place a streamed
+    download goes, its redirects included."""
+    parts = urlsplit(url)
+    return parts.scheme == "https" and (parts.hostname or "").lower() == _FILES_HOST
+
+
+@asynccontextmanager
+async def stream(token: Credential, file_id: str, *, max_bytes: int) -> AsyncIterator[CappedStream]:
+    """An uploaded file's bytes as chunks, never held whole (`stream_capped`): TooLarge past
+    `max_bytes`."""
+    async with stream_capped(
+        get_client(),
+        _file_url(file_id),
+        token,
+        f"download {file_id}",
+        max_bytes=max_bytes,
+        params={"alt": "media", "supportsAllDrives": "true"},
+        allowed=_store_host,
+    ) as body:
+        yield body
+
+
 __all__ = [
+    "CHANGE_FIELDS_WITH_PERMISSIONS",
+    "COMMENTS_MAX",
+    "COMMENT_FIELDS",
+    "CRAWL_LISTED",
     "LISTED",
     "LISTED_WITH_PERMISSIONS",
     "MAX_PARENTS",
+    "ORIGIN",
     "PAGE_PACE_S",
+    "SHEETS_EXPORT_MAX_BYTES",
     "CredentialRefused",
     "NotFound",
     "RateLimited",
@@ -470,9 +728,11 @@ __all__ = [
     "VendorError",
     "access_token",
     "any_subfolder",
+    "comments",
     "download",
     "drive_query",
     "export_markdown",
+    "export_xlsx",
     "file_meta",
     "file_permissions",
     "file_state",
@@ -481,11 +741,14 @@ __all__ = [
     "list_all",
     "list_files",
     "list_query",
+    "owner_name",
     "parse_service_account",
     "presentation",
     "quoted",
     "require_drive",
     "require_folder",
+    "sharing_shown",
+    "stream",
     "subfolders",
     "valid_file_id",
     "valid_stamp",

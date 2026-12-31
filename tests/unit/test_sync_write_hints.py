@@ -91,7 +91,11 @@ def test_a_callers_upsert_still_runs_both_hints(
         with acting_as(ops._worker()):
             return await op.handler(
                 op.input_model(
-                    org=ops.ORG, namespace=ops.HOME, source_uri="doc-1", content=ops.TEXT
+                    org=ops.ORG,
+                    namespace=ops.HOME,
+                    source_uri="doc-1",
+                    content=ops.TEXT,
+                    labels=[],  # the caller's bot declares content from outside Loom
                 )
             )
 

@@ -15,7 +15,6 @@ from typing import Any
 from server.knowledge.api.models_knowledge import _SearchHit
 from server.transport import mcp_tools
 from server.transport.lean_results import lean_knowledge_hits
-from server.transport.mcp_runs import caller_session
 
 
 def _hit(**over: Any) -> _SearchHit:
@@ -37,9 +36,7 @@ def _lines(*hits: _SearchHit) -> list[str]:
         "profile": {"results": []},
         "conversations": {"results": []},
     }
-    answer = mcp_tools.search_answer(
-        payload, {"query": "margins"}, "team", caller_session(None, "")
-    )
+    answer = mcp_tools.search_answer(payload, {"query": "margins"}, "team")
     return answer["content"][0]["text"].splitlines()
 
 

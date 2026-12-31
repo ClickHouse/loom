@@ -1,15 +1,21 @@
 """`deadline_ms` on context.pack: the sections that finished by three quarters of it are
-served, and a section still running then is left out and named."""
+served, and a section still running then is left out and named. With a deadline or
+without, a pack that runs other sections waits for its advice only while those run."""
 
 from __future__ import annotations
 
+import ast
 import asyncio
+import inspect
+import textwrap
 from datetime import UTC, datetime
 from typing import Any
 
 import pytest
 
 from server.core import request_work
+from server.insights.app import mentor, mentor_rules
+from server.knowledge.app import knowledge_search
 from server.memory.api.models_context import ContextPackInput, ContextPackOutput
 from server.memory.api.models_search import MemorySearchOutput, _MemorySearchHit
 from server.memory.app import context_pack
@@ -95,6 +101,12 @@ async def test_a_stopped_memories_section_names_the_decisions_it_would_have_writ
     assert _sections(out) == ["procedures"]
     assert out.partial_reason == "deadline 200 ms: memories, decisions not finished"
     assert legs.stopped == ["memories"]
+    # The coverage names the cut section; `decisions` is written by `memories`, no leg.
+    assert out.coverage is not None and not out.coverage.complete
+    assert [(leg.leg, leg.state, leg.reason) for leg in out.coverage.legs] == [
+        ("memories", "cut_off", "deadline"),
+        ("procedures", "searched", None),
+    ]
 
 
 async def test_sections_that_finish_inside_the_deadline_make_a_whole_answer(
@@ -109,9 +121,11 @@ async def test_sections_that_finish_inside_the_deadline_make_a_whole_answer(
     assert _sections(out) == ["memories", "procedures"]
     assert (out.partial, out.partial_reason) == (False, "")
     assert legs.stopped == []
+    assert out.coverage is not None and out.coverage.complete
+    assert [leg.leg for leg in out.coverage.legs] == ["memories", "procedures"]
 
 
-async def test_without_a_deadline_the_pack_waits_for_every_section(
+async def test_without_a_deadline_the_pack_waits_for_a_slow_section(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     legs = _Legs(monkeypatch)
@@ -125,6 +139,250 @@ async def test_without_a_deadline_the_pack_waits_for_every_section(
     assert _sections(out) == ["memories", "procedures"]
     assert (out.partial, out.partial_reason) == (False, "")
     assert legs.stopped == []
+
+
+class _Advice:
+    """The pack's advisory sections, each putting its note when the test releases it. One
+    the pack does not ask for returns at once, as the real ones do."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.release = {"namespace_health": asyncio.Event(), "mentor": asyncio.Event()}
+        self.stopped: list[str] = []
+        monkeypatch.setattr(context_pack, "_advisory_health", self._section("namespace_health"))
+        monkeypatch.setattr(context_pack, "_advisory_mentor", self._section("mentor"))
+
+    def _section(self, name: str) -> Any:
+        async def run(input: ContextPackInput, wanted: Any, put: Any) -> None:
+            if not wanted(name):
+                return
+            try:
+                await self.release[name].wait()
+            except asyncio.CancelledError:
+                self.stopped.append(name)
+                raise
+            put(name, f"- {name} note", source_count=1)
+
+        return run
+
+
+def _advised(*sections: str, **kw: Any) -> ContextPackInput:
+    """A pack of `sections`, by default the advice beside the memories and procedures."""
+    asked = sections or ("namespace_health", "mentor", "memories", "decisions", "procedures")
+    return ContextPackInput(
+        org="o",
+        namespace="ns",
+        agent="a",
+        query="the serializer writes the wrong value",
+        only_sections=list(asked),
+        **kw,
+    )
+
+
+def _legs(out: ContextPackOutput) -> list[tuple[str, str, str | None]]:
+    assert out.coverage is not None
+    return [(leg.leg, leg.state, leg.reason) for leg in out.coverage.legs]
+
+
+@pytest.mark.parametrize("deadline_ms", [0, 60000], ids=["no_deadline", "deadline"])
+async def test_the_pack_waits_for_an_advisory_section_only_while_its_other_sections_run(
+    monkeypatch: pytest.MonkeyPatch, deadline_ms: int
+) -> None:
+    """An advisory section still running when the others are done is left out and named
+    not ready, with or without a deadline; the pack is not partial."""
+    legs, advice = _Legs(monkeypatch), _Advice(monkeypatch)
+    for released in legs.release.values():
+        released.set()
+
+    out = await asyncio.wait_for(handle_context_pack(_advised(deadline_ms=deadline_ms)), 10)
+
+    assert _sections(out) == ["memories", "procedures"]
+    assert (out.partial, out.partial_reason) == (False, "")
+    assert out.coverage is not None and out.coverage.complete is False
+    assert sorted(advice.stopped) == ["mentor", "namespace_health"]
+    assert _legs(out) == [
+        ("namespace_health", "cut_off", "not_ready"),
+        ("mentor", "cut_off", "not_ready"),
+        ("memories", "searched", None),
+        ("procedures", "searched", None),
+    ]
+
+
+@pytest.mark.parametrize("deadline_ms", [0, 60000], ids=["no_deadline", "deadline"])
+async def test_an_advisory_section_that_finishes_while_the_others_run_is_served(
+    monkeypatch: pytest.MonkeyPatch, deadline_ms: int
+) -> None:
+    legs, advice = _Legs(monkeypatch), _Advice(monkeypatch)
+    loop = asyncio.get_running_loop()
+    for released in advice.release.values():
+        loop.call_later(0.01, released.set)
+    legs.release["procedures"].set()
+    loop.call_later(0.05, legs.release["memories"].set)
+
+    out = await handle_context_pack(_advised(deadline_ms=deadline_ms))
+
+    assert set(_sections(out)) == {"namespace_health", "mentor", "memories", "procedures"}
+    assert advice.stopped == []
+    assert all(state == "searched" for _, state, _ in _legs(out))
+
+
+async def test_a_pack_that_asks_for_the_advice_alone_waits_for_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    advice = _Advice(monkeypatch)
+    loop = asyncio.get_running_loop()
+    for released in advice.release.values():
+        loop.call_later(0.05, released.set)
+
+    out = await handle_context_pack(_advised("namespace_health", "mentor"))
+
+    assert sorted(_sections(out)) == ["mentor", "namespace_health"]
+    assert advice.stopped == []
+
+
+async def test_a_pack_whose_other_section_does_not_run_waits_for_the_advice(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`knowledge` without a query does not run, so the advice is all the pack runs."""
+    advice = _Advice(monkeypatch)
+    asyncio.get_running_loop().call_later(0.05, advice.release["namespace_health"].set)
+
+    asked = ["namespace_health", "knowledge"]
+    out = await asyncio.wait_for(
+        handle_context_pack(
+            ContextPackInput(
+                org="o", namespace="ns", agent="a", only_sections=asked, include_knowledge=True
+            )
+        ),
+        10,
+    )
+
+    assert _sections(out) == ["namespace_health"]
+    assert advice.stopped == []
+    assert _legs(out) == [
+        ("namespace_health", "searched", None),
+        ("knowledge", "skipped", "no_query"),
+    ]
+
+
+async def test_a_pack_whose_other_section_failed_its_scope_waits_for_the_advice(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    advice = _Advice(monkeypatch)
+    asyncio.get_running_loop().call_later(0.05, advice.release["namespace_health"].set)
+
+    async def no_scope(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("scope read failed")
+
+    monkeypatch.setattr(knowledge_search, "resolve_search", no_scope)
+    asked = ["namespace_health", "knowledge"]
+    out = await asyncio.wait_for(
+        handle_context_pack(_advised(*asked, include_knowledge=True)),
+        10,
+    )
+
+    assert _sections(out) == ["namespace_health"]
+    assert advice.stopped == []
+    assert [leg[:2] for leg in _legs(out)] == [
+        ("namespace_health", "searched"),
+        ("knowledge", "unavailable"),
+    ]
+
+
+def _patch_mentor_reads(monkeypatch: pytest.MonkeyPatch, for_caller: Any) -> None:
+    """The real `mentor_profile` over an agent read that fires `writes_never_read`, with the
+    token's part (`_for_caller`) replaced by `for_caller`."""
+    usage, facts = {"memory.set": 43}, {"every_agent_reads": 0}
+    profile = mentor_rules.MentorProfile(
+        org="o",
+        namespace="ns",
+        agent="a",
+        window_seconds=mentor.WINDOW_SECONDS_DEFAULT,
+        usage=usage,
+        sessions=3,
+        facts=facts,
+        hints=tuple(mentor_rules.evaluate_rules(usage, 3, facts, agent="a")),
+    )
+
+    async def agent_read(identity: tuple[str, str, str], window_seconds: int, scope: Any) -> Any:
+        key = (*identity, window_seconds, None if scope is None else mentor._scope_key(scope))
+        read = mentor._AgentRead(profile, set(), key)
+        mentor._reads.put(key, read)
+        return read
+
+    monkeypatch.setattr(mentor, "_agent_read", agent_read)
+    monkeypatch.setattr(mentor, "_for_caller", for_caller)
+
+
+async def test_the_mentor_read_a_pack_stops_waiting_for_is_served_to_the_next_pack(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The token's profile is read on after the first pack answers, once."""
+    legs = _Legs(monkeypatch)
+    for released in legs.release.values():
+        released.set()
+    told, tellings = asyncio.Event(), []
+
+    async def for_caller(read: Any, auth: Any, unresolved: str = "") -> Any:
+        tellings.append(auth)
+        await told.wait()
+        return read, True
+
+    _patch_mentor_reads(monkeypatch, for_caller)
+    pack = _advised("mentor", "memories", "decisions", "procedures")
+
+    first = await asyncio.wait_for(handle_context_pack(pack), 10)
+    told.set()
+    await mentor.mentor_profile("o", "ns", "a", auth=None)  # joins the first pack's read
+    second = await handle_context_pack(pack)
+
+    assert _legs(first)[0] == ("mentor", "cut_off", "not_ready")
+    assert _legs(second)[0] == ("mentor", "searched", None)
+    assert "writes_never_read" in second.section_meta["mentor"]["codes"]
+    assert tellings == [None]
+
+
+async def test_a_deadline_cuts_an_advisory_section_as_it_cuts_the_others(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    legs, advice = _Legs(monkeypatch), _Advice(monkeypatch)
+    legs.release["procedures"].set()  # the memories and the advice never finish
+
+    out = await handle_context_pack(_advised(deadline_ms=200))
+
+    assert out.partial_reason == (
+        "deadline 200 ms: namespace_health, mentor, memories, decisions not finished"
+    )
+    assert sorted(advice.stopped) == ["mentor", "namespace_health"]
+    assert _legs(out) == [
+        ("namespace_health", "cut_off", "deadline"),
+        ("mentor", "cut_off", "deadline"),
+        ("memories", "cut_off", "deadline"),
+        ("procedures", "searched", None),
+    ]
+
+
+@pytest.mark.parametrize("deadline_s", [None, 30.0], ids=["no_deadline", "deadline"])
+async def test_a_section_cancelled_on_its_own_escapes_once_the_others_stop(
+    deadline_s: float | None,
+) -> None:
+    """Before the deadline, and with no deadline at all."""
+    sibling_stopped = asyncio.Event()
+
+    async def waits() -> None:
+        try:
+            await asyncio.Event().wait()
+        finally:
+            sibling_stopped.set()
+
+    async def cancels_itself() -> None:
+        await asyncio.sleep(0)
+        raise asyncio.CancelledError
+
+    until = None if deadline_s is None else asyncio.get_running_loop().time() + deadline_s
+    sections = {"memories": waits(), "profile": cancels_itself()}
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(context_pack._await_sections(until, sections, advisory=()), 10)
+    assert sibling_stopped.is_set()
 
 
 async def test_a_weekly_count_the_deadline_cuts_leaves_the_pack_whole(
@@ -329,3 +587,158 @@ async def test_a_late_home_answer_is_served_beside_a_slow_taken_up_read(
     assert 0.7 <= waited < 0.75, "the home answer came late, and the pack inside its share"
     assert "taken_up_memories" not in out.sections
     assert "memory.search: taken_up_namespace_dropped (team)" in degradations.current()
+
+
+async def test_a_section_that_raised_is_named_unavailable_with_its_code(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    legs = _Legs(monkeypatch)
+    legs.release["memories"].set()
+
+    async def failing(st: Any) -> None:
+        raise RuntimeError("store down")
+
+    monkeypatch.setattr(context_pack, "_pack_procedures", failing)
+    out = await handle_context_pack(_request())
+
+    assert out.coverage is not None and not out.coverage.complete
+    assert [(leg.leg, leg.state, leg.reason) for leg in out.coverage.legs] == [
+        ("memories", "searched", None),
+        ("procedures", "unavailable", "INTERNAL_ERROR"),
+    ]
+
+
+def test_the_coverage_lists_sections_in_the_order_their_producers_run() -> None:
+    """`_PACK_SECTIONS` is the producers' order; a section added to one and not the
+    other would go unlisted or be listed out of order."""
+    tree = ast.parse(textwrap.dedent(inspect.getsource(context_pack._section_work)))
+    [returned] = [n.value for n in ast.walk(tree) if isinstance(n, ast.Return)]
+    assert isinstance(returned, ast.Dict)
+    keys = tuple(k.value for k in returned.keys if isinstance(k, ast.Constant))
+    assert keys == context_pack._PACK_SECTIONS
+
+
+async def test_a_narrowed_pack_reads_no_conversation_or_run_and_says_so(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under a request narrowed to one user or session the pack reads no past
+    conversation and no runs manifest. Fails when either is read, or when its leg reads
+    anything but skipped for `identity`: a searched leg would tell the agent that no past
+    conversation or run exists."""
+    from server.identity.app import request_scope
+    from server.knowledge.app import session_search
+    from server.memory.app import runs_manifest
+
+    legs = _Legs(monkeypatch)
+    for released in legs.release.values():
+        released.set()
+    read: list[str] = []
+
+    async def conversations(_q: Any) -> Any:
+        read.append("conversations")
+        raise AssertionError("a narrowed pack searched past conversations")
+
+    async def manifest(**_kw: Any) -> tuple[str, int]:
+        read.append("runs")
+        return "", 0
+
+    monkeypatch.setattr(session_search, "search", conversations)
+    monkeypatch.setattr(runs_manifest, "runs_manifest", manifest)
+    monkeypatch.setattr(request_scope, "request_narrowed", lambda: True)
+    request = _request(include_conversations=True, include_runs=True)
+    request.only_sections = [*request.only_sections, "conversations", "runs"]
+
+    out = await handle_context_pack(request)
+
+    assert read == []
+    assert out.coverage is not None and out.coverage.complete
+    assert [(leg.leg, leg.state, leg.reason) for leg in out.coverage.legs] == [
+        ("memories", "searched", None),
+        ("procedures", "searched", None),
+        ("conversations", "skipped", "identity"),
+        ("runs", "skipped", "identity"),
+    ]
+
+
+async def test_a_section_without_the_words_it_searches_by_is_skipped_for_no_query() -> None:
+    """A pack whose query holds no word long enough to index searches no conversation,
+    and one with neither a query nor a situation searches no memory, procedure or
+    document. Fails when one of those legs reads searched: its empty section would pass
+    for a search that found nothing."""
+
+    def legs(out: ContextPackOutput) -> list[tuple[str, str, str | None]]:
+        assert out.coverage is not None
+        return [(leg.leg, leg.state, leg.reason) for leg in out.coverage.legs]
+
+    short = ContextPackInput(
+        org="o",
+        namespace="ns",
+        agent="a",
+        query="go to it",
+        include_conversations=True,
+        only_sections=["conversations"],
+    )
+    blank = ContextPackInput(
+        org="o",
+        namespace="ns",
+        agent="a",
+        include_knowledge=True,
+        only_sections=["memories", "procedures", "knowledge"],
+    )
+
+    assert legs(await handle_context_pack(short)) == [("conversations", "skipped", "no_query")]
+    assert legs(await handle_context_pack(blank)) == [
+        ("memories", "skipped", "no_query"),
+        ("procedures", "skipped", "no_query"),
+        ("knowledge", "skipped", "no_query"),
+    ]
+
+
+async def test_stalled_snippet_read_leaves_decisions_unpublished(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from unittest.mock import AsyncMock
+
+    fact = stamp_row_tags(
+        _MemorySearchHit(
+            namespace="ns",
+            memory_key="fact",
+            memory_type="semantic",
+            content_excerpt="serializer " * 120,
+            distance=0.1,
+            similarity=0.9,
+            rank_score=0.9,
+        ),
+        (),
+    )
+    decision = fact.model_copy(
+        update={
+            "memory_key": "decision",
+            "memory_type": "decision",
+            "content_excerpt": "Use a serializer.",
+        }
+    )
+    answer = MemorySearchOutput(results=[decision, fact], embedding_model="fake")
+    started = asyncio.Event()
+
+    async def wait_on_body(hits: list[Any], *args: Any, **kw: Any) -> None:
+        if hits:
+            started.set()
+            await asyncio.Event().wait()
+
+    async def decide(st: Any, *args: Any) -> None:
+        st.put("decisions", "Use a serializer.", citations=[], source_count=1)
+
+    monkeypatch.setattr(
+        "server.memory.app.search.handle_memory_search", AsyncMock(return_value=answer)
+    )
+    monkeypatch.setattr(context_pack, "_hit_actors", AsyncMock(return_value={}))
+    monkeypatch.setattr(context_pack, "_pack_snippets", wait_on_body)
+    monkeypatch.setattr(context_pack, "_pack_decisions_from_hits", decide)
+    monkeypatch.setattr(context_pack, "_pack_procedures", AsyncMock())
+    out = await handle_context_pack(
+        _request(deadline_ms=300, snippet_chars=100, include_decisions=True)
+    )
+    assert started.is_set()
+    assert "memories, decisions not finished" in out.partial_reason
+    assert "decisions" not in out.sections

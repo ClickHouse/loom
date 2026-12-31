@@ -392,10 +392,14 @@ async def _file_lookup(
         """The rows of one namespace among the linked memories the statement names."""
         return [
             file_fixtures._row(
-                h["memory_key"], json.dumps(h["value"]), tags=h["tags"], matched_files=[]
+                h["memory_key"],
+                json.dumps(h["value"]),
+                namespace=h["namespace"],
+                tags=h["tags"],
+                matched_files=[],
             )
             for h in heads
-            if h["mid"] in params["linked"] and h["namespace"] == params.get("ns")
+            if h["mid"] in params["linked"] and h["namespace"] == params.get("ls_t0")
         ]
 
     ch = listings._directory().on("memory_id IN {linked:Array(UUID)}", linked)
@@ -571,7 +575,8 @@ async def _gap_pass(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, int, str
         )
 
     monkeypatch.setattr(settings, "tracker_code_namespace_bindings_json", BOUND)
-    monkeypatch.setattr(binding, "refresh_overrides", AsyncMock())  # no maintainer's link
+    # a held read of the links with no maintainer's link: the pass asks the store check
+    monkeypatch.setattr(binding, "refresh_overrides", AsyncMock(return_value=True))
     monkeypatch.setattr(settings, "code_backport_gaps_pace_s", 0.0)
     written = gap_fixtures._GapsRepo()
     result = backport_gaps.BackportGapsResult()
@@ -688,6 +693,9 @@ async def _rechecked(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str, st
 
         async def set_state(self, org: str, ns: str, key: str, value: str) -> None:
             state[key] = value
+
+        async def ids_at_paths(self, *_: Any, **__: Any) -> dict[tuple[str, str], list[str]]:
+            return {}  # no id at a link's place, so the refresh reads no callee
 
     store, git = code_links.store, memory_links.gitrepo
     monkeypatch.setattr(settings, "memory_code_links_enabled", True)

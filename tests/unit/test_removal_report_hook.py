@@ -4,8 +4,9 @@ read `taken` until the item's privacy removal record is `removed` or `purged`, a
 
 These tests fail when a request resolves while the item is restorable, held or waiting out
 a rule change's hour, when a cancelled change leaves a request reading as being removed,
-when the stored action loses the address the hook finds it by or a read serves it, when a
-hook reads without a privacy record, and when a failing hook fails the removal."""
+when the stored action loses the address the hook finds it by, or what the item is, which
+names it once purged, or a read serves either, when a hook reads without a privacy record,
+and when a failing hook fails the removal."""
 
 from __future__ import annotations
 
@@ -46,6 +47,7 @@ def _action(w: _World) -> dict[str, Any]:
 async def test_deleted_for_good_on_a_removed_item_resolves_at_once(world: _World) -> None:
     world.report()
     world.records[ADDRESS] = _record("removed")
+    world.heads[ADDRESS] = True  # removed, and not yet purged
     out = await _update(
         action="resolve", resolution_action={"kind": "deleted_for_good", "ref": "r_7"}
     )
@@ -55,6 +57,7 @@ async def test_deleted_for_good_on_a_removed_item_resolves_at_once(world: _World
         "ref": "r_7",
         "reason": "",
         "address": ADDRESS,
+        "item": "meeting",
     }
     served = reports_app.served_action(world.rows["rep-1"]["resolution_action"])
     assert served is not None and served.model_dump() == {

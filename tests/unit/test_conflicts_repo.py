@@ -22,6 +22,7 @@ from server.memory.store.conflicts import (
     mark_active_by_ids,
     settle,
 )
+from tests.unit.clickhouse_local import CLICKHOUSE, EMBEDDINGS, LocalCH, ddl
 
 
 class StubCH:
@@ -61,9 +62,10 @@ async def test_conflict_backlog_counts_rows_by_mark_and_provenance() -> None:
 
     out = await count_conflict_backlog("o", "n", scope=WHOLE_NAMESPACE, ch=ch)
 
-    assert out["pending_judgement"] == {"plugin_captured": 2, "caller_written": 0, "unknown": 0}
-    assert out["resolver_judged"] == {"plugin_captured": 0, "caller_written": 1, "unknown": 0}
-    assert out["cosine_only"] == {"plugin_captured": 0, "caller_written": 0, "unknown": 3}
+    none = {"plugin_captured": 0, "caller_written": 0, "agent_written": 0, "unknown": 0}
+    assert out["pending_judgement"] == {**none, "plugin_captured": 2}
+    assert out["resolver_judged"] == {**none, "caller_written": 1}
+    assert out["cosine_only"] == {**none, "unknown": 3}
     sql, params = ch.query_all_calls[0]
     assert "FROM loom.memory FINAL" in sql
     assert "FROM loom.memory_embeddings FINAL" in sql
@@ -78,9 +80,52 @@ async def test_conflict_backlog_counts_rows_by_mark_and_provenance() -> None:
     assert "capture_sha256 = content_sha256, capture_origin, ''" in sql
     assert "AS provenance" in sql
     assert "m.source_class = 'asserted' AND startsWith(m.actor, 'human:')" in sql
+    assert "startsWith(m.actor, 'process:'), 'agent_written'" in sql
     # The vector side reads the conflicted rows' keys alone, not the namespace.
     assert "AND (agent, user_id, session_id, memory_key) IN (" in sql
-    assert params == {"org": "o", "ns": "n"}
+    assert params == {"org": "o", "ls_t0": "n", "lk_n": ["n"]}
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+async def test_conflict_backlog_counts_agent_and_service_writes_apart_from_unknown() -> None:
+    """A conflicted row an agent's or a service's token wrote (`process:` actor), or one of
+    Loom's own jobs, counts as written by an agent or service, not as from an unknown
+    source. A plugin capture stays a capture whoever wrote it, and a person's row that is
+    not their own assertion, or a row with no actor, stays unknown."""
+
+    def row(key: str, actor: str, source_class: str, origin: str = "") -> str:
+        capture = f", '{origin}', repeat('a', 64)" if origin else ", '', ''"
+        return (
+            f"('o', 'n', 'a', '-', '-', '{key}', 1, 'conflicted', repeat('a', 64), "
+            f"'{actor}', '{source_class}'{capture})"
+        )
+
+    rows = [
+        row("sa", "process:sa:agent-1", "asserted"),
+        row("job", "process:extraction-worker", "extracted"),
+        row("person", "human:ann@example.test", "asserted"),
+        row("extracted", "human:ann@example.test", "extracted"),
+        row("none", "", "asserted"),
+        row("captured", "process:sa:coder", "asserted", origin="claude-code"),
+    ]
+    ch = LocalCH(
+        ddl("memory"),
+        *EMBEDDINGS,
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+        "version, status, content_sha256, actor, source_class, capture_origin, "
+        "capture_sha256) VALUES " + ", ".join(rows),
+    )
+
+    out = await count_conflict_backlog("o", "n", scope=WHOLE_NAMESPACE, ch=ch)
+
+    # No row has an embedding mark yet, so every one waits for the resolver.
+    assert out["pending_judgement"] == {
+        "plugin_captured": 1,
+        "caller_written": 1,
+        "agent_written": 2,
+        "unknown": 2,
+    }
 
 
 @pytest.mark.asyncio
@@ -93,7 +138,13 @@ async def test_conflict_backlog_applies_narrow_read_scope() -> None:
     )
     sql, params = ch.query_all_calls[0]
     assert "user_id = {scope_uid:String} AND session_id = {scope_sid:String}" in sql
-    assert params == {"org": "o", "ns": "n", "scope_uid": "u1", "scope_sid": "s1"}
+    assert params == {
+        "org": "o",
+        "ls_t0": "n",
+        "lk_n": ["n"],
+        "scope_uid": "u1",
+        "scope_sid": "s1",
+    }
 
 
 @pytest.mark.asyncio
@@ -149,7 +200,9 @@ async def test_ids_in_scope_of_no_id_sends_no_statement() -> None:
 async def test_lookup_target_returns_none_when_missing() -> None:
     ch = StubCH()
     ch.query_one_returns.append(None)
-    out = await lookup_target("clickhouse", "ns", "11111111-2222-3333-4444-555555555555", ch=ch)
+    out = await lookup_target(
+        "clickhouse", "ns", "11111111-2222-3333-4444-555555555555", scope=WHOLE_NAMESPACE, ch=ch
+    )
     assert out is None
     sql, _ = ch.query_one_calls[0]
     assert "tombstoned_at IS NULL" in sql
@@ -164,7 +217,7 @@ async def test_settle_empty_input_short_circuits() -> None:
         "clickhouse",
         namespace="ns",
         retire=[],
-        activate=[],
+        survivors={},
         audit_note="note",
         when=datetime(2026, 5, 17, tzinfo=UTC),
         ch=ch,
@@ -229,7 +282,7 @@ async def test_activation_settlement_guards_reviewed_heads(
     async def mirror(*args, **kwargs):
         pass
 
-    monkeypatch.setattr(lifecycle, "heads_by_ids", read)
+    monkeypatch.setattr(lifecycle, "heads_by_ids_for_write", read)
     monkeypatch.setattr(lifecycle, "insert_versions_over_heads", commit)
     monkeypatch.setattr(lifecycle, "mirror_status_to_embeddings", mirror)
     ids = ["winner", "peer"] if activate_both else ["winner"]
@@ -237,7 +290,7 @@ async def test_activation_settlement_guards_reviewed_heads(
         "o",
         namespace="n",
         retire=[],
-        activate=ids,
+        survivors={mid: ("active", []) for mid in ids},
         audit_note="allow",
         when=now,
         expected_sha256=None if change == "unguarded" else expected,
@@ -274,7 +327,16 @@ async def test_settle_writes_rmt_versions(
     captured: dict[str, Any] = {}
 
     async def fake_write_versions_by_ids(
-        org, memory_ids, update, *, ch=None, namespace=None, skip=None, strong=False, **flags
+        org,
+        memory_ids,
+        update,
+        *,
+        ch=None,
+        namespace=None,
+        skip=None,
+        strong=False,
+        skip_on=None,
+        **flags,
     ):
         captured["flags"] = flags
         row = memory_repo.MemoryRow(
@@ -305,7 +367,7 @@ async def test_settle_writes_rmt_versions(
         "clickhouse",
         namespace="ns",
         retire=["id-1", "id-2"],
-        activate=["id-3"],
+        survivors={"id-3": ("active", ["id-1"])},
         audit_note="resolve:contract:reason:by",
         when=datetime(2026, 5, 17, tzinfo=UTC),
         ch=ch,
@@ -355,18 +417,18 @@ async def test_allowlist_insert_skips_empty() -> None:
 @pytest.mark.asyncio
 async def test_allowlist_remove_emits_soft_delete_mutation() -> None:
     ch = StubCH()
-    await allowlist_remove(
-        "clickhouse",
-        "ns",
-        "a",
-        "b",
-        "unallow:x",
-        datetime(2026, 5, 17, tzinfo=UTC),
-        ch=ch,
-    )
+    ch.query_one_returns.append({"1": 1})
+    assert await allowlist_remove("clickhouse", "ns", "a", "b", reason="x", removed_by="me", ch=ch)
     sql, params = ch.execute_calls[0]
     assert "ALTER TABLE loom.conflict_allowlist" in sql
     assert "tombstoned_at = {ts:DateTime}" in sql
     assert "reason = concat(reason, ' | ', {note:String})" in sql
     assert params["a"] == "a"
-    assert params["note"] == "unallow:x"
+    assert params["note"] == "unallow:x:me"
+
+
+@pytest.mark.asyncio
+async def test_allowlist_remove_of_no_live_pair_sends_no_mutation() -> None:
+    ch = StubCH()
+    assert not await allowlist_remove("clickhouse", "ns", "a", "b", reason="", removed_by="", ch=ch)
+    assert ch.execute_calls == []

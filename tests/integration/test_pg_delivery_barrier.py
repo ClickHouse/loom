@@ -1,11 +1,11 @@
-"""The reads of the owed memory deliveries and their partial index, on a Postgres database
-of the test's own."""
+"""The reads of the owed memory deliveries and their partial index, a search's gap read of
+them and of the revisions unconfirmed markers name, and the staged vectors a marker keeps,
+on a Postgres database of the test's own."""
 
 from __future__ import annotations
 
 import contextlib
 import json
-import os
 import uuid
 from collections.abc import AsyncIterator
 from datetime import datetime
@@ -14,9 +14,10 @@ from typing import Any
 
 import pytest
 
-from server.core import pg
+from server.core import content_keys, pg, unconfirmed
 from server.memory.store import pg_memory
 from tests.integration._pg_database import own_database
+from tests.integration._stored_memory import seal_as_boot
 
 pytestmark = pytest.mark.asyncio
 
@@ -197,6 +198,73 @@ async def test_the_search_backlog_reads_the_owed_deliveries_through_their_index(
     await _read_through_the_index(conn, sent)
 
 
+async def test_no_wait_waits_for_a_document_whose_vectors_follow(
+    seeded: tuple[Any, dict[tuple[str, str], int]], sent: list[str]
+) -> None:
+    """Namespace "c" owes only a search document with no vectors staged. Marked
+    `vectors_follow`, as the commit of a memory.set that answers before its embed marks it,
+    it is passed by the admission's watermark, the barrier and a wait; unmarked, as when a
+    crash lost its stage after the commit, each waits for it. Marked but still owing its
+    memory row, each waits for the row, a key's wait for its memory row too."""
+    conn, generations = seeded
+    settled, parked, _ = _DELIVERIES[ORG]["c"]
+    through = generations[ORG, "c"]
+
+    async def behind(owed: int = pg_memory.SEARCHED) -> dict[str, int]:
+        return (await pg_memory.barrier(ORG, ["c"], owed)).behind
+
+    async def waited_for() -> bool:
+        captured = (await pg_memory.capture(ORG, "c"))[0][ORG, "c"]
+        waits = [captured == settled + parked, await behind() == {"c": through}]
+        waits.append(await pg_memory.search_backlog(ORG, "c", through))
+        assert len(set(waits)) == 1, waits
+        return waits[0]
+
+    owe = (
+        "UPDATE loom.memory_deliveries SET targets = $3, vectors_follow = $4 "
+        "WHERE (org, namespace, seq) = ($1, 'c', $2)"
+    )
+    assert await waited_for()
+    try:
+        await conn.execute(owe, ORG, through, pg_memory.SEARCH_DOC, True)
+        assert not await waited_for()
+        await conn.execute(owe, ORG, through, pg_memory.SEARCHED, True)
+        assert await waited_for()
+        assert await behind(pg_memory.MEMORY_ROW) == {"c": through}
+    finally:
+        await conn.execute(owe, ORG, through, pg_memory.SEARCH_DOC, False)
+    await _read_through_the_index(conn, sent)
+
+
+async def test_a_document_that_follows_its_answer_times_the_lanes_by_its_memory_row(
+    seeded: tuple[Any, dict[tuple[str, str], int]],
+) -> None:
+    """A delivery marked `vectors_follow` records its projection lag when its memory row
+    clears, and none when its search document, its step's, clears later. Fails with the lag
+    taken at the last search target, as for a delivery whose vectors are staged."""
+    conn, generations = seeded
+    seqs = [(ORG, "c", generations[ORG, "c"])]
+    tx = conn.transaction()
+    await tx.start()
+    try:
+        await conn.execute(
+            "UPDATE loom.memory_deliveries SET targets = $4, vectors_follow = true "
+            "WHERE (org, namespace, seq) = ($1, $2, $3)",
+            *seqs[0],
+            pg_memory.SEARCHED,
+        )
+        token = await conn.fetchval(
+            "SELECT lease_token FROM loom.memory_deliveries "
+            "WHERE (org, namespace, seq) = ($1, $2, $3)",
+            *seqs[0],
+        )
+        [(lag_ms, _)] = await pg_memory._complete_in(conn, seqs, pg_memory.MEMORY_ROW, token)
+        assert lag_ms >= 0
+        assert await pg_memory._complete_in(conn, seqs, pg_memory.SEARCH_DOC, token) == []
+    finally:
+        await tx.rollback()
+
+
 async def test_a_keys_owed_revisions_are_read_through_the_index_once(
     seeded: tuple[Any, dict[tuple[str, str], int]], sent: list[str]
 ) -> None:
@@ -233,6 +301,7 @@ async def test_a_keys_owed_revisions_are_read_through_the_index_once(
             ORG,
             owing,
         )
+        await seal_as_boot(conn)
         claims = await pg_memory.claim_due(10, scope=(ORG, "a"), seqs=[owing], refused=[])
     finally:
         await transaction.rollback()
@@ -265,6 +334,7 @@ async def test_the_scoped_claim_reads_the_owed_deliveries_through_their_index(
             "UPDATE loom.memory_deliveries SET lease_until = now() - interval '1 second' "
             "WHERE NOT settled AND lease_until <> 'infinity'"
         )
+        await seal_as_boot(conn)
         claims = await pg_memory.claim_due(10, scope=(ORG, "a"), refused=[])
     finally:
         await transaction.rollback()
@@ -597,6 +667,23 @@ def _delivery_scans(plan: Any) -> list[str]:
     return found
 
 
+def _scans(plan: Any, table: str) -> list[str]:
+    """Each read of `table` in a plan: its node and the index it reads through."""
+    found = []
+    if plan.get("Relation Name") == table or plan.get("Index Name", "").startswith(table):
+        found.append(f"{plan['Node Type']} {plan.get('Index Name', '')}".strip())
+    for child in plan.get("Plans", []):
+        found += _scans(child, table)
+    return found
+
+
+def _through(plan: Any, table: str, index: str) -> bool:
+    """Whether a plan reads `table` and reads it only through `index`, by an index scan or
+    a bitmap of it, never by a scan of the table."""
+    scans = _scans(plan, table)
+    return bool(scans) and all(s.endswith(f" {index}") or s == "Bitmap Heap Scan" for s in scans)
+
+
 def _journal_partitions(plan: Any) -> set[str]:
     """The partitions of memory_journal a plan reads."""
     name = plan.get("Relation Name", "")
@@ -625,10 +712,17 @@ async def test_a_search_reads_its_namespaces_gap_through_the_two_partial_indexes
     # memory_deliveries_parked (without the parked index the parked leg reads the queue's
     # memory_deliveries_due), reads the journal in the statement on the deliveries, sends
     # its statement on the journal without a gap within the cap, or reads a journal
-    # partition no commit time of the gap names.
+    # partition no commit time of the gap names. On self-managed replicas, fails when it
+    # misses a revision whose clear left a marker or reads another namespace's, reads the
+    # markers other than through their primary key, overlays a namespace that holds a
+    # direct write's marker without confirming it, or probes a revision's search-document
+    # marker other than through memory_unconfirmed_documents. Under any ClickHouse, fails
+    # when it reads an owed delivery whose vectors follow its answer, which the overlay has
+    # no vector to score by, or leaves out a parked one, which a search reports.
     import asyncpg
 
-    from server.memory.domain.content_keys import seal_row
+    from server.core import hourly_partitions
+    from server.memory.domain.sealed_memory import seal_row
     from server.memory.store import pg_journal
     from server.memory.store.rows import MemoryRow, build_memory_version_row
 
@@ -637,22 +731,21 @@ async def test_a_search_reads_its_namespaces_gap_through_the_two_partial_indexes
         try:
             await pg.init_connection(conn)
             # Settled deliveries of many namespaces, so a read that scans the table or the
-            # queue's index reads thousands.
+            # queue's index reads thousands; each points at its journal row, as a commit
+            # writes them.
             await conn.execute(
-                "INSERT INTO loom.memory_revisions (org, namespace, seq, user_id, memory_id, "
-                "version, content_sha256, actor, source_class, audit) "
-                "SELECT o, 'n' || i, s, '-', gen_random_uuid(), 1, 'x', 'a', 'derived', "
-                "'{}'::jsonb FROM unnest(ARRAY[$1, $2]) o, generate_series(1, 200) i, "
-                "generate_series(1, 20) s",
+                f"WITH journal AS (INSERT INTO loom.memory_journal ({pg_memory.JOURNAL_COLUMNS}) "
+                "SELECT o, 'n' || i, s, now(), '-', '', '', '', gen_random_uuid(), 1, "
+                """'x', 'a', 'derived', '', '{"row": {}, "audit": {}}' """
+                "FROM unnest(ARRAY[$1, $2]) o, generate_series(1, 200) i, "
+                "generate_series(1, 20) s RETURNING org, namespace, seq, committed_at) "
+                "INSERT INTO loom.memory_deliveries (org, namespace, seq, targets, lease_until, "
+                "committed_at) SELECT org, namespace, seq, 0, now(), committed_at FROM journal",
                 ORG,
                 OTHER,
             )
-            await conn.execute(
-                "INSERT INTO loom.memory_deliveries (org, namespace, seq, targets, lease_until) "
-                "SELECT org, namespace, seq, 0, now() FROM loom.memory_revisions"
-            )
 
-            def version_row(
+            async def version_row(
                 org: str, namespace: str, key: str, version: int, memory_id: str
             ) -> dict[str, Any]:
                 head = MemoryRow(
@@ -671,25 +764,14 @@ async def test_a_search_reads_its_namespaces_gap_through_the_two_partial_indexes
                     created_at=datetime(2026, 1, 1),
                     expires_at=None,
                 )
-                return pg_memory.encode_row(build_memory_version_row(head))
+                row = pg_memory.encode_row(build_memory_version_row(head))
+                # Sealed under its memory's own content key, as a commit stores it.
+                ref = (org, namespace, uuid.UUID(memory_id))
+                return seal_row(row, (await content_keys.keys_for(conn, [ref]))[ref])
 
-            async def current(
-                namespace: str, key: str, seq: int, memory_id: str, *, sealed: bool = False
-            ) -> None:
-                # The key's head at `seq`: version `seq`, as `owe` numbers them; `sealed`
-                # under its memory's own content key.
-                row = version_row(ORG, namespace, key, seq, memory_id)
-                if sealed:
-                    content_key = os.urandom(32)
-                    await conn.execute(
-                        "INSERT INTO loom.content_keys (org, namespace, key_id, key) "
-                        "VALUES ($1, $2, $3::uuid, $4)",
-                        ORG,
-                        namespace,
-                        memory_id,
-                        content_key,
-                    )
-                    row = seal_row(row, content_key)
+            async def current(namespace: str, key: str, seq: int, memory_id: str) -> None:
+                # The key's head at `seq`: version `seq`, as `owe` numbers them.
+                row = await version_row(ORG, namespace, key, seq, memory_id)
                 await conn.execute(
                     "INSERT INTO loom.memory_current (org, namespace, agent, user_id, "
                     "session_id, memory_key, memory_id, version, seq, content_sha256, row) "
@@ -706,40 +788,32 @@ async def test_a_search_reads_its_namespaces_gap_through_the_two_partial_indexes
 
             async def owe(org: str, namespace: str, seq: int, targets: int, lease: str) -> None:
                 ids[seq] = str(uuid.uuid4())
-                row = version_row(org, namespace, f"k{seq}", seq, ids[seq])
-                await conn.execute(
-                    "INSERT INTO loom.memory_revisions (org, namespace, seq, user_id, "
-                    "memory_id, version, content_sha256, actor, source_class, audit, row) "
-                    "VALUES ($1, $2, $3, '-', $4::uuid, $3, 'x', 'a', 'derived', '{}'::jsonb, "
-                    "$5::jsonb)",
-                    org,
-                    namespace,
-                    seq,
-                    ids[seq],
-                    row,
-                )
-                committed_at = await conn.fetchval(
-                    f"INSERT INTO loom.memory_journal ({pg_memory.JOURNAL_COLUMNS}) "
-                    "VALUES ($1, $2, $3, now(), '-', 'a', '-', $4, $5::uuid, $3, 'x', 'a', "
-                    "'derived', '', jsonb_build_object('row', $6::jsonb, 'audit', '{}'::jsonb)) "
-                    "RETURNING committed_at",
-                    org,
-                    namespace,
-                    seq,
-                    f"k{seq}",
-                    ids[seq],
-                    row,
-                )
-                await conn.execute(
-                    "INSERT INTO loom.memory_deliveries (org, namespace, seq, targets, "
-                    "lease_until, fenced_until, committed_at) "
-                    f"VALUES ($1, $2, $3, $4, {lease}, now(), $5)",
-                    org,
-                    namespace,
-                    seq,
-                    targets,
-                    committed_at,
-                )
+                row = await version_row(org, namespace, f"k{seq}", seq, ids[seq])
+                # One transaction, as a commit writes them: the delivery's commit time is
+                # its journal row's.
+                async with conn.transaction():
+                    committed_at = await conn.fetchval(
+                        f"INSERT INTO loom.memory_journal ({pg_memory.JOURNAL_COLUMNS}) "
+                        "VALUES ($1, $2, $3, now(), '-', 'a', '-', $4, $5::uuid, $3, 'x', 'a', "
+                        "'derived', '', jsonb_build_object('row', $6::jsonb, 'audit', '{}'::jsonb)) "
+                        "RETURNING committed_at",
+                        org,
+                        namespace,
+                        seq,
+                        f"k{seq}",
+                        ids[seq],
+                        row,
+                    )
+                    await conn.execute(
+                        "INSERT INTO loom.memory_deliveries (org, namespace, seq, targets, "
+                        "lease_until, fenced_until, committed_at) "
+                        f"VALUES ($1, $2, $3, $4, {lease}, now(), $5)",
+                        org,
+                        namespace,
+                        seq,
+                        targets,
+                        committed_at,
+                    )
 
             leased, parked = "now() + interval '30 seconds'", "'infinity'"
             doc, row, audit = pg_memory.SEARCH_DOC, pg_memory.MEMORY_ROW, pg_memory.AUDIT_ROW
@@ -750,6 +824,15 @@ async def test_a_search_reads_its_namespaces_gap_through_the_two_partial_indexes
             await owe(ORG, "n1", 25, row, leased)
             await owe(ORG, "n1", 26, doc, parked)
             await owe(ORG, "n1", 27, doc, leased)
+            # Their vectors follow their answers: the owed one is left to its step, and the
+            # parked one is read, for a search to report (`writes_parked`).
+            await owe(ORG, "n1", 29, doc, leased)
+            await owe(ORG, "n1", 32, doc, parked)
+            await conn.execute(
+                "UPDATE loom.memory_deliveries SET vectors_follow = true "
+                "WHERE org = $1 AND namespace = 'n1' AND seq IN (29, 32)",
+                ORG,
+            )
             await owe(ORG, "n1", 40, doc, leased)  # past the generation
             await owe(ORG, "n2", 21, doc, parked)
             # n4 parked twice, then owed; n5 parked only.
@@ -766,15 +849,19 @@ async def test_a_search_reads_its_namespaces_gap_through_the_two_partial_indexes
             # (erased).
             await current("n1", "k21", 21, ids[21])
             await current("n1", "k22", 22, ids[22])
-            await current("n1", "k25", 30, str(uuid.uuid4()), sealed=True)
+            await current("n1", "k25", 30, str(uuid.uuid4()))
             await current("n1", "k26", 26, ids[26])
             await current("n1", "k26-restored", 31, ids[26])
+            # Generation 39 for every namespace of both orgs, n6's included, whose revisions
+            # come later.
             await conn.execute(
                 "INSERT INTO loom.scope_generations (org, scope, generation) "
-                "SELECT org, namespace, 39 FROM loom.memory_revisions GROUP BY org, namespace"
+                "SELECT o, 'n' || i, 39 FROM unnest(ARRAY[$1, $2]) o, generate_series(1, 200) i",
+                ORG,
+                OTHER,
             )
             await conn.execute("ANALYZE loom.memory_deliveries")
-            await conn.execute("ANALYZE loom.memory_revisions")
+            await conn.execute("ANALYZE loom.memory_journal")
             await conn.execute("ANALYZE loom.scope_generations")
             sent: list[tuple[str, tuple[Any, ...], list[Any]]] = []
 
@@ -785,15 +872,15 @@ async def test_a_search_reads_its_namespaces_gap_through_the_two_partial_indexes
 
             monkeypatch.setattr(pg, "fetch", fetch)
             gap = await pg_memory.gap(ORG, ["n1", "n3"], 10)
-            assert gap.over == {} and gap.marked == 0 and list(gap.rows) == ["n1"]
+            assert gap.over == {} and gap.markers == {} and list(gap.rows) == ["n1"]
             # The deliveries' statement reads no journal. The journal's plan reads only the
             # partitions of the commit times the first read.
             (deliveries, _, _), (journal, args, _) = sent
             assert "memory_journal" not in deliveries and "memory_journal" in journal
             plan = await conn.fetchval(f"EXPLAIN (FORMAT JSON) {journal}", *args)
-            committed = {pg_journal.partition_name(t) for t in args[3]}
+            committed = {hourly_partitions.partition_name(pg_journal.TABLE, t) for t in args[3]}
             assert _journal_partitions(plan[0]["Plan"]) == committed
-            assert [g.seq for g in gap.rows["n1"]] == [21, 22, 25, 26, 27]
+            assert [g.seq for g in gap.rows["n1"]] == [21, 22, 25, 26, 27, 32]
             assert [
                 g.head and (g.head["memory_key"], g.head["version"]) for g in gap.rows["n1"]
             ] == [
@@ -802,6 +889,7 @@ async def test_a_search_reads_its_namespaces_gap_through_the_two_partial_indexes
                 ("k25", 30),
                 ("k26", 26),
                 None,
+                None,
             ]
             assert [g.row["memory_key"] for g in gap.rows["n1"]] == [
                 "k21",
@@ -809,6 +897,7 @@ async def test_a_search_reads_its_namespaces_gap_through_the_two_partial_indexes
                 "k25",
                 "k26",
                 "k27",
+                "k32",
             ]
             assert gap.rows["n1"][2].head["value"] == json.dumps("value k25")
             # On a replicated ClickHouse the same statement reads the newest unconfirmed
@@ -821,8 +910,82 @@ async def test_a_search_reads_its_namespaces_gap_through_the_two_partial_indexes
                 ["n1", "n1", "n2", "n1"],
             )
             newest = max(r["id"] for r in marks if (r["org"], r["namespace"]) == (ORG, "n1"))
-            marked = await pg_memory.gap(ORG, ["n1", "n3"], 10, marked=True)
-            assert marked.marked == newest and marked.rows.keys() == gap.rows.keys()
+            shared = unconfirmed.Listing("c", True, {})
+            marked = await pg_memory.gap(ORG, ["n1", "n3"], 10, shared)
+            assert marked.markers == {"n1": newest} and marked.rows.keys() == gap.rows.keys()
+            assert marked.unread == {"n1"}
+            # On self-managed replicas it reads the revisions the markers name: n6's 21,
+            # whose delivery is gone, its markers left with its staged vectors, beside its
+            # owed 22. n1's markers are a direct write's, which no overlay stands for.
+            await owe(ORG, "n6", 21, doc | row, leased)
+            await owe(ORG, "n6", 22, row, leased)
+            await current("n6", "k21", 21, ids[21])
+            await current("n6", "k22", 22, ids[22])
+            await conn.execute(
+                "DELETE FROM loom.memory_deliveries WHERE (org, namespace, seq) = ($1, 'n6', 21)",
+                ORG,
+            )
+            await conn.execute(
+                "INSERT INTO loom.memory_vector_stage (org, namespace, agent, user_id, "
+                "session_id, memory_id, version, content_sha256, embedding_model, embedding, "
+                "key_embedding) VALUES ($1, 'n6', 'a', '-', '-', $2::uuid, 21, 'x', 'm', "
+                "'\\x803f'::bytea, '\\x803f'::bytea)",
+                ORG,
+                ids[21],
+            )
+            # Markers of many other namespaces and of the other org, so a read that scans
+            # the table reads thousands.
+            await conn.execute(
+                "INSERT INTO loom.memory_unconfirmed (org, namespace, tbl, witness, version, "
+                "seq) SELECT o, 'n' || i, t, '[]'::jsonb, 1, s "
+                "FROM unnest(ARRAY[$1, $2]) o, generate_series(7, 200) i, "
+                "unnest(ARRAY['memory', 'memory_embeddings']) t, generate_series(1, 10) s",
+                ORG,
+                OTHER,
+            )
+            # n6's markers carry 21's commit time, which names its journal row, as a clear's do.
+            await conn.execute(
+                "INSERT INTO loom.memory_unconfirmed (org, namespace, tbl, witness, version, "
+                "seq, committed_at) SELECT o, 'n6', t, '[]'::jsonb, 21, 21, (SELECT "
+                "j.committed_at FROM loom.memory_journal j WHERE (j.org, j.namespace, j.seq) = "
+                "(o, 'n6', 21)) FROM unnest(ARRAY[$1, $2]) o, "
+                "unnest(ARRAY['memory', 'memory_embeddings']) t",
+                ORG,
+                OTHER,
+            )
+            await conn.execute("ANALYZE loom.memory_unconfirmed")
+            sent.clear()
+            managed = unconfirmed.Listing("c", False, {})
+            revisions = await pg_memory.gap(ORG, ["n6", "n1"], 10, managed)
+            assert [(g.seq, g.targets, g.marked) for g in revisions.rows["n6"]] == [
+                (21, row | doc, row | doc),
+                (22, row, 0),
+            ]
+            first = revisions.rows["n6"][0]
+            assert first.staged is not None and first.head["memory_key"] == "k21"
+            assert revisions.unread == {"n1"} and set(revisions.markers) == {"n1", "n6"}
+            (sql, args, _), (journal, journal_args, _) = sent
+            assert journal_args[1:3] == (
+                ["n1"] * 6 + ["n6", "n6"],
+                [21, 22, 25, 26, 27, 32, 21, 22],
+            )
+            # The journal's statement probes each revision's search-document marker by seq.
+            plan = await conn.fetchval(f"EXPLAIN (FORMAT JSON) {journal}", *journal_args)
+            assert _through(plan[0]["Plan"], "memory_unconfirmed", "memory_unconfirmed_documents")
+            await conn.execute(f"PREPARE marked AS {sql}")
+            execute = f"EXECUTE marked('{ORG}', ARRAY['n6', 'n1'], {args[2]}, 11, 21)"
+            for mode in ("force_custom_plan", "force_generic_plan"):
+                await conn.execute(f"SET plan_cache_mode = {mode}")
+                plan = (await conn.fetchval(f"EXPLAIN (FORMAT JSON) {execute}"))[0]["Plan"]
+                assert _through(plan, "memory_unconfirmed", "memory_unconfirmed_pkey"), mode
+            await conn.execute("DEALLOCATE marked")
+            await conn.execute("RESET plan_cache_mode")
+            # The stage sweep finds a kept stage's markers by seq, not by a scan of its
+            # namespace's markers.
+            await conn.execute("ANALYZE loom.memory_vector_stage")
+            left = f"SELECT 1 FROM loom.memory_vector_stage v WHERE {pg_memory._STAGE_LEFT}"
+            plan = await conn.fetchval(f"EXPLAIN (FORMAT JSON) {left}", 0.0, None)
+            assert _through(plan[0]["Plan"], "memory_unconfirmed", "memory_unconfirmed_documents")
             # Past the cap: the read stops at its bound, in seq order, and the journal's
             # statement reads the namespace within it alone.
             gap = await pg_memory.gap(ORG, ["n1", "n2"], 2)
@@ -891,3 +1054,92 @@ async def test_a_search_reads_its_namespaces_gap_through_the_two_partial_indexes
             assert not _reads_the_gap_through_its_indexes(_delivery_scans(plan[0]["Plan"]))
         finally:
             await conn.close()
+
+
+async def test_a_marked_search_documents_staged_vectors_stay_until_its_marker_goes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Fails when a completion whose search document's clear leaves a marker deletes the
+    # revision's staged vectors, when one that confirms the document (its memory row marked
+    # or not) keeps them, when a later clear of what the delivery still owes takes vectors
+    # an earlier marker keeps, when the retention sweep takes them, or when the search
+    # document's marker goes and leaves them.
+    from server.settings import settings
+
+    async with own_database() as dsn:
+        await pg.close_pool()
+        monkeypatch.setattr(settings, "pg_dsn", dsn)
+        monkeypatch.setattr(settings, "storage_authority", "postgres")
+        monkeypatch.setattr(settings, "cell", "")
+        monkeypatch.setattr(unconfirmed, "_listing", unconfirmed.Listing("c", False, {}))
+        monkeypatch.setattr(pg_memory, "STAGE_GRACE_S", 0.0)
+        try:
+            searched, doc = pg_memory.SEARCHED, pg_memory.SEARCH_DOC
+            audit = pg_memory.AUDIT_ROW
+            for seq, targets in (
+                (1, searched),
+                (2, searched),
+                (3, searched),
+                (4, searched | audit),
+            ):
+                await pg.execute(
+                    "WITH journal AS (INSERT INTO loom.memory_journal "
+                    f"({pg_memory.JOURNAL_COLUMNS}) VALUES ($1, 'n', $2, now(), '-', 'a', '-', "
+                    "'k', gen_random_uuid(), $2, 'x', 'a', 'derived', '', "
+                    """'{"row": {}, "audit": {}}') RETURNING memory_id), """
+                    "staged AS (INSERT INTO loom.memory_vector_stage (org, namespace, agent, "
+                    "memory_id, version, content_sha256, embedding_model, embedding, "
+                    "key_embedding) SELECT $1, 'n', 'a', memory_id, $2, 'x', 'm', "
+                    "'\\x803f'::bytea, '\\x803f'::bytea FROM journal) "
+                    "INSERT INTO loom.memory_deliveries (org, namespace, seq, targets, "
+                    "lease_until, committed_at) VALUES ($1, 'n', $2, $3, "
+                    "now() + interval '30 seconds', now())",
+                    ORG,
+                    seq,
+                    targets,
+                )
+
+            async def staged() -> list[int]:
+                rows = await pg.fetch(
+                    "SELECT version FROM loom.memory_vector_stage ORDER BY version"
+                )
+                return [int(r["version"]) for r in rows]
+
+            await pg_memory.complete_each(
+                [
+                    pg_memory.Clear((ORG, "n", 1), searched, model="m"),
+                    pg_memory.Clear((ORG, "n", 2), searched, confirmed=searched, model="m"),
+                    pg_memory.Clear((ORG, "n", 3), searched, confirmed=doc, model="m"),
+                    pg_memory.Clear((ORG, "n", 4), searched, model="m"),
+                ]
+            )
+            assert await staged() == [1, 4]
+            # 4's audit row, cleared with no marker, empties its delivery: its search
+            # document's marker still keeps its vectors.
+            await pg_memory.complete_each([pg_memory.Clear((ORG, "n", 4), audit)])
+            assert await staged() == [1, 4]
+            assert await pg.fetchval("SELECT count(*) FROM loom.memory_deliveries") == 0
+            # The retention sweep deletes vectors nothing keeps and leaves what a marker
+            # keeps.
+            await pg.execute(
+                "INSERT INTO loom.memory_vector_stage (org, namespace, agent, memory_id, "
+                "version, content_sha256, embedding_model, embedding, key_embedding) VALUES "
+                "($1, 'n', 'a', gen_random_uuid(), 5, 'x', 'm', '\\x803f'::bytea, "
+                "'\\x803f'::bytea)",
+                ORG,
+            )
+            assert (await pg_memory.sweep_staged(10))[0] == 1 and await staged() == [1, 4]
+            markers = await unconfirmed.captured(ORG, ["n"], 2**62, {}, 10)
+            assert sorted((s.marker.table, s.marker.version) for s in markers) == [
+                ("memory", 1),
+                ("memory", 3),
+                ("memory", 4),
+                ("memory_embeddings", 1),
+                ("memory_embeddings", 4),
+            ]
+            await pg_memory.delete_markers([s for s in markers if s.marker.table == "memory"])
+            assert await staged() == [1, 4]
+            await pg_memory.delete_markers(markers)
+            assert await staged() == []
+        finally:
+            await pg.close_pool()

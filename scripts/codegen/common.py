@@ -10,7 +10,7 @@ import re
 import shutil
 import subprocess
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, get_args
@@ -18,12 +18,16 @@ from typing import TYPE_CHECKING, Any, get_args
 if TYPE_CHECKING:
     from pydantic import BaseModel
 
+    from server.core.refusals import Refusal
     from server.operations.base import Operation
 
 ROOT = Path(__file__).resolve().parents[2]
 
-_WORD_SPLIT = re.compile(r"[._\-\s]+")
+_WORD_SPLIT = re.compile(r"[._\-+\s]+")
 _NON_IDENT = re.compile(r"[^A-Za-z0-9_]")
+# A Markdown code span: a run of backticks up to the next run of the same length.
+CODE_SPAN = r"(?<!`)(?P<ticks>`+)(?!`).+?(?<!`)(?P=ticks)(?!`)"
+_CODE_SPAN_OR_ANGLE = re.compile(rf"{CODE_SPAN}|<(?!\s)", re.DOTALL)
 
 
 def pascal(name: str) -> str:
@@ -35,6 +39,13 @@ def ident(name: str) -> str:
     """`name` with every non-identifier character replaced, never starting with a digit."""
     n = _NON_IDENT.sub("_", name)
     return f"_{n}" if n[:1].isdigit() else n
+
+
+def prose(text: str) -> str:
+    """`text` for a Markdown page: outside a code span, a `<` that no white space follows
+    is written `&lt;`, so a placeholder such as `<id>` shows as written and opens no
+    element. A backslash escapes nothing here: no description writes one before a `<`."""
+    return _CODE_SPAN_OR_ANGLE.sub(lambda found: found[0] if found["ticks"] else "&lt;", text)
 
 
 @dataclass(frozen=True)
@@ -53,10 +64,14 @@ class OpFacts:
     # `Operation.client_timeout_s`: the attempt timeout the TypeScript and Python SDKs give
     # the op while its caller set none, 0 for their default.
     client_timeout_s: int
-    # A read, not addressed by key, whose `agent` names whose rows it reads and defaults to
-    # every agent's ("*"): a client's generic call does not send its own agent name there,
-    # which would narrow the op to that agent's rows.
-    every_agent: bool = False
+    # A read whose `agent` defaults to "*": a client sends "*" there, not its own agent.
+    every_agent: bool
+    # `Operation.contract`: the op's contract number, 0 while its schema is not pinned.
+    contract: int
+    # `Operation.replays`: false where the server keeps no answer of a keyed call and a
+    # resend under the same key runs the op again. A read-only op keeps none whatever it
+    # declares.
+    replays: bool
 
     @classmethod
     def of(cls, op: Operation) -> OpFacts:
@@ -77,6 +92,8 @@ class OpFacts:
             and "memory_key" not in fields
             and agent is not None
             and agent.default == "*",
+            contract=op.contract,
+            replays=bool(op.replays),
         )
 
 
@@ -95,7 +112,7 @@ def _sent_when_set(annotation: Any) -> bool:
 
 
 def _is_coverage(annotation: Any) -> bool:
-    from server.core.past_time import Coverage
+    from server.core.read_envelope import Coverage
 
     return annotation is Coverage or Coverage in get_args(annotation)
 
@@ -107,9 +124,11 @@ def past_time_ops() -> dict[str, tuple[tuple[str, ...], str]]:
     output field that holds the block.
     The block is found by its type, since other outputs use the name `coverage` for
     something else. Every client raises when a request sent one of the fields and the
-    answer has no block: a server that did not read the time fields served today's
-    state. An op whose output has no block is absent and keeps its `as_of` unchecked,
-    and so is one whose only time field is a string that is empty for now."""
+    answer has no block whose `clock` is set: a server that did not read the time fields
+    served today's state. `search.query` answers a present-time block, one without
+    `clock`, on every request, so the block's presence alone proves nothing. An op whose
+    output has no block is absent and keeps its `as_of` unchecked, and so is one whose
+    only time field is a string that is empty for now."""
     from server.operations.registry import ALL_OPERATIONS
 
     out: dict[str, tuple[tuple[str, ...], str]] = {}
@@ -133,6 +152,14 @@ def past_time_ops() -> dict[str, tuple[tuple[str, ...], str]]:
     return out
 
 
+def every_agent_ops() -> list[str]:
+    """The names of the served ops whose `agent` defaults to every agent's rows
+    (`OpFacts.every_agent`), sorted."""
+    from server.operations.registry import ALL_OPERATIONS
+
+    return sorted(op.name for op in ALL_OPERATIONS if OpFacts.of(op).every_agent)
+
+
 def session_content_ops() -> list[str]:
     """The names of the served ops the registry marks `session_content`, sorted: the
     ops a client that holds a session protection store refuses to send on its own once
@@ -142,8 +169,33 @@ def session_content_ops() -> list[str]:
     return sorted(op.name for op in ALL_OPERATIONS if op.session_content)
 
 
+def stores_content_ops() -> list[str]:
+    """The names of the served ops the registry marks `stores_content`, sorted: the
+    writes a client built to require labelled writes sends only once the server reports
+    them enforced."""
+    from server.operations.registry import ALL_OPERATIONS
+
+    return sorted(op.name for op in ALL_OPERATIONS if op.stores_content)
+
+
+def reason_classes(rows: Sequence[Refusal] | None = None) -> dict[str, str]:
+    """Each refusal reason with an SDK class of its own (`server.core.refusals`), with that
+    class, sorted by reason. A class extends the class of one code, so a row whose code is
+    another raises ValueError: the SDKs would raise a class the code does not answer."""
+    from server.core.refusals import REFUSALS, SDK_CLASS_CODES
+
+    out: dict[str, str] = {}
+    for row in REFUSALS if rows is None else rows:
+        if not row.sdk_class:
+            continue
+        if SDK_CLASS_CODES[row.sdk_class] != row.code:
+            raise ValueError(f"{row.reason}: {row.sdk_class} cannot carry code {row.code}")
+        out[row.reason] = row.sdk_class
+    return dict(sorted(out.items()))
+
+
 # How `APPLIED_FIELDS` writes a field of each item of a request's `entries` list.
-_EACH_ENTRY = "entries[]."
+EACH_ENTRY = "entries[]."
 
 
 def _entry_model(op: Operation) -> type[BaseModel]:
@@ -158,14 +210,114 @@ def _entry_model(op: Operation) -> type[BaseModel]:
     raise ValueError(f"APPLIED_FIELDS: {op.name} has no `entries` list of models")
 
 
+def mcp_tool_ops() -> dict[str, str]:
+    """Each tool name a deployment's MCP listing may carry, with the op it calls, sorted by
+    tool name: every op that is not hidden from MCP, the code upload tools included,
+    which a deployment may serve. `loom_op` names its op per call and `loom_activate`
+    calls none, so neither has an entry. The SDK tool helpers read it to check a call's
+    applied fields."""
+    from server.operations.registry import ALL_OPERATIONS
+    from server.operations.toolsets import hidden_from_mcp
+
+    return dict(
+        sorted(
+            (op.mcp_tool_name, op.name)
+            for op in ALL_OPERATIONS
+            if not hidden_from_mcp(op.name, code_upload_tools=True)
+        )
+    )
+
+
+def loom_op_help() -> list[str]:
+    """The `op` values a `loom_op` call reads as a help call, which runs no op, sorted. The
+    SDK tool helpers add no scope to such a call and check nothing it answers."""
+    from server.transport.mcp_op import LOOM_OP_HELP_NAMES
+
+    return sorted(LOOM_OP_HELP_NAMES)
+
+
+def no_default_namespace_ops() -> list[str]:
+    """The ops an MCP call that names no namespace is given none for, sorted: those MCP
+    fills no default namespace into (`arg_check.fills_namespace`), and the op `loom_search`
+    runs, which reads the caller's home and own namespaces and drops one a call names
+    (`mcp_auth._screen_tool_call`). The SDK tool helpers add the Agent's namespace to a call
+    of any other op they know: a newer op's fill is the server's to decide."""
+    from server.operations.registry import ALL_OPERATIONS
+    from server.transport.arg_check import fills_namespace
+    from server.transport.mcp_call import SEARCH_OP
+
+    unfilled = {op.name for op in ALL_OPERATIONS if not fills_namespace(op.name)}
+    return sorted(unfilled | {SEARCH_OP})
+
+
+def mcp_agent_aliases() -> dict[str, str]:
+    """The MCP client names the server takes as another agent id, each with that id,
+    sorted (`mcp_identity.CLIENT_AGENT_ALIASES`). The SDK tool helpers fold an Agent's
+    name with it as the server folds the connection's client name."""
+    from server.transport.mcp_identity import CLIENT_AGENT_ALIASES
+
+    return dict(sorted(CLIENT_AGENT_ALIASES.items()))
+
+
+def mcp_agent_max_chars() -> int:
+    """The longest agent id the server makes of an MCP client name."""
+    from server.transport.mcp_identity import AGENT_MAX_CHARS
+
+    return AGENT_MAX_CHARS
+
+
+def toolset_max_chars() -> int:
+    """The longest toolset value a token mint takes."""
+    from server.operations.toolsets import TOOLSET_MAX_CHARS
+
+    return TOOLSET_MAX_CHARS
+
+
+def reply_chars_max() -> int:
+    """The largest `reply_chars` a call or an MCP connection may send."""
+    from server.operations.reply_shape import REPLY_CHARS_WIRE_MAX
+
+    return REPLY_CHARS_WIRE_MAX
+
+
+def contract_fields(op: Operation) -> tuple[str, ...]:
+    """The request fields of an op with a contract that a server a release behind names
+    in `ignored_args`, sorted: every top-level input field but those `ignored_args` never
+    names (the identity and transport keys, `arguments.CARRIED_KEYS`) and those marked
+    deprecated, which a server accepts and may name while they go. A required field stays:
+    a server a contract behind does not know one that a contract rise added, and names it."""
+    from server.operations.arguments import CARRIED_KEYS, wire_fields
+
+    return tuple(
+        sorted(
+            name
+            for name, info in wire_fields(op.input_model).items()
+            if not info.deprecated and name not in CARRIED_KEYS
+        )
+    )
+
+
 def applied_fields() -> dict[str, dict[str, str]]:
     """`server.operations.applied_fields.APPLIED_FIELDS`, checked against the registry:
     each op is served, each field is one of its input's (`entries[].f` one of each
-    entry's), each proof is one of its output's, and a field of each entry names a proof,
-    since a server that does not know it drops it without naming it. ValueError names the
-    first entry that is not so."""
-    from server.operations.applied_fields import APPLIED_FIELDS
-    from server.operations.registry import OPERATIONS_BY_NAME
+    entry's) and not deprecated (a server may name a deprecated field while it goes, and
+    every SDK checks a field of the row), each proof is one of its output's, and a field
+    of each entry names a proof, since a server that does not know it drops it without
+    naming it. ValueError names the first entry that is not so, and the first field of
+    `UNCHECKED_CONTRACT_FIELDS` that is not one of the `contract_fields` of an op with a
+    contract, that its row checks, or that gives no reason. After the table's rows, every
+    op whose input takes `ReplyResume` gets `reply_offset` with no proof (a continuation a
+    server a release behind serves from the start names it in `ignored_args`), every
+    content read (`Operation.returns_content`) gets `"audience": "audience"` (its answer
+    echoes the audience it was read for), and every op with a contract gets each of its
+    `contract_fields` the row does not hold and `UNCHECKED_CONTRACT_FIELDS` does not name,
+    with no proof: a server a release behind names a field of a pinned op it does not know
+    in `ignored_args`, so a client raises for every such field that went unapplied,
+    whatever the server table says."""
+    from server.operations.applied_fields import APPLIED_FIELDS, UNCHECKED_CONTRACT_FIELDS
+    from server.operations.content import returns_content
+    from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
+    from server.operations.reply_shape import ReplyResume
 
     for name, fields in APPLIED_FIELDS.items():
         op = OPERATIONS_BY_NAME.get(name)
@@ -173,15 +325,42 @@ def applied_fields() -> dict[str, dict[str, str]]:
             raise ValueError(f"APPLIED_FIELDS: no op is named {name}")
         for field, proof in fields.items():
             model, key = op.input_model, field
-            if field.startswith(_EACH_ENTRY):
+            if field.startswith(EACH_ENTRY):
                 if not proof:
                     raise ValueError(f"APPLIED_FIELDS: {name} {field} names no proof field")
-                model, key = _entry_model(op), field.removeprefix(_EACH_ENTRY)
+                model, key = _entry_model(op), field.removeprefix(EACH_ENTRY)
             if key not in model.model_fields:
                 raise ValueError(f"APPLIED_FIELDS: {name} takes no request field {field}")
+            if model.model_fields[key].deprecated:
+                raise ValueError(
+                    f"APPLIED_FIELDS: {name} {field} is deprecated: take it out of the row"
+                )
             if proof and proof not in op.output_model.model_fields:
                 raise ValueError(f"APPLIED_FIELDS: {name} answers no field {proof}")
-    return APPLIED_FIELDS
+    for name, fields in UNCHECKED_CONTRACT_FIELDS.items():
+        where, op = "UNCHECKED_CONTRACT_FIELDS:", OPERATIONS_BY_NAME.get(name)
+        if op is None or not op.contract:
+            raise ValueError(f"{where} {name} is no op with a contract")
+        for field, reason in fields.items():
+            if field not in contract_fields(op):
+                raise ValueError(f"{where} {name} has no contract field {field}")
+            if field in APPLIED_FIELDS.get(name, {}):
+                raise ValueError(f"{where} APPLIED_FIELDS checks {name} {field}")
+            if not reason:
+                raise ValueError(f"{where} {name} {field} gives no reason")
+    table = {name: dict(fields) for name, fields in APPLIED_FIELDS.items()}
+    for op in sorted(ALL_OPERATIONS, key=lambda op: op.name):
+        if issubclass(op.input_model, ReplyResume):
+            table.setdefault(op.name, {})["reply_offset"] = ""
+        if returns_content(op):
+            table.setdefault(op.name, {})["audience"] = "audience"
+        if op.contract:
+            row = table.setdefault(op.name, {})
+            unchecked = UNCHECKED_CONTRACT_FIELDS.get(op.name, {})
+            for field in contract_fields(op):
+                if field not in unchecked:
+                    row.setdefault(field, "")
+    return table
 
 
 def running_checkout() -> Path | None:

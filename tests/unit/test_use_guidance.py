@@ -1,5 +1,6 @@
 """The permitted next step for one revision with the evidence the reader can inspect."""
 
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -171,3 +172,56 @@ def test_re_deciding_keeps_the_pursuit_reason(pursuit: str, reason: str) -> None
     guidance = guidance_for_row(ROW, code_state="fresh", pursuit=pursuit)
     for again in (at_code_state(guidance, "changed"), with_dispute(guidance, "none", None)):
         assert (again.next_step, again.reasons[0]) == ("inspect_only", reason)
+
+
+def test_a_guidance_decided_for_another_code_state_keeps_its_dispute_object() -> None:
+    """Fails when a disputed definition served for a branch its links were not checked
+    on reads `unresolved` and names no other claim."""
+    from server.memory.domain.use_guidance import (
+        CodeState,
+        DefinitionDisputeDetail,
+        OtherClaim,
+        at_code_state,
+        with_dispute,
+    )
+
+    other = OtherClaim(
+        memory_key="definition/b",
+        memory_id="b" * 32,
+        version=3,
+        content_sha256=SHA,
+        actor="agent:writer",
+        term="Active user",
+        applies_to={},
+        body="Signed in within 90 days.",
+    )
+    detail = DefinitionDisputeDetail(
+        state="suspected", names=["active user"], applies_to={}, others=[other], incomplete=False
+    )
+    disputed = with_dispute(guidance_for_row(ROW, code_state="fresh"), "unresolved", detail)
+    states: tuple[CodeState, ...] = ("unknown", "changed", "fresh")
+    for state in states:
+        again = at_code_state(disputed, state)
+        assert again.freshness.code == state
+        assert (again.dispute, again.next_step) == ("unresolved", "clarify_dispute")
+        assert again.definition_dispute == detail
+        assert again.model_dump()["definition_dispute"]["others"][0]["memory_key"] == "definition/b"
+    # a guidance with no object gains none
+    plain = at_code_state(guidance_for_row(ROW, code_state="fresh"), "unknown")
+    assert plain.definition_dispute is None and "definition_dispute" not in plain.model_dump()
+
+
+@pytest.mark.parametrize(
+    ("origin", "state"), [("recorded", "unconfirmed"), ("document", "confirmed")]
+)
+def test_an_unconfirmed_owner_is_its_own_reason(origin: str, state: str) -> None:
+    """Fails when a decision that holds only a people lead (a recorded one, or a mined one
+    a person confirmed) reads as an unconfirmed mined decision, or says nothing of it."""
+    from server.memory.api.models_trust import Confirmation
+    from server.memory.app.decision_trust import TrustFields, facts_of
+
+    t = TrustFields(origin=origin, confirmation=Confirmation(state=state), lead=True)
+    reasons = guidance_for_row(ROW | REVIEW, discussion=facts_of(t)).reasons
+    assert "people_unconfirmed" in reasons and "discussion_unconfirmed" not in reasons
+    led = guidance_for_row(ROW | REVIEW, discussion=facts_of(replace(t, lead=False))).reasons
+    assert "people_unconfirmed" not in led

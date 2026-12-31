@@ -144,9 +144,9 @@ const offer = (b, payload, { gh = stubGh().gh, post, env = {}, token = "test-tok
 test("a gh pr create or gh pr edit that ran is a PR call; anything else is not", () => {
   const call = (command, extra = {}) =>
     prCallOf("PostToolUse", { cwd: "/w", tool_name: "Bash", tool_input: { command }, ...extra });
-  assert.deepEqual(call("gh pr create --fill"), { kind: "create", dir: "/w" });
-  assert.deepEqual(call("cd api && gh pr edit 12 --title x"), { kind: "edit", dir: "/w/api" });
-  assert.deepEqual(call("gh pr create --fill && gh pr edit --add-label x"), { kind: "edit", dir: "/w" });
+  assert.deepEqual(call("gh pr create --fill"), { kind: "create", dir: path.resolve("/w") });
+  assert.deepEqual(call("cd api && gh pr edit 12 --title x"), { kind: "edit", dir: path.resolve("/w/api") });
+  assert.deepEqual(call("gh pr create --fill && gh pr edit --add-label x"), { kind: "edit", dir: path.resolve("/w") });
   assert.equal(call("gh pr view 12"), null);
   assert.equal(call("echo gh pr create"), null);
   assert.equal(prCallOf("PostToolUse", { tool_name: "Edit", tool_input: { file_path: "gh" } }), null);
@@ -154,7 +154,7 @@ test("a gh pr create or gh pr edit that ran is a PR call; anything else is not",
   // Claude Code's PowerShell tool, its shell on Windows without Git Bash.
   assert.deepEqual(call("cd api; gh pr edit 12 --title x", { tool_name: "PowerShell" }), {
     kind: "edit",
-    dir: "/w/api",
+    dir: path.resolve("/w/api"),
   });
   // A move it does not follow places nothing after it: the call may run in another checkout.
   assert.equal(call("Set-Location api; gh pr edit 12 --title x", { tool_name: "PowerShell" }), null);
@@ -163,7 +163,10 @@ test("a gh pr create or gh pr edit that ran is a PR call; anything else is not",
     assert.equal(call(`${move}; gh pr create --fill`, { tool_name: "PowerShell" }), null, move);
   assert.equal(call("pushd ../wt2 && gh pr create --fill"), null);
   // A drive function exists only in PowerShell: in Bash, a heredoc line such as `A: yes` moves nothing.
-  assert.deepEqual(call("cat > n.md <<'EOF'\nA: yes\nEOF\ngh pr create --fill"), { kind: "create", dir: "/w" });
+  assert.deepEqual(call("cat > n.md <<'EOF'\nA: yes\nEOF\ngh pr create --fill"), {
+    kind: "create",
+    dir: path.resolve("/w"),
+  });
 });
 
 test("offers once per hash: the stored offer_hash, never the block's hash, decides", async (t) => {
@@ -382,6 +385,35 @@ test("an older server, a degraded answer, offers off and a session off the recor
     skipped: "no token",
   });
   assert.deepEqual([tokenless.calls, unsent.calls], [[], []]);
+});
+
+test("a memory-free subagent gets no offer and sends nothing; another type and the main thread get it", async (t) => {
+  const b = box(t);
+  const { post, calls } = stubPost(answer());
+  const { gh, calls: reads } = stubGh();
+  // Offers come in every mode, and the option holds in every mode.
+  const env = { LOOM_MODE: "code", LOOM_NO_RECALL_AGENTS: "code-reviewer" };
+  const edit = shell(b, "gh pr edit 4182 --add-label x", `https://${REPO}/pull/4182\n`);
+  const by = (agent) => offer(b, { ...edit, ...agent }, { gh, post, env });
+  assert.deepEqual(await by({ agent_id: "a1", agent_type: "code-reviewer" }), { skipped: "memory-free subagent" });
+  assert.deepEqual([reads, calls, readOffers()], [[], [], {}]);
+  for (const agent of [{ agent_id: "a2", agent_type: "worker" }, { agent_type: "code-reviewer" }]) {
+    fs.rmSync(offerStateFile(), { force: true });
+    assert.match((await by(agent)).text, /Retry failed upload parts/, JSON.stringify(agent));
+  }
+});
+
+test("a session of the recall holdout reports its PR and is shown no decisions", async (t) => {
+  const b = box(t);
+  writeRunBegun(b.sid, "cc-run-1", { tmp: b.tmp });
+  const edit = shell(b, "gh pr edit 4182 --title x", "https://github.com/acme/shop/pull/4182\n");
+  const { post, calls } = stubPost(answer());
+  const held = await offer(b, edit, { post, env: { LOOM_RECALL_HOLDOUT: "100" } });
+  assert.deepEqual([held, readOffers()], [{ skipped: "recall holdout" }, {}]);
+  assert.deepEqual(
+    calls.map((c) => c.op),
+    ["run.progress"],
+  );
 });
 
 test("the offer's calls carry the token it checked", async (t) => {

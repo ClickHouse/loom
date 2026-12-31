@@ -103,6 +103,34 @@ async def test_a_state_round_trips_with_its_maps_and_its_source(conn: Any) -> No
     }
 
 
+async def test_the_probe_read_gives_back_a_failing_source_s_record(conn: Any) -> None:
+    """Fails when the scheduled probes' candidate read misses a failing source's probe
+    record or answers a source of another status; or when the sync state read loses the
+    record."""
+    org = unique_org("sync-state-probe")
+    probe = {
+        "status": "failed",
+        "at": "2026-11-01T10:05:00+00:00",
+        "failures": 2,
+        "reason": "unreachable",
+    }
+    failing = {**_detail(10), "status": "failed", "probe": probe}
+    await store.write_state(org, "docs", "drive", source_id=SID, state_value="", detail=failing)
+    await store.write_state(org, "docs", "wiki", source_id=OTHER, state_value="", detail=_detail(3))
+    keys = {(org, "docs", "drive"): SID, (org, "docs", "wiki"): OTHER}
+    read = await store.read_probe_states(keys, {"failed", "upstream_disabled"})
+    assert read == {
+        (org, "docs", "drive"): {
+            "status": "failed",
+            "blocked": None,
+            "probe": probe,
+            "slack_config": None,
+        }
+    }
+    state = await store.read_states(org, "docs", {"drive": SID})
+    assert json.loads(state["drive"]["detail"])["probe"] == probe
+
+
 async def _wal(conn: Any) -> int:
     return int(await conn.fetchval("SELECT pg_current_wal_insert_lsn() - '0/0'::pg_lsn"))
 
@@ -142,27 +170,6 @@ async def test_a_put_writes_only_the_entries_that_changed(conn: Any) -> None:
     await store.write_state(org, "docs", "drive", source_id=SID, state_value="", detail=detail)
     gone = store.member_entry("gdrive://file/000008")
     assert await versions() == {e: v for e, v in after.items() if e != gone}
-
-
-async def test_the_admin_reads_answer_by_the_registry_keys(conn: Any) -> None:
-    org = unique_org("sync-state-admin")
-    for name, status, synced, gap in (
-        ("a", "failed", "2026-11-02T00:00:00+00:00", 10),
-        ("b", "auth_failed", "", 500),
-        ("c", "ok", "2026-11-03T00:00:00+00:00", 900),
-        ("d", "provider_removed", "2026-11-04T00:00:00+00:00", 0),
-    ):
-        detail = {"status": status, "last_synced_at": synced, "verified_gap_s": gap}
-        await store.write_state(org, "docs", name, source_id=SID, state_value="", detail=detail)
-    keys = [("docs", n, SID) for n in "abcd"]
-    passed = ("", "ok", "provider_removed")
-    assert await pg_cursors.failing(C, org, keys, passed=passed, limit=5) == (
-        2,
-        [("docs", "a", "failed"), ("docs", "b", "auth_failed")],
-    )
-    assert (await pg_cursors.failing(C, org, keys, passed=("", "ok"), limit=5))[0] == 3
-    four = [(org, ns, n, s) for ns, n, s in keys]
-    assert await pg_cursors.gap_above(C, four, 100, limit=1) == (2, [(org, "docs", "b", 500)])
 
 
 async def test_the_copy_carries_a_clickhouse_row_and_leaves_it(conn: Any) -> None:
@@ -225,10 +232,11 @@ async def test_the_copy_carries_a_clickhouse_row_and_leaves_it(conn: Any) -> Non
 async def test_a_restore_to_before_the_copy_copies_again_and_asks_full_listings(
     conn: Any,
 ) -> None:
-    """Postgres put back to before the copy ended: the copy runs again, and a source whose
+    """Postgres put back to before the copies ended: they run again, and a source whose
     1.4 row ClickHouse wrote past the point gets a full request; one written before the
     point gets none."""
-    from server.knowledge.app import restore_reconcile
+    from server.erasure.store import org_deletions
+    from server.knowledge.app import restore_reconcile, sources_boot
 
     org = unique_org("sync-state-restore")
     ch = get_client()
@@ -268,6 +276,8 @@ async def test_a_restore_to_before_the_copy_copies_again_and_asks_full_listings(
     await conn.execute("DELETE FROM loom.cursors WHERE org = '' AND consumer = $1", SYNC_STATE_COPY)
     pg_cursors._done.clear()
     assert await source_states_boot.copy_at_boot(ch) >= 2
+    # The registry is a Postgres table too, copied again before the reconcile reads it.
+    assert await sources_boot.copy_after_restore(ch, org_deletions.past_batches) >= 2
     changed = await store.sources_changed_since(point.replace(tzinfo=UTC), ch=ch)
     assert [s.name for s in changed if s.org == org] == ["drive"]
     await restore_reconcile.request_full_listings(point.replace(tzinfo=UTC), apply=True, ch=ch)

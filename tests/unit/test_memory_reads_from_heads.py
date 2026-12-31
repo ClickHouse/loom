@@ -68,6 +68,7 @@ class _ClickHouse:
 _READERS = (
     "active_heads_by_ids",
     "keys_by_ids",
+    "successor_ids",
     "superseded_heads",
     "high_entities_by_ids",
     "head_sensitivities",
@@ -95,8 +96,9 @@ def _postgres(monkeypatch: pytest.MonkeyPatch, **answers: Any) -> list[tuple[Any
 async def test_canonicals_under_postgres_are_the_active_heads_read_in_scope(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    attestation = {"verified_by": "human:r", "verified_sha256": "c" * 64}
     heads = [
-        _head(_mid(1), "k1", tags=["t"], valid_at=datetime(2025, 5, 6)),
+        _head(_mid(1), "k1", tags=["t"], valid_at=datetime(2025, 5, 6), **attestation),
         _head(_mid(5), "k5", namespace="n2", sensitivity="high"),
     ]
     calls = _postgres(monkeypatch, active_heads_by_ids=heads)
@@ -109,9 +111,12 @@ async def test_canonicals_under_postgres_are_the_active_heads_read_in_scope(
     assert (one.memory_key, one.value, one.tags, one.version) == ("k1", "value of k1", ("t",), 3)
     assert (one.agent, one.user_id, one.session_id) == ("a", "u", "s")
     assert (one.source_class, one.content_sha256) == ("user", "c" * 64)
+    # the attestation a seated canonical names whether it binds the text by
+    assert (one.verified_by, one.verified_sha256) == ("human:r", "c" * 64)
     assert (one.created_at, one.valid_at) == ("2026-01-02 03:04:05", "2025-05-06 00:00:00")
     # No valid_at: '', which the substitute serves as it does ClickHouse's epoch.
     assert (five.sensitivity, five.valid_at) == ("high", "")
+    assert (five.verified_by, five.verified_sha256) == ("", "")  # stored sparse, unattested
     wanted = [_mid(1), _mid(5)]
     assert calls == [("active_heads_by_ids", "o", ["n", "n2"], wanted, ("scope", OWN_SESSION))]
 
@@ -153,6 +158,18 @@ async def test_successors_under_postgres_name_the_successor_key_read_in_scope(
         ("superseded_heads", "o", sorted(pooled[:3]), ("scope", OWN_SESSION)),
         ("keys_by_ids", "o", ["m", "n"], [_mid(11), _mid(12)], ("scope", OWN_SESSION)),
     ]
+
+
+@pytest.mark.asyncio
+async def test_the_links_of_a_chain_under_postgres_are_read_from_the_heads_in_scope(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    links = {("n", _mid(1)): _mid(2), ("m", _mid(3)): ""}
+    calls = _postgres(monkeypatch, successor_ids=links)
+    ids = [_mid(3), _mid(1), "junk"]
+    got = await dedup.successor_ids("o", ["n", "m"], ids, scope=OWN_SESSION, ch=_NoClickHouse())
+    assert got == {("n", _mid(1)): _mid(2)}
+    assert calls == [("successor_ids", "o", ["m", "n"], [_mid(1), _mid(3)], ("scope", OWN_SESSION))]
 
 
 @pytest.mark.asyncio

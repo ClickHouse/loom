@@ -1,0 +1,53 @@
+# A lint and render input only: the image and the addresses are placeholders. Postgres
+# mode with consented delegation, its callback behind an Ingress.
+image: registry.example/loom/chat-app@sha256:0000000000000000000000000000000000000000000000000000000000000000
+store:
+  mode: postgres
+  dsnSecret: { name: chat-app-store, key: dsn }
+config:
+  loom:
+    url: https://loom.loom.svc.cluster.local
+    org: acme
+    namespace: handbook
+    client_id: chat-app
+  platform:
+    adapter: slack
+  identity:
+    email_domains: [example.com]
+  delegation:
+    # One of the bot's redirect URIs: the Ingress host and the callback path.
+    return_url: https://chat.example.com/delegation/callback
+secrets:
+  loomKey: { name: chat-app-loom-key, key: key.pem }
+  platform: { name: chat-app-platform }
+  stateKey: { name: chat-app-state-key, key: state-key }
+network:
+  dns:
+    nameservers: [192.0.2.53]
+  httpsCidrs:
+    - cidr: 192.0.2.0/24
+      port: 443
+  httpsPods:
+    - namespace: loom
+      matchLabels:
+        app.kubernetes.io/name: loom
+      port: 8443
+  store:
+    cidrs: [198.51.100.0/28]
+delegation:
+  enabled: true
+  # The ingress controller's Pods.
+  ingressFrom:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: ingress
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/name: ingress-controller
+  ingress:
+    enabled: true
+    className: nginx
+    host: chat.example.com
+    tls:
+      - hosts: [chat.example.com]
+        secretName: chat-app-tls

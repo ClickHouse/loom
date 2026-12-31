@@ -1,10 +1,14 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Select } from "@clickhouse/click-ui/Select";
 import { TextField } from "@clickhouse/click-ui/TextField";
-import { copyMemoryTo, listMine, type Identity, type MyNamespaceEntry } from "../api";
+import { memoryKeyError } from "./memoryKeyError";
+import { useSharedWriteRule } from "./useSharedWriteRule";
+import { copyMemoryTo, type Identity } from "../api";
 import { humanizeError } from "../lib/errorWords";
-import { isCollectionName } from "../lib/namespace";
+import { useNamespaceRoleRead } from "../lib/namespaceRole";
+import { useStore } from "../lib/state";
+import { memoryTargets } from "./ProposeToNamespaceDialog";
 import { toast } from "../components/Toast";
 import { Modal, ModalFooter } from "../components/ui/Modal";
 import { Alert, fieldError } from "../components/ui";
@@ -12,45 +16,25 @@ import { Alert, fieldError } from "../components/ui";
 interface Props {
   open: boolean;
   onOpenChange: (v: boolean) => void;
+  onPropose: (namespace: string) => void;
   // The memory's current location (org + source namespace).
   source: Identity;
   memoryKey: string;
+  /** False for a memory no search returns (a 'high' one or an episodic one): its copy has
+   *  no search document either. */
+  searchable: boolean;
 }
 
-// Roles that can WRITE a namespace (viewers can read but not accept a copy).
-const WRITABLE = new Set(["admin", "writer", "jwt"]);
-
-export function CopyToNamespaceDialog({ open, onOpenChange, source, memoryKey }: Props) {
-  const [targets, setTargets] = useState<MyNamespaceEntry[]>([]);
-  const [loadingTargets, setLoadingTargets] = useState(false);
+export function CopyToNamespaceDialog({ open, onOpenChange, onPropose, source, memoryKey, searchable }: Props) {
+  // The same namespaces Propose to namespace offers.
+  const whoami = useStore((s) => s.whoami);
+  const { rows, loading } = useNamespaceRoleRead(source.namespace);
+  const targets = rows ? memoryTargets(rows, whoami, source.namespace) : [];
   const [target, setTarget] = useState("");
   const [newKey, setNewKey] = useState("");
   const [rationale, setRationale] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-
-  // Load the namespaces this user can write to (excluding the source).
-  useEffect(() => {
-    if (!open) return;
-    setLoadingTargets(true);
-    listMine(source.org)
-      .then((rows) =>
-        setTargets(
-          rows.filter(
-            (r) =>
-              WRITABLE.has(r.role) &&
-              r.status !== "pending" &&
-              r.namespace !== source.namespace &&
-              // A repository is read-only reference data, never a copy target
-              // — even for its maintainers; a collection is shared in the Library.
-              r.kind !== "code" &&
-              !isCollectionName(r.namespace),
-          ),
-        ),
-      )
-      .catch(() => setTargets([]))
-      .finally(() => setLoadingTargets(false));
-  }, [open, source.org, source.namespace]);
 
   const reset = () => {
     setTarget("");
@@ -60,17 +44,20 @@ export function CopyToNamespaceDialog({ open, onOpenChange, source, memoryKey }:
     setBusy(false);
   };
 
-  const keyError =
-    newKey.trim() === ""
-      ? null
-      : !/^[a-z][a-z0-9_]{0,79}$/.test(newKey.trim())
-        ? "Must be lower_snake_case, start with a letter, ≤80 chars"
-        : null;
+  const keyError = memoryKeyError(newKey);
 
-  const canSubmit = target !== "" && !keyError && !busy;
+  const rule = useSharedWriteRule(source.org, open ? target : "");
+  const review = rule === "review";
+  const canSubmit =
+    targets.some((t) => t.namespace === target) && rule !== "checking" && (review || !keyError) && !busy;
 
   const onSubmit = async () => {
     if (!canSubmit) return;
+    if (review) {
+      close(false);
+      onPropose(target);
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
@@ -93,7 +80,7 @@ export function CopyToNamespaceDialog({ open, onOpenChange, source, memoryKey }:
   };
 
   return (
-    <Modal open={open} onOpenChange={close} title="Copy to namespace" className="w-full max-w-[520px]">
+    <Modal open={open} onOpenChange={close} title="Copy live to namespace" className="w-full max-w-[520px]">
       <form
         onSubmit={(e) => {
           e.preventDefault();
@@ -102,23 +89,34 @@ export function CopyToNamespaceDialog({ open, onOpenChange, source, memoryKey }:
       >
         <div className="space-y-4">
           <p className="text-sm text-text-muted leading-relaxed">
-            Copies <span className="font-mono text-text">{memoryKey}</span> from{" "}
-            <span className="font-mono text-text">{source.namespace}</span> into another namespace. The original stays
-            where it is; the copy becomes searchable in the target namespace once it is indexed there, and keeps a link
-            back to its source.
+            Copy <span className="font-mono text-text">{memoryKey}</span> from{" "}
+            <span className="font-mono text-text">{source.namespace}</span>. The original stays here.
+            {!review && (
+              <>
+                {" "}
+                A live copy links back to it and skips review.{" "}
+                {searchable ? "Agents can search for the copy immediately." : "This copy will stay out of search."} For
+                admin review first, choose Propose to namespace.
+              </>
+            )}
           </p>
           <Select
             id="copy-target-namespace"
             label="Destination namespace (you can write to)"
             value={target || undefined}
-            onSelect={setTarget}
-            disabled={loadingTargets}
+            onSelect={(value) => {
+              setTarget(value);
+              setError(null);
+            }}
+            disabled={rows === null}
             placeholder={
-              loadingTargets
+              loading
                 ? "Loading namespaces"
-                : targets.length === 0
-                  ? "No other writable namespaces"
-                  : "Select a namespace…"
+                : rows === null
+                  ? "Couldn't load your namespaces"
+                  : targets.length === 0
+                    ? "No other namespace you can write to"
+                    : "Select a namespace…"
             }
           >
             {targets.map((t) => (
@@ -127,21 +125,30 @@ export function CopyToNamespaceDialog({ open, onOpenChange, source, memoryKey }:
               </Select.Item>
             ))}
           </Select>
-          <TextField
-            id="copy-new-key"
-            label="Key in destination (optional — defaults to the same key)"
-            value={newKey}
-            onChange={setNewKey}
-            placeholder={memoryKey}
-            {...fieldError("copy-new-key-error", keyError)}
-          />
-          <TextField
-            id="copy-reason"
-            label="Reason (optional — recorded on the audit log)"
-            value={rationale}
-            onChange={setRationale}
-            placeholder="promoting a validated finding to the shared namespace"
-          />
+          {review ? (
+            <Alert
+              state="info"
+              text={`${target} requires admin review. Open a proposal under the original key, ${memoryKey}. You can check it before sending.`}
+            />
+          ) : (
+            <>
+              <TextField
+                id="copy-new-key"
+                label="Key in destination (optional — defaults to the same key)"
+                value={newKey}
+                onChange={setNewKey}
+                placeholder={memoryKey}
+                {...fieldError("copy-new-key-error", keyError)}
+              />
+              <TextField
+                id="copy-reason"
+                label="Reason (optional — recorded on the audit log)"
+                value={rationale}
+                onChange={setRationale}
+                placeholder="promoting a validated finding to the shared namespace"
+              />
+            </>
+          )}
           {error && <Alert role="alert" state="danger" text={error} />}
         </div>
         <ModalFooter>
@@ -149,7 +156,7 @@ export function CopyToNamespaceDialog({ open, onOpenChange, source, memoryKey }:
             Cancel
           </Button>
           <Button type="primary" htmlType="submit" disabled={!canSubmit} loading={busy}>
-            Copy memory
+            {review ? "Open proposal form" : "Copy memory"}
           </Button>
         </ModalFooter>
       </form>

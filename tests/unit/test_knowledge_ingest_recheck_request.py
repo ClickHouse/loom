@@ -14,6 +14,8 @@ from typing import Any
 
 import pytest
 
+from server.core import pg
+from server.core.document_formats import format_of
 from server.core.errors import (
     NotFoundError,
     OverloadedError,
@@ -23,6 +25,7 @@ from server.core.errors import (
 from server.knowledge.api.models_knowledge import KnowledgeIngestInput
 from server.knowledge.app import hidden_visible, ingest, ingest_jobs
 from server.knowledge.store import documents as documents_repo
+from server.knowledge.store import ingestions
 from server.knowledge.store.documents import DocumentRow
 
 LIVE = DocumentRow(
@@ -145,6 +148,38 @@ async def test_the_job_carries_the_documents_identity_and_its_revision(
     await ingest.handle_knowledge_ingest(_input())
     assert json.loads(queued[-1]["options"])["rendering"] == "markdown"
     assert json.loads(queued[-1]["options"])["format"] == "html"
+
+
+@pytest.mark.parametrize(
+    ("live", "stored"),
+    [
+        (LIVE, "docx"),
+        (LIVE.model_copy(update={"format": "", "metadata": '{"ingested_format": "html"}'}), "html"),
+    ],
+)
+async def test_a_recheck_job_stores_the_format_its_run_routes_by(
+    monkeypatch: pytest.MonkeyPatch, live: DocumentRow, stored: str
+) -> None:
+    """The recheck's job is queued with the format its run sends the original as (its
+    declared one), which the queue read leaves it out by while that route is held."""
+    rows: list[dict[str, Any]] = []
+
+    async def fleet() -> None:
+        return None
+
+    async def insert(row: dict[str, Any], **_: Any) -> None:
+        rows.append(row)
+
+    monkeypatch.setattr(hidden_visible, "require_fleet", fleet)
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(ingestions, "insert_ingestion", insert)
+    _live(monkeypatch, live)
+    await ingest.handle_knowledge_ingest(_input())
+    [row] = rows
+    declared = json.loads(row["options"])["format"]
+    assert (
+        row["route_format"] == stored == format_of(row["filename"], row["content_type"], declared)
+    )
 
 
 @pytest.mark.parametrize(

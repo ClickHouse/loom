@@ -32,9 +32,9 @@ from typing import Any
 
 import httpx
 
-from server.auth.public_url import is_loopback_host
 from server.core import cell_identity
 from server.core.cell import PLACEMENTS_MAX, SHA256, TROUBLESHOOTING
+from server.core.hosts import is_loopback_host
 from server.router.directory import (
     CONTROL_MAX_S,
     OPERATOR_CHANGE_MAX_S,
@@ -483,12 +483,16 @@ def _add_cell_parser(sub: Any) -> None:
     remove.set_defaults(func=_cmd_remove)
 
     from server.cli.cell_attach import add_attach_parser
+    from server.cli.cell_move import add_move_parser
     from server.cli.cell_place import add_place_parser
     from server.cli.cell_prepare import add_prepare_parser
     from server.cli.cell_restore import add_restore_parser
+    from server.cli.cell_retire import add_retire_parser
     from server.cli.cell_update import add_update_parser
 
     add_place_parser(csub)
+    add_move_parser(csub)
+    add_retire_parser(csub)
     add_prepare_parser(csub)
     add_attach_parser(csub)
     add_restore_parser(csub)
