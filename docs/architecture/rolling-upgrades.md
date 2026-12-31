@@ -33362,7 +33362,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_namespace_worklist.py` check N's side; the mixed-version gate does
       not check this rule.
 
-1264. **A source's exclusion reads its copies under the caller's label scope** (no
+1267. **A source's exclusion reads its copies under the caller's label scope** (no
       migration, no setting, no wire field; no stored row changes shape;
       `source_exclusions._copies`, `source_retirements.copies_whole`). Of a source whose
       copies live in its namespace, `knowledge.source.exclude` on N reads the copies at the
