@@ -315,6 +315,21 @@ async def test_a_draft_over_a_hidden_head_plans_its_publish_as_over_no_document(
 
 
 @pytest.mark.asyncio
+@pytest.mark.document_anchors  # the document's own write runs its effects
+@pytest.mark.document_drafts  # the drafts store runs, on the seam
+async def test_a_draft_over_a_document_its_writer_is_served_names_the_marks_its_publish_keeps(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the dry run of a draft over a document its writer is served fails: the
+    draft is stored all the same, and names none of the open marks its publish keeps."""
+    _, seam, names, switch = await _world(monkeypatch, _upsert)
+    await _their_state(seam, names, switch)
+    await _sent(seam, _upsert)
+    mine = _mine(seam)
+    assert (mine["keeps_open"], mine["clears"]) == (["their-mark"], [])
+
+
+@pytest.mark.asyncio
 @pytest.mark.document_anchors  # the batch's removal runs its delete effects
 @pytest.mark.document_drafts  # the drafts store runs, on the seam
 async def test_a_bulk_draft_over_a_hidden_head_removes_it_and_holds_as_at_an_empty_address(

@@ -442,7 +442,9 @@ def _shadow_rollback(
 
     async def reinstated(org: str, namespace: str, actions: Any, **_: Any) -> list[Any]:
         found = [version(namespace, a.memory_key, plans[namespace][a.memory_key]) for a in actions]
-        return [(r, r.model_copy(update={"value": "head", **head})) for r in found]
+        # At the version the plan read, or the rollback leaves a shadow's key.
+        now = {"value": "head", "version": 2, **head}
+        return [(r, r.model_copy(update=now)) for r in found]
 
     readable = label_scope.LabelScope(targets=("n",), shadows={SHADOW: (MINE,)})
     monkeypatch.setattr(namespace_rollback, "_reinstated", reinstated)
