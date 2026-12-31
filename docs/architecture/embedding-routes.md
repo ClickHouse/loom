@@ -327,5 +327,6 @@ bounds.
 ## Related
 
 - [Configure models and API keys](../getting-started/models-and-keys.md#an-orgs-own-embedding-endpoint)
+- [Run embedding on a GPU host](../operations/embedding-on-a-gpu-host.md)
 - [Provider reconfiguration](provider-reconfiguration.md)
 - [Security](security.md)

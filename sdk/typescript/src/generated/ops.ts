@@ -28573,6 +28573,8 @@ export interface OrgEmbeddingEndpointOutput {
   has_key?: boolean;
   fallback_to_deployment?: boolean;
   concurrency?: number;
+  model?: string;
+  dims?: number;
   spaces?: VerifiedSpace[];
   state?: "none" | "verified" | "not_verified" | "failing" | "held" | "gateway_required";
   last_error?: string;
