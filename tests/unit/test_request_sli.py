@@ -1808,6 +1808,11 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # A worker registration the op's gate admitted the caller to read: list and
         # inspect show it either way; this picks whether its binding is shown.
         ("server/knowledge/app/sources.py", "_role", never),
+        # A member's worker unlink that names themselves answers `ok` either way: the
+        # administrator check (`hides_answer=False`, which only `_unlinker` passes, and only
+        # then) picks whether every verified spelling of theirs is unlinked or only their
+        # own sign-in subject. Every other source worker caller check marks.
+        ("server/knowledge/app/mcp_worker_approval.py", "_require_caller", never),
         # A document is served either way; this picks what a writer reads of its drafts:
         # the other authors' drafts, the marks an open draft clears and what publishing
         # the named draft does. An unread writer check marks where it alone withholds the
