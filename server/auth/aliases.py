@@ -63,7 +63,8 @@ the directory itself, `alias_holders` reads the persons a list of addresses, and
 addresses granted on some namespaces, name as verified aliases, as the grant folds read
 them, and `verified_ties` reads the spellings of a whole list of subjects, an alias's
 person's included, in at most three statements. `account_handles` reads the active accounts
-by their handle alone, as stored, whatever their email, and `account_handle` the first.
+by their handle alone, as stored, whatever their email, and `account_handle` the first,
+raising `TooManySpellings` where that read ends at its bound with none.
 """
 
 from __future__ import annotations
@@ -278,7 +279,11 @@ class TooManySpellings(Exception):
     erasure names the person answers that it does (`ledger_reads.names_a_person`). The
     token cascade of a grant revoke goes on under the subject as written and the rows the
     revoke took, and the first boot's task copy leaves out the tasks under the user id
-    alone (`saga_steps.names_the_users`). An erasure step and a command fail."""
+    alone (`saga_steps.names_the_users`). An erasure step and a command fail. The read of
+    a name's one handle (`account_handle`) raises it where it ended at its bound with none
+    that is the name: a write filed under a person's handle (`labels.person_user`) then
+    stores nothing and answers 503 `BACKEND_UNAVAILABLE`, and a person's own mail upload
+    (`mail_ingest`) writes no thread: its job is tried again, then fails."""
 
     def __init__(self) -> None:
         super().__init__(
@@ -738,8 +743,21 @@ async def account_handles(org: str, name: str) -> tuple[list[str], bool]:
 async def account_handle(org: str, name: str) -> str | None:
     """The login handle (`owner_email`), as stored, of the active account whose handle is
     `name` in any case (`account_handles`, the first in sort order): the user id an
-    erasure under that handle matches exactly. None when no account's handle is `name`."""
-    return next(iter((await account_handles(org, name))[0]), None)
+    erasure under that handle matches exactly. None when no account's handle is `name`.
+    Raises `TooManySpellings` where that read ended at its bound with no handle that is
+    `name`: the store may hold one past the bound, so the read answers neither a handle
+    nor that there is none, and its caller stores under no spelling of its own."""
+    handles, more = await account_handles(org, name)
+    if not handles and more:
+        log.warning(
+            "aliases: the read of the handles that are %s in %s ended at its bound of %d"
+            " rows with none; no handle is answered",
+            log_value(repr(name)),
+            log_value(repr(org)),
+            WHOLE_TIE_ROWS,
+        )
+        raise TooManySpellings
+    return next(iter(handles), None)
 
 
 async def verified_handles(org: str, subject: str, *, ch: object | None = None) -> list[str]:

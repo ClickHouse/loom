@@ -3,7 +3,8 @@ and that wait for a reviewer instead of becoming current (docs/architecture/deci
 Versions and their sources). A key holds at most one pending proposal. Each list a caller
 sizes is bound a slice at a time, and a slice that answers more than `_PROPOSALS_MAX` rows
 raises (`query_all_sliced`). A state change lands only over the version its caller read
-(`set_state`)."""
+(`set_state`). A decision's proposals are stored under its namespace's name, never its
+derived shadow's (`stored_key`)."""
 
 from __future__ import annotations
 
@@ -16,6 +17,7 @@ from typing import Any, Final
 
 from server.core.ch import own_write_reads
 from server.core.ch_writes import committed_insert_settings
+from server.core.naming import target_of
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.memory.domain.lineage import MemoryKey, Quote, quotes_from_json, quotes_to_json
 
@@ -47,6 +49,14 @@ COLUMNS: Final = (
 _SELECTED: Final = ", ".join(COLUMNS)
 # not a setting: a read of a slice's proposals that answers more is a defect, not a page.
 _PROPOSALS_MAX: Final = 100_000
+
+
+def stored_key(key: MemoryKey) -> MemoryKey:
+    """The key a decision's proposals are stored and looked up under: `key` with the
+    namespace for its derived shadow, since a labelled write moves the decision's row into
+    the shadow and back while a proposal waits."""
+    namespace, agent, user_id, session_id, memory_key = key
+    return (target_of(namespace), agent, user_id, session_id, memory_key)
 
 
 @dataclass(frozen=True, slots=True)

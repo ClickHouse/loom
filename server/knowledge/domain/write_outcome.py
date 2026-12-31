@@ -145,7 +145,7 @@ class Proposed:
     evidence_class: str | None = None
     # The write carries an original's bytes.
     sends_original: bool = False
-    # Their sha256; '' when absent or unreadable.
+    # Their sha256; '' when absent.
     original_sha256: str = ""
     # As sent; without fresh bytes, '' keeps the carried original's (`_original_after`).
     blob_content_type: str = ""
@@ -178,8 +178,6 @@ def is_unchanged(prior: Head | None, proposed: Proposed) -> bool:
     original: a write stores no erasure stamp, so the same bytes sent again would be
     downloadable once more."""
     if prior is None or not holds_fields(prior, proposed) or prior.blob_erased_at is not None:
-        return False
-    if proposed.sends_original and not proposed.original_sha256:  # unreadable: refused
         return False
     return _original_after(prior, proposed) == (
         prior.blob_path,
