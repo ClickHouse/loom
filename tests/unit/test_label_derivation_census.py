@@ -1,14 +1,15 @@
 """Every way content reaches a labelled or dependent table is accounted for: each op that
-may take content computes a label per write or per entry, or is listed with the reason it
-does not yet; each op listed in `DERIVES` that stores rows built from rows it read says
-whether they carry those rows' labels; each statement that inserts into such a table,
-its table named or listed in `_insert_sites.UNRESOLVED`, is listed with what labels or
-carries its rows; and each background worker states how it treats labels
-(`server.workers.derivation_census`). An op may take content when its input has a field a
-tag or name rule calls content, or a string field no rule classifies (an input model need
-not classify its fields, so a text field under any other name counts), or when a hook
-sends it session text (`session_content`). An op that takes no content and stores rows it
-read is found by review, not by this test: `DERIVES` is its list.
+may take content computes a label per write or per entry, is listed with how it labels
+what it rewrites (`REVISES`) or stores in the namespace itself (`IN_NAMESPACE`), or is
+listed with the reason it does not yet; each op listed in `DERIVES` that stores rows
+built from rows it read says whether they carry those rows' labels; each statement that
+inserts into such a table, its table named or listed in `_insert_sites.UNRESOLVED`, is
+listed with what labels or carries its rows; and each background worker states how it
+treats labels (`server.workers.derivation_census`). An op may take content when its input
+has a field a tag or name rule calls content, or a string field no rule classifies (an
+input model need not classify its fields, so a text field under any other name counts),
+or when a hook sends it session text (`session_content`). An op that takes no content and
+stores rows it read is found by review, not by this test: `DERIVES` is its list.
 
 A defect this fails on: a new op, worker or insert that stores content built from
 restricted reads in the namespace itself, where readers without those namespaces are
@@ -399,9 +400,8 @@ TURNS: dict[str, str] = {
 }
 # Ops that store content in a labelled table with no label computed from the writer's
 # reads yet: each row is stored in the namespace itself. Shrinks as each one is labelled.
-# A fork and the move store a row they read, with what their content fields override in
-# it, and a fork's override, or a move's `tags` or `entities` without a `value`, takes no
-# label from the writer's reads.
+# A fork stores a row it read, with what its content fields override in it, and its
+# override takes no label from the writer's reads.
 UNLABELLED: dict[str, str] = {
     "decision.outcome": (
         "rewrites a decision with the outcome it sends, under its row's label; an outcome "
@@ -426,21 +426,11 @@ UNLABELLED: dict[str, str] = {
     "knowledge.reports.update": "stores a report's resolution under the report's own row",
     "knowledge.update_metadata": "rewrites a document's title and tags in place",
     "learnings.review": "stores an accepted learning as a memory in the namespace",
-    "memory.amend": "rewrites a memory in place under its row's label",
     "memory.append_batch": (
         "appends memories in the namespace; a batch per-item reads attribute is stored whole "
         "in its derived shadow, labelled with their items or kept in its person's own scope"
     ),
-    "memory.change_request_decide": (
-        "an accept revises the memory with the asked text as the person, as "
-        "memory.update_by_id revises it in the namespace"
-    ),
     "memory.import_curated": "stores a curated file's memories in the namespace",
-    "memory.move": (
-        "moves a memory to a new key in the namespace under its row's label, with the "
-        "mover's joined for a value; a tags or entities override without a value is stored "
-        "under the row's label with none from the mover's reads"
-    ),
     "memory.proposal_decide": (
         "writes each decided proposal again with every column of its row; a reject stores "
         "the reason it sends, under its row's label"
@@ -450,8 +440,6 @@ UNLABELLED: dict[str, str] = {
         "stores extracted memories in the namespace; one per-item reads attribute is "
         "labelled with their items or kept in its person's own scope"
     ),
-    "memory.update": "revises a memory in the namespace",
-    "memory.update_by_id": "revises a memory in the namespace",
     "namespace.restore": (
         "restores a snapshot's memories with the labels of the stored versions or seals "
         "they match, a labelled row in the namespace's derived shadow; a row neither "
@@ -472,14 +460,46 @@ UNLABELLED: dict[str, str] = {
     ),
     "requirement.record": "stores a requirement's record and memory in the namespace",
     "session.brief_save": "stores a session brief in the namespace",
-    "skill.decide": "rewrites a skill with the decision note it sends, under its row's label",
+    "skill.decide": "stores the decision note it sends on a skill, as a new act with no label",
     "skill.fork": (
         "copies a skill of another namespace into the namespace with no label; a source with a default label is refused"
     ),
+    "skill.review": "stores the author's restoration note in the skill's publish row",
     "skill.save": "stores a skill in the namespace",
     "working_memory.compact": (
         "refuses labelled blocks and labelled writes before offloading to unlabelled "
         "loom.context_blobs"
+    ),
+}
+
+# Ops that rewrite a row they read with the content they send, or with the text a change
+# request asked for that the writer accepts: the writer's label, computed from its reads
+# as memory.set computes it for an implicit `labels: []` (they take no declaration), is
+# joined with the row's (`write.revised_label`, `write.rewritten_label`) and refused where
+# memory.set refuses it. A revision keeps its row's user. One whose joined label only the
+# derived shadow carries is stored there by the update ops and an accept, as memory.set
+# stores it (`update._revise_apart`), and refused by memory.amend; over a kind row it is
+# refused. A move stores its row where memory.set would store it at the new key.
+REVISES: dict[str, str] = {
+    "memory.amend": (
+        "stores a past span's correction in place with the writer's label joined, refused "
+        "where only the derived shadow carries it"
+    ),
+    "memory.change_request_decide": (
+        "an accept revises the memory with the text its requester asked, the accepting "
+        "person's label joined; what the requester's run read is not in the label"
+    ),
+    "memory.move": (
+        "moves a memory to a new key with its row's label, the mover's joined when it "
+        "overrides the value, tags or entities"
+    ),
+    "memory.update": (
+        "revises a memory with the writer's label joined when it sends content, in place or "
+        "as memory.set stores it where only the derived shadow carries the label"
+    ),
+    "memory.update_by_id": (
+        "revises a memory with the writer's label joined when it sends content, in place or "
+        "as memory.set stores it where only the derived shadow carries the label"
     ),
 }
 
@@ -509,6 +529,10 @@ CALLER_READS: dict[str, str] = {
 # `carries:` when each stored row keeps the labels of the rows it came from, `unlabelled:`
 # when it is stored with no label yet.
 DERIVES: dict[str, str] = {
+    "memory.apply_everywhere": (
+        "carries:rewrites the memory it read with its label columns and its tags less or "
+        "plus its scope; adds no text of its own"
+    ),
     "memory.consolidate": "carries:a merged summary keeps the union of the merged rows' labels",
     "memory.consolidate_apply": (
         "carries:a summary is written as memory.consolidate writes it, with the union of the "
@@ -629,6 +653,7 @@ def test_each_listed_op_site_names_a_marked_or_unlabelled_op() -> None:
             assert name in OPERATIONS_BY_NAME, where
             assert _marked(name) or name in {
                 **UNLABELLED,
+                **REVISES,
                 **IN_NAMESPACE,
                 **CALLER_READS,
                 **TURNS,
@@ -638,11 +663,19 @@ def test_each_listed_op_site_names_a_marked_or_unlabelled_op() -> None:
 
 
 def test_every_op_that_takes_content_is_marked_or_listed() -> None:
-    listed = {**NOT_STORING, **UNLABELLED, **IN_NAMESPACE, **CALLER_READS, **DERIVES, **TURNS}
+    listed = {
+        **NOT_STORING,
+        **UNLABELLED,
+        **REVISES,
+        **IN_NAMESPACE,
+        **CALLER_READS,
+        **DERIVES,
+        **TURNS,
+    }
     missing = _unaccounted(ALL_OPERATIONS, listed)
     assert missing == [], "mark stores_content or ingest, or list the op with its reason"
     assert all(why for why in listed.values())
-    registries = (NOT_STORING, UNLABELLED, IN_NAMESPACE, CALLER_READS, DERIVES, TURNS)
+    registries = (NOT_STORING, UNLABELLED, REVISES, IN_NAMESPACE, CALLER_READS, DERIVES, TURNS)
     assert len(listed) == sum(map(len, registries)), "listed twice"
     assert not [n for n in listed if n not in OPERATIONS_BY_NAME or _marked(n)]
     assert set(TURNS) == {op.name for op in ALL_OPERATIONS if op.stores_turns}

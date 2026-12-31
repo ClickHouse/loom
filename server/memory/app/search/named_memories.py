@@ -113,6 +113,13 @@ def asked_filters(search_input: MemorySearchInput, params: dict[str, Any]) -> li
     return asked
 
 
+def key_term(memory_key: str, params: dict[str, Any]) -> MemoryTerm:
+    """Every memory at `memory_key`, one per identity under each name the read reads, named
+    by that name: memory.backlinks counts the links of those the request is served."""
+    params["key"] = memory_key
+    return MemoryTerm("memory_key = {key:String}", _BY_IDENTITY, "[namespace]")
+
+
 def copy_source_term(
     copies: Sequence[tuple[str, str]], search_input: MemorySearchInput, params: dict[str, Any]
 ) -> MemoryTerm:

@@ -191,7 +191,12 @@ def _namespace_reads(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def _new_row(memory_type: str = "fact") -> Any:
     return SimpleNamespace(
-        org="acme", namespace="team", memory_type=memory_type, clear_expiry=False, ttl_seconds=None
+        org="acme",
+        namespace="team",
+        memory_type=memory_type,
+        clear_expiry=False,
+        ttl_seconds=None,
+        _revises=None,
     )
 
 

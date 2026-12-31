@@ -64,6 +64,8 @@ from server.settings import settings
 
 log = logging.getLogger("server.cli.instance_jobs")
 
+# The kinds of the leases this module takes (`lease_name`; the fault gate's census reads it).
+LEASE_KINDS: tuple[str, ...] = ("instance-transfer",)
 _LEASE_S = 120.0  # not a setting: renewed while the transfer runs
 # A transfer stopped this often before it ended (its process died, its pass ran out of
 # time) is failed rather than run again; a run a rollback held is not counted.

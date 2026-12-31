@@ -18,7 +18,7 @@ from server.code.domain.declaration import fingerprint_version
 from server.code.domain.draft_doc import Scope
 from server.code.domain.extract import bounded_parse
 from server.code.domain.lesson import copied_class
-from server.core import label_scope
+from server.core import label_scope, request_work
 from server.core.background import gather_or_cancel
 from server.core.hashing import hash_text
 from server.core.per_item_scope import Rows
@@ -214,8 +214,13 @@ async def lesson_names(org: str, namespaces: Sequence[str]) -> list[str]:
     """The names a lesson read of `namespaces` may serve a row under (`served_excerpts`):
     the namespaces and each shadow of them the request reads on loom.memory, with no
     version an open publication request lets in. A shadow row's links carry the shadow's
-    name, so the links of the lessons are read under these."""
+    name, so the links of the lessons are read under these. That read takes the links of
+    memories the caller is not served too, and whether the heads read after it runs
+    follows them (`code_links.heads_by_identity`, `path_hint_heads`), so the request holds
+    its store figures back by the scope and the org here, before the links are read
+    (`request_work.withhold_store_parts_under`)."""
     label = label_scope.without_requested(await label_scope.scope(org, namespaces))
+    await request_work.withhold_store_parts_under(org, label)
     return label_scope.read_names(label, table="loom.memory")
 
 

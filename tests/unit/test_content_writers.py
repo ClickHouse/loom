@@ -35,6 +35,7 @@ from server.core import (
     embed_controls,
     leases,
     org_quota,
+    org_registry,
     pg,
     rmt_carry,
 )
@@ -1397,7 +1398,7 @@ async def test_a_take_under_a_lost_lease_sends_no_closing_record(fakes: _Fakes) 
     b.epoch = 5
     at = cb.head_version(3, 7)
     payload = cb.payload({"heads": [{**_head_row(200, "live"), "head_version": at}]})
-    last = batch_logs.Log(7, NS_ID, 0, at, "batch", True, payload, datetime.now(UTC))
+    last = batch_logs.Log(7, NS_ID, "acme", 0, at, "batch", True, payload, datetime.now(UTC))
     b.lease.lost = True
     with pytest.raises(cw.WriterStarting):
         await cw.close_batch(b, "shard", last, 3)  # type: ignore[arg-type]
@@ -1419,7 +1420,7 @@ async def test_a_take_that_cannot_end_the_newest_epoch_inserts_no_epoch_of_its_o
     b = _bucket()
     _epochs(monkeypatch, own=3, top=9)
     at = cb.head_version(1, 4)
-    fakes.newest = batch_logs.Log(7, NS_ID, 0, at, "closing", True, "{}", datetime.now(UTC))
+    fakes.newest = batch_logs.Log(7, NS_ID, "acme", 0, at, "closing", True, "{}", datetime.now(UTC))
     _stale(b.lease)
     with pytest.raises(cw.WriterStarting):
         await cw._open_epoch(b, "shard")  # type: ignore[arg-type]
@@ -1771,7 +1772,9 @@ async def test_a_take_closes_the_newest_batch_below_its_epoch(
     new = _head_row(200, "live")
     old = _head_row(100, "superseded")
     payload = cb.payload({"heads": [{**new, "head_version": at}, {**old, "head_version": at}]})
-    fakes.newest = batch_logs.Log(7, NS_ID, 0, at, "batch", True, payload, datetime.now(UTC))
+    fakes.newest = batch_logs.Log(
+        7, NS_ID, "acme", 0, at, "batch", True, payload, datetime.now(UTC)
+    )
     fakes.held = {(KEY, 100): at if landed else cb.head_version(2, 1)}
     if landed:
         fakes.held[(KEY, 200)] = at
@@ -1807,7 +1810,7 @@ async def test_a_take_after_a_batch_row_of_the_newest_epoch_writes_only_its_clos
     b.epoch = 5
     at = cb.head_version(4, 2)
     payload = cb.payload({"heads": [{**_head_row(200, "live"), "head_version": at}]})
-    last = batch_logs.Log(7, NS_ID, 0, at, "batch", True, payload, datetime.now(UTC))
+    last = batch_logs.Log(7, NS_ID, "acme", 0, at, "batch", True, payload, datetime.now(UTC))
     fakes.held = {(KEY, 200): at}
     await cw.close_batch(b, "shard", last, 4)  # type: ignore[arg-type]
     assert [(log.kind, log.head_version) for log in _logs(fakes)] == [("closing", at)]
@@ -1819,7 +1822,7 @@ async def test_a_take_after_a_closing_row_ends_only_a_newest_epoch_with_no_row(
 ) -> None:
     b = _bucket()
     at = cb.head_version(1, 4)
-    fakes.newest = batch_logs.Log(7, NS_ID, 0, at, "closing", True, "{}", datetime.now(UTC))
+    fakes.newest = batch_logs.Log(7, NS_ID, "acme", 0, at, "closing", True, "{}", datetime.now(UTC))
     assert await cw.close_epoch(b, "shard", own, 3) is None  # type: ignore[arg-type]
     assert ("newest_below", cb.head_version(3, 0)) in fakes.calls
     assert [(log.kind, log.head_version, log.prev_landed) for log in _logs(fakes)] == [
@@ -1863,7 +1866,7 @@ async def test_a_takes_withdrawn_heads_carry_the_placement_guard(
     b.epoch = 5
     at = cb.head_version(3, 7)
     payload = cb.payload({"heads": [{**_head_row(200, "live"), "head_version": at}]})
-    last = batch_logs.Log(7, NS_ID, 0, at, "batch", True, payload, datetime.now(UTC))
+    last = batch_logs.Log(7, NS_ID, "acme", 0, at, "batch", True, payload, datetime.now(UTC))
     with pytest.raises(BackendUnavailableError) as e:
         await cw.close_batch(b, "shard", last, 4)  # type: ignore[arg-type]
     assert e.value.extra["reason"] == "namespace_moved"
@@ -2234,6 +2237,41 @@ async def test_an_idle_bucket_is_released_off_the_renewals(
     assert released == [b.name]
 
 
+@pytest.mark.parametrize("keeps", ["nothing", "queue", "training"])
+async def test_a_bucket_of_an_org_a_move_fences_is_released_once_its_queue_is_empty(
+    monkeypatch: pytest.MonkeyPatch, keeps: str
+) -> None:
+    """A move of the org between cells waits for these releases before its ClickHouse
+    fence, so a training check waiting for its interval does not hold one: `release` stops
+    it. An unfenced bucket's training still holds its."""
+    released: list[str] = []
+
+    async def renew(held: list[leases.RowLease]) -> set[str]:
+        return {h.name for h in held}
+
+    async def release(b: cw.Bucket, **_k: Any) -> None:
+        released.append(b.name)
+
+    monkeypatch.setattr(leases, "renew_writer_rows", renew)
+    monkeypatch.setattr(cw, "release", release)
+    monkeypatch.setattr(org_registry, "fenced", lambda org: org == DIRECTORY.org)
+    b = _bucket()
+    other = _bucket(replace(DIRECTORY, org="other"), bucket=1)
+    other.used_at = time.monotonic() - settings.content_writer_idle_release_seconds - 1
+    training = asyncio.ensure_future(asyncio.sleep(600))
+    other.training = training
+    if keeps == "queue":
+        b.queue.append(object())  # type: ignore[arg-type]
+    if keeps == "training":
+        b.training = training
+    try:
+        await cw.renew_once()
+        await cw.asyncio.gather(*cw._writers.releasing)
+    finally:
+        training.cancel()
+    assert released == ([] if keeps == "queue" else [b.name])
+
+
 async def test_shutdown_releases_every_lease_at_once_within_its_bound(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -2264,7 +2302,7 @@ def test_the_sweep_keeps_writer_rows_and_the_release_writes_the_released_form() 
 
 def _log() -> batch_logs.Log:
     return batch_logs.Log(
-        7, NS_ID, 0, cb.head_version(2, 1), "batch", True, "{}", datetime.now(UTC)
+        7, NS_ID, "acme", 0, cb.head_version(2, 1), "batch", True, "{}", datetime.now(UTC)
     )
 
 
@@ -2282,6 +2320,13 @@ async def test_the_log_insert_is_waited_on_the_cells_table_under_its_token(
     assert table == "loom.content_batch_logs"
     assert used["async_insert"] == 1 and used["wait_for_async_insert"] == 1
     assert used["insert_deduplication_token"] == _log().token()
+
+
+def test_a_batch_log_row_names_its_org() -> None:
+    """A move between cells finds an org's batch log rows by its name (cells.md)."""
+    b = _bucket()
+    row = cw._log_row(b, cb.head_version(2, 1), "batch", True, "{}")
+    assert row.org == DIRECTORY.org and row.row()["org"] == DIRECTORY.org
 
 
 def test_the_batch_log_section_states_which_rows_a_replay_skips() -> None:
@@ -3002,6 +3047,7 @@ async def test_a_take_counts_a_last_batch_of_vectors_alone_as_landed(fakes: _Fak
     last = batch_logs.Log(
         7,
         NS_ID,
+        "acme",
         0,
         cb.head_version(1, 4),
         batch_logs.BATCH,
@@ -3459,7 +3505,9 @@ def _starts(monkeypatch: pytest.MonkeyPatch, fakes: _Fakes) -> dict[str, Excepti
     monkeypatch.setattr(cw.group_store, "largest_index", largest)
     at = cb.head_version(1, 3)
     payload = cb.payload({"heads": [{**_head_row(200, "live"), "head_version": at}]})
-    fakes.newest = batch_logs.Log(7, NS_ID, 0, at, "batch", True, payload, datetime.now(UTC))
+    fakes.newest = batch_logs.Log(
+        7, NS_ID, "acme", 0, at, "batch", True, payload, datetime.now(UTC)
+    )
     return failing
 
 
@@ -4473,7 +4521,7 @@ async def test_a_take_codes_a_narrowing_its_predecessor_left_unlanded_again(
     fakes.stored = [_stored()]
     narrowed = {**_head_row(100, "live"), "head_version": at, "access_group": NARROW.id}
     payload = cb.payload({"heads": [narrowed]})
-    last = batch_logs.Log(7, NS_ID, 0, at, "batch", True, payload, datetime.now(UTC))
+    last = batch_logs.Log(7, NS_ID, "acme", 0, at, "batch", True, payload, datetime.now(UTC))
     await cw.close_batch(b, "shard", last, 3)  # type: ignore[arg-type]
     # The mark, the code rows under the kept head's group, then the closing record; the
     # version has a head, so nothing is withdrawn.

@@ -18,8 +18,9 @@ that only names keys or versions, or reads a fact of a key's whole history (its 
 version, whether any version is `high`), reads the names alone. Where the namespace's
 history starts, which a read reports, is read under the whole condition on each version
 (`oldest_version`, `before_retained_history`). The statements that read a key's versions
-or heads at the keys or id a read asks for read the ones the condition leaves out too, so
-a request holds its store figures back by its scope
+or heads at the keys or id a read asks for read the ones the condition leaves out too, and
+so do the change read's, which scan the namespace's version range (`changed_keys`,
+`change_counts`), so a request holds its store figures back by its scope
 (`request_work.withhold_store_parts_under`), in `Server-Timing` and its ledger row alike.
 
 A person's kept version of a key lies in the shadow beside the shared version, under the
@@ -890,6 +891,13 @@ _HEAD_DECIDES = (
 )
 
 
+def first_write_by(record_ns: int) -> int:
+    """The latest second a key's first write (`created_at`) may carry while the key held a
+    version stamped at or below `record_ns`: a write lands at most the settle window
+    after its stamp."""
+    return int(record_ns) // 1_000_000_000 + int(settle_seconds()) + 1
+
+
 def _reduction_params(
     query: ScopeQuery, record_ns: int, since_s: int, margin_s: int
 ) -> dict[str, Any]:
@@ -897,7 +905,7 @@ def _reduction_params(
     return {
         "org": query.org,
         "k": int(record_ns),
-        "k_settle": int(record_ns) // 1_000_000_000 + int(settle_seconds()) + 1,
+        "k_settle": first_write_by(record_ns),
         "since": int(since_s),
         "margin": int(margin_s),
     }
@@ -1107,7 +1115,7 @@ async def keys_at(
 
 
 # The most heads with no history one read names; a scope that holds more counts this
-# many keys in its `pending` gap.
+# many keys in its `pending` gap, less those its caller judged.
 # not a setting: bounds what one request holds of the heads the history lacks
 HEADS_BEHIND_MAX = 1000
 
@@ -1130,8 +1138,9 @@ async def heads_behind(
     history row leaves. Each name is judged apart (`ByName`), so another name's history
     of the key does not stand for the head's, and a row the request may not read there,
     such as another writer's own row, does not either. `scope_reduction` names keys from
-    the history alone, so it names none of these. With `keeps`, only the heads whose row
-    it keeps, by the row's namespace, label set and writer.
+    the history alone, so it names none of these but a key the history holds a row of
+    under the other name; the caller leaves out the keys it judged. With `keeps`, only
+    the heads whose row it keeps, by the row's namespace, label set and writer.
 
     A deleted head is left out, and so are a head first written later than the settle
     window after the bound, as the reduction leaves its partition out, and the keys of
@@ -1384,9 +1393,11 @@ async def key_of_id(
 ) -> KeyId | None:
     """The key in `namespace` whose newest version under `memory_id` is the newest of
     the id there, found by the id's skip index; None when the history holds none in
-    scope. The namespace is read by its names alone: the key's versions are read again
-    under the whole label condition, and the read holds the request's store figures back
-    by its scope (`request_work.withhold_store_parts_under`)."""
+    scope. Of a key of the namespace and one of its derived shadow at one version, the
+    namespace's own, whose name sorts first, as the read by id answers that tie
+    (`reads._row_by_id`). The namespace is read by its names alone: the key's versions
+    are read again under the whole label condition, and the read holds the request's
+    store figures back by its scope (`request_work.withhold_store_parts_under`)."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "mid": memory_id}
     sql = f"""
@@ -1394,7 +1405,7 @@ async def key_of_id(
         FROM loom.memory_versions
         WHERE org = {{org:String}} AND /*key*/
           AND memory_id = {{mid:UUID}}{scope_and(scope, params)}
-        ORDER BY version DESC
+        ORDER BY version DESC, namespace
         LIMIT 1
         """
     label = await label_scope.scope(org, [namespace])
@@ -1818,6 +1829,14 @@ async def _change_details(
     return {(_key_id(r), int(r["version"])): r for r in rows}
 
 
+async def _change_scope(query: ChangeQuery) -> LabelScope:
+    """The scope a change read reads under, the request's figures held back by it
+    (`request_work.withhold_store_parts_under`)."""
+    label = await label_scope.scope(query.org, [query.namespace])
+    await request_work.withhold_store_parts_under(query.org, label)
+    return label
+
+
 async def changed_keys(
     query: ChangeQuery,
     *,
@@ -1841,7 +1860,7 @@ async def changed_keys(
     (some did not change, or are not of `kinds`), the next statement reads on from
     there, `_SPAN_GROWTH` times as far, and the last one to the end of the scope."""
     ch = ch or _default_client()
-    label = await label_scope.scope(query.org, [query.namespace])
+    label = await _change_scope(query)
     reach = int(limit) + 1
     named: list[Any] = []
     span = max(reach, _SPAN_FLOOR)
@@ -1899,7 +1918,7 @@ async def change_counts(
     """How many keys changed in the window of `query`, by kind; a kind with none is
     absent."""
     ch = ch or _default_client()
-    label = await label_scope.scope(query.org, [query.namespace])
+    label = await _change_scope(query)
     sql, params = _changes(query, scope=scope, label=label, after=None)
     rows = await ch.query_all(
         f"SELECT kind, count() AS n FROM ({sql}\n        ) GROUP BY kind{_KEYS_CAP}", params
