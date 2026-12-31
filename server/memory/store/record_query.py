@@ -626,18 +626,21 @@ def _read_now(
     given, its values bound in `params`. A scope that leaves out rows of the namespace
     (`LabelScope.narrows`) tests each row's record id against those records'
     (`_read_records`). Any other scope admits every row of the namespace itself and leaves
-    out only rows of its derived shadow, so a row of the namespace passes by its name and a
-    row of the shadow by the ids of the shadow's records whose current row the scope admits
-    (`namespaces_sql` over the shadow alone): that set is bound by the shadow's records, not
-    the namespace's. Its `/*label*/` places are left for `label_scope.fill`."""
+    out only rows of its derived shadow, so a row of the namespace passes by its name (the
+    condition over the targets alone, `without_shadows`) and a row of the shadow by the ids
+    of the shadow's records whose current row the scope admits (`namespaces_sql` over the
+    shadow alone): that set is bound by the shadow's records, not the namespace's. Its
+    `/*label*/` places are left for `label_scope.fill`."""
     if label.narrows:
         read = _read_records(label, namespace, params, schema_name=schema_name)
         return f" AND {of}record_id IN ({read})"
-    params["rn_ns"] = namespace
+    own = label_scope.namespaces_sql(
+        label_scope.without_shadows(label), params, alias=of.rstrip("."), prefix="rt"
+    )
     shadow = label_scope.namespaces_sql(label, params, prefix="rn", shadows_only=True)
     keys = _record_keys(params, schema_name)
     return (
-        f" AND ({of}namespace = {{rn_ns:String}} OR {of}record_id IN ("
+        f" AND ({own} OR {of}record_id IN ("
         f"SELECT record_id FROM loom.memory_records FINAL WHERE org = {{org:String}} "
         f"AND {shadow}{keys}))"
     )
