@@ -1547,7 +1547,7 @@ async def test_a_hidden_documents_removal_logs_notes_and_learns_nothing_of_the_r
     from server.observability import degradations
     from tests.unit.test_hidden_removals_private import _call, _Running
 
-    docs, _seam_, names = await _op_world(monkeypatch, PLAIN, _upsert_op)
+    docs, seam, names = await _op_world(monkeypatch, PLAIN, _upsert_op)
     remove = writes._remove_landed_over
 
     async def noted(org: str, ns: str, doc: DocumentRow, held: Any) -> None:
@@ -1570,7 +1570,7 @@ async def test_a_hidden_documents_removal_logs_notes_and_learns_nothing_of_the_r
     names[SHADOW][HIDDEN[1]] = _theirs()
     hidden = await _call(running, upsert, caplog)
     gone = names[SHADOW][HIDDEN[1]]
-    _emptied(docs, _seam_, names)
+    _emptied(docs, seam, names)
     none = await _call(running, upsert, caplog)
     assert hidden.answer == none.answer
     assert "removal" not in hidden.answer[1]
