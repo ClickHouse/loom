@@ -1830,9 +1830,7 @@ def record_write(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         seen["write"] = kw
         prior = pg_records.Prior(
             # Filed under the write's own user: a fold keeps no other user's values.
-            _record(
-                PRIOR, record_id=PRIOR, user_id="-", record_json=json.dumps({"rating": "4"})
-            ),
+            _record(PRIOR, record_id=PRIOR, user_id="-", record_json=json.dumps({"rating": "4"})),
             [{**_field(PRIOR, field_type="string"), "value_string": "4"}],
         )
         seen["written"] = build(prior, 10, label_scope.head_defaults())
