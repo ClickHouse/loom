@@ -475,8 +475,9 @@ async def live_heads_of_key(
 # (`/*key*/`) prune before the versions are resolved; the label condition (`/*label*/`)
 # is tested after, on the newest version's label columns while it reads them. Of the
 # entries the condition keeps for an id the namespace and its derived shadow both hold,
-# one answers, picked as a read by id picks between the two names' rows (`_row_by_id`):
-# an undeleted one, then the newer, then the namespace's own, whose name sorts first.
+# one answers, picked as a read by id that serves no deleted row picks between the two
+# names' rows (`_row_by_id`): an undeleted one, then the newer, then the namespace's
+# own, whose name sorts first.
 _STATUSES_SQL = """
         SELECT toString(memory_id) AS id,
                argMax(status, version) AS status,
@@ -515,11 +516,11 @@ async def statuses_by_ids(
     holds inside `scope`, one entry an id, read strongly; a tombstoned row's status is
     `deleted`, a row past its expiry the sweep has not reached is `expired`, and an id
     whose newest version the request's label scope leaves out is absent. An id the
-    namespace and its derived shadow both hold answers with the row a read by id picks
-    between the two names: an undeleted one, then the newer, at one version the
-    namespace's own. An id whose row a write of the same key replaced under another id
-    (two first writes of a key racing each mint one) drops out once the table's parts
-    merge, as a read by id answers found=false."""
+    namespace and its derived shadow both hold answers with the row a read by id that
+    serves no deleted row picks between the two names: an undeleted one, then the newer,
+    at one version the namespace's own. An id whose row a write of the same key replaced
+    under another id (two first writes of a key racing each mint one) drops out once the
+    table's parts merge, as a read by id answers found=false."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "ids": ids}
     label = await label_scope.scope(org, [namespace])

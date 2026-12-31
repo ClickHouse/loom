@@ -116,8 +116,8 @@ def db(request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory)
 def _reader(monkeypatch: pytest.MonkeyPatch) -> None:
     """The request reads the namespace and, in its shadow, the label sets whose every
     entry it holds. The shadow is capped, so a statement reads those sets from
-    `loom.label_sets` and binds no array of set ids: the binary stops on a test against
-    such an array where its address space is limited (`ulimit -v`)."""
+    `loom.label_sets` and binds no array of set ids: the cases hold a capped shadow's
+    sets as SQL judges them."""
 
     async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
         return LabelScope(
