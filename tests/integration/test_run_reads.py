@@ -221,12 +221,17 @@ async def test_a_parent_past_its_retention_is_no_run(
     ],
 )
 async def test_each_step_statement_is_pruned_by_its_skip_index(
-    raw: Any, where: str, index: str
+    client: Any, raw: Any, where: str, index: str
 ) -> None:
+    """The plan is read over a row of the case's own org: a table with no part, as after a
+    TTL merge of the expired rows other cases seed, answers a plan that names no index."""
+    org = unique_org("runreads")
+    await _seed(client, [_read(org, "run:x0", "r1", BOT)])
     plan = "\n".join(
         str(r[0])
         for r in raw.query(
-            f"EXPLAIN indexes = 1 SELECT count() FROM loom.run_reads WHERE org = 'o' AND {where}"
+            "EXPLAIN indexes = 1 SELECT count() FROM loom.run_reads"
+            f" WHERE org = '{org}' AND {where}"
         ).result_rows
     )
     assert index in plan
