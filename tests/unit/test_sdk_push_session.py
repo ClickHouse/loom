@@ -34,6 +34,8 @@ from loom.push_session import (
     PushDocument,
 )
 
+from tests.unit.clock_fake import ManualClock
+
 
 class FakeTurn:
     def __init__(self) -> None:
@@ -284,31 +286,22 @@ async def test_a_refused_entry_is_counted_and_the_rest_sent_again_under_the_next
     assert result.written == 4
 
 
-def _deferring(at: int) -> Callable[[list[str]], list[dict[str, Any]] | None]:
-    """A `put_batch` script whose first call stores the entries before `at` and defers the
-    rest, as the server does once the call's unfurl deadline ends before an entry's
-    fetches, or before an email thread's later part; later calls store every entry."""
-    first = [True]
-
-    def script(ids: list[str]) -> list[dict[str, Any]] | None:
-        if not first:
-            return None
-        first.clear()
-        return [{"status": "stored"}] * at + [{"status": "not_attempted"}] * (len(ids) - at)
-
-    return script
-
-
 @pytest.mark.parametrize("at", [2, 0])
 async def test_entries_a_call_deferred_go_again_in_the_next_call(at: int) -> None:
-    """Five email threads, which the server answers up to the entry at `at` and defers from
-    it on: at the first entry, a thread deferred at a later part, whose earlier parts the
-    server keeps. Fails when the deferral ends the session as an answer the SDK cannot
-    read, or when the deferred entries are not sent again in the next call under the next
-    key."""
+    """Five email threads, which the server's first call answers up to the entry at `at`
+    and defers from it on, its unfurl deadline spent: at the first entry, a thread whose
+    later message's fetches would end after it, which keeps the messages it wrote. Fails
+    when the deferral ends the session as an answer the SDK cannot read, or when the
+    deferred entries are not sent again in the next call under the next key."""
     fake = FakeTurn()
     fake.features = ["put_batch", "push_contract", EMAIL_THREAD_PUT]
-    fake.put_batch = _deferring(at)
+
+    def defer(ids: list[str]) -> list[dict[str, Any]] | None:
+        if len(fake.ops("knowledge.source.worker.put_batch")) > 1:
+            return None
+        return [{"status": "stored"}] * at + [{"status": "not_attempted"}] * (len(ids) - at)
+
+    fake.put_batch = defer
     ids = [f"conv-{i}" for i in range(5)]
     agent = await _agent(fake)
     async with PushSession(agent, namespace="docs", source="mail") as push:
@@ -331,12 +324,13 @@ async def test_a_server_that_keeps_deferring_ends_the_session_at_the_turns_deadl
     and ending the turn with an error."""
     fake = FakeTurn()
     fake.features = ["put_batch", "push_contract", EMAIL_THREAD_PUT]
-    now = [1000.0]
-    clock = SimpleNamespace(monotonic=lambda: now[0], time=time.time)
-    monkeypatch.setattr(push_module, "time", clock)
+    clock = ManualClock(t=1000.0)
+    monkeypatch.setattr(
+        push_module, "time", SimpleNamespace(monotonic=clock.monotonic, time=time.time)
+    )
 
     def defer(ids: list[str]) -> list[dict[str, Any]]:
-        now[0] += 100
+        clock.advance(100)
         return [{"status": "not_attempted"} for _ in ids]
 
     fake.put_batch = defer
