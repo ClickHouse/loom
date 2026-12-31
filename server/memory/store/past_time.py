@@ -17,7 +17,10 @@ them, and a version read whole after the caller decided it on its own row. A sta
 that only names keys or versions, or reads a fact of a key's whole history (its newest
 version, whether any version is `high`), reads the names alone. Where the namespace's
 history starts, which a read reports, is read under the whole condition on each version
-(`oldest_version`, `before_retained_history`).
+(`oldest_version`, `before_retained_history`). The statements that read a key's versions
+or heads at the keys or id a read asks for read the ones the condition leaves out too, so
+a request holds its store figures back by its scope
+(`request_work.withhold_store_parts_under`), in `Server-Timing` and its ledger row alike.
 
 A list names its keys with one more statement (`scope_reduction`): one row a key of the
 scope, in key order after a cursor, named where the head the history had at the record
@@ -36,7 +39,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from server.core import label_scope, pg
+from server.core import label_scope, pg, request_work
 from server.core.ch import sequential_reads, uncounted_in_request
 from server.core.ch_params import chunks, chunks_multi, rendered_width
 from server.core.label_scope import LabelScope
@@ -301,24 +304,29 @@ async def scope_filled(
     sql: str, scope: ReadFilters, params: dict[str, Any], *, org: str, namespace: str
 ) -> str:
     """`sql` with the caller's read scope at `/*scope*/` and the request's label condition
-    of `namespace` at its places (`label_scope.filled`), for a read of the history: every
+    of `namespace` at its places (`label_scope.fill`), for a read of the history: every
     version names its writer, so the reader's own rows of a set read on those rows alone
-    are read. A statement that reads the heads beside the history renders them alike."""
+    are read. A statement that reads the heads beside the history renders them alike. Its
+    statements read a key's versions by the names alone and judge them after, so the read
+    holds the request's store figures back by its scope
+    (`request_work.withhold_store_parts_under`)."""
+    label = await label_scope.scope(org, [namespace])
+    await request_work.withhold_store_parts_under(org, label)
     sql = sql.replace(_SCOPE, scope_and(scope, params))
-    return await label_scope.filled(
-        sql, params, org=org, targets=[namespace], table="loom.memory_versions"
-    )
+    return label_scope.fill(sql, label, params, table="loom.memory_versions")
 
 
 async def heads_filled(
     sql: str, scope: ReadFilters, params: dict[str, Any], *, org: str, namespace: str
 ) -> str:
     """`scope_filled` for a read of the heads alone, by key: with no version an open
-    publication request lets in, as the history's reads render none."""
+    publication request lets in, as the history's reads render none. Its statements read
+    the heads at the keys by the names alone and judge them after, so the read holds the
+    request's store figures back by its scope (`request_work.withhold_store_parts_under`)."""
     sql = sql.replace(_SCOPE, scope_and(scope, params))
-    return await label_scope.filled(
-        sql, params, org=org, targets=[namespace], table="loom.memory", requested=False
-    )
+    label = await label_scope.scope(org, [namespace])
+    await request_work.withhold_store_parts_under(org, label)
+    return label_scope.fill(sql, label_scope.without_requested(label), params, table="loom.memory")
 
 
 async def versions_at(
@@ -474,7 +482,9 @@ async def ladder(
     request may not read cuts nothing: a read by key leaves that name's head out, so the
     versions below it serve under no name the caller reads. A key the history holds no
     version of is absent. A version the request may not read is listed too, marked so:
-    the caller reads the versions it serves under the label condition."""
+    the caller reads the versions it serves under the label condition, and the read holds
+    the request's store figures back by its scope
+    (`request_work.withhold_store_parts_under`)."""
     if not memory_keys:
         return {}, {}
     ch = ch or _default_client()
@@ -484,6 +494,7 @@ async def ladder(
         "per": LADDER_VERSIONS + 1,
     }
     label = await label_scope.scope(org, [namespace])
+    await request_work.withhold_store_parts_under(org, label)
     sql = _LADDER_SQL.replace(_SCOPE, scope_and(scope, params))
     sql = label_scope.fill(sql, label, params, table="loom.memory_versions")
     out: dict[str, list[LadderVersion]] = {}
@@ -528,13 +539,16 @@ async def rows_today(
     read, the namespace's and each readable shadow's, whole and with its text: an
     identity can hold a row under both, and a caller picks the one a read by key serves
     (`app.past_time.rows_today`). A key that is deleted or holds no row is absent. Under
-    the Postgres authority the rows are the authority's heads, with no version an open
-    publication request lets in, as on ClickHouse (`heads_filled`)."""
+    the Postgres authority the rows are the authority's heads, judged after they are read,
+    with no version an open publication request lets in, as on ClickHouse
+    (`heads_filled`)."""
     if not ids:
         return {}
     out: dict[KeyId, ByName[MemoryRow]] = {}
     if pg.enabled():
-        label = label_scope.without_requested(await label_scope.scope(org, [namespace]))
+        label = await label_scope.scope(org, [namespace])
+        await request_work.withhold_store_parts_under(org, label)
+        label = label_scope.without_requested(label)
         names = [namespace, *label_scope.reads_shadows(label, [namespace], table="loom.memory")]
         found = await pg_memory.heads_by_keys([(org, name, *i) for name in names for i in ids])
         rows = [_hydrate(raw) for raw in found.values()]
@@ -605,8 +619,11 @@ async def _authority_heads(
 ) -> dict[KeyId, ByName[Head]]:
     """The Postgres authority's heads: each key's head under the namespace and each shadow
     the request reads, inside `scope`, as the heads leg reads them, with no version a
-    publication request lets in, as the heads leg reads none."""
-    label = label_scope.without_requested(await label_scope.scope(org, [namespace]))
+    publication request lets in, as the heads leg reads none. The read holds the request's
+    store figures back by its scope (`request_work.withhold_store_parts_under`)."""
+    label = await label_scope.scope(org, [namespace])
+    await request_work.withhold_store_parts_under(org, label)
+    label = label_scope.without_requested(label)
     found = await pg_memory.key_heads_by_name(org, ids, label=label, scope=scope)
     out: dict[KeyId, ByName[Head]] = {}
     for (name, key), raw in found.items():
@@ -1087,7 +1104,8 @@ async def holders_at(
     `user_id` and `session_id` keep it to one user's and one session's rows; None reads
     every one in scope. An identity whose version at the bound the request may not read
     holds nothing to it: the label condition is tested on that version's label columns,
-    so another identity answers in its place."""
+    so another identity answers in its place, and the read holds the request's store
+    figures back by its scope (`request_work.withhold_store_parts_under`)."""
     if not memory_keys:
         return {}
     ch = ch or _default_client()
@@ -1117,9 +1135,9 @@ async def holders_at(
         )
         GROUP BY memory_key
         """
-    sql = await label_scope.filled(
-        sql, params, org=org, targets=[namespace], table="loom.memory_versions"
-    )
+    label = await label_scope.scope(org, [namespace])
+    await request_work.withhold_store_parts_under(org, label)
+    sql = label_scope.fill(sql, label, params, table="loom.memory_versions")
     rows = await query_all_sliced(ch, sql, params, "keys")
     out: dict[str, KeyId] = {}
     for r in rows:
@@ -1222,7 +1240,8 @@ async def key_of_id(
     """The key in `namespace` whose newest version under `memory_id` is the newest of
     the id there, found by the id's skip index; None when the history holds none in
     scope. The namespace is read by its names alone: the key's versions are read again
-    under the whole label condition."""
+    under the whole label condition, and the read holds the request's store figures back
+    by its scope (`request_work.withhold_store_parts_under`)."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "mid": memory_id}
     sql = f"""
@@ -1233,9 +1252,9 @@ async def key_of_id(
         ORDER BY version DESC
         LIMIT 1
         """
-    sql = await label_scope.filled(
-        sql, params, org=org, targets=[namespace], table="loom.memory_versions"
-    )
+    label = await label_scope.scope(org, [namespace])
+    await request_work.withhold_store_parts_under(org, label)
+    sql = label_scope.fill(sql, label, params, table="loom.memory_versions")
     row = await ch.query_one(sql, params=params)
     return None if row is None else _key_id(row)
 

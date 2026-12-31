@@ -1034,9 +1034,11 @@ source row carries (`sources.ROW_KINDS`, the worker kind `mcp` among them) is ne
 kind, so a filter of those kinds alone reads no profile. The org's profile rows that
 declare a key kind are read in one statement and kept 60 s per org
 (`key_outputs.declared_key_kinds`), and only the readable sources' are answered; an
-apply drops this replica's entry of the org. A key kind declared only where the caller
-cannot read selects nothing, as an unknown kind does, so no answer tells it exists, and
-a key kind with no term in the query is refused (`key_kind_needs_query`).
+apply drops this replica's entry of the org. The read is private work of the request
+that finds no entry kept, so it counts in none of that request's `Server-Timing` or
+ledger figures. A key kind declared only where the caller cannot read selects nothing, as
+an unknown kind does, so no answer tells it exists, and a key kind with no term in the
+query is refused (`key_kind_needs_query`).
 
 **Derivation.** A derive reads the profiles of its wave's sources once (`for_sources`,
 one statement per namespace, plus one for the registered ids of the names that hold rows,
@@ -1337,7 +1339,9 @@ profile row's version, which the profile read holds, is when the source's profil
 last applied, what a worklist entry waits since. The index is kept 30 s per replica from
 the start of its read. Once it is 15 s old, the next links read starts its next read
 behind it and takes the held one, so a links read waits on the read only when no index
-of the org was read within its life. The reads that miss an org's entry at once share
+of the org was read within its life. That read covers every active source of the org, so
+it is private work of the links read that makes it: it counts in none of that read's
+`Server-Timing` or ledger figures. The reads that miss an org's entry at once share
 one read. A label starts a read of the org's index on the labelling replica behind
 its links reads, which take the held index until that read replaces it: the label counts
 are read on every replica's writes, so the read holds the label, and no other org's
