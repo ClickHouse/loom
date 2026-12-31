@@ -64,8 +64,12 @@ def _publish(store: Skills, name: str = NAME, namespace: str = NAMESPACE) -> Non
 
 
 async def _fork(store: Skills, expected_revision: int = 0, *, publish: bool = True) -> None:
+    before = len(store.last_asked)
     with acting_as(WRITER):
         out = await handle_skill_fork(fork_input(NAME, expected_revision))
+    # Setup save/fork reads the target namespace for `description_close`; keep `last_asked`
+    # focused on what `skill.usage` asks about originals.
+    del store.last_asked[before:]
     assert out.written, out
     if publish:
         _publish(store)
@@ -73,8 +77,10 @@ async def _fork(store: Skills, expected_revision: int = 0, *, publish: bool = Tr
 
 async def _save(store: Skills, files: Any, expected_revision: int, **fields: Any) -> None:
     """A save of the fork's namespace, published."""
+    before = len(store.last_asked)
     with acting_as(WRITER):
         out = await handle_skill_save(save_input(files, expected_revision, **fields))
+    del store.last_asked[before:]
     assert out.written, out
     _publish(store)
 

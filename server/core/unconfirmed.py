@@ -56,9 +56,11 @@ _UNCARRIED: dict[str, Spec] = {
         (("schema_name", "String"), ("memory_key", "String"), ("record_id", "UUID")), "version"
     ),
 }
-# Every table a marker may name: the two a delivery publishes for search, and those a
-# direct write marks (`direct_rows`).
-TABLES = ("memory", "memory_embeddings", "shared", "session_summaries", *_UNCARRIED)
+# The two tables a delivery publishes for search, whose markers name the revision they
+# publish (`seq`).
+DELIVERED = ("memory", "memory_embeddings")
+# Every table a marker may name: those, and those a direct write marks (`direct_rows`).
+TABLES = (*DELIVERED, "shared", "session_summaries", *_UNCARRIED)
 
 
 def spec(table: str) -> Spec:
@@ -368,6 +370,39 @@ async def oldest(limit: int, lane: int = 0, lanes: int = 1) -> list[Stored]:
         lanes,
         lane,
         list(TABLES),
+    )
+    return _stored(rows)
+
+
+class Kept(NamedTuple):
+    """The delivery markers a wait over chosen revisions confirms (`kept`): by namespace,
+    those of `ids`, and those the publication of the revisions of `seqs` may have left
+    since."""
+
+    ids: Mapping[str, frozenset[int]]
+    seqs: Mapping[str, frozenset[int]]
+
+
+async def kept(org: str, which: Kept, limit: int) -> list[Stored]:
+    """Up to `limit` delivery markers of `which`, by id, for a wait over the revisions its
+    caller reads (`pg_admission.wait_kept`): a direct write's marker names no revision, so
+    none is read. Each listed namespace is one range of the primary key."""
+    from server.core import pg
+
+    names = sorted({*which.ids, *which.seqs})
+    pairs = sorted((n, s) for n, seqs in which.seqs.items() for s in seqs)
+    rows = await pg.fetch(
+        f"{_STORED} WHERE u.org = $1 AND u.namespace = ANY($2::text[]) "
+        "AND u.tbl = ANY($3::text[]) AND u.seq IS NOT NULL AND (u.id = ANY($4::bigint[]) "
+        "OR (u.namespace, u.seq) IN (SELECT * FROM unnest($5::text[], $6::bigint[]))) "
+        "ORDER BY u.id LIMIT $7",
+        org,
+        names,
+        list(DELIVERED),
+        sorted(i for ids in which.ids.values() for i in ids),
+        [n for n, _ in pairs],
+        [s for _, s in pairs],
+        limit,
     )
     return _stored(rows)
 

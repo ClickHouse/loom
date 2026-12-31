@@ -99,10 +99,11 @@ from server.settings import settings
 log = logging.getLogger(__name__)
 
 # Every ClickHouse query names the operation that issued it.
-# The transports set this to "<op> <request_id>" per request and the worker
-# supervisor to "worker.<name>" per pass; the client passes it as the
-# `log_comment` setting on every query/command/insert, so system.query_log
-# joins loom's own telemetry by operation and by request. A setting, never
+# The transports set this to "<op> <request_id> <call tag>" per call
+# (`request_ids.bind_request`) and the worker supervisor to "worker.<name>" per
+# pass; the client passes it as the `log_comment` setting on every
+# query/command/insert, so system.query_log joins loom's own telemetry by
+# operation, by request and by the call tag the server minted. A setting, never
 # query text: plans and the normalised query hash are unaffected.
 query_tag_var: ContextVar[str] = ContextVar("ch_query_tag", default="")
 
@@ -147,8 +148,9 @@ async def _guard_statement(
     return extra
 
 
-# not a setting: room for the longest op name, a kept 64-character request id, two steps
-_QUERY_TAG_MAX = 200
+# not a setting: room for the longest op name, a kept 64-character request id, a call tag
+# and two steps
+_QUERY_TAG_MAX = 240
 
 
 def set_query_tag(tag: str) -> None:
@@ -183,10 +185,11 @@ def op_named() -> Iterator[None]:
     work sends an empty one. For work that runs private only so that the request's counted
     work (`Server-Timing`) does not reflect rows its caller is not served, not to keep what
     it read from the operator, who reads every row of `system.query_log`: its statements
-    still group under the op there. The request id stays off, in `log_comment` and in
-    `query_id`, which private work sends without it (`ch_request_cost.request_query_id`),
-    since it would join the statements to the request's ledger row and count their compute
-    in it (`insights.store.usage_measures`), which the caller's org reads. The block's
+    still group under the op there. The request id and the call tag stay off, in
+    `log_comment` and in `query_id`, which private work sends without them
+    (`ch_request_cost.request_query_id`), since the tag would join the statements to the
+    request's ledger row and count their compute in it (`insights.store.usage_measures`),
+    which the caller's org reads. The block's
     spans are not recorded, as no span of private work is, so `system.query_log` is where
     its reads are found."""
     token = _op_named_var.set(True)
@@ -239,9 +242,9 @@ async def gather_uncounted(*reads: Callable[[], Awaitable[Any]]) -> list[Any]:
 
 def step_tag(step: str) -> str:
     """The current tag with `step` after it, so the query log tells a step's statements from
-    the rest of its request, and the operation and the request id stay first, where
-    `insights.store.usage_measures` reads them. Past `_QUERY_TAG_MAX` the current tag loses
-    its end rather than `step` its name, which a reader matches whole."""
+    the rest of its request, and the operation, the request id and the call tag stay
+    first, where `insights.store.usage_measures` reads them. Past `_QUERY_TAG_MAX` the
+    current tag loses its end rather than `step` its name, which a reader matches whole."""
     head = current_query_tag()[: max(0, _QUERY_TAG_MAX - len(step) - 1)]
     return f"{head} {step}".lstrip()
 

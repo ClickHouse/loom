@@ -407,9 +407,10 @@ class ReadPlan:
     def unpresented(self) -> list[ObservedSource]:
         """The observed sources the plan binds that the caller is told to connect to and
         present to read: none unless the plan read its sources and the caller is a person
-        who could present (`could_present`); then each whose presenter row of theirs is
-        not presenting or waiting. Never an item or a count of a source's items."""
-        if not self.marked or self.unread or self.failed or not could_present(self._auth):
+        who could present in the plan's org (`could_present`); then each whose presenter
+        row of theirs is not presenting or waiting. Never an item or a count of a source's
+        items."""
+        if not self.marked or self.unread or self.failed or not could_present(self._auth, self.org):
             return []
         rows = self._presenting or {}
         return [
@@ -1378,13 +1379,12 @@ def _worker_copies() -> bool:
     return settings.knowledge_source_worker_copies_enabled
 
 
-def could_present(auth: AuthInfo | None) -> bool:
-    """Whether the person behind `auth` could present to an observed source themselves:
-    a person's own primary sign-in session (`sessions.is_primary_session`), or a token
-    that reads as its creator (`reader_subject`) that no bot holds under a delegation,
-    acts for nobody and answers for no bot; never a bot, a service token, a delegated or
-    an acting-for call."""
-    if auth is None:
+def could_present(auth: AuthInfo | None, org: str) -> bool:
+    """Whether the person behind `auth` could present to an observed source of `org`
+    themselves: in the token's own org alone, where `presenter_set` takes its person, and
+    there a person's own primary sign-in session (`sessions.is_primary_session`) or a token
+    that reads as its creator (`reader_subject`), held by no bot and acting for nobody."""
+    if auth is None or auth.org != org:
         return False
     if is_primary_session(auth):
         return True

@@ -9,7 +9,8 @@ seo:
 Loom deletes no memory unless its writer, the namespace owner or the operator asks. Memory
 has no default lifetime. Data leaves in three ways: a writer's expiry or delete, retention
 an owner or operator configured, and an erasure that removes a scope everywhere Loom keeps
-it.
+it. How a code change flags a memory without deleting it, and how a review fits before
+that, is in [memory lifecycle](./lifecycle.md).
 
 ## What is kept, and for how long
 
@@ -126,8 +127,11 @@ suggestion and the capture by id and holds none of its reason or quote, so the e
 adds nothing the erasure of a user must reach. A redaction of a memory's version
 (`memory.redact`) drops the pending suggestions bound to that version at either end, with
 their reason and quote blanked, and deletes every stored version of a suggestion bound to
-it that still holds either, unless the live row still holds the same text. A redaction
-whose scrub fails is not done, and answers an error.
+it that still holds either, unless the live row still holds the same text. Two versions
+stored without a content hash do not hold the same text, and a suggestion is bound to such
+a version by the placeholder they share: a redaction of one drops the pending suggestions
+bound to any of the memory's, the live row's included. A redaction whose scrub fails is
+not done, and answers an error.
 
 A [change an agent asked for](conflicts-and-refusal.md#asking-for-a-change)
 (`loom.memory_change_requests`) holds the suggested text, the reason, who asked and in which

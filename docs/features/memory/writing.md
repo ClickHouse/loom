@@ -2183,7 +2183,10 @@ They answer predicate questions without parsing text.
   `2024年度`, `№`, `℃`) keys on those characters alone, so two values that differ only in
   their other characters share one key. Any other field with no letter or digit
   (punctuation, symbols or marks alone) is refused with 400 `MISSING_IDENTITY_FIELD`.
-- Each field value carries a `state` (`value`, `unknown`, `rejected`, `absent`).
+- Each field value carries a `state` (`value`, `unknown`, `rejected`, `absent`). A field
+  in a state other than `value` stores no value in its field row. A value sent with it is
+  in the record's JSON, as `memory.record.query` serves it, so it is judged as a value
+  sent with `value`; a field with no value or a blank text is not judged.
 - A `number` or `integer` value is a finite number: an infinity, a NaN and an integer past
   a float's range are refused (400 `BAD_FIELD_VALUE`), sent as a number or as its text. A
   `string` field stores an infinity or a NaN as its text (`inf`, `-inf`, `nan`), in the

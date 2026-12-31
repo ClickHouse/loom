@@ -1030,7 +1030,13 @@ async def _memory_finders(ch: RecordingCH, c: dict[str, Any]) -> None:
         await M.rollback_incoming_labels(
             ORG, shadow, 5, memory_keys=["k1"], terms=terms, **window, ch=ch
         )
+    # The oldest version of the shadow the caller reads, and of the namespace's own rows
+    # when a removal hides some of them, with the namespace's change read under its terms.
+    await M.earliest_readable_version(ORG, shadow, **window, ch=ch)
     await M.earliest_readable_version(ORG, NS, **window, ch=ch)
+    await M.rollback_change_rows(
+        ORG, NS, 5, terms=await namespace_rollback.label_terms(ORG, NS), **window, ch=ch
+    )
     await M.find_duplicate_clusters(ORG, NS, ch=ch)
     await M.chained_duplicates(ORG, await label_scope.scope(ORG, [NS]), ch=ch)
     await M.find_orphan_duplicates(ORG, NS, rings=[], ch=ch)
@@ -1200,7 +1206,6 @@ async def _kind_heads(ch: RecordingCH, c: dict[str, Any]) -> None:
     first = (AGENT, "-", "-") if held else None
     await reads._kind_heads(
         ORG,
-        NS,
         ["k1", "k2"],
         label=label_for([NS]),
         scope=pinned if held else WHOLE_NAMESPACE,

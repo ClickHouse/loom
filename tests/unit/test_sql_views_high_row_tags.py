@@ -28,7 +28,7 @@ from tests.unit.clickhouse_local import (
 needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
 
 MEMORIES, HISTORY = "sql_v1_memories", "sql_v1_memory_history"
-NOW = "543_sql_views_high_row_tags.sql"
+NOW = "546_sql_views_high_row_tags.sql"
 # The migration that last stated each view.
 BEFORE = {
     MEMORIES: "474_sql_views_leave_out_org_layer.sql",

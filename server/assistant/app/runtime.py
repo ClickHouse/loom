@@ -95,7 +95,7 @@ from server.auth.jwt import AuthInfo, mint_token, new_jti
 from server.auth.session_protection import protected_for
 from server.core import request_tail, request_work, shielded, tenant_slots
 from server.core.background import create_deferred_task
-from server.core.ch import query_tag, set_query_tag
+from server.core.ch import query_step_tag, query_tag
 from server.core.datetimes import naive_utc_now_ms
 from server.core.diagnostics import private_work
 from server.core.errors import (
@@ -856,7 +856,7 @@ async def _cut_live(org: str, cut: Sequence[str]) -> bool:
     if not cut:
         return False
     try:
-        with query_tag("assistant.audience_cut"):
+        with query_step_tag("assistant.audience_cut"):
             found = await registrations.rows(org, cut)
         return any(row.check_state == "ready" and row.active_spec for row in found)
     except Exception as e:  # noqa: BLE001 — an unread cut leaves the answer as it is, never refuses it
@@ -870,9 +870,10 @@ async def _mirror_admission(org: str, namespaces: Sequence[str]) -> bool:
     admission never under-reports."""
     if not settings.auth_actually_required():
         return False  # mirror reads require authenticated serving
-    set_query_tag("assistant.mirror.admission")
     try:
-        sources = await source_access.has_active_per_item_sources(org, namespaces)
+        # Its read alone carries the tag: the answer's later statements keep the request's.
+        with query_tag("assistant.mirror.admission"):
+            sources = await source_access.has_active_per_item_sources(org, namespaces)
     except Exception:  # noqa: BLE001 — unknown admission must never become an ordinary answer
         request_work.mark_mirrored()
         with private_work():
@@ -1467,7 +1468,7 @@ async def _record(ticket: Ticket, answer: Answer) -> bool:
     # The wall-clock second the request arrived, before the answer read anything.
     asked_s = int(time.time() - (time.perf_counter() - ticket.received))
     try:
-        with query_tag("assistant.answer_record"):
+        with query_step_tag("assistant.answer_record"):
             async with asyncio.timeout(ANSWER_RECORD_TIMEOUT_S):
                 event = answer_record.finished_answer(ticket, answer)
                 answered_at = naive_utc_now_ms()

@@ -41,7 +41,7 @@ jobs:
           - MCP source worker deployment smoke
           - MCP source worker qualification
           - Coding-agent memory evaluation
-          - n8n community nodes
+          - n8n-publish
           - plugin platforms
           - plugin scanner
           - Rust dependency advisories

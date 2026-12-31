@@ -194,6 +194,25 @@ def test_file_mode_still_writes_without_apply(home: Path, tmp_path: Path, srv: S
     assert len(srv.posted("conversation.append")) == 1
 
 
+def test_inline_data_in_a_file_and_session_is_removed_before_posting(
+    home: Path, tmp_path: Path, srv: Server
+) -> None:
+    text = "see data:image/png;base64,abc+/A== and data:;base64,Zg==. Keep Zg==."
+    expected = "see data:image/png;base64,[elided] and data:;base64,[elided]. Keep Zg==."
+    src = tmp_path / "chat.json"
+    src.write_text(json.dumps([{"role": "user", "content": text}]))
+    assert _run("--file", str(src), "--namespace", "n", "--token", TOKEN) == 0
+    assert [b["content"] for b in srv.posted("conversation.append")] == [expected]
+
+    write_claude_session(home, "s1", [("user", text)])
+    assert _run("--discover", "--client", "claude-code", *APPLY) == 0
+    assert _imported(srv) == [("user", expected)]
+    assert (
+        srv.posted("conversation.import")[0]["msg_id"]
+        == _ingest_sessions.turn_msg_ids([("user", text)])[0]
+    )
+
+
 def test_file_dry_run_prints_no_apply_hint(
     home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
