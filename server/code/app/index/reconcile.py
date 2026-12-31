@@ -420,8 +420,8 @@ class HealResult:
     partial: bool = False
     rounds: int = 0
     # Rounds whose writes were dropped (`RoundReads.unwritten`), each one of `errors` too,
-    # and the first failed INSERT's `caller_text` (empty when only a cancelled flush lost
-    # rows).
+    # and the first failed INSERT's `caller_text` (`RoundReads.dropped`; empty when only a
+    # cancelled flush lost rows).
     lost_rounds: int = 0
     lost_error: str = ""
     # Per-file resolution reads the rounds answered from memory / sent on.
@@ -683,10 +683,8 @@ def _close_round(out: HealResult, head: str, reads: Any, batch: list[str]) -> No
     if reads.unwritten:
         out.errors += 1
         out.lost_rounds += 1
-        try:
-            reads.check_landed()
-        except Exception as e:  # noqa: BLE001 — the round's loss is reported, not raised
-            out.lost_error = out.lost_error or caller_text(e)
+        if reads.dropped is not None:
+            out.lost_error = out.lost_error or caller_text(reads.dropped)
         # No file row of the round lands behind the lost write (`RoundReads.flush`), so a
         # path whose rows were dropped keeps the file row it had: the next measure sends
         # it again, or the re-chunk walk heals the batch again (`_rechunk_batch`). A

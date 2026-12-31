@@ -848,8 +848,8 @@ def test_a_batch_whose_heal_lost_a_write_is_walked_again() -> None:
     file row is already at head's blob, so no measure sends it again. Fails when the
     cursor moves past the batch, when the pass leaves the held batch out of its errors and
     its ingest tier's health, or when the tier's text drops the INSERT's error: the health
-    then reads its kind as unknown, not the timeout it reads when the write raises out of
-    the heal. A file that failed on its own does not hold it."""
+    then classifies the loss apart from the same write raising out of the heal, whose text
+    names the error too. A file that failed on its own does not hold it."""
     repo = _Repo(
         ["src/a.cpp", "src/b.cpp", "src/c.cpp"],
         _state("s1", stages={"chunk": "c0", "symbol": "s1", "edge": "e1", "guard": "g1"}),
@@ -864,7 +864,8 @@ def test_a_batch_whose_heal_lost_a_write_is_walked_again() -> None:
     why = "rechunk: 1 round(s) lost a write at 0/3: TimeoutError"
     assert result.errors == [f"o/n: {why}"]
     assert result.tier_outcomes == {("o", "n", "ingest"): why}
-    assert tier_health.classify(why) == "timeout"
+    # the text the same write leaves when it raises out of the heal (`_maybe_rechunk`)
+    assert tier_health.classify(why) == tier_health.classify("rechunk: TimeoutError")
     batches, result = _run(repo, stamp="s2", per_pass=2, errors=1)
     assert result.errors == [] and result.tier_outcomes == {}
     assert batches == [(["src/a.cpp", "src/b.cpp"], frozenset({"chunk"}))]

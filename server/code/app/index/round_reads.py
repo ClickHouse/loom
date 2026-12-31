@@ -193,7 +193,7 @@ class RoundReads:
         self.unwritten: dict[str, int] = {}
         # The error of the first flush that dropped rows, which `check_landed` raises again:
         # the step that started the flush may have swallowed it.
-        self._dropped: Exception | None = None
+        self.dropped: Exception | None = None
         # A flush in progress still counts as buffered: its paths are not yet
         # durable, so a concurrent reader (the dependents' tasks) waits on the
         # lock rather than read around it.
@@ -301,7 +301,7 @@ class RoundReads:
                     await self._repo.insert_rows(table, rows)
                     written += 1
             except Exception as e:
-                self._dropped = self._dropped or e
+                self.dropped = self.dropped or e
                 raise
             finally:
                 self._inflight_paths = set()
@@ -316,8 +316,8 @@ class RoundReads:
         the round's last flush is done: a step that swallows its own failures also swallows
         a flush it started, which can hold rows of any file of the round. No file row of
         the round has landed since (`flush`)."""
-        if self._dropped is not None:
-            raise self._dropped
+        if self.dropped is not None:
+            raise self.dropped
 
     # -- what the round's model prefetch read ------------------------------------------
 
