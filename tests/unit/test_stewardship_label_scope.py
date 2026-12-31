@@ -17,7 +17,7 @@ from typing import Any
 
 import pytest
 
-from server.core import label_scope, naming
+from server.core import label_scope, naming, request_work
 from server.core.datetimes import naive_utc_now
 from server.core.errors import LoomServerError, NotFoundError, ValidationError
 from server.core.label_scope import LabelScope
@@ -200,7 +200,7 @@ async def _as_absent(target: Target, absent: Target) -> None:
 @pytest.mark.parametrize("deleted", [False, True], ids=["live", "deleted"])
 @pytest.mark.parametrize("form", ["shadow", "removal"])
 async def test_an_item_whose_memory_the_callers_label_scope_hides_is_no_item(
-    world: _World, form: str, deleted: bool
+    world: _World, monkeypatch: pytest.MonkeyPatch, form: str, deleted: bool
 ) -> None:
     """Fails when an item is derived for a hidden target: the list would name bot x's
     key to a caller `memory.get` answers `found: false`, and an assign or a review would
@@ -235,6 +235,14 @@ async def test_an_item_whose_memory_the_callers_label_scope_hides_is_no_item(
     }
     await _as_absent(SUMMARY, ("memory", "absent/key", AGENT))
     assert world.rows == rows, "a caller the target is hidden from wrote over its item"
+    # The target's rows are read under both names whatever the caller reads, so in an org
+    # that may hold a labelled row the request holds its store figures back.
+    from tests.unit.test_hidden_removals_private import _org_labelled
+
+    _org_labelled(monkeypatch, True)
+    with request_work.http_owner({}), request_work.bind(request_work.RequestWork()):
+        assert (await _get()).found is False
+        assert request_work.store_parts_withheld()
 
     _reads(label=True)
     item = (await _get()).item

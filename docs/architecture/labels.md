@@ -4497,7 +4497,7 @@ tombstoned one included.
   summary whose evidence its readers still hold. `memory.unpin` answers a missing key
   when nothing is served.
 - **Residuals.** A write or delete over a row its caller is not served still differs from
-  the same call over none in these, each described with its rule above:
+  the same call over none in these, each described with its rule:
   - **Time.** A removal on the request adds its time to the response time and to the
     ledger row's timings.
   - **The `memory.set` fence.** On ClickHouse, below the process's bound, the tombstone
@@ -4513,7 +4513,8 @@ tombstoned one included.
     source is live only in a version the caller is not served is downgraded, not
     tombstoned, and a version that stays counts as a live one (**Delete**).
   - **The governance records.** Each version a `memory.delete` removes that its caller is
-    not served goes in a governance removal of its own whose record names its id
+    not served goes in a governance removal of its own whose record names its id, except
+    one with the served version's id, which goes inside the served version's removal
     (**Delete**); the request counts none of it.
   - **`knowledge.delete`'s orphan chunks.** With no document served, the target's orphan
     chunks at the address stay when a hidden document under the namespace the call names
@@ -4524,6 +4525,15 @@ tombstoned one included.
   - **A copy rule's earlier copy.** A proposal over the rule's earlier copy of the source,
     one the caller is not served, writes over that copy and keeps its id: the copy decides
     the outcome, and the answer and its audit row name the id.
+  - **A move's `old_edges_kept`.** `memory.move` answers `old_edges_kept: false` when only
+    a row its caller cannot read keeps the old key's edges, so a live link out of the old
+    key beside that answer tells the caller that such a row rests there
+    ([accepted](#every-rewrite-carries-them) with the move's rule).
+  - **A consolidation's key.** `memory.consolidate` writes its summary at the model's key
+    only when no live row the merge did not read holds that key under either name, one its
+    caller cannot read included (`consolidate._summary_target`). Otherwise the summary
+    lands at the cluster's own key, `<key>-<hash>`, so the key it lands at tells the
+    caller that such a row is there.
 - **Version delete.** `memory.delete_version` removes the version its caller is served.
   Its check then reads the key's newest version from the key's history under the name
   that version is stored in, whatever the caller reads, so a write it did not see, of

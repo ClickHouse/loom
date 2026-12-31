@@ -20,7 +20,13 @@ import pytest
 from server.core import label_scope, request_work, rmt_carry
 from server.core.logging_config import request_id_var
 from tests.unit.source_claims_fake import claims  # noqa: F401 — the module's source claims
-from tests.unit.test_hidden_removals_private import _call, _Lines, _Running, _same_request
+from tests.unit.test_hidden_removals_private import (
+    _call,
+    _Lines,
+    _org_labelled,
+    _Running,
+    _same_request,
+)
 from tests.unit.test_label_one_document import world  # noqa: F401 — fixture
 from tests.unit.test_record_write_cas import table  # noqa: F401 — fixture
 from tests.unit.test_working_memory_pg import store  # noqa: F401 — fixture
@@ -97,6 +103,7 @@ async def test_a_write_over_a_hidden_document_under_the_other_name_counts_as_one
         )
         return out.model_dump()
 
+    _org_labelled(monkeypatch, True)  # the figures are held, in both worlds
     await _call(running, write, caplog)
     hidden_document = docs._doc(docs.SHADOW, 1)
     world.live.clear()
@@ -107,6 +114,7 @@ async def test_a_write_over_a_hidden_document_under_the_other_name_counts_as_one
     none = await _call(running, write, caplog)
     assert hidden.answer == none.answer and hidden.answer["outcome"] == "published"
     _same_request(hidden, none)
+    assert hidden.withheld
     assert (f"tombstone {docs.SHADOW}", False) in hidden.sent
 
 
@@ -199,6 +207,7 @@ async def test_a_document_delete_over_a_hidden_document_counts_as_one_over_none(
 
     target = [docs.NS] if served else []
     address(*target)
+    _org_labelled(monkeypatch, True)  # the figures are held, in both worlds
     await _call(running, delete, caplog)
     address(*target, docs.SHADOW)
     hidden = await _call(running, delete, caplog)
@@ -207,6 +216,7 @@ async def test_a_document_delete_over_a_hidden_document_counts_as_one_over_none(
     none = await _call(running, delete, caplog)
     assert hidden.answer == none.answer and hidden.answer["deleted"] is served
     _same_request(hidden, none)
+    assert hidden.withheld
 
 
 # ------------------------------------------------------------- working memory, ClickHouse
@@ -260,6 +270,7 @@ async def test_a_block_write_over_a_hidden_row_under_the_other_name_counts_as_on
         out = await wm.handle_working_memory_delete(WorkingMemoryDeleteInput(**blocks.IDENTITY))
         return out.model_dump()
 
+    _org_labelled(monkeypatch, True)  # the figures are held, in both worlds
     await _call(running, call, caplog)
     hidden_row = blocks._row(blocks.SHADOW, 9, "secret", entries=blocks.R1)
     ch.rows = [hidden_row]
@@ -271,6 +282,7 @@ async def test_a_block_write_over_a_hidden_row_under_the_other_name_counts_as_on
     none = await _call(running, call, caplog)
     assert hidden.answer == none.answer
     _same_request(hidden, none)
+    assert hidden.withheld
     assert (f"insert {blocks.SHADOW} tombstone", False) in hidden.sent
 
 
@@ -321,12 +333,14 @@ async def test_under_postgres_a_block_write_over_a_hidden_shadow_row_counts_as_o
         label=pgwm._label("r1#0"),
     )
     monkeypatch.setattr(label_scope, "_loader", None)  # a reader of `n` alone
+    _org_labelled(monkeypatch, True)  # the figures are held, in both worlds
     await _call(running, lambda: call("warm"), caplog)
     hidden = await _call(running, lambda: call("notes"), caplog)
     assert pgwm.SHADOW_KEY not in store.rows
     none = await _call(running, lambda: call("other"), caplog)
     assert hidden.answer == none.answer
     _same_request(hidden, none)
+    assert hidden.withheld
     assert any(what.startswith("DELETE") and not counted for what, counted in hidden.sent)
 
 
@@ -441,6 +455,7 @@ async def test_a_record_write_over_a_hidden_shadow_record_counts_as_one_over_non
         out = await records.write_record(cas._input(memory_key=key))
         return out.model_dump(exclude={"record_id", "memory_key"})
 
+    _org_labelled(monkeypatch, True)  # the figures are held, in both worlds
     await _call(running, lambda: write("warm"), caplog)
     table.rows.append(
         {
@@ -464,5 +479,6 @@ async def test_a_record_write_over_a_hidden_shadow_record_counts_as_one_over_non
     none = await _call(running, lambda: write("other"), caplog)
     assert hidden.answer == none.answer
     _same_request(hidden, none)
+    assert hidden.withheld
     assert ("supersede notes~derived", False) in hidden.sent
     assert request_work.current() is None
