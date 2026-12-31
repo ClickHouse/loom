@@ -682,7 +682,10 @@ longer in the text with items that are longer in the structured content, or a li
 that are longer in the text beside fields that are longer in the structured content. The
 first item of a list is the exception: for such a client the reply that holds it alone is
 measured, and the item is served whole wherever that reply fits. A `loom_search` hit is
-counted fenced only for Claude Code and Codex.
+counted fenced only for Claude Code and Codex. A row of a query result (`insights.query`,
+`knowledge.query`) is counted unfenced, since the list of rows alone names no column; the
+reply that keeps the rows so chosen is then measured as it is sent, each string cell
+fenced, and keeps fewer rows until it fits.
 
 The caller's own [private notes](../architecture/security.md#private-notes) in a
 `memory.search`, `memory.list` or `search.query` answer take only the room the rest of the

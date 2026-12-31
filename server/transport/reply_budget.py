@@ -404,8 +404,9 @@ class Measure:
         columns and constants, as the items they stand for, each part measured apart. An
         item then measures what `whole` counts for it, or no less than that when
         `also_unfenced` (the longer of its two forms), except one that takes its class
-        from a record above the list, which is measured unfenced: the fit's last check is
-        `whole`, which fences it."""
+        from a record above the list and a query result's row, whose list alone names no
+        column: each is measured unfenced, and the fit's last check is `whole`, which
+        fences it."""
         head, forms = (None, items) if self.form is None else self.form(path, items)
         plain_head, plain = head, forms
         if self.fenced:

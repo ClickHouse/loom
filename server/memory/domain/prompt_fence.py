@@ -26,7 +26,8 @@ This module gives every prompt site one way to mark memory text as data:
   the one a prompt adds when it quotes text in `data` blocks beside its memories;
 * `fence_untrusted(value, nonce)` fences the text of every document, passage, memory or
   live result a read copied from outside Loom or read live from an upstream
-  (`UNTRUSTED_CLASSES`) as `data`, its links written as text; `fence_data` fences one
+  (`UNTRUSTED_CLASSES`) as `data`, its links written as text, and every string cell of
+  a query result, which names no class of the rows it read; `fence_data` fences one
   such text for a renderer that prints it, and `UNTRUSTED_NOTE` is the sentence that
   explains the markers;
 * `enumeration_shaped(query)` recognises the *locator* shape
@@ -301,6 +302,23 @@ _TABLE_CELLS: Final = ("rows", "constants")
 # `reply_shaping.HIT_LISTS`).
 _ROWS_KEY: Final = "rows"
 _HITS_KEY: Final = "results"
+# The label every string of a query result's rows is fenced under. A query result is the
+# table that names each column as an object, its `name` beside its type, where a table
+# of hits lists names and a `live.query` call [name, type] pairs (`_query_result`):
+# `insights.query` and `knowledge.query` answer one, `knowledge.synthesize` holds one in
+# each of its `calculations`, and a composite read's `query` part holds the
+# `knowledge.query` answer as its `result` (no other record writes its columns so
+# beside one array per row: `QUERY_RESULTS_HELD_BY` in
+# `tests/unit/test_untrusted_fence.py`). Its rows are stored rows of every class, read
+# by a statement the caller wrote or a plan compiled to, and the result names no class
+# of them; a column's name is the statement's alias or a column of Loom's, and says
+# nothing of whose text its cells hold. So every string of its rows is fenced, the keys
+# of a mapping a cell holds among them, whatever its column and whatever the class of
+# the record that holds the table, under this one label: a column named after a field
+# the fence reads another way (one of `UNTRUSTED_EXACT_FIELDS`, a count's memory type)
+# changes nothing. A number, a boolean and a null are served as written, and so are the
+# columns.
+QUERY_CELL_LABEL: Final = "cell"
 # The fields fenced on a record of any class: the entity names a memory search hit was
 # reached through (`via_path`) or matched by (`entity_via`). They come from the entity
 # graph and the namespace's identity, which other memories' text wrote, any of which may
@@ -799,8 +817,8 @@ STORED_PEOPLE_UNDER: Final = frozenset({"stored_people"})
 # holds one of those fields with none too (a record that stores no basis, or one Loom
 # does not know, which the row leaves out), since a copied decision's cannot be told from
 # a written one's. An `owner` column of another row held there (a dataset's sample row, a
-# query's result row) is fenced by the same rule when its row holds a basis or one of
-# those fields, and is not when the row names neither a basis nor a memory. A
+# `live.query` call's row) is fenced by the same rule when its row holds a basis or one
+# of those fields, and is not when the row names neither a basis nor a memory. A
 # `live.query` call writes its rows there as objects or as a table, and the two forms are
 # fenced alike (`_row_labels`).
 UNCLASSED_PEOPLE_UNDER: Final[Mapping[str, frozenset[str]]] = {
@@ -818,8 +836,8 @@ UNCLASSED_PEOPLE_UNDER: Final[Mapping[str, frozenset[str]]] = {
 # people are fenced as copied. The answer keeps the stored class, by which
 # `memory.inspect` counts its rows (`by_source_class`). No other typed record holds
 # those fields under these keys (`tests/unit/test_untrusted_fence.py`); an untyped one
-# that does (JSON in a cell of a query's result) is read as such a row, which adds
-# markers and removes none: a field fenced whole fences every string that the fence
+# that does (JSON in a cell of a `live.query` call's row) is read as such a row, which
+# adds markers and removes none: a field fenced whole fences every string that the fence
 # fences where it reads the field's value record by record (`_fenced_text`).
 STORED_CLASS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     "newest": frozenset({"memory_id", "version"}),
@@ -918,8 +936,10 @@ def fence_untrusted(value: Any, nonce: str) -> tuple[Any, int]:
     whose kind quotes text there is fenced (`QUOTED_LABEL_KINDS`). A list of records
     under a field of `RECORD_LIST_FIELDS` is fenced record by record. A table of items is
     fenced as the items its rows stand for, each row as the same item written as an
-    object under the key that serves it (`_fenced_table`). The fields of
-    `UNTRUSTED_ANY_CLASS_FIELDS`, on a record under a key of
+    object under the key that serves it (`_fenced_table`), and a query result's table by
+    no item: every string of its rows is fenced, a key of a mapping in a cell too,
+    whatever its column and the class of the record that holds it (`QUERY_CELL_LABEL`).
+    The fields of `UNTRUSTED_ANY_CLASS_FIELDS`, on a record under a key of
     `UNTRUSTED_ANY_CLASS_FIELDS_UNDER` its fields there, on a record under a pair of
     keys of `UNTRUSTED_ANY_CLASS_FIELDS_HELD_UNDER` its fields there, and on a record under
     a key of `UNTRUSTED_ANY_CLASS_FIELDS_BESIDE` that holds a field it names its fields
@@ -1166,10 +1186,11 @@ def _records(value: Any) -> bool:
 
 
 def _table_columns(value: Mapping[Any, Any]) -> list[str] | None:
-    """The names of the cells of each row of `value` when it is a table of items
-    (`_TABLE_CELLS`): beside `rows`, a list of arrays, `columns` lists their names, or, as
-    a `live.query` call writes a table, each column as a [name, type] pair, the columns
-    `constants` holds among them. None for any other mapping."""
+    """The names of the cells of each row of `value` when it is a table (`_TABLE_CELLS`):
+    beside `rows`, a list of arrays, `columns` lists their names, or, as a `live.query`
+    call writes a table, each column as a [name, type] pair, the columns `constants` holds
+    among them, or, as a query result does (`_query_result`), each column as an object
+    that names it, '' for one that holds no name. None for any other mapping."""
     columns, rows = value.get("columns"), value.get("rows")
     if not (
         isinstance(columns, list)
@@ -1186,7 +1207,21 @@ def _table_columns(value: Mapping[Any, Any]) -> list[str] | None:
         held = value.get("constants")
         lifted = held if isinstance(held, Mapping) else {}
         return [name for name, _ in columns if name not in lifted]
+    if _query_result(value):
+        names = (column.get("name") for column in columns)
+        return [name if isinstance(name, str) else "" for name in names]
     return None
+
+
+def _query_result(table: Mapping[Any, Any]) -> bool:
+    """Whether `table` writes its columns as a query result does (`QUERY_CELL_LABEL`): it
+    holds a column, and each one as an object."""
+    columns = table.get("columns")
+    return (
+        isinstance(columns, list)
+        and bool(columns)
+        and all(isinstance(column, Mapping) for column in columns)
+    )
 
 
 def _fenced_table(
@@ -1200,7 +1235,10 @@ def _fenced_table(
     table is, a cell or constant of `unknown` naming none (`_untrusted_class`), and each
     cell is fenced where the object's field is (`_fenced_cells`). A constant is fenced
     where the item of any row fences it, under the label the first such row gives it, and
-    the constants of a table that holds no row as an item of their own."""
+    the constants of a table that holds no row as an item of their own. A query result's
+    rows stand for no item: every string of its cells is fenced (`_fenced_result`)."""
+    if _query_result(table):
+        return _fenced_result(table, nonce)
     rows: list[Any] = table["rows"]
     held = table.get("constants")
     shared: Mapping[Any, Any] = held if isinstance(held, Mapping) else {}
@@ -1224,6 +1262,26 @@ def _fenced_table(
         cells, n = _fenced_cells(names, list(shared.values()), nonce, mark, labels, key)
         if n:
             changed["constants"] = dict(zip(shared, cells, strict=True))
+            count += n
+    return changed, count
+
+
+def _fenced_result(table: Mapping[Any, Any], nonce: str) -> tuple[dict[str, Any], int]:
+    """The cells of the query result `table` (`_TABLE_CELLS`) that change when every
+    string of them is fenced under `QUERY_CELL_LABEL` (`_fenced_text`), each string of a
+    list or a mapping a cell holds among them, a mapping's keys too, which are stored
+    text as its values are, and how many strings were fenced. No cell is read by its
+    column's name or by a class. The names `constants` holds its cells by are column
+    names, served as written."""
+    changed: dict[str, Any] = {}
+    count = 0
+    for key in _TABLE_CELLS:
+        held = table.get(key)
+        named = held if isinstance(held, Mapping) else None
+        cells = held if named is None else list(named.values())
+        fenced, n = _fenced_text(cells, QUERY_CELL_LABEL, nonce, True)
+        if n:
+            changed[key] = fenced if named is None else dict(zip(named, fenced, strict=True))
             count += n
     return changed, count
 

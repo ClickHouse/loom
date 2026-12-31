@@ -32192,6 +32192,30 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       step. `tests/unit/test_hidden_head_write_work.py` checks N's side; the
       mixed-version gate does not check this rule.
 
+1225. **Over MCP and for the assistant, every string cell of a query result is fenced,
+      whatever its column is named** (no migration, no setting, no wire field;
+      `QUERY_CELL_LABEL` and `_query_result` in `server/memory/domain/prompt_fence.py`).
+      A query result is the table that names each column as an object, its `name` beside
+      its type: the answer of `insights.query` and of `knowledge.query`, each entry of
+      `knowledge.synthesize`'s `calculations`, and the `result` of a composite read's
+      `query` part in a `live.query` answer. In the text block of an MCP reply, in
+      `structuredContent` for a client whose model reads it, and in each tool result the
+      assistant's model reads, N fences every string of such a table's `rows`, each
+      string of a list or a mapping a cell holds among them, the mapping's keys too, and
+      serves numbers, booleans, nulls and `columns` as written; N-1 serves every cell as
+      written. The rows, their order and `row_ids` are the same on both builds, and so
+      is the HTTP reply, which neither build fences. Under an MCP reply budget N measures
+      the reply with those cells fenced, so a `knowledge.query` page or a cut
+      `insights.query` answer of N can hold fewer rows than one of N-1 under the same
+      budget, and a composite read's entry can leave out a part's result that N-1 keeps;
+      the `next` of a `knowledge.query` page names the row it reads on from the same way
+      on both builds, so either build reads on from the other's page. Nothing is stored
+      and no field is added or removed: the fence is applied when the reply is written.
+      So during the upgrade the same call holds those markers or not by the build that
+      serves it. A rollback needs no step. `tests/unit/test_untrusted_fence.py` and
+      `tests/unit/test_composite_run.py` check N's side; the mixed-version gate does not
+      check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
