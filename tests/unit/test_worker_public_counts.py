@@ -136,7 +136,7 @@ def test_a_private_pass_records_the_code_and_the_counts_and_nothing_else(
     assert row["error"] == "SYNC_FAILED"
 
 
-def test_a_private_pass_that_declares_nothing_writes_the_row_it_wrote_before(
+def test_a_private_pass_that_declares_nothing_records_only_its_interval_as_its_wait(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a private pass with no declared count gains a detail or another field

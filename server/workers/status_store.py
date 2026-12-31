@@ -630,17 +630,18 @@ async def last_passes(
         return LastPasses(None, None)
     row = row or {}
     # This host's newest pass, else the family's.
-    prefix = "host_"
     finished = _finished(row.get("host_finished"))
+    keys = ("host_status", "host_wait", "host_interval")
     if finished is None:
-        prefix = "last_"
         finished = _finished(row.get("finished"))
+        keys = ("last_status", "last_wait", "last_interval")
+    status, wait, interval = (row.get(key) for key in keys)
     return LastPasses(
         finished,
         _finished(row.get("succeeded")),
-        cut=row.get(f"{prefix}status") == "cancelled",
-        wait=float(row.get(f"{prefix}wait") or 0.0),
-        interval=float(row.get(f"{prefix}interval") or 0.0),
+        cut=status == "cancelled",
+        wait=float(wait or 0.0),
+        interval=float(interval or 0.0),
     )
 
 
