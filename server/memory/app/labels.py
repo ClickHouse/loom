@@ -306,6 +306,15 @@ CARRIED_OUTCOME_TEXT: Final = (
     "moved row stored over it would reach other readers than the row it renames does. "
     "Nothing was stored; move it to another key."
 )
+# The reason of memory.move's refusal of a value its row's readers would not all read.
+RENAMED_READERS: Final = "renamed_readers"
+RENAMED_READERS_TEXT: Final = (
+    "This move was refused: with its value, the moved row would be read by other readers "
+    "than the row it renames, which the move retires: kept for one person or withheld for "
+    "its writer where that row is not, shared where that row is kept, or filed under "
+    "another user. Nothing was stored; save the value with memory.set, or move the row "
+    "without a value."
+)
 KEPT_BESIDE_SHARED_TEXT: Final = (
     "This write would be stored where another version of the key is kept apart from it: "
     "a person's kept version and the version every other reader reads each stay as they "
@@ -461,7 +470,8 @@ class Declared:
 
     @classmethod
     def implicit_empty(cls) -> Declared:
-        """An ingest op's declaration: `labels: []` while its runs recorded no read."""
+        """An ingest op's declaration, and memory.move's for a `value`, which takes no
+        declaration field: `labels: []` while its runs recorded no read."""
         return cls(labels=(), implicit=True)
 
 
@@ -1761,14 +1771,33 @@ async def _carried_over(
     items = {*label.items, *revising.items}
     resolved = await _resolve(ctx, items, carried.person, requested, revising)
     settled = await _settled_label(ctx, label, resolved, counted=False)
-    if _kept_entries(settled) != _kept_entries(carried):
+    if _kept_entries(settled.entries) != _kept_entries(carried.entries):
         raise ValidationError(CARRIED_OUTCOME_TEXT)
     return settled
 
 
-def _kept_entries(label: LabelSet) -> frozenset[str]:
-    """The kept entries of `label`: its person's or its writer identity's."""
-    return frozenset(e for e in label.entries if label_scope.is_kept_entry(e))
+def refuse_renamed_readers(
+    label: LabelSet | None, user_id: str, renamed: RowLabel, renamed_user: str
+) -> None:
+    """Refuse memory.move's new text, stored with `label` under `user_id`, where it is not
+    read as the row it renames, labelled `renamed` under `renamed_user`: stored under
+    another user (a person's entry files it under that person), or with other kept entries
+    (kept for its person or withheld for its writer, or shared where that row is kept).
+    memory.set stores a kept row beside the version every other reader reads, never in
+    place of it, and a row of another user is another identity's, while the move retires
+    the renamed row for it, so every other reader would lose the fact at both keys. A
+    person entry alone changes neither: a row under that person's user that gains one,
+    as a bot reading for them labels it, is stored in place of the row as memory.set over
+    its key stores it. 422 `renamed_readers` (`RENAMED_READERS_TEXT`), as a move without a
+    value is refused another outcome than its row's (`_carried_over`); nothing is stored."""
+    entries = label.entries if label is not None else ()
+    if user_id != renamed_user or _kept_entries(entries) != _kept_entries(renamed[0]):
+        raise ValidationError(RENAMED_READERS_TEXT, reason=RENAMED_READERS)
+
+
+def _kept_entries(entries: Iterable[str]) -> frozenset[str]:
+    """The kept entries of `entries`: a person's or a writer identity's."""
+    return frozenset(e for e in entries if label_scope.is_kept_entry(e))
 
 
 def is_kept(label: LabelSet | None) -> bool:
@@ -2026,9 +2055,9 @@ def refuse_kind_row_in_shadow(
 ) -> None:
     """Refuse 422 `label_too_wide`, cause `record`, a revision or a restore of a kind's or
     a decision's row stored in a derived shadow (`naming.is_shadow`): one a previous build
-    stored there, or memory.move, a correction plan's item, a disclosure's copy of a kept
-    row or namespace.restore, which judge no kind's row. The refusal names none of its
-    label, which the caller may not read."""
+    stored there, or a correction plan's item, a disclosure's copy of a kept row or
+    namespace.restore, which judge no kind's row. The refusal names none of its label,
+    which the caller may not read."""
     if naming.is_shadow(namespace) and is_kind_row(memory_type, tags):
         raise not_carried(KIND_ROW_SHADOW_TEXT.replace("{op}", op), (), cause="record")
 

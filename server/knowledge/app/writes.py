@@ -4370,7 +4370,7 @@ async def store_edits(
         raise
     await document_effects.after_publish_many(
         [
-            WriteContext.stored(row, route=route, actor=actor, prior=live)
+            WriteContext.stored(row, route=route, actor=actor, prior=live, answers=False)
             for live, row in zip(lives, rows, strict=True)
         ]
     )
@@ -7039,7 +7039,10 @@ async def _delete_stored(
             raise
         actor = writer_actor()
         await document_effects.after_delete_many(
-            [WriteContext.deleted(d, route=route, actor=actor) for d in existing_docs]
+            [
+                WriteContext.deleted(d, route=route, actor=actor, answers=False)
+                for d in existing_docs
+            ]
         )
         late = await _retire_late_chunks(org, namespace, tombstones)
         for u, n in late.items():

@@ -52,6 +52,7 @@ from tests.unit.test_link_effects import (
     PAGE,
     _code_mark,
     _edge,
+    _foreign,
     _item,
     _source,
     _Store,
@@ -324,7 +325,9 @@ async def _linked(
 
     async def write() -> None:
         item = _item(LinkPlan((_source("kb/a.md", 3, head),)))
-        await link_effects.plan_links(wave, [item], store.marks, links_open=False)
+        await link_effects.plan_links(
+            wave, [item], store.marks, links_open=False, foreign=_foreign(store)
+        )
 
     done = await _as(write)
     plan = wave.to_plan()
