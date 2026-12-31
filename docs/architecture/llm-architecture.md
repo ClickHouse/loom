@@ -973,12 +973,12 @@ holds its content hash (`window_sha256`). A superseded row of the window holds t
 of its content hash, the row that replaced it and the day it was replaced, which its line
 prints, and the read that hashes a window's rows leaves out a row past its `expires_at` or
 `valid_to`, as a search does. The read that serves a precedent compares the rows that hold
-a hash and no other, so those rows change neither which ask a precedent answers nor when it
-is served. They decide whether it is stored as a row of the window does: no answer is
-stored as a precedent when one of them is outside the scopes its key was hashed from
-([labels](labels.md#reading-labelled-rows)). A `user_id` erasure and `memory.redact` delete
-the precedent by one of their keys, and a `namespace` erasure by a namespace one of them is
-stored in.
+a hash and no other, so the rows listed as `named` change neither which ask a precedent
+answers nor when it is served. They decide whether it is stored as a row of the window
+does: no answer is stored as a precedent when one of them is outside the scopes its key was
+hashed from ([labels](labels.md#reading-labelled-rows)). A `user_id` erasure and
+`memory.redact` delete the precedent by one of their keys, and a `namespace` erasure by a
+namespace one of them is stored in.
 
 A response cached outside a settled window lists no key (`window_keys` is empty): a call of
 `memory.ask` that prints no memory row and is sent before its window is settled (the
