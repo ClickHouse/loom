@@ -3114,11 +3114,14 @@ async def _tombstone_superseded(rows: Sequence[MemoryRow], op: str) -> None:
 
 
 @contextmanager
-def _unserved_apart() -> Iterator[None]:
-    """The block as `remove_unserved` runs its work: inside a request, private work under
-    the op's name with copies of the request's memos, whose log lines are logged once it
-    ends from no request (`private_work` with `logs_apart`); outside one, as written. Its
-    notes never reach a `degraded`."""
+def unserved_apart() -> Iterator[None]:
+    """The block as `remove_unserved` runs its work, for work over rows the request is not
+    served that the same call over none of them never runs (the end of what a hidden
+    document left at an address a write lands on, the retirement of its held rows): inside
+    a request, private work under the op's name with copies of the request's memos, whose
+    log lines are logged once it ends from no request (`private_work` with `logs_apart`);
+    outside one, or inside other private work, as written. Its notes never reach a
+    `degraded`. A label scope the work decides by is built before it."""
     with degradations.scoped():
         if codes_only() or not request_work.in_request():
             yield
@@ -3163,7 +3166,7 @@ async def remove_unserved(
     if not count:
         return
     try:
-        with _unserved_apart():
+        with unserved_apart():
             await work()
     except Exception as e:  # noqa: BLE001 — the caller's own work stands; the rows stay
         said = left() if callable(left) else left

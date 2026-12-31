@@ -1814,8 +1814,10 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # not read marks nothing of the request.
         ("server/knowledge/app/link_targets.py", "_held_check", never),
         # A worker registration the op's gate admitted the caller to read: list and
-        # inspect show it either way; this picks whether its binding is shown.
-        ("server/knowledge/app/sources.py", "_role", never),
+        # inspect show it either way; this picks whether its binding is shown. A list's
+        # own admin check (`list_admin`) marks an unread grant: it decides the fields only
+        # an admin is shown, `held_now` among them.
+        ("server/knowledge/app/sources.py", "_role", cond),
         # A document is served either way; this picks what a writer reads of its drafts:
         # the other authors' drafts, the marks an open draft clears and what publishing
         # the named draft does. An unread writer check marks where it alone withholds the
