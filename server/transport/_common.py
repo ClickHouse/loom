@@ -627,8 +627,9 @@ def begin_call() -> None:
     """`begin_request` for one MCP entry, and the request-scoped state a batch would carry
     over: it runs its entries in one task, so the previous entry's hint, traffic class,
     consumer, runs, budget shape, source, read scope and request tag would otherwise ride
-    every later row, audit row and statement, and the memory keys an ask published every
-    later cached model response. Each HTTP request runs in its own context.
+    every later row, audit row and statement. An entry also starts with no memory keys
+    published, so a model response it caches lists the keys of its own entry alone. Each
+    HTTP request runs in its own context.
 
     `mcp._dispatch_batch` calls it as each entry starts, so the entry's screen, rate
     charge and routing run clean; `mcp._dispatch_request` for each message it serves,
@@ -664,7 +665,7 @@ def begin_call() -> None:
     set_claim_stamped(False)
     note_budget_shape("")
     source_context.note("")
-    # A cached model response lists the keys its own entry published, or none.
+    # A cached model response lists the memory keys its own entry published, or none.
     set_window_keys(())
     # The gate binds a call's own scope; a row filed with none takes the token's alone.
     clear_request_read_filters()
