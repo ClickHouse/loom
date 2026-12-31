@@ -1716,18 +1716,20 @@ class KnowledgeSourceRevocation(BaseModel):
     removed: int = Field(
         default=0,
         description="Copies removed: purged and deferred, once the purge is done; 0 before, "
-        "and for a source whose copies are in a mirror to anyone but an admin of the namespace.",
+        "and to anyone but an admin of the namespace for a source whose copies are in a "
+        "mirror or the caller's labels may hide.",
     )
     purged: int = Field(
         default=0,
-        description="Copies purged for good, once the purge is done; 0 before, and for a "
-        "source whose copies are in a mirror to anyone but an admin of the namespace.",
+        description="Copies purged for good, once the purge is done; 0 before, and to anyone "
+        "but an admin of the namespace for a source whose copies are in a mirror or the "
+        "caller's labels may hide.",
     )
     deferred: int = Field(
         default=0,
         description="Copies a legal hold keeps, each purged once its holds are released, "
-        "once the purge is done; 0 before, and for a source whose copies are in a mirror to "
-        "anyone but an admin of the namespace.",
+        "once the purge is done; 0 before, and to anyone but an admin of the namespace for a "
+        "source whose copies are in a mirror or the caller's labels may hide.",
     )
     hold_ids: list[str] | None = Field(
         default=None,
@@ -1954,7 +1956,9 @@ class KnowledgeSourceRevalidation(BaseModel):
 
 class KnowledgeSourceSync(BaseModel):
     """A source's sync state: the request waiting for the worker, and what its last
-    pass over the source did."""
+    pass over the source did. Of a source assigned to a worker subject whose copies live
+    in the namespace, a caller whose labels may hide one of them is shown none of the last
+    turn's counts and no held file, as for a source whose copies are in a mirror."""
 
     # When `knowledge.source.sync_now` or an update asked for a sync pass that has not
     # finished yet, ISO UTC; '' = none waiting. The request worker starts the sync pass of
@@ -2914,8 +2918,9 @@ class KnowledgeSourceTableContract(BaseModel):
 # call (a namespace source's pause, a resume of a native source).
 _COPIES = (
     "What the call does to the source's stored copies: a worker source's `kept`, "
-    "`retiring`, `expiring` or `none`; `withheld_after_acl_bound` for the pause of a "
-    "mirrored source Loom syncs itself (shared, connected or crawl), whose copies are "
+    "`retiring`, `expiring` or `none`, of an assigned source's copies in the namespace "
+    "judged by those the caller's labels let it read; `withheld_after_acl_bound` for the "
+    "pause of a mirrored source Loom syncs itself (shared, connected or crawl), whose copies are "
     "withheld once its last listing is older than knowledge_source_acl_stale_seconds; "
     "`purging` for the removal of a rolling source, whose copies the removal queued for "
     "deletion for good; '' for any other call."
@@ -5950,15 +5955,17 @@ class KnowledgeSourceRemoveOutput(BaseModel):
     name: str
     # Live documents still to go that the call did not remove or retire itself: a
     # namespace source's with `delete_documents` (zero without it), and an assigned
-    # source's copies; always zero for a mirrored source because its counts are withheld.
-    # That includes a worker source in a mirror.
+    # source's copies; always zero for a mirrored source because its counts are withheld,
+    # and for an assigned source whose copies the caller's labels may hide. That includes a
+    # worker source in a mirror.
     documents_pending: int = 0
     # With `delete_documents`: the source's live documents a legal hold preserves. They
     # stay until the hold is released, then are removed. Zero without it.
     documents_on_hold: int = 0
     copies: str = Field(default="", description=_COPIES)
-    # True when a removal for good of a mirrored source's documents answers no count: a
-    # mirror's counts are withheld, and the change row keeps it.
+    # True when a removal for good answers no count: of a mirrored source's documents,
+    # whose counts are withheld, and of an assigned source's whose copies the caller's
+    # labels may hide. The change row keeps it.
     documents_withheld: bool = False
     # With `delete_documents`: the source's change that records the removal, with its
     # reason, requester and the copies it found. '' without it.
@@ -6515,7 +6522,9 @@ class KnowledgeSourceWorkerAssignPreviewOutput(AudienceEcho):
         "reader of the namespace then reads the copies); '' for no switch.",
     )
     copies: int = Field(
-        0, description="With a switch: the source's live copies now, where they live now."
+        0,
+        description="With a switch: the source's live copies now, where they live now; in the "
+        "namespace, those the caller's labels let it read.",
     )
     access_stale: int = Field(
         0,

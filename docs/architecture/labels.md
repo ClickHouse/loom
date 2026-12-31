@@ -1208,10 +1208,33 @@ out, as every other read of the source answers it missing, and while the removal
 read so is every copy that carries one the caller does not hold. The count still reads the
 source's key range whole, so the request holds its figures back by that scope before the
 first count statement, and by the org check where the scope leaves nothing out. A count
-with no scope decides what happens to the copies, a retirement, a worker turn's room or a
-switch's preview, and counts every copy; it holds by the org check. A mirror's copies carry
-no label column (`source_worker_turns.upload_label`), and `count_stale_lists` runs as
-private work inside a request, which counts none of its statements.
+with no scope decides what happens to the copies, a retirement or a worker turn's room, and
+counts every copy; it holds by the org check. A mirror's copies carry no label column
+(`source_worker_turns.upload_label`), and `count_stale_lists` runs as private work inside a
+request, which counts none of its statements.
+
+The other answers about such a source's copies follow the caller's scope too. `copies` of
+`knowledge.source.remove` and of a pause in `knowledge.source.update`, and the `copies` of
+a switch preview, count the copies the caller is served (`sources.served_copies`), so a
+removal whose every copy is hidden from its caller answers `none` and still retires them.
+What a turn or a purge counted, it counted once for every copy, and no statement can count
+it again for one caller: the sync block's turn counts and held puts, the listing progress,
+write rate and last good passes (`source_passes.counts_shown_to`) and a revocation's
+counts. They go only to a caller whose scope of the namespace leaves none of its rows out
+(`source_passes.every_copy_served`, `LabelScope.leaves_out`), so it holds every removal
+entry a copy can carry, and to anyone else as for a mirrored assignment: zeros, empty lists
+and `progress.scope` `admitted`, as every caller is answered them while the removals cannot
+be read. The scope decides before any read, from the removal summary, and reads no copy;
+the request loads it once, and only where the namespace holds such a source. A namespace
+admin still reads a revocation's counts, which the purge's receipt in the audit log holds.
+A removal answers such a caller `documents_pending` 0 and, for good, `documents_withheld`,
+so its audit row records no count, as for a mirror. The mail of a removal for good goes to
+the namespace's administrators, none of whose scopes the request holds: it withholds an
+assigned source's counts wherever the org may hold a labelled row
+(`label_scope.may_hold_labelled_rows`). The collection-wide acknowledgement still counts
+every copy a stored assignment holds (`collection_wide_ack.exposure_of`): the count is part
+of the acknowledgement's hash and of the summary it stores, which one admin previews and
+another may confirm, so it does not depend on who asks.
 
 The org-wide read of an id's holders takes every namespace's heads of the id, a kept
 version's and those of a namespace the caller cannot reach too: `reads.live_heads` with no

@@ -334,8 +334,10 @@ listing, the write rate and the counts of the last good passes of a source with 
 connection or assigned to a worker subject whose copies every reader of the namespace
 reads. Any other source's counts describe copies only some readers may read: every caller
 gets `scope: admitted` with only the documents they may read, which the catalogue counts
-from its card. A source's last good passes go only to a caller shown its `sync` block,
-read from the passes of the last seven days
+from its card. So does a caller whose label scope may hide a copy of an assigned source,
+which carries its upload's label (`source_passes.counts_shown_to`,
+[labels](labels.md#reading-labelled-rows)). A source's last good passes go only to a
+caller shown its `sync` block, read from the passes of the last seven days
 ([coverage](../features/knowledge.md#coverage-passes-and-backfill-progress)).
 
 ### What Loom has not read
@@ -1514,16 +1516,18 @@ it, and a trust never makes an agent's namespace over a name that holds an activ
 which counts as a namespace in use.
 
 Only the subject that assigned a source changes it, an org administrator included. That
-subject sends the assignment again from the API, with `loom knowledge source assign`,
-or with **Edit assignment** on the dashboard's Sources list, which edits the items and
+subject sends the assignment again from the API, with `loom knowledge source assign`, or
+with **Edit assignment** on the dashboard's Sources list, which edits the items and
 `max_documents` and saves only an assignment the preview answered.
-`knowledge.source.list` and `inspect` show it to every reader of the namespace, since
-it holds no private detail: its `kind`, `credential_mode`, `access`, `items`,
+`knowledge.source.list` and `inspect` show it to every reader of the namespace, since it
+holds no private detail: its `kind`, `credential_mode`, `access`, `items`,
 `worker_subject`, `reader`, `max_documents`, `managed_by` (the subject that assigned it)
-and its `sync`. `add`, `update`, `check`, `rotate`, the push ops and the sealed
-registration's ops refuse it as they refuse any worker source. An assignment names no
-owner, so no owner's deletion can have removed it: no restore check counts it, and a
-restore leaves it as the backup held it.
+and its `sync`. A copy carries its upload's label, so a reader whose label scope of the
+namespace may hide one is shown none of the turn's counts or held puts in `sync`, as for
+a mirrored assignment ([labels](labels.md#reading-labelled-rows)). `add`, `update`,
+`check`, `rotate`, the push ops and the sealed registration's ops refuse it as they
+refuse any worker source. An assignment names no owner, so no owner's deletion can have
+removed it: no restore check counts it, and a restore leaves it as the backup held it.
 
 ### A worker subject's turn
 
@@ -2028,8 +2032,8 @@ recorded under, the suite, its revision and what its results say. The entry is b
 from the refusal as the server holds it, so it carries the state and the counts
 whatever the caller was served. `knowledge.source.list` and `inspect` serve the record
 as `sync.checks_held` (the first 20 by address) and `sync.checks_held_total`, to every
-reader of the namespace; a token narrowed below the namespace reads no state and no
-counts.
+reader of the namespace but one whose label scope may hide a copy of the source; a token
+narrowed below the namespace reads no state and no counts.
 
 - **The key.** An entry is keyed by the 64 hex characters that end the copy's address.
   It holds no document id and no upstream revision, each of which may be 2,048 bytes:

@@ -29584,6 +29584,28 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       rollback needs no step. `tests/unit/test_source_copy_counts_labels.py` checks N's
       side; the mixed-version gate does not check this rule.
 
+1138. **A namespace assignment's turn counts go only to a caller its labels serve every
+      copy, and its copy counts count the copies the caller reads** (no migration, no
+      setting, no stored form, no wire field; `source_passes.counts_shown_to`,
+      `source_passes.every_copy_served`, `sources.served_copies`). Of a source assigned to
+      a worker subject whose copies live in the namespace, N withholds from a caller whose
+      scope of the namespace may leave a copy out, or whose org's removals cannot be read,
+      the last turn's counts and held files in `sync`, the progress counts and rate, the
+      last good passes and, but to an admin of the namespace, the revocation's `removed`,
+      `purged` and `deferred`, as it does for a mirrored source. It judges the `copies` of
+      `knowledge.source.remove` and of a pause, and counts a switch preview's `copies`,
+      over the copies the caller's labels let it read. A removal for good answers such a
+      caller `documents_pending` 0 and `documents_withheld`, and in an org that may hold a
+      labelled row the admins' mail about an assigned source's removal names no count. N-1
+      shows every count to every reader and counts every live copy. While both builds
+      serve, the same source can show a caller its counts from N-1 and withhold them from
+      N, and a pause or a removal can answer `expiring` or `retiring` from N-1 where N
+      answers `none`; the dashboard and the CLI show whichever build answered. Both builds
+      write the same change rows and do the same to the copies; the audit row of such a
+      caller's removal for good records no `documents_pending` from N. A rollback needs no
+      step. `tests/unit/test_source_turn_counts_labels.py` checks N's side; the
+      mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

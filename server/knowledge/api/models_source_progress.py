@@ -40,7 +40,8 @@ class KnowledgeSourceProgress(BaseModel):
         description="`all`: the listing's own figures, of a source with a shared connection or "
         "assigned to a worker subject whose copies every reader of the namespace reads; "
         "`admitted`: of any other source (mirrored, connected, crawl or a source worker's "
-        "registration), only the documents the caller may read, and every other figure null.",
+        "registration), and of an assigned one whose copies the caller's labels may hide, "
+        "only the documents the caller may read, and every other figure null.",
     )
     pages_listed: int | None = Field(
         None,
