@@ -387,6 +387,9 @@ async def test_access_sets_of_an_observed_source_admit_only_a_named_fresh_presen
             ),
             False,
         ),
+        # An operator's own sign-in session of its org `ops`, reading acme's collection
+        # through a platform grant: it presents only in `ops`.
+        (_session("y@example.com", org="ops", roles=(Role.VIEWER, Role.PLATFORM_ADMIN)), False),
     ],
 )
 async def test_only_a_person_who_could_present_is_told_to_connect(world, auth, told):
@@ -394,6 +397,14 @@ async def test_only_a_person_who_could_present_is_told_to_connect(world, auth, t
     plan = await app.prepare("acme", ["docs"])
     expected = [app.ObservedSource("docs", "team-wiki", "notion")] if told else []
     assert plan.unpresented() == expected
+
+
+def test_a_person_could_present_only_in_their_own_org(world):
+    """Fails when `could_present` reads no org: `knowledge.source.presenter_set` takes its
+    person in the token's own org alone, so a person in another org cannot present."""
+    person = _session("y@example.com")
+    assert app.could_present(person, "acme")
+    assert not app.could_present(person, "beta")
 
 
 @pytest.mark.parametrize(
