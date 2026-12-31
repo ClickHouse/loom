@@ -117,9 +117,13 @@ def nearest_pairs(
             top = np.argpartition(s, n - kk, axis=1)[:, -kk:]
             r, t = np.nonzero(np.take_along_axis(s, top, axis=1) >= floor)
             c = top[r, t]
-        for i, j, score in zip(idx[r].tolist(), c.tolist(), s[r, c].tolist(), strict=True):
+        # The matrix product can sum in a different order for different block sizes.
+        # Score the selected pairs row by row before their scores order verification.
+        query_rows = idx[r]
+        scores = np.einsum("ij,ij->i", x[query_rows], x[c])
+        for i, j, score in zip(query_rows.tolist(), c.tolist(), scores.tolist(), strict=True):
             pair = (i, j) if i < j else (j, i)
-            if score > out.get(pair, -3.0):
+            if score >= floor and score > out.get(pair, -3.0):
                 out[pair] = score
     return out
 
