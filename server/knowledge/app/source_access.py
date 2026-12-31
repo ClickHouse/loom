@@ -1325,9 +1325,11 @@ async def _bot_admits(
     from server.auth import bot_flags
 
     mapped = principals_mapped(reads_as, (await bot_flags.for_subject(org, bot)).reads_as)
-    # Only a mapped email the list names can admit: the others are never looked up.
+    # Only a mapped email the list names can admit, but every mapped email is looked up,
+    # as a plan's are (`_prepare`): a lookup that fails marks the answer by the mapping
+    # alone, never by what the list names.
     named = mapped.emails.intersection(access.emails)
-    emails = named - await persons_among(org, named)
+    emails = named - await persons_among(org, mapped.emails)
     wanted = {(*key, g) for g in access.groups if g in mapped.groups and bound_s > 0}
     rows = (
         (await org_groups(org, sorted(wanted), declared, frozenset(), capped=False))[0]

@@ -44,7 +44,7 @@ def note_answered_unverified() -> None:
     the request's work bag, which the tasks a handler gathers share, rather
     than in a ContextVar they would copy, and told to the `noting_unverified`
     read running; inside one `apart`, told to that read alone. Under private work,
-    which hides the bag, only a block that keeps the mark carries it to the request
+    which hides the bag, a block that keeps the mark carries it to the request
     (`keeping_unverified`)."""
     if _told_apart():
         return

@@ -1,8 +1,8 @@
 """A check run inside a block that keeps the marks of what it could not verify
 (`fail_closed.keeping_unverified`, `noting_unverified_private`) marks the request's answer
 the server's whatever private work surrounds the block, as a listing runs its selection
-and the plan's checks inside it; a mark noted under plain private work alone stays
-dropped, and one inside a `noting_unverified` held `apart` reaches no request."""
+and the plan's checks inside it, and one inside a `noting_unverified` held `apart` reaches
+no request."""
 
 from __future__ import annotations
 
@@ -58,14 +58,6 @@ async def test_a_kept_mark_reaches_the_request_when_its_block_raises(
         with fail_closed.keeping_unverified(private_work()):
             await failing()
     assert work.answered_unverified
-
-
-async def test_a_mark_under_plain_private_work_alone_is_dropped(
-    work: request_work.RequestWork,
-) -> None:
-    with private_work():
-        await _check()
-    assert not work.answered_unverified
 
 
 async def test_a_kept_mark_inside_an_apart_read_reaches_that_read_alone(

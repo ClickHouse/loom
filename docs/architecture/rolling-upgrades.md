@@ -30997,11 +30997,15 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       could not verify, and a failed read of a search's replacers. So a listing, a dry
       run's sample of a mirrored source, a search and its render under a plan that binds a
       mirror count such a request as the server's failure in its ledger row's
-      `status_class`, and a later check of the request that refuses on that mark refuses.
-      N-1 drops the mark inside that private work and counts the request as answered.
-      Both builds answer the same body and write the same rows, so while both serve, only
-      the ledger rows and the SLOs that read them differ by the replica. A rollback needs
-      no step. `tests/unit/test_fail_closed_private_work.py`,
+      `status_class` (the deployment's event views). Those requests are marked as a
+      mirror's, so the SLOs leave them out; a plan prepared only to count the copies a
+      per-item scope that serves no item leaves out does not mark the request, so where
+      nothing else marks it the failure counts in the SLOs too. N's fresh re-read of a copy for a bot looks up every
+      user the bot's mapping names, where N-1 looks up only those the copy's list names;
+      both admit the same copies. N-1 drops the mark inside that private work and counts
+      the request as answered. Both builds answer the same body and write the same rows,
+      so while both serve, only the ledger rows differ by the replica. A rollback needs no
+      step. `tests/unit/test_fail_closed_private_work.py`,
       `tests/unit/test_readplan_mapped.py` and `tests/unit/test_links_read_replaces.py`
       check N's side; the mixed-version gate does not check this rule.
 

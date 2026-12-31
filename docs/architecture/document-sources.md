@@ -5083,13 +5083,15 @@ time; an address it cannot resolve to one account counts as a person, and a dire
 cannot read refuses the call. A target the source already maps is not read again, so a
 change that only removes targets reads no directory. A target that becomes a person
 after it was mapped admits nothing: the read path drops each mapped email
-`reader_identity.persons_among` answers, on a fresh read of a copy only for the mapped
-emails its list names. Its `check_persons` keeps each answer per process for
+`reader_identity.persons_among` answers, and a fresh read of a copy looks up every mapped
+email as a plan does, whatever its list names. Its `check_persons` keeps each answer per
+process for
 `LOOM_GRANT_CACHE_TTL_SECONDS` under the org's alias generation, which a link, an unlink
 or an alias change bumps; the write path's `refused_persons` reads uncached. A failed
 lookup admits nothing and is not cached, but is not taken for a person: `check_persons`
 answers it apart, and the read counts as the server's failure in the request's ledger row
-whatever [private work](live-broker.md#private-work) runs the plan's check.
+(the deployment's event views) whatever [private work](live-broker.md#private-work) runs
+the plan's check.
 `knowledge.source.inspect` lists the targets Loom knows as persons in
 `reads_as_person` and those it could not look up in `reads_as_unchecked`, and the
 source's details in the dashboard mark both.
