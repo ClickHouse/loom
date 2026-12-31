@@ -34790,7 +34790,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_draft_author_label.py` checks N's side; the mixed-version gate does
       not check this rule.
 
-1298. **A user or person erasure folds the spellings it binds as it folds the stored name it
+1320. **A user or person erasure folds the spellings it binds as it folds the stored name it
       compares them with** (no migration, setting, stored form or wire field;
       `ch_params.folded_names`, `ch_params.spelled`, `ch_params.spelled_in`). Wherever a
       step or the census compares a stored id or principal folded with `lowerUTF8` with the
