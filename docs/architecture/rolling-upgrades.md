@@ -34190,7 +34190,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       needs no step. `tests/unit/test_me_sharing_summary.py` checks N's side; the
       mixed-version gate does not check this rule.
 
-1296. **The worklist's walk and `memory.health`'s `upstream_edges` take no edge out of a
+1300. **The worklist's walk and `memory.health`'s `upstream_edges` take no edge out of a
       key whose rows the caller cannot read** (no migration, no setting, no stored form,
       no wire field; `operator_edges.any_counted_edge`, `window_end`,
       `counted_edge_window`, `edges_into`, `upstream_worklist._check_bound`). Where a row
