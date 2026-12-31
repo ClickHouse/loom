@@ -1135,8 +1135,9 @@ async def _speaker_people_fields(client: _SettingsRecorder) -> None:
 
 async def _speaker_kept_decisions(client: _SettingsRecorder) -> None:
     """The reads that decide what a person erasure changes on a decision it keeps: the
-    stored records it judges by, the records it rewrites, the active record and the edges
-    a version stamp left, the memory ids of the scrubbed memory versions and the version
+    writers at its key and their rows, whose review leases its writes hold, the stored
+    records it judges by, the records it rewrites, the active record and the edges a
+    version stamp left, the memory ids of the scrubbed memory versions and the version
     each redacts, the proposals still stored, and the live rows holding the person's
     people tags and their heads."""
     key = ("docs", "notes", "-", "-", "decision-2")
@@ -1158,8 +1159,15 @@ async def _speaker_kept_decisions(client: _SettingsRecorder) -> None:
     async def redact_version(*_a: Any, **_kw: Any) -> Any:
         return SimpleNamespace(refused_head=False)
 
+    @asynccontextmanager
+    async def review_lease(*_a: Any, **_kw: Any) -> AsyncIterator[None]:
+        yield
+
     person = HashedPerson("acme", frozenset(), frozenset(), frozenset())
     with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(speaker_decisions, "review_lease", review_lease)
+        async with speaker_decisions.rewrite_lease("acme", key):
+            pass
         patch.setattr(speaker_decisions.store, "stamp_versions", stamp)
         patch.setattr(decision_purge_store, "version_ids", version_ids)
         patch.setattr(decision_purge_store, "tagged_heads", tagged_heads)
@@ -1176,6 +1184,7 @@ async def _speaker_kept_decisions(client: _SettingsRecorder) -> None:
         await speaker_decisions.delete_proposals("acme", key, ["p1"])
         await decision_purge.clear_people("acme", key, ("pk-1",))
     for sql in (
+        "SELECT agent, user_id, session_id, memory_key, maxIf(updated_at",
         "SELECT DISTINCT memory_key, identity_agent, user_id, session_id FROM loom.memory_records",
         "SELECT toString(record_id) AS rid",
         "SELECT DISTINCT namespace, agent, user_id, session_id, memory_key, version",

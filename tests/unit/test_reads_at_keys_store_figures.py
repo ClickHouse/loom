@@ -6,16 +6,17 @@ links of a key's memories (`evidence_support.key_support_count`) and at a past t
 (`past_time.scope_filled`, `heads_filled`, `ladder`, `holders_at`, `key_of_id`,
 `_authority_heads`), the upstream rule's ladder and change reads (`upstream_reads._ladder`,
 `pg_head_versions`, `changed_upstreams`), decision rows, records and run records
-(`records._in_scope`, `active_decision_records`, `_run_records`), working memory
-(`working_memory._block_rows`, `_render_rows`, `_pg_write`) and a knowledge write's pair
-(`source_claims.document_pair`). The rows and bytes such a read takes grow with a row at the
-key its caller is not served, so a request whose label scope reads a label column holds its
-store figures back (`request_work.withhold_store_parts_under`). Under the plain filter the
-request holds them back in an org that may hold a labelled row
-(`request_work.withhold_store_parts_in`): a table sorts by namespace name, so once the parts
-merge, a granule at the edge of a namespace's rows can hold rows of a derived shadow sorted
-beside it, which a read at any key there reads too. A read or a write that takes the rows
-whatever its caller reads, both names among them, holds them back in such an org as well.
+(`records._in_scope`, `active_decision_records`, `decision_record_versions`,
+`_run_records`), working memory (`working_memory._block_rows`, `_render_rows`, `_pg_write`)
+and a knowledge write's pair (`source_claims.document_pair`). The rows and bytes such a read
+takes grow with a row at the key its caller is not served, so a request whose label scope
+reads a label column holds its store figures back
+(`request_work.withhold_store_parts_under`). Under the plain filter the request holds them
+back in an org that may hold a labelled row (`request_work.withhold_store_parts_in`): a
+table sorts by namespace name, so once the parts merge, a granule at the edge of a
+namespace's rows can hold rows of a derived shadow sorted beside it, which a read at any key
+there reads too. A read or a write that takes the rows whatever its caller reads, both names
+among them, holds them back in such an org as well.
 
 A defect these fail on: any of these reads whose request keeps its `ch` or `pg` figures
 under a scope that reads a label set of the shadow or leaves rows of the namespace out by
@@ -167,6 +168,9 @@ SERVED: dict[str, Read] = {
     ),
     "records active_decision_records": lambda ch: records.active_decision_records(
         ORG, NS, [DECISION_KEY], ch=ch
+    ),
+    "records decision_record_versions": lambda ch: records.decision_record_versions(
+        ORG, NS, [(DECISION_KEY, MID)], ch=ch
     ),
     "records run_decision_keys": lambda ch: records.run_decision_keys(
         ORG, NS, ["run"], per_run=5, ch=ch

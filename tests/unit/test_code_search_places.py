@@ -391,6 +391,125 @@ def _quota_places(source: str, *, preface: str = "") -> list[dict[str, Any]]:
     return [quota, *[_unit(f"other{i}.py", notes) for i in range(4)]]
 
 
+def test_short_python_logic_can_fit_after_a_long_docstring() -> None:
+    source = (
+        "def apply_quota(request):\n"
+        '    """Limits.\n' + "    Usage examples and exceptions.\n" * 24 + '    """\n'
+        "    available = request.quota\n"
+        "    if available is None:\n"
+        "        return False\n"
+        "    used = request.count\n"
+        "    extra = request.extra\n"
+        "    allowed = available - used\n"
+        "    if extra > 0:\n"
+        "        allowed += extra\n"
+        "    if allowed <= 0:\n"
+        "        return False\n"
+        "    return True\n"
+    )
+    args = {"query": "How does apply_quota use the quota on a request?"}
+    rows = _quota_places(source, preface="Limits.\n")
+    ordinary = _served({**args, "token_budget": 0}, rows)["results"]
+    places = _served(args, rows)["results"]
+    lines = places[0]["lines"]
+    assert lines[-11:] == [f"{i}: {text}" for i, text in enumerate(source.splitlines()[27:], 37)]
+    assert len(lines) <= 14
+    assert estimate_json_tokens(places) <= estimate_json_tokens(ordinary)
+
+
+def test_docstring_matches_stay_when_the_complete_body_would_displace_them() -> None:
+    source = (
+        "def apply_quota(request):\n"
+        '    """\n'
+        "    incoming byte quota: the size of a request.\n"
+        "    outgoing byte quota: the size of a response.\n" + "    Examples.\n" * 24 + '    """\n'
+        "    quota = request.size\n" + "    quota -= 1\n" * 11 + "    return quota\n"
+    )
+    args = {"query": "How does apply_quota handle incoming byte quota and outgoing byte quota?"}
+    lines = _served(args, _quota_places(source))["results"][0]["lines"]
+    assert "12:     incoming byte quota: the size of a request." in lines
+    assert "13:     outgoing byte quota: the size of a response." in lines
+
+
+def test_an_explanation_visible_beside_a_matching_line_stays() -> None:
+    source = (
+        "def apply_quota(request):\n"
+        '    """\n' + "    Examples.\n" * 24 + "    A zero quota means that\n"
+        "    the account has no limit.\n"
+        '    """\n'
+        "    quota = request.quota\n"
+        "    if not quota:\n"
+        "        return None\n" + "    quota -= 1\n" * 9 + "    return quota\n"
+    )
+    args = {"query": "How does apply_quota treat a zero quota on a request?"}
+    lines = _served(args, _quota_places(source))["results"][0]["lines"]
+    assert "36:     A zero quota means that" in lines
+    assert "37:     the account has no limit." in lines
+
+
+def test_the_end_of_a_multiline_signature_can_carry_the_only_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "code_search_places_source_max_lines", 6)
+    source = (
+        "def apply_quota(request,\n"
+        "                reset=False):\n"
+        '    """Apply a limit."""\n'
+        "    quota = request.quota\n"
+        "    if reset:\n"
+        "        quota = 1\n"
+        "    quota -= request.count\n"
+        "    return quota\n"
+    )
+    args = {"query": "How does apply_quota handle quota reset on a request?"}
+    lines = _served(args, _quota_places(source))["results"][0]["lines"]
+    assert "11:                 reset=False):" in lines
+
+
+@pytest.mark.parametrize(
+    ("signature", "question", "explicit"),
+    [
+        ("def send(value=0, *, mode=False):", "send(value=1, mode=True)", True),
+        ("def send(value=0, *, mode=False):", "send(value=1)", False),
+        ("def send(value=0):", "send(value=1) then send()", False),
+        ("def send(value=0):", "send(make()) then send(value=1)", False),
+        ("def send(value=0):", "How does send(value=1) differ from the default?", False),
+        ("def send(value=0):", "send(value=)", False),
+        ("def send(value=0):", 'send(name="value=1")', False),
+        ("@cached\ndef send(value):", "send(value=1)", False),
+    ],
+)
+def test_signatures_with_omitted_defaults_stay(
+    signature: str, question: str, explicit: bool
+) -> None:
+    assert code_place_source._defaults_supplied(signature, question) is explicit
+
+
+def test_a_short_block_can_replace_a_signature_only_when_the_default_is_supplied(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "code_search_places_source_max_lines", 6)
+    source = (
+        "def apply_quota(request, reset=False):\n"
+        '    """Check the limit.\n' + "    Notes.\n" * 12 + '    """\n'
+        "    quota = request.quota\n"
+        "    if reset:\n"
+        "        quota = 1\n"
+        "    if quota:\n"
+        "        return True\n"
+        "    return False\n"
+    )
+    rows = _quota_places(source)
+    implicit = _served({"query": "How does apply_quota reset the quota?"}, rows)["results"]
+    explicit = _served(
+        {"query": "How does apply_quota(request, reset=True) handle the quota?"}, rows
+    )["results"]
+    assert implicit[0]["lines"][0] == "10: def apply_quota(request, reset=False):"
+    assert explicit[0]["lines"] == [
+        f"{n}: {text}" for n, text in enumerate(source.splitlines()[-6:], 25)
+    ]
+
+
 def test_a_named_behavior_gets_source_within_the_cost_of_ordinary_places() -> None:
     source = "def apply_quota(request):\n    if request.quota <= 0:\n        return False\n    return True\n"
     rows = _quota_places(source, preface="Apply the quota to a request.\n")

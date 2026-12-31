@@ -2586,12 +2586,14 @@ a viewer gets the kind in `not_listed` with `cause: role`.
 
 Each version is one entry: `target_kind` is `extractor`, `target_key` and `ref` are
 `<source>/<id>@<version>`, `agent` is `-` and `revision` is the version. `state` says why
-it waits: `too_few_labels`, `below_floor`, or `undecided` when it has enough labels and
-neither passes nor falls below the floor. `label` names the source, the extractor and the
-correct labels that would promote it, or says that no number would and the rule must
-change. `waiting_since` is when the source's profile was last applied, or when the source
-was added for a profile never applied. The entries are ordered by source and extractor;
-`total` is exact and `capped` is never set.
+it waits, the version's verdict: `below_floor`, or `undecided` when it has too few labels
+or neither passes nor falls below the floor. `label` names the source and the extractor
+and what settles the version, or says that no number of correct labels would at this
+floor. Neither answers a count of the version's labels, which would count samples an admin
+may not read: an admin's own counts are on Review queue → Link audits. `waiting_since` is
+when the source's profile was last applied, or when the source was added for a profile
+never applied. The entries are ordered by source and extractor; `total` is exact and
+`capped` is never set.
 
 A version leaves the kind when its labels pass it (`settle_op: knowledge.links.audit`,
 `settle_role: admin`), labelled on the dashboard's Review queue → Link audits, or when the
@@ -2760,7 +2762,9 @@ The kind is listed to a writer of the namespace (`listing_role: writer`), by the
 corrections, and a writer the ones that writer's own principal opened. A writer whose
 call names no principal, or whose principal is spelled as a pipeline's actor, gets a
 total of 0. A viewer gets the kind in `not_listed` with `cause: role`, and learns neither
-a correction nor a count.
+a correction nor a count. A writer's read counts in no figure of the request, since it
+reads other people's corrections too
+([who reads a correction](../architecture/corrections.md#who-reads-a-correction)).
 
 Each one is an entry: `target_kind` is `correction`, `target_key` and `ref` the
 correction's id, `agent` `-` and `revision` null. `state` is `interrupted` for a
