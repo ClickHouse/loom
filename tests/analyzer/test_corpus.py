@@ -474,6 +474,24 @@ async def test_every_combination_starts_from_an_empty_grant_cache() -> None:
     ]
 
 
+def test_a_label_case_puts_back_the_label_scope_it_installed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A label case installs its loader, and with it the check that every org may hold
+    labelled rows. Fails when the check outlives the case: every later case and test in
+    the process would read every org as one that may hold them, so their statements would
+    follow the order the cases and tests ran in."""
+    from server.core import label_scope
+    from tests.analyzer.cases import labels
+
+    monkeypatch.setattr(label_scope, "_loader", None)
+    monkeypatch.setattr(label_scope, "_labels_possible", None)
+    for form in (*labels.FORMS, "own"):
+        with labels._narrowed(form):
+            assert label_scope.installed()
+        assert (label_scope._loader, label_scope._labels_possible) == (None, None), form
+
+
 def test_shapes_file_is_in_written_form() -> None:
     """Sorted, one line per shape, the header `--write` puts there: a hand
     edit or a merge that duplicated or reordered lines shows here."""
