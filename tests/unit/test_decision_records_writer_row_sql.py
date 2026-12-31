@@ -49,7 +49,7 @@ ALICE, BOB, CAROL = ("bot", "alice", "-"), ("bot", "bob", "-"), ("bot", "carol",
 DAN, ERIN, FRANK = ("bot", "dan", "-"), ("bot", "erin", "-"), ("bot", "frank", "-")
 RECORD_COLUMNS = (
     "org, namespace, schema_name, memory_key, record_id, identity_agent, user_id, session_id, "
-    "status, version, record_json, reach_removed"
+    "status, version, record_json, reach_removed, tombstoned_at"
 )
 SCENARIO = "deploy window"
 TEXT = f'{{"scenario": "{SCENARIO}", "outcome": "ship on Friday"}}'
@@ -70,6 +70,10 @@ class _Row(NamedTuple):
 
 def _rid(n: int) -> str:
     return f"00000000-0000-0000-0000-{n:012d}"
+
+
+def _deleted(deleted: bool) -> str:
+    return "toDateTime('2000-01-01 00:00:00')" if deleted else "NULL"
 
 
 # Each key's one active record, written with no removal but Frank's.
@@ -112,20 +116,24 @@ def _record(
     writer: tuple[str, str, str],
     status: str = "active",
     removed: tuple[str, ...] = (),
+    *,
+    version: int = 0,
+    deleted: bool = False,
 ) -> str:
+    """Record `n`'s version `version` (else `n`)."""
     agent, user_id, session_id = writer
     return (
         f"('{ORG}', '{NS}', 'decision', '{key}', '{_rid(n)}', '{agent}', '{user_id}', "
-        f"'{session_id}', '{status}', {n}, '{TEXT}', {list(removed)!r})"
+        f"'{session_id}', '{status}', {version or n}, '{TEXT}', {list(removed)!r}, "
+        f"{_deleted(deleted)})"
     )
 
 
 def _row(r: _Row) -> str:
     agent, user_id, session_id = r.writer
-    deleted = "toDateTime('2000-01-01 00:00:00')" if r.deleted else "NULL"
     return (
         f"('{ORG}', '{NS}', '{agent}', '{user_id}', '{session_id}', '{r.key}', "
-        f"'{r.memory_type}', 'v', {r.version}, {deleted}, {list(r.removed)!r})"
+        f"'{r.memory_type}', 'v', {r.version}, {_deleted(r.deleted)}, {list(r.removed)!r})"
     )
 
 
@@ -296,20 +304,26 @@ async def test_the_search_records_leg_answers_as_it_would_without_the_hidden_row
 K = "decision:" + "a" * 16
 
 
-def _decision_setup() -> tuple[str, ...]:
-    record = _record(K, 1, ALICE)
-    rows = [_Row(K, ALICE, 1), _Row(K, ALICE, 2, (ENTRY,)), _Row(K, BOB, 1)]
+def _decision_setup(
+    versions: tuple[str, ...] = (_record(K, 1, ALICE),),
+    rows: tuple[_Row, ...] = (_Row(K, ALICE, 1), _Row(K, ALICE, 2, (ENTRY,)), _Row(K, BOB, 1)),
+) -> tuple[str, ...]:
+    """`K`'s record versions, in both record tables, and its rows."""
     return (
         ddl("memory_records"),
         ddl("memory_record_versions"),
         ddl("memory"),
-        f"INSERT INTO loom.memory_records ({RECORD_COLUMNS}) VALUES {record}",
-        f"INSERT INTO loom.memory_record_versions ({RECORD_COLUMNS}) VALUES {record}",
+        f"INSERT INTO loom.memory_records ({RECORD_COLUMNS}) VALUES {', '.join(versions)}",
+        f"INSERT INTO loom.memory_record_versions ({RECORD_COLUMNS}) VALUES {', '.join(versions)}",
         f"INSERT INTO loom.memory ({ROW_COLUMNS}) VALUES {', '.join(map(_row, rows))}",
     )
 
 
-async def _view(monkeypatch: pytest.MonkeyPatch, unheld: tuple[str, ...]) -> ReaderView:
+async def _view(
+    monkeypatch: pytest.MonkeyPatch,
+    unheld: tuple[str, ...],
+    setup: tuple[str, ...] = _decision_setup(),
+) -> ReaderView:
     """The decision at `K` as a reader of the whole namespace that holds the grant, and
     whose label condition does not hold `unheld`, is served it."""
     _reader(monkeypatch, unheld)
@@ -317,7 +331,7 @@ async def _view(monkeypatch: pytest.MonkeyPatch, unheld: tuple[str, ...]) -> Rea
     async def granted(org: str, namespace: str, role: Any) -> bool:
         return True
 
-    local = LocalCH(*_decision_setup())
+    local = LocalCH(*setup)
     monkeypatch.setattr(decision_targets, "row_in_scope", granted)
     monkeypatch.setattr(records, "_default_client", lambda: local)
     found = await decision_targets.reader_view(ORG, [(NS, K)], scope=WHOLE_NAMESPACE)
@@ -350,3 +364,19 @@ async def test_under_postgres_a_decision_whose_head_is_hidden_is_not_read_from_i
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_records, "kind_heads", kind_heads)
     assert await _view(monkeypatch, (ENTRY,)) == ReaderView(True)
+
+
+@needs_clickhouse
+async def test_a_decision_whose_records_are_all_closed_is_read_from_its_history(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A decision its writer deleted holds no active record: its record's newest version
+    is tombstoned, so the history's newest record is not active, and the view serves that
+    record's text to a reader its writer's row is served to, under a scope that leaves
+    other rows out too."""
+    closed = _decision_setup(
+        (_record(K, 1, ALICE), _record(K, 1, ALICE, version=2, deleted=True)),
+        (_Row(K, ALICE, 1), _Row(K, ALICE, 2, deleted=True)),
+    )
+    view = await _view(monkeypatch, (ENTRY,), closed)
+    assert (view.readable, view.scenario, view.stage) == (True, SCENARIO, "")

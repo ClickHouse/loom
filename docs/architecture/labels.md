@@ -370,7 +370,8 @@ version at the key, of any type and deleted or not, the request's label scope le
 The term is part of the record statement (`records.writer_hidden`), added only for a
 request whose scope leaves out rows of the namespace, where it reads the namespace's
 memory rows at the keys once more; the records leg, which names no key, reads every memory
-row under the names it reads. A decision's view in a knowledge read
+row under the names it reads within the search's agent, user and session bounds, which the
+writer's row of each record it serves passes. A decision's view in a knowledge read
 (`decision_targets.reader_view`) falls back to the key's record history only when the
 history's newest record is not active: an active one is a record the read of the active
 records left out. The record a decision key is judged by whoever reads
