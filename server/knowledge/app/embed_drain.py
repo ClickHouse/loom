@@ -34,18 +34,21 @@ opens. Each batch picks up to `content_embed_drain_batch_chunks` and:
    to its org's budget as it returns; an input the embedder refuses as too long is that
    chunk's alone, which stays lexical under that model (`_refuse`);
 3. returns each namespace's vectors in one `content_writer.submit_vectors` call, so a
-   chunk's vectors under both models of a switch land in one insert, then deletes that
-   namespace's settled queue rows, meters how many of them were its org's backlog (the org's
-   share of the drain, which a sync turn's backpressure reads, `content_sync`) and takes
-   back the count of each vector the writer dropped.
+   chunk's vectors under both models of a switch land in one insert unless an org's route
+   carries one of the two calls (below), then deletes that namespace's settled queue rows,
+   meters how many of them were its org's backlog (the org's share of the drain, which a
+   sync turn's backpressure reads, `content_sync`) and takes back the count of each vector
+   the writer dropped.
 
 The groups an org's embedding route carries go to the turn's route lane instead
-(docs/architecture/embedding-routes.md#route-lanes): the turn hands each to the lane as it
-picks it and keeps picking, the lane sends and lands it in parts of one route request, at
-most the route's concurrency at once, and the turn passes over an org while a route of it
-has no call free. A route's failure leaves that route's chunks queued and never ends the
-pass; a route call still running when the turn ends is cut, its chunks left queued, and
-what the part's earlier calls brought back still lands.
+(docs/architecture/embedding-routes.md#route-lanes), a group by namespace and route role:
+a chunk whose two models go through two routes, or a route and the deployment's embedder,
+is sent and lands once in each group. The turn hands each group to the lane as it picks it
+and keeps picking, the lane sends and lands it in parts of one request of its route, at
+most the route's concurrency at once, and the turn passes over an org while the route its
+next chunk goes to has no call free. A route's failure leaves that route's chunks queued
+and never ends the pass; a route call still running when the turn ends is cut, its chunks
+left queued, and what the part's earlier calls brought back still lands.
 
 An embedder that fails ends the pass once what it already sent has landed: the rest stays
 queued, the queue grows while it is down and drains once it answers. A writer that fails
@@ -63,7 +66,7 @@ import time
 import zlib
 from collections import Counter, defaultdict
 from collections.abc import Callable, Collection, Coroutine, Iterable, Mapping, Sequence
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from functools import partial
 from typing import Any, Final
@@ -329,21 +332,29 @@ class _Lane:
     width: dict[tuple[str, str], int] = field(default_factory=dict)
     # Parts handed and not done, by route.
     queued: Counter[tuple[str, str]] = field(default_factory=Counter)
+    # The role of the route each model's calls were handed to.
+    roles: dict[str, str] = field(default_factory=dict)
     tasks: list[asyncio.Task[None]] = field(default_factory=list)
     # The first error a part raised.
     error: Exception | None = None
     freed: asyncio.Event = field(default_factory=asyncio.Event)
 
-    def full(self, org: str) -> bool:
-        """Whether a route of `org` has no call free for another part."""
-        return any(n >= self.width[key] for key, n in self.queued.items() if key[0] == org)
+    def full(self, org: str, models: Iterable[str]) -> bool:
+        """Whether a route of `org` that a call under one of `models` goes to has no call
+        free for another part."""
+        keys = {(org, self.roles[m]) for m in models if m in self.roles}
+        return any(key in self.width and self.queued[key] >= self.width[key] for key in keys)
 
     def blocked(self) -> bool:
-        """Whether the turn passes over an org whose route has no call free."""
+        """Whether a route has no call free, so the turn may pass over an org."""
         return any(n >= self.width[key] for key, n in self.queued.items())
 
-    def start(self, route: Route, part: Callable[[], Coroutine[Any, Any, None]]) -> None:
+    def start(
+        self, route: Route, models: Iterable[str], part: Callable[[], Coroutine[Any, Any, None]]
+    ) -> None:
+        """Run `part`, which sends calls under `models` to `route`."""
         key = (route.org, route.role)
+        self.roles |= dict.fromkeys(models, route.role)
         if key not in self.slots:
             self.slots[key] = asyncio.Semaphore(route.concurrency)
             self.width[key] = route.concurrency
@@ -470,8 +481,8 @@ async def _pick(turn: _Turn) -> list[Queued]:
         await _read(turn)
         if not turn.window:
             continue
-        # An org whose route has no call free waits for one.
-        orgs = {o: turn.orgs[o] for o in turn.window if not turn.lane.full(turn.orgs[o].name)}
+        # An org whose next chunk goes to a route with no call free waits for one.
+        orgs = {o: turn.orgs[o] for o in turn.window if not _waits(turn.lane, turn.orgs[o])}
         got = turn.fair.pick(
             {o: org.chunks for o, org in orgs.items()},
             {o: embed_controls.of(org.name).weight for o, org in orgs.items()},
@@ -489,6 +500,11 @@ async def _pick(turn: _Turn) -> list[Queued]:
         turn.handed += len(got)
         picked += got
     return picked
+
+
+def _waits(lane: _Lane, org: _Org) -> bool:
+    """Whether a route that `org`'s next chunk is sent through has no call free."""
+    return bool(org.chunks) and lane.full(org.name, org.chunks[0].models)
 
 
 def _open_window(turn: _Turn) -> None:
@@ -616,28 +632,40 @@ async def _batch(turn: _Turn, picked: list[Queued], result: Result) -> None:
 async def _hand_routed(
     turn: _Turn, work: list[_Chunk], embedders: Mapping[str, ContentEmbedder], result: Result
 ) -> list[_Chunk]:
-    """Hand each group of `work` (`customer.groups`) an org's embedding route carries to the
-    turn's lane, in parts of one route request; the chunks of the other groups. A group
-    whose chunks need a routed call and a deployment one goes to the lane whole, so each
-    chunk's vectors still land in one insert."""
+    """Hand each group of `work` an org's embedding route carries to the turn's lane, in
+    parts of one request of that route; the chunks of the other groups. A group is one
+    customer's chunks (`customer.groups`) with their models of one route role (`_by_role`),
+    so a chunk whose models go through two routes, or a route and the deployment's
+    embedder, is sent and lands in each group apart, and no route waits on another."""
     rest: list[_Chunk] = []
     who = [Attribution(c.queued.org, c.queued.namespace) for c in work]
     for attribution, positions in (await customer.groups(who)).items():
-        chunks = [work[i] for i in positions]
-        route = None
-        for base, _ in _calls(chunks, embedders).values():
-            role = getattr(base, "route_role", embedding_route.ROLE)
-            route = route or await embedding_route.lane_of(
-                attribution.org, attribution.namespace, role
-            )
-        if route is None:
-            rest += chunks
-            continue
-        step = route_inputs(max(_base(embedders[m]).dim for c in chunks for m in c.models))
-        for i in range(0, len(chunks), step):
-            part = chunks[i : i + step]
-            turn.lane.start(route, partial(_routed, turn, part, embedders, result))
+        for role, chunks in _by_role([work[i] for i in positions], embedders).items():
+            route = await embedding_route.lane_of(attribution.org, attribution.namespace, role)
+            if route is None:
+                rest += chunks
+                continue
+            step = route_inputs(max(_base(embedders[m]).dim for c in chunks for m in c.models))
+            models = {m for c in chunks for m in c.models}
+            for i in range(0, len(chunks), step):
+                part = chunks[i : i + step]
+                turn.lane.start(route, models, partial(_routed, turn, part, embedders, result))
     return rest
+
+
+def _by_role(
+    work: Iterable[_Chunk], embedders: Mapping[str, ContentEmbedder]
+) -> dict[str, list[_Chunk]]:
+    """`work` by the role of the route each provider call it needs would go to, each chunk
+    with its models of that role."""
+    out: dict[str, list[_Chunk]] = defaultdict(list)
+    for c in work:
+        models: dict[str, list[str]] = defaultdict(list)
+        for m in c.models:
+            models[getattr(_base(embedders[m]), "route_role", embedding_route.ROLE)].append(m)
+        for role, named in models.items():
+            out[role].append(c if len(models) == 1 else replace(c, models=named))
+    return out
 
 
 async def _routed(
