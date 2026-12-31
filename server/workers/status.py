@@ -168,6 +168,7 @@ PUBLIC_COUNTS: dict[str, frozenset[str]] = {
             "silent_over_day",
             "narrowed_for_a_person",
             "narrowed_unasked",
+            "narrowed_unrecorded",
         }
     ),
     "decision_cascade": frozenset(

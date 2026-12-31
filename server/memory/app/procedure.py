@@ -552,11 +552,14 @@ async def _goal_similarities(
     than failing the match."""
     from server.embedding.bound import fit_search_query
     from server.embedding.embedder import get_embedder
+    from server.llm import embedding_route
+    from server.llm.embedding_route import Reads
     from server.memory.domain.procedure_evidence import cosine
 
     try:
         embedder = get_embedder()
-        goal_vec = await embedder.embed(await fit_search_query(embedder, goal))
+        with embedding_route.reading(Reads.of(org, keys_by_ns)):
+            goal_vec = await embedder.embed(await fit_search_query(embedder, goal))
         key_vecs = await _load_key_embeddings(org, keys_by_ns)
     except Exception as err:  # the match runs on the situation axis alone
         degradations.partial("procedure.match", "goal_axis_dropped", err)

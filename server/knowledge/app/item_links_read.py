@@ -53,8 +53,7 @@ from enum import Enum
 from itertools import batched
 from typing import TYPE_CHECKING, Any, Final, Literal
 
-from server.auth.context import current_auth, request_memos_apart
-from server.auth.fail_closed import noting_unverified_private
+from server.auth.context import current_auth, uncounted_apart
 from server.auth.fanout import namespaces_to_search
 from server.auth.gateway import is_end_user
 from server.code.domain import units
@@ -73,7 +72,6 @@ from server.core.ch import (
     plain_reads,
     query_step_tag,
     query_tag,
-    uncounted_in_request,
 )
 from server.core.datetimes import as_aware_utc, to_whole_ms, utc_now
 from server.core.errors import CursorInvalidError, ReplyBudgetTooSmallError, ValidationError
@@ -584,13 +582,10 @@ async def uncounted[T](work: Coroutine[Any, Any, T]) -> T:
     reads or between them, and no check that fails only then marks the request.
     Its logs are logged once it ends, the time stays in the request's, and a check it
     could not verify still marks the answer the server's, whether it answers or raises
-    (`fail_closed.noting_unverified_private`). Inside private work, and outside a request
-    in a pass that binds a work bag, it counts as the work around it does and shares that
-    work's request memos; the memos bound to the principal stay apart. `work` is an
-    unstarted coroutine, awaited inside the block."""
-    return await noting_unverified_private(
-        work, uncounted_in_request(memos_apart=_APART), request_memos_apart(_APART)
-    )
+    (`fail_closed.noting_unverified_private`). Inside private work, and outside a request,
+    it counts and shares memos as `context.uncounted_apart` does. `work` is an unstarted
+    coroutine, awaited inside the block."""
+    return await uncounted_apart(work, _APART)
 
 
 def _read_uncounted[**P, T](

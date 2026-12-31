@@ -307,10 +307,11 @@ async def text_floors(
     are bound a slice at a time, each in one slice, which answers its whole history;
     none, no statement."""
     params: dict[str, Any] = {"org": org, "idents": identities}
-    # By name alone (`/*key*/`), at the names the listing located its rows by on
-    # `loom.memory`: the shadow of the caller's own kept rows among them.
+    # By name alone (`/*key*/`), at the names the listing located its rows by: the shadow
+    # of the caller's own kept rows among them. A history read names no shadow a
+    # publication request alone is read in (`label_scope.REQUESTED_TABLES`).
     sql = await label_scope.filled(
-        _TEXT_FLOORS_SQL, params, org=org, targets=[namespace], table="loom.memory"
+        _TEXT_FLOORS_SQL, params, org=org, targets=[namespace], table="loom.memory_versions"
     )
     rows = await query_all_sliced(ch, sql, params, "idents")
     return [(str(r["memory_key"]), int(r["floor"])) for r in rows]

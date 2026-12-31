@@ -291,7 +291,9 @@ async def _live_operands(
     memories, a scalar the aggregate selects, which its items' text is served under. Each
     reads loom.memory at the matched operands' keys alone, which is a range of its sort
     key, never the namespace."""
-    names = await label_scope.where(params, org=org, targets=[namespace])
+    names = await label_scope.where(
+        params, org=org, targets=[namespace], table="loom.memory", requested=False
+    )
     served = f" AND {rule.sql(params)}" if rule is not None else ""
     held = f" AND NOT {probationary_sql()}" if probation else ""
     live = (
@@ -350,7 +352,9 @@ async def _resolve_operand_event_date(
         **({"run_id": run_id} if run_id else {}),
         "model": embedding_model,
     }
-    names = await label_scope.where(params, org=org, targets=[namespace])
+    names = await label_scope.where(
+        params, org=org, targets=[namespace], table="loom.memory_embeddings"
+    )
     bounds_sql = " AND ".join(_row_bounds(user_id, session_id, session_ids, params))
     # Under a run, the date seed comes from the run's own facts; under the search's hard
     # tag filter, from the rows it keeps.
@@ -469,7 +473,9 @@ async def fetch_current_state_observation(
     }
     where = [
         "org = {org:String}",
-        await label_scope.where(params, org=org, targets=[namespace]),
+        await label_scope.where(
+            params, org=org, targets=[namespace], table="loom.memory_embeddings"
+        ),
         *_row_bounds(user_id, session_id, session_ids, params),
         "embedding_model = {model:String}",
         "embedding_dim > 0",
