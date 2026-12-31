@@ -27,6 +27,7 @@ from server.core import ch, pg
 from server.core.ch_writes import mirrored_insert_settings
 from server.core.content_directory import ShardRange, ShardRefused
 from server.core.datetimes import as_aware_utc, iso_utc_ms
+from server.core.listed_names import NAME_NOT_SHOWN, quoted_scope
 
 # A move's steps, each recorded once finished: its row written with the namespace set
 # `moving`, the bulk copy up to its first watermark (`t0`), the copy again up to its second
@@ -64,6 +65,15 @@ class Move:
     started_at: datetime | None = None
     flipped_at: datetime | None = None
     ended_at: datetime | None = None
+
+    def quoted(self) -> str:
+        """The move's namespace as a refusal names it: `<org>/<namespace>` as one quoted
+        name (`quoted_scope`). A pair that cannot be listed is written `(name not shown)`
+        with the move's id after it, which tells the move from every other."""
+        scope = quoted_scope(self.org, self.namespace)
+        if scope != NAME_NOT_SHOWN:
+            return scope
+        return f"{scope} with move id {self.move_id}"
 
     def past(self, step: str) -> bool:
         """Whether the move has finished `step`."""
@@ -153,12 +163,16 @@ async def finish(
     else:
         row = await conn.fetchrow(_FINISH, *args)
     if row is None:
-        raise MoveEnded(f"the move of {move.org}/{move.namespace} ended meanwhile")
+        raise _ended(move)
     return _move(row)
 
 
 class MoveEnded(ShardRefused):
     """The move's row ended while the run went on: an erasure aborted it."""
+
+
+def _ended(move: Move) -> MoveEnded:
+    return MoveEnded(f"the move of {move.quoted()} ended meanwhile")
 
 
 async def sending(move: Move, until: datetime) -> None:
@@ -172,7 +186,7 @@ async def sending(move: Move, until: datetime) -> None:
         until,
     )
     if row is None:
-        raise MoveEnded(f"the move of {move.org}/{move.namespace} ended meanwhile")
+        raise _ended(move)
 
 
 async def sent(move: Move) -> None:
@@ -206,7 +220,7 @@ async def check_open(move: Move) -> None:
         )
         is not True
     ):
-        raise MoveEnded(f"the move of {move.org}/{move.namespace} ended meanwhile")
+        raise _ended(move)
 
 
 async def abort(conn: Any, org: str, namespace: str, ns_id: int) -> None:
@@ -248,7 +262,7 @@ async def claim_drop(conn: Any, move: Move) -> Move:
         move.move_id,
     )
     if row is None:
-        raise MoveEnded(f"the move of {move.org}/{move.namespace} ended meanwhile")
+        raise _ended(move)
     return _move(row)
 
 
@@ -362,9 +376,9 @@ async def check_backup(conn: Any, shard: int, org: str, backup: str, started: da
     if row is not None:
         move = _move(row)
         raise ShardRefused(
-            f"backup {backup} started before the move of {move.org}/{move.namespace} flipped "
-            f"onto shard {shard} ({iso_utc_ms(move.flipped_at)}), whose source copy is not "
-            "kept: restore from a backup taken since"
+            f"backup {backup} started before the move of {move.quoted()} flipped onto "
+            f"shard {shard} ({iso_utc_ms(move.flipped_at)}), whose source copy is not kept: "
+            "restore from a backup taken since"
         )
 
 

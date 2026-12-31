@@ -4762,16 +4762,19 @@ Private work inside a request (`diagnostics.private_work`), which counts in none
 request's work, sends no request id: its `log_comment` is empty, or the first word of the
 tag alone under `ch.op_named` (`<op>` for an audit page's reads, the measure, source-name
 and grouped `idp_group` reads of `cost.summary`, a derived shadow's document heads read by
-address, the read that fills one of the process caches below, and the lookup of the
-namespaces that hold an id an op is addressed by, with each holder's reach check:
+address, the read that fills one of the process caches below, the access reads below
+that take in other principals' rows, and the lookup of the namespaces that hold an id an
+op is addressed by, with each holder's reach check:
 `reads.live_heads` with no namespace, `id_namespace._holders_verdicts`, and
 `past_time.namespaces_of_id` for a read at a past time; `ch.uncounted_in_request`; for a
 links read's pages and the reads that find its starting items, `knowledge.links.read`,
 `knowledge.links.expand`, `knowledge.links.filter`, `knowledge.links.derived` or
 `code.bisect.causes`, and the op itself for a tracker's edges, the decision chain and the
-code plane's closing read, and `knowledge.links.audit` for an extractor audit's walk, its
-read and check of a sample to label and its label counts), it sends no `query_id` of Loom's
-(ClickHouse assigns one), and it records no span. A refusal's write of its pattern's hit
+code plane's closing read, `knowledge.links.audit` for an extractor audit's walk, its read
+and check of a sample to label and its label counts, and `knowledge.source.update` for a
+source profile preview's sample and its checks, of which the tags reads of a native
+withhold send `copy_withheld_tags`), it sends no `query_id` of Loom's (ClickHouse assigns
+one), and it records no span. A refusal's write of its pattern's hit
 count, which runs after the refusal answered (`blacklist_guard.note_hit`), is private work
 of the refusing request too, under `ch.op_named` (`<op>`). Private work's statements are
 left out of the statement capture (`LOOM_CH_CAPTURE_STATEMENTS`), and their `log_comment`
@@ -4799,6 +4802,15 @@ request read first:
 - every org's rows: the blacklist's patterns, with the watermark or the generations that
   say they changed, and the registries of tracker sources, tracker bindings and code
   repositories.
+
+Those access reads are every read of the grant cache (a grant map, or an org value such as
+the collection tree, the groups or the labels), the gate's read of one namespace's grants
+(`authz.read_grant_role`), the account registry's reads of a subject's accounts and
+aliases (`aliases._rows`, `aliases._tie_rows`, `aliases.account_handles`,
+`alias_rows.admitted`, `alias_rows.holders_of`, and the account check of a namespace
+admin's person export, `aliases.held_by_loom_principal` with its namespaces) and, under
+ClickHouse-only, the read of the namespaces a caller's grants name
+([sharing](sharing.md#read-cost)).
 
 A readiness check is the exception: its answer is cached for every probe and op, so its
 statements carry `readiness.<name>` and no request's `query_id`, also when an op such as

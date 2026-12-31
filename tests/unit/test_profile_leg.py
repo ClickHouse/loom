@@ -300,6 +300,40 @@ def test_every_profile_write_queues_a_reembed(monkeypatch: pytest.MonkeyPatch) -
     assert seen == [("n", "ui", "-", "-", "drinks")]
 
 
+def test_a_reembed_counts_under_the_requests_tenant_and_quota_keys(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The stub a profile write queues, and the one a search queues for a stale vector,
+    are written in tasks with none of the request's context but its keys: their
+    statements count in the pools' tenant reserve under the request's org and against its
+    quota. Fails when they count under `-`: the stubs of every org would then share the
+    slots the tenant reserve leaves one key."""
+    from server.core import background, ch, tenant_pool
+
+    seen: list[tuple[str, str, str]] = []
+
+    async def after_write(org: str, ident: Any, **_: Any) -> int:
+        seen.append(("write", tenant_pool.current_key(), ch.quota_key_var.get()))
+        return 1
+
+    async def stale(org: str, rows: list, **_: Any) -> int:
+        seen.append(("search", tenant_pool.current_key(), ch.quota_key_var.get()))
+        return 1
+
+    monkeypatch.setattr(ps, "reembed_after_write", after_write)
+    monkeypatch.setattr(ps, "queue_profile_reembed", stale)
+
+    async def request() -> None:
+        tenant_pool.set_key("o")
+        ch.set_quota_key("o:alice")
+        ps.schedule_reembed_after_write("o", ("n", "ui", "-", "-", "drinks"))
+        ps._queue_detached("o", [_row("n", "drinks", "tea")], _Embedder())
+        assert await background.drain_task_sets(timeout_s=2.0)
+
+    asyncio.run(request())
+    assert seen == [("write", "o", "o:alice"), ("search", "o", "o:alice")]
+
+
 # ---- single-flight: one provider call per text in flight -------------------
 
 
