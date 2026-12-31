@@ -142,6 +142,84 @@ def test_real_imports_and_dynamic_member_calls_keep_their_targets() -> None:
     assert _calls(code, "create", "decorated") == (["create", "decorated"], [])
 
 
+@pytest.mark.parametrize(("suffix", "types"), [("ts", "<string>"), ("js", "")])
+async def test_local_symbol_keys_bind_each_method_call_in_ingest_and_overlay(
+    suffix: str, types: str
+) -> None:
+    code = f"""const flush = Symbol('work')
+    const write = Symbol('work')
+    class Queue {{
+        submit(data) {{ this[flush](data); return this[flush](data) }}
+        [flush](data) {{ return this[write]{types}(data) }}
+        [write](data) {{ return data }}
+    }}
+    """.encode()
+    pf = parse_typescript("src/task." + suffix, code)
+    table = _table("flush", "write")
+    stats = FileIngestStats(path=pf.path)
+    repo: Any = NameRepo(table)
+    edges, _ = await ingest_edges._derive_edges(repo, "o", "n", pf, pf.path, stats)
+    assert not stats.error, stats.error
+    overlay = pr_overlay._file_edges(pf, pr_overlay._Names(table))
+    assert not overlay.failed
+    for actual in (edges, overlay.found):
+        assert sorted(
+            (e.from_qualified_name, e.to_qualified_name, e.line)
+            for e in actual
+            if e.edge_kind == "calls"
+        ) == [
+            ("src.task::Queue::flush", "src.task::Queue::write", 5),
+            ("src.task::Queue::submit", "src.task::Queue::flush", 4),
+        ]
+    assert sorted(code[a:b] for e in edges if e.edge_kind == "calls" for a, b in e.site_ranges) == [
+        b"this[flush](data)",
+        b"this[flush](data)",
+        f"this[write]{types}(data)".encode(),
+    ]
+
+
+def test_a_bound_reference_is_separate_from_an_arrow_call_on_the_same_instance() -> None:
+    code = b"""const send = Symbol('send')
+    class Queue {
+        constructor(items) { items.forEach(item => this[send](item)) }
+        handler() { return this[send].bind(this) }
+        [send](item) { return item }
+    }"""
+    pf = parse_typescript("queue.ts", code)
+    edges, _ = script_calls(pf, *extract_edges_and_misses(pf, {}))
+    assert [
+        (e.from_qualified_name, e.to_qualified_name, code[a:b])
+        for e in edges
+        if e.edge_kind == "calls"
+        for a, b in e.site_ranges
+    ] == [("queue::Queue::constructor", "queue::Queue::send", b"this[send](item)")]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "let key = Symbol(); class Box { [key]() {} run() { this[key]() } }",
+        "class Box { [key]() {} run() { this[key]() } } const key = Symbol()",
+        "const key = getKey(); class Box { [key]() {} run() { this[key]() } }",
+        "const key = Symbol(); class Box { [key]() {} run(key) { this[key]() } }",
+        "const key = Symbol(); class Box { [key]() {} run({key}) { this[key]() } }",
+        "const key = Symbol(); class Box { [key]() {} run() { this[key]() ; var key } }",
+        "const key = Symbol(); class Box { [key]() {} run() { other[key]() } }",
+        "const key = Symbol(); class Box { [key]() {} run() { this[key + '']() } }",
+        "const key = Symbol(); class Box { [key]() {} static run() { this[key]() } }",
+        "const key = Symbol(); class Box { static [key]() {} run() { this[key]() } }",
+        "const key = Symbol(); class Box { get [key]() { return work } run() { this[key]() } }",
+        "const key = Symbol(); class Box { [key]() {} [key]() {} run() { this[key]() } }",
+        "const key = Symbol(); class Box { [key]() {} } class Peer { run() { this[key]() } }",
+        "const key = Symbol(); class Box { [key]() {} run() { function f() { this[key]() } } }",
+        "const key = Symbol(); class Box { [key]() {} run() { this[key] = other; this[key]() } }",
+        "const Symbol = token; const key = Symbol(); class Box { [key]() {} run() { this[key]() } }",
+    ],
+)
+def test_a_computed_call_needs_one_stable_key_on_the_same_receiver(source: str) -> None:
+    assert "key" not in _calls(source)[0]
+
+
 async def test_ingest_and_post_image_agree_on_weak_calls_and_misses() -> None:
     code = b"""export function task(cb) {
         cb()
