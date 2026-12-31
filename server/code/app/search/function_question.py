@@ -71,6 +71,48 @@ def _asks_for_its_callers(text: str) -> bool:
     return asks_for_named_callers(intent, "it")
 
 
+def method_state_target(query: str, symbols: list[str], fields: set[str]) -> int | None:
+    """A setup call can explain both a later observation and a field it sets."""
+    setup, *requests = re.split(r"(?<=[.?!])\s+", query.strip())
+    call = _QUALIFIED_CALL.search(setup)
+    if not requests or "?" in setup or not call or _LOOKUP.search(setup):
+        return None
+    owner, _ = spelled_names(call[0], 1)
+    if not owner or len(owner[0]) < 2 or not (argument := _PATH_ARGUMENT.match(setup, call.end())):
+        return None
+    setup = setup[: argument.start(2)] + setup[argument.end(2) :]
+    if called_names(_QUALIFIED_CALL.sub(" ", setup, count=1)) or _asks_for_its_callers(setup):
+        return None
+    asked = False
+    questions = []
+    for part in requests:
+        # Only a separate condition can precede the question. A request for
+        # callers or another method can refer to code missing from the page.
+        question = re.fullmatch(
+            r"(?:(?:if|when|in|given)\b[^?]*,\s*)?(what (?:will|would|is|does)\b[^?]*\?)",
+            part,
+            re.I,
+        )
+        if not question or _LOOKUP.search(question[1]) or _asks_for_its_callers(part):
+            return None
+        if called_names(part[: question.start(1)]):
+            return None
+        if called_names(question[1]):
+            if not re.fullmatch(
+                r"what (?:will|would|does) \w+\(\) [^()]*\bafter\b[^()]*", question[1], re.I
+            ):
+                return None
+        elif fields.intersection(re.findall(r"\w+", question[1])):
+            asked = True
+        questions.append(question[1])
+    if not asked or not asks_for_implementation(" ".join([setup, *requests])):
+        return None
+    target = named_function(symbols, " ".join([setup, *questions]))
+    if target is not None and bare_name(symbols[target]) == call[1]:
+        return target
+    return None
+
+
 def _test_scenario(query: str) -> tuple[str, str] | None:
     """A test can supply the inputs to a later question about a method."""
     parts = re.split(r"(?<=[.?!])\s+", query.strip())

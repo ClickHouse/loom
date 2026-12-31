@@ -1155,6 +1155,11 @@ It normally shows up to two matching `lines` of at most 120 characters each.
   ordinary matches. If a Python function sets a default from another argument
   and later rejects a combination of the two, naming both arguments can put
   the default and the exception in the same excerpt. Both must fit.
+- When a Python class outline and the next result repeat a method signature,
+  MCP can show the method body once. This applies when a call with a path
+  argument precedes a question about a field the method sets. The body can
+  take the space of other outlines and secondary matches. The class keeps
+  its declaration and every result keeps its location.
 - When a Python docstring leaves a branch cut off, the excerpt can instead
   show all nonblank lines after the docstring in the indexed span. It keeps
   matching documentation. A signature match with default values stays
