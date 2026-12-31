@@ -29546,15 +29546,17 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       back** (no migration, no setting, no stored form, no wire field;
       `request_work.withhold_store_parts_under`, `request_work.withhold_store_parts_in`).
       N holds back the statement count, rows and bytes read of a request whose scan by
-      namespace name of the documents, chunks, document copies, parses, marks or links,
-      conversation turns, evidence turns, records, record fields or record conflicts, or
-      whose namespace tuning read, run derivation, curator citing-row read, precedents'
-      evidence read or `namespace.summary` type count over `loom.memory`, reads under a
-      scope whose condition reads a label column, or under any scope in an org that may
-      hold a labelled row (the merged granule that holds a target's last rows can hold a
+      namespace name of the documents, chunks, document copies (an assigned source's copy
+      counts by its key range among them), parses, marks or links, conversation turns,
+      evidence turns, records, record fields or record conflicts, or whose namespace
+      tuning read, run derivation, curator citing-row read, precedents' evidence read or
+      `namespace.summary` type count over `loom.memory`, reads under a scope whose
+      condition reads a label column, or under any scope in an org that may hold a
+      labelled row (the merged granule that holds a target's last rows can hold a
       shadow's first rows): `knowledge.list`, `knowledge.search`, `knowledge.inspect`,
-      `knowledge.grep`, `knowledge.dedup_list`, `knowledge.source.inspect`, the duplicate
-      checks of `knowledge.add`, `conversation.search`, `conversation.threads`,
+      `knowledge.grep`, `knowledge.dedup_list`, `knowledge.source.inspect`,
+      `knowledge.source.list`, the duplicate checks of `knowledge.add`,
+      `conversation.search`, `conversation.threads`,
       `conversation.list_saved_messages`, `conversation.undo_import`,
       `memory.record.query`, `memory.record.history`, `memory.record.conflicts`,
       `memory.ask`, `curator.status`, `curator.opinions_request`, `namespace.taxonomy`,
@@ -29563,9 +29565,24 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       its ledger row no `out_ch_*`, `out_pg_statements`, `out_pg_elapsed_ms` or
       `out_pg_wait_ms`. N-1 counts them, so while both builds serve, the figures N-1
       reports for such a request still grow with a row the caller is not served. Both
-      builds answer the same body and write the same rows. A rollback needs no step.
+      builds answer the same body, but for `copies_withheld` (rule 1137), and write the
+      same rows. A rollback needs no step.
       `tests/unit/test_shadow_granule_scans.py` checks N's side; the mixed-version gate
       does not check this rule.
+
+1137. **`copies_withheld` counts only the copies the caller's labels let it read** (no
+      migration, no setting, no stored form, no wire field). N answers `sync.copies_withheld`
+      of a withheld assigned source in `knowledge.source.list` and
+      `knowledge.source.inspect` under the caller's scope of the namespace
+      (`sources.count_copies_by_source` and `count_assigned_copies` given `labels`): a copy
+      that carries a removal entry the caller does not hold is left out, and while the
+      org's removals cannot be read so is every copy that carries one the caller does not
+      hold. N-1 counts every live copy of the source. While both builds serve, the same
+      source can answer a higher number from N-1 to a caller who does not hold a removal a
+      copy carries; the dashboard and the CLI show whichever build answered. A count with
+      no scope, which decides what happens to the copies, counts the same on both. A
+      rollback needs no step. `tests/unit/test_source_copy_counts_labels.py` checks N's
+      side; the mixed-version gate does not check this rule.
 
 ## What checks them
 
