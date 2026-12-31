@@ -319,6 +319,24 @@ def _quote(source: Excerpts, path: str, number: int) -> str:
     return f"{number} {line}"
 
 
+def _go_delegation(route: Route, source: Excerpts) -> bool:
+    """The parser gives a function literal's calls to the enclosing function.
+    Stop at a possible callback because it can run after the caller returns."""
+    start, site = route.entry["start_line"], route.site["line"]
+    lines = source.get(route.entry["path"], {})
+    if site - start > 512:
+        return False
+    for n in range(start, site + 1):
+        line = lines.get(n)
+        if line is None or len(line) > 2048:
+            return False
+        if n == start:
+            line = line.partition("func")[2]
+        if re.search(r"\bfunc\s*\(", line):
+            return False
+    return True
+
+
 def _lines(
     route: Route, source: Excerpts, compact: bool, token_budget: int
 ) -> tuple[str, list[str], str] | None:
@@ -330,7 +348,7 @@ def _lines(
     # ellipsis-only ending cannot establish an implementation.
     end = source.get(target["path"], {}).get(target["end_line"], "").strip()
     if target["path"].endswith(".go"):
-        if "}" not in end:
+        if "}" not in end or not _go_delegation(route, source):
             return None
     elif not end or end.startswith("#") or re.search(r"\.\.\.[ \t;]*(?:#.*)?$", end):
         return None

@@ -166,3 +166,13 @@ def test_go_local_replacement_can_open_a_library_outside_the_command_module() ->
 def test_go_ignored_directories_cannot_displace_the_library() -> None:
     files = ["_examples/cmd/main.go", ".generated/main.go", "testdata/helper.go", "api.go"]
     assert package.go_paths({"go.mod": "module local/api"}, files) == ["api.go"]
+
+
+@pytest.mark.parametrize("counted", [False, True])
+async def test_callback_body_is_not_an_immediate_call(counted: bool) -> None:
+    repo = _Go(counted=counted)
+    repo.files[repo.api] = (
+        "package dispatch\n\nfunc Send() func() string { return func() string { return encode() } }"
+    )
+    text = await repo.render()
+    assert text.splitlines()[1:] == blend_map_entries(repo.summaries, repo.callers, {})
