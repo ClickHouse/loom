@@ -31264,16 +31264,17 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       does not check this rule.
 
 1188. **A replay of a `user_id` erasure after a ClickHouse restore runs
-      `llm_response_cache.delete` whatever the restored checkpoint names** (no migration,
-      no wire field, no stored form; `server.erasure.app.replay`): a replay on N
-      (`loom reconcile`) runs the step whatever the restored checkpoint names, whichever
-      build wrote it, and a replay on N-1 runs it where the restored checkpoint does not
-      name it. Both builds run the step with the same statements. The pending row a replay
-      writes first lists the steps it leaves out, and N's never lists the step, so a
-      replay one build left pending and the other runs again runs the step. No operator
-      step is needed. A rollback restores N-1's replay, and nothing is left behind.
-      `tests/unit/test_restore_reconcile.py` checks N's side; the mixed-version gate does
-      not check this rule.
+      `llm_response_cache.delete`, and one of a `namespace` or `namespace_list` erasure
+      `ask_precedents.delete` and `llm_response_cache.delete`, whatever the restored
+      checkpoint names** (no migration, no wire field, no stored form;
+      `server.erasure.app.replay`): a replay on N (`loom reconcile`) runs these steps
+      whatever the restored checkpoint names, whichever build wrote it, and a replay on
+      N-1 runs each where the restored checkpoint does not name it. Both builds run each
+      step with the same statements. The pending row a replay writes first lists the steps
+      it leaves out, and N's never lists these, so a replay one build left pending and the
+      other runs again runs them. No operator step is needed. A rollback restores N-1's
+      replay, and nothing is left behind. `tests/unit/test_restore_reconcile.py` checks
+      N's side; the mixed-version gate does not check this rule.
 
 1189. **A whole-namespace search refused past the scope ceiling names its count only to a
       caller whose labels hide no row of the namespace** (no migration, no setting, no
