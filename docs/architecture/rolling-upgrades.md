@@ -30105,8 +30105,69 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_links_read.py` and `tests/unit/test_links_read_replaces.py`
       check N's side; the mixed-version gate does not check this rule.
 
-1151. **A redaction deletes the operands stated beside the text it scrubs**
-      (`538_derived_facts_content_sha256.sql` adds `loom.derived_facts.content_sha256`,
+1151. **A read at a past time leaves out another person's kept version of a key** (no
+      migration, no setting, no wire field, no stored form; `label_scope.unkept_and`). N's
+      statements behind `memory.get`, `memory.list`, `memory.history`, `memory.search`,
+      `memory.changes`, `namespace.history_coverage` and the ladder a run's items are read
+      as served by leave out the rows of the shadow's kept sets the request does not read
+      before they group a key's versions, the erasure fence's subquery among them, and
+      send that term whenever the request reads a set of the shadow. N-1 groups such a
+      version with the key's other versions under its name, so for a reader who does not
+      read its set it can hide the key under that name, delete it, label it `high`, take a
+      change, a holder, an as-of head or a ladder rung, or drop the key under a fence.
+      While both serve, one request can get either answer: N serves the shared version
+      where N-1 answers the key as missing, deleted or dropped. Neither build serves a
+      version the reader does not read, both read the rows of the baseline schema with
+      their own statements, and nothing is stored, so a rollback restores N-1's answers
+      and needs no step. `tests/unit/test_past_time_kept_versions.py` checks N's side; the
+      mixed-version gate does not check this rule.
+
+1152. **An extractor audit's reads of its samples count in no request's work** (no
+      migration, no setting, no wire field; no stored row changes shape;
+      `link_audits._picked`, `link_audits._stored_sample`). Inside an HTTP request, N runs
+      as private work (`item_links_read.uncounted`) a `knowledge.links.audit` `sample`
+      call's walk, from its read of the version's samples to the draw's last round, the
+      read and check `label` makes of a stored sample's owner and ends, and every call's
+      read of the version's label counts: the sample, label-count, head, withheld-copies,
+      liveness and text reads, the gate's checks, the ends' resolution and the samples the
+      walk stores count in no `ch` or `pg` part of `Server-Timing` and in none of the
+      ledger row's statement figures, and carry no request id in `log_comment`, so
+      `cost.summary`'s compute CPU leaves them out. N's `label` takes the caller's link
+      scope before it reads the sample, whether or not one is stored; N-1 takes it only
+      for a stored sample. N-1 counts all of those statements in the request, so a sample
+      or link the caller may not read, on the walk or in the label counts, or a label of
+      a stored sample it may not read, moves those figures on N-1 alone. While both
+      serve, a call's figures and compute CPU follow the build that served it; its
+      answer, the version-wide counts included, the samples it stores and the draw's
+      positions are the same on both. A rollback needs no step.
+      `tests/unit/test_link_audits_app.py` checks N's side; the mixed-version gate does
+      not check this rule.
+
+1153. **A namespace's consent to its org's embedding route is written only once every
+      live build keeps it** (`538_namespace_embedding_route_host.sql`,
+      `209_namespace_embedding_route_host.sql`;
+      `governance_fields.EMBEDDING_ROUTE_HOST_MIGRATION`; `namespace.register` and
+      `collection.settings_set` take `embedding_route_host`, which `namespace.get`,
+      `collection.list` and `collection.settings_set` answer; `org.set_embedding_endpoint`
+      and `org.embedding_endpoint` take `role` `content`). The migrations add
+      `embedding_route_host` to `loom.namespaces` in both stores, defaulting to `''`, which
+      consents to no route. N-1's `namespace.register` rewrites a registry row field by
+      field without the column, which resets it: a consent lost, never one given. So N
+      answers a `namespace.register` or `collection.settings_set` that sends the field with
+      503 `OVERLOADED`, reason `rollout_incomplete`, and a retry in 30 seconds until
+      `machines.fleet_at` says every live process runs migration 538; a call that sends no
+      field reads nothing. N-1 names the field in `ignored_args` of a `namespace.register`,
+      and of a `collection.settings_set` that sends another setting it writes, and refuses
+      a `collection.settings_set` that sends only the field with 422 (the refusal reads
+      `supply at least one collection setting`). N-1 reads no consent, so it sends no such
+      namespace's text to a route: while both serve, that text reaches the route from N
+      alone. N-1 refuses `role` `content`. A rollback keeps the column, which N-1 neither
+      reads nor writes until a later N does. No operator step is needed.
+      `tests/unit/test_embedding_route_opt_in.py` checks N's side; the mixed-version gate
+      does not check this rule.
+
+1154. **A redaction deletes the operands stated beside the text it scrubs**
+      (`539_derived_facts_content_sha256.sql` adds `loom.derived_facts.content_sha256`,
       default the empty string; no setting, no wire field; `write_derived_facts` in
       `server/memory/app/triple_projections.py`, `derived_fact_scrub` in
       `server/memory/store/redaction.py`). N's `memory.bulk_set` stores each operand of an
