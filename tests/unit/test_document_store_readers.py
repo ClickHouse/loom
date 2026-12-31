@@ -342,6 +342,7 @@ APPLIES = frozenset(
         "knowledge.app.document_reads.readable_heads",
         "knowledge.app.document_reads.run_checked_list",
         "knowledge.app.document_reads.served_chunks",
+        "knowledge.app.document_reads.stored_apart",
         "knowledge.app.document_state.head_states",
         "knowledge.app.draft_citations._documents",
         "knowledge.app.download_routes._download",
@@ -515,9 +516,6 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.document_reads.document_counts_by_writer": "count",
     "knowledge.app.document_reads.document_tally": "count",
     "knowledge.app.document_reads.has_shared_document": "count",
-    # whether an address holds a live document in its namespace's derived shadow, which a
-    # decision extraction refuses, naming only the address its operator asked for
-    "knowledge.app.document_reads.stored_apart": "count",
     "knowledge.app.document_reads.note_documents": "audit note",
     "knowledge.app.document_reads.own_document_counts": "count",
     "knowledge.app.document_reads.shared_document_count": "count",

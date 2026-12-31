@@ -2673,15 +2673,16 @@ person. Who reads such a decision is the current list of the item it governs fro
   address whose only live document is there exits 1 before any chunk read or model call,
   and its error says the document is stored apart, naming the address it was given and
   nothing of the label (`document_reads.stored_apart`). An address with no live document
-  under either name answers `no live document`. The `decision_mining` worker's scan and
-  backfills read each home's derived shadow beside the home and give such a document no
-  mining row (`decision_mining._stored_apart`). The pass's outcome in
-  `loom.worker_status` counts in `stored_apart` the documents of its sources the pass
-  found there with no live document at their address in the home, and names none of
-  them. A document beside a live one in the home, such as a person's kept version, is not
-  counted, since the home's document is mined. A pass counts each such document it reads,
-  so one the next scan reads again (written within the scan's clock margin, or written
-  again) counts in both.
+  under either name answers `no live document`, and so does a copy of an assigned source
+  nobody verified within the bound, which no read serves: its shadow is not read. The
+  `decision_mining` worker's scan and backfills read each home's derived shadow beside
+  the home and give such a document no mining row (`decision_mining._stored_apart`). The
+  pass's outcome in `loom.worker_status` counts in `stored_apart` the documents of its
+  sources the pass found there with no live document at their address in the home, and
+  names none of them. A document beside a live one in the home, such as a person's kept
+  version, is not counted, since the home's document is mined. A pass counts each such
+  document it reads, so one the next scan reads again (written within the scan's clock
+  margin, or written again) counts in both.
 - **Waits.** A label that cannot be stored yet (`rollout_incomplete`) or read
   (`derivation_pending`) stops the run too, as a wait (`ExtractReport.label_wait`), and so
   do removals until every live build keeps them on a decision's record

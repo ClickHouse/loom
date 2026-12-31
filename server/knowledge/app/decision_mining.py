@@ -655,8 +655,8 @@ async def _backfill(m: Mining, homes: _Homes, clock: PassClock, result: MiningPa
     discovery share lasts, keeping where it stands after each full page; whether the source
     has no more. A source's documents are read at its home (`home`), and those stored in
     the home's derived shadow beside them, which are counted and never mined (`_pend`): a
-    page of each name from the same address, the page ending at the last address of the
-    first full one, so neither name's addresses past it are skipped."""
+    page of each name from the same address, the page ending at the smaller last address
+    of the full reads, so neither name's addresses past it are skipped."""
     src = m.src
     key = _position_key(m.sid)
     stored_at = src.namespace if m.is_uploads else home(src)[0]

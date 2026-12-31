@@ -2184,8 +2184,10 @@ async def stored_apart(input: KnowledgeGetInput) -> bool:
     target: one stored under a label that names a namespace or a person, or carries items.
     A run with no caller is served the target's document alone (`ordinary_read`), so it
     reads such a document as none; it asks this to say why it mines nothing there. The
-    head is read without its text, and no answer serves it. False under a caller, whose
-    read served what its labels admit there and may not learn of a row they hide."""
+    head is read without its text, and no answer serves it. An address the bound leaves
+    out (`copy_freshness.hidden`) is none here either, as `ordinary_read` reads it, and
+    its shadow is not read. False under a caller, whose read served what its labels admit
+    there and may not learn of a row they hide."""
     from server.auth import context
     from server.knowledge.store import documents as documents_repo
 
@@ -2194,6 +2196,8 @@ async def stored_apart(input: KnowledgeGetInput) -> bool:
     target = naming.target_of(input.namespace)
     if naming.is_reserved_name(target):
         return False  # a mirror or a code store has no derived shadow
+    if await copy_freshness.hidden(input.org, target, input.source_uri):
+        return False
     found = await documents_repo.head_columns(
         input.org, naming.shadow_of(target), [input.source_uri], (), deleted=False, own_write=True
     )

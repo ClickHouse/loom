@@ -295,8 +295,9 @@ class _World:
         self.refuse_record: Any = None
         # Every document ever ingested in the namespace; the first is the one extracted.
         self.docs = {"doc.md"}
-        # The addresses whose live document is stored in the namespace's derived shadow.
-        self.apart: set[str] = set()
+        # The namespace of each read of a document's head in a derived shadow, which holds
+        # none here: a run reads one only when its own read found no document.
+        self.shadow_reads: list[str] = []
         self.writer_reads: list[str] = []
         # Keys rewritten between the run's read and its delete.
         self.moved_on: set[str] = set()
@@ -474,7 +475,7 @@ class _World:
 
     def _patch(self, mp: pytest.MonkeyPatch) -> None:
         from server.code.app import symbol as code_symbol
-        from server.knowledge.app import document_reads
+        from server.knowledge.app import copy_freshness, document_reads
         from server.llm import client as llm_client
         from server.memory.app import (
             conflicts,
@@ -703,12 +704,14 @@ class _World:
         mp.setattr(document_reads, "document_chunks", chunks)
 
         async def head_columns(org, ns, uris, columns, *, deleted, own_write=False, ch=None):
-            # The head of a document stored apart, which no read with no caller serves.
-            apart = naming.is_shadow(ns) and naming.target_of(ns) == "ns"
-            live = {"version": 1, "superseded_at": None}
-            return {u: {"source_uri": u, **live} for u in uris if apart and u in world.apart}
+            world.shadow_reads.append(ns)
+            return {}
+
+        async def not_hidden(org, ns, uri, **_):
+            return False
 
         mp.setattr(documents_repo, "head_columns", head_columns)
+        mp.setattr(copy_freshness, "hidden", not_hidden)
 
         async def copy_window_ends(org, copies):
             world.copy_reads.append(set(copies))
@@ -2701,7 +2704,7 @@ async def test_a_document_stored_apart_alone_is_refused_as_stored_apart(monkeypa
         live = {"version": 9, "superseded_at": None}
         return {u: {"source_uri": u, **live} for u in uris if stored and u == "doc.md"}
 
-    async def served(org: str, namespace: str, uri: str, **_: Any) -> bool:
+    async def not_hidden(org: str, namespace: str, uri: str, **_: Any) -> bool:
         return False
 
     monkeypatch.setattr(document_reads, "ordinary_read", read)
@@ -2709,7 +2712,7 @@ async def test_a_document_stored_apart_alone_is_refused_as_stored_apart(monkeypa
     monkeypatch.setattr(document_reads, "document_chunks", chunks)
     monkeypatch.setattr(documents_repo, "head_columns", heads)
     monkeypatch.setattr(documents_repo, "_newest", newest)
-    monkeypatch.setattr(copy_freshness, "hidden", served)
+    monkeypatch.setattr(copy_freshness, "hidden", not_hidden)
     report = await _run()
     assert report.error == _STORED_APART
     assert (report.label_wait, report.windows) == ("", 0)
@@ -2722,9 +2725,10 @@ async def test_a_document_stored_apart_alone_is_refused_as_stored_apart(monkeypa
 async def test_a_caller_learns_nothing_of_a_document_stored_apart(monkeypatch) -> None:
     """Fails when the check of a document stored apart reads the shadow under a caller,
     whose labels may hide the row there: its answer would tell the caller of a row it
-    is not served. A mirror, which has no derived shadow, is not read either."""
+    is not served. A mirror, which has no derived shadow, is not read either, nor is the
+    shadow of a copy the bound withholds, which the run's own read answers as none."""
     from server.knowledge.api.models_knowledge import KnowledgeGetInput
-    from server.knowledge.app import document_reads
+    from server.knowledge.app import copy_freshness, document_reads
     from tests.unit.principals import acting_as, principal
 
     reads: list[str] = []
@@ -2733,7 +2737,13 @@ async def test_a_caller_learns_nothing_of_a_document_stored_apart(monkeypatch) -
         reads.append(ns)
         return {u: {"source_uri": u, "version": 1, "superseded_at": None} for u in uris}
 
+    hidden: set[str] = set()
+
+    async def withheld(org: str, namespace: str, uri: str, **_: Any) -> bool:
+        return uri in hidden
+
     monkeypatch.setattr(documents_repo, "head_columns", head_columns)
+    monkeypatch.setattr(copy_freshness, "hidden", withheld)
     address = KnowledgeGetInput(org="o", namespace="ns", source_uri="doc.md")
     assert await document_reads.stored_apart(address)
     assert reads == [naming.shadow_of("ns")]
@@ -2741,7 +2751,24 @@ async def test_a_caller_learns_nothing_of_a_document_stored_apart(monkeypatch) -
     assert not await document_reads.stored_apart(mirror)
     with acting_as(principal("viewer", org="o", namespaces=["ns"])):
         assert not await document_reads.stored_apart(address)
+    # A copy the bound withholds is none to the run's own read, and none here either.
+    hidden.add("doc.md")
+    assert not await document_reads.stored_apart(address)
     assert reads == [naming.shadow_of("ns")]
+
+
+@pytest.mark.asyncio
+async def test_a_document_the_namespace_serves_reads_no_shadow(monkeypatch) -> None:
+    """Fails when a run whose own read found the namespace's document reads its derived
+    shadow too: the shadow is read only to say why an address that read found empty is
+    not mined."""
+    world = _World(monkeypatch, [_candidate()])
+    report = await _run()
+    assert report.error == "" and world.recorded
+    assert world.shadow_reads == []
+    report = await _run(uri="missing.md")
+    assert report.error == "no live document 'missing.md' in o/ns"
+    assert world.shadow_reads == [naming.shadow_of("ns")]
 
 
 @pytest.mark.asyncio

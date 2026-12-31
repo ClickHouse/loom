@@ -822,7 +822,7 @@ async def extract_document(
         doc, head = await ordinary_read(address)
         if head is None or not doc.found:
             report.error = (
-                _stored_apart(org, namespace, source_uri)
+                _stored_apart_refusal(org, namespace, source_uri)
                 if await stored_apart(address)
                 else f"no live document {source_uri!r} in {org}/{namespace}"
             )
@@ -1071,7 +1071,7 @@ async def _label(org: str, t: Target, head: labels.SourceRef) -> LabelSet | _Unl
     return label
 
 
-def _stored_apart(org: str, namespace: str, uri: str) -> str:
+def _stored_apart_refusal(org: str, namespace: str, uri: str) -> str:
     """The refusal of the document at `uri` stored in `namespace`'s derived shadow alone,
     under a label of its own that names a namespace or a person, or carries items: the
     decisions derived from it would carry that label, and a decision's record is kept only
