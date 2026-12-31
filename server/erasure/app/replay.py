@@ -20,6 +20,9 @@ Postgres in `loom.erasure_ledger`, ClickHouse in `loom.erasure_requests`.
   rewrites a name set up to the second the erasure completed in, in Postgres's heads
   and owed rows and on ClickHouse's versions, and keeps one set after that second:
   Postgres was not restored, so it may hold a name the erasure did not cover. A user
+  erasure's `llm_response_cache.delete` runs whatever the restored checkpoint names too:
+  it deletes cached model responses of the org alone, which the next call stores again,
+  and a replay runs no census whose count would open it again. A user
   erasure's steps key the person hashes of the user's verified emails that its saga
   pinned in the Postgres ledger row (`saga_steps.pin_person_hashes`), since the directory
   no longer ties those emails once `pg_personal.retire` ran. The erasure's ClickHouse row
@@ -518,6 +521,12 @@ async def _scrub_restored_names(
 # and record their waits themselves.
 _HELD_SCOPES = frozenset({"user_id", "namespace", "namespace_list"})
 
+# A user erasure's step over loom.llm_response_cache. A replay after a ClickHouse
+# restore runs it whatever the restored checkpoint names: it deletes cached model
+# responses alone, which the next call stores again, so run again it deletes nothing
+# a user wrote, and a replay runs no census whose count would open it again.
+_USER_CACHE_STEP = "llm_response_cache.delete"
+
 
 def _beside_holds(
     scope_type: str,
@@ -643,9 +652,10 @@ async def replay(
     # deletes are in every table the backup copied after its start) or one an earlier
     # run of the reconcile wrote: completed, nothing runs again; still running, the
     # steps it names as done do not run again (the saga was running at the point),
-    # except the name rewrite, which runs whatever the checkpoint names, and only for a
-    # name set up to the second the erasure completed in, and the record of held
-    # documents. The pending row keeps that list for a run again.
+    # except the name rewrite, which runs whatever the checkpoint names (and only for a
+    # name set up to the second the erasure completed in), a user erasure's
+    # cached-response step, and the record of held documents. The pending row keeps
+    # that list for a run again.
     trusted = await erasure_ledger.trusted_row(
         input.org, erasure_id, before=point, actor=REPLAY_ACTOR
     )
@@ -658,6 +668,8 @@ async def replay(
     # the request, the second allowed between the clocks.
     in_force_from = row["requested_at"] - timedelta(seconds=1)
     always = {DOCUMENT_PEOPLE_STEP, HOLD_WAITS_STEP}
+    if input.scope_type == "user_id":
+        always.add(_USER_CACHE_STEP)
     done = (set(trusted["done"]) if trusted is not None else set()) - always
     await checkpoint(
         row=row,

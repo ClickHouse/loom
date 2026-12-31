@@ -4,7 +4,10 @@ row it is judged by is read (its live rows, else its newest deleted one), and na
 a live row holds, and `withheld_writer_keys` withholds a writer's key when any row it is
 judged by is not read. A row stored with '' for no user answers as '-', and the writer read
 groups both spellings as one writer. Both answer a shadow key's rows of every writer but the
-caller as one row, which `own` judges as another writer's."""
+caller as one row, which `own` judges as another writer's. `read_chunks`, which judges the
+chunk ids a search trace row lists, answers the live chunks the caller reads over the
+production `loom.memory_chunks`, and `read_entity_summaries` the entities whose live summary
+the caller reads over the production `loom.entity_summaries`."""
 
 from __future__ import annotations
 
@@ -17,8 +20,8 @@ import pytest
 from server.core import label_scope, per_item_scope
 from server.core.naming import shadow_of
 from server.core.per_item_scope import Items, PerItemScope, Rows
-from server.memory.store import WriterKey, reads
-from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
+from server.memory.store import ReadChunk, WriterKey, reads
+from tests.unit.clickhouse_local import CLICKHOUSE, VECTOR, KeptCH, ddl
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
@@ -223,3 +226,123 @@ async def test_a_shadow_keys_other_writers_answer_as_one_row(
         ("theirs", ""),
     ]
     assert sorted(r["actor"] for r in writers) == ["", _ME]
+
+
+def _chunk(
+    namespace: str,
+    user: str,
+    session: str,
+    index: int,
+    parent: str,
+    *,
+    label_set_id: int = 0,
+    removed: tuple[str, ...] = (),
+    gone: bool = False,
+) -> str:
+    """One chunk row; a deleted one is a tombstone written a minute after the live row."""
+    at, tomb = ("2026-10-01 10:01:00", "'2026-10-01 10:01:00'") if gone else (f"{_AT}", "NULL")
+    entries = ", ".join(f"'{e}'" for e in removed)
+    return (
+        "INSERT INTO loom.memory_chunks (org, namespace, agent, user_id, session_id,"
+        " chunk_index, content_sha256, content, embedding, embedding_model, parent_memory_key,"
+        " label_set_id, reach_removed, created_at, tombstoned_at) VALUES ('acme',"
+        f" '{namespace}', 'a', '{user}', '{session}', {index}, repeat('a', 64), 'said',"
+        f" {VECTOR}, 'm', '{parent}', {label_set_id}, [{entries}], '{at}', {tomb})"
+    )
+
+
+async def test_a_chunk_is_read_while_a_live_chunk_at_its_id_is_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `read_chunks` answers a chunk whose label set or removal the caller does
+    not hold, or a deleted one, or misses a live one it reads in the target or the shadow.
+    A chunk stored with '' for no user names its writer as '-'."""
+    held = label_scope.LabelScope(
+        targets=("team",), shadows={_SHADOW: (7,)}, unheld={"team": (_LAPSED,)}
+    )
+
+    async def scope_of(_org: str, targets: Any) -> label_scope.LabelScope:
+        assert list(targets) == ["team"]
+        return held
+
+    monkeypatch.setattr(label_scope, "scope", scope_of)
+    ch = KeptCH(
+        tmp_path,
+        "SET enable_quantized_codec = 1",
+        ddl("memory_chunks"),
+        _chunk("team", "", "memory.set:prefs", 0, "prefs"),
+        _chunk("team", "u1", "s1", 3, ""),
+        _chunk(_SHADOW, "u1", "memory.set:derived", 0, "derived", label_set_id=7),
+        _chunk(_SHADOW, "u1", "memory.set:labelled", 0, "labelled", label_set_id=9),
+        _chunk("team", "u2", "s2", 1, "", removed=(_LAPSED,)),
+        _chunk("team", "u1", "s3", 0, ""),
+        _chunk("team", "u1", "s3", 0, "", gone=True),
+    )
+    asked = [
+        ("memory.set:prefs", 0),
+        ("s1", 3),
+        ("memory.set:derived", 0),
+        ("memory.set:labelled", 0),
+        ("s2", 1),
+        ("s3", 0),
+        ("s9", 0),
+    ]
+    found = await reads.read_chunks("acme", "team", asked, ch=ch)  # type: ignore[arg-type]
+    assert sorted(found) == [
+        ReadChunk("memory.set:derived", 0, WriterKey("a", "u1", "derived")),
+        ReadChunk("memory.set:prefs", 0, WriterKey("a", "-", "prefs")),
+        ReadChunk("s1", 3, WriterKey("a", "u1", "")),
+    ]
+
+
+def _entity_summary(
+    namespace: str,
+    entity: str,
+    *,
+    label_set_id: int = 0,
+    removed: tuple[str, ...] = (),
+    gone: bool = False,
+) -> str:
+    """One entity summary row; a deleted one is a tombstone written a minute after the
+    live row."""
+    version, tomb = (2, "'2026-10-01 10:01:00'") if gone else (1, "NULL")
+    entries = ", ".join(f"'{e}'" for e in removed)
+    return (
+        "INSERT INTO loom.entity_summaries (org, namespace, agent, user_id, entity,"
+        " summary_text, summary_embedding, embedding_model, embedding_dim, label_set_id,"
+        " reach_removed, created_at, tombstoned_at, version) VALUES ('acme',"
+        f" '{namespace}', 'a', 'u1', '{entity}', 'said', {VECTOR}, 'm', 3072,"
+        f" {label_set_id}, [{entries}], '{_AT}', {tomb}, {version})"
+    )
+
+
+async def test_an_entity_is_read_while_a_live_summary_of_it_is_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `read_entity_summaries` answers an entity whose only summary carries a
+    label set or a removal the caller does not hold, or is deleted, or misses one whose
+    live summary it reads in the target or the shadow."""
+    held = label_scope.LabelScope(
+        targets=("team",), shadows={_SHADOW: (7,)}, unheld={"team": (_LAPSED,)}
+    )
+
+    async def scope_of(_org: str, targets: Any) -> label_scope.LabelScope:
+        assert list(targets) == ["team"]
+        return held
+
+    monkeypatch.setattr(label_scope, "scope", scope_of)
+    ch = KeptCH(
+        tmp_path,
+        "SET enable_quantized_codec = 1",
+        ddl("entity_summaries"),
+        _entity_summary("team", "plain"),
+        _entity_summary(_SHADOW, "derived", label_set_id=7),
+        _entity_summary(_SHADOW, "labelled", label_set_id=9),
+        _entity_summary("team", "removed", removed=(_LAPSED,)),
+        _entity_summary("team", "gone"),
+        _entity_summary("team", "gone", gone=True),
+    )
+    asked = ["plain", "derived", "labelled", "removed", "gone", "absent"]
+    found = await reads.read_entity_summaries("acme", "team", asked, ch=ch)  # type: ignore[arg-type]
+    assert found == {"plain", "derived"}
+    assert await reads.read_entity_summaries("acme", "team", [], ch=ch) == set()  # type: ignore[arg-type]

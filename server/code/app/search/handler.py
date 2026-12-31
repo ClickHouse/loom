@@ -78,6 +78,13 @@ async def _code_search(input: CodeSearchInput) -> CodeSearchOutput:
     start_stage_wall()  # every code_span below reports into it
     org, ns = resolve_code_identity(input.org, input.namespace)
     out = await _single_search(input, org, ns, started)
+    if input._public_spelling:
+        from server.code.app.search.public_import import check_public_import
+
+        if public := await check_public_import(org, ns, input, out, started):
+            # The same ranked page can also serve a different request.
+            out = out.model_copy()
+            out._public_import = public
     # The namespace the answer was read from, which the caller's input does not name for a
     # repository group left with one member: its read receipts are that one's.
     out._served_namespace = ns

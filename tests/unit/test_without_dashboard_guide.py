@@ -165,6 +165,7 @@ _KIND_WORDS = {
     "entity_suggestion": "entity suggestions",
     "stale_section": "stale document sections",
     "stale_term": "possibly stale terms",
+    "skill_evidence_changed": "published skills whose cited evidence changed",
     "report": "reports",
     "answer_report": "answer reports",
     "stale_verification": "stale verifications",

@@ -17,9 +17,10 @@ live pages built from a document, and `replacers` each document's live replacer.
 from __future__ import annotations
 
 import asyncio
-from collections import Counter, defaultdict
+from collections import defaultdict
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from itertools import batched
 from typing import Literal, NamedTuple, cast
 
 from server.auth import fail_closed, namespace_labels
@@ -602,14 +603,19 @@ async def ended(
 async def derived_from(org: str, docs: Sequence[Key]) -> dict[Key, list[DerivedFromOut]]:
     """Each of `docs`' sources on the wire as a read of its marks serves them: a source an
     open part names in the part's state, which only a part has for a source back to the
-    text used. One edges read, then the sources and the open marks of the pages with
-    edges."""
+    text used. One edges read, then the sources and the open marks of `docs`, those the
+    reader may read (`document_marks.open_reads`): a derived shadow's open mark another
+    document left there names that document's part state and revisions. The open marks
+    are read whatever edges were found, so whether that read holds the request's store
+    figures back depends on no edge, whose row carries no label."""
     derived = await page_links(org, docs)
     served, held = await asyncio.gather(
-        serve(org, derived), document_marks.open_of_documents(org, list(derived.declared))
+        serve(org, derived), document_marks.open_reads(org, list(docs))
     )
     return {
-        k: derived_from_out(served.sources(k, marks.open_source_parts(held.get(k, ()))))
+        k: derived_from_out(
+            served.sources(k, marks.open_source_parts(r.mark for r in held.get(k, ())))
+        )
         for k in docs
     }
 
@@ -619,46 +625,60 @@ async def derived_into(
 ) -> dict[Key, Into]:
     """Each of `docs`: the live pages built from it that the reader reads, by address,
     at most `limit` (true: more exist); the pages they cannot read are not counted, nor
-    are deleted ones, whose edges stay live. One reverse read for all of `docs`, the
-    first `limit + 1` edges of each; the documents it leaves short of `limit + 1` pages,
-    with edges left, read twice as many again, while such a read takes at most
-    NAMING_MAX edges (past that, what is listed and `more` are of the edges read)."""
-    into: dict[Key, list[DerivedIntoOut]] = {k: [] for k in docs}
-    seen: set[str] = set()  # the edges whose page was decided
-    wanted, each = list(docs), limit + 1
-    while wanted:
-        edges = await document_links.naming(
-            org, wanted, kind="derived_from", limit=each * len(wanted), per_target=each
-        )
-        fresh = [e for e in edges if e["edge_id"] not in seen]
-        seen.update(e["edge_id"] for e in fresh)
-        for target, page in await _dependants(org, fresh):
-            into[target].append(page)
-        read = Counter((e["target_namespace"], e["target_uri"]) for e in edges)
-        wanted = [k for k in wanted if read[k] == each and len(into[k]) <= limit]
-        each *= 2
-        if each * len(wanted) > document_links.NAMING_MAX:
-            break
-    return {k: (sorted(into[k], key=_address)[:limit], len(into[k]) > limit) for k in docs}
-
-
-async def _readable_rows(org: str, pages: set[Address]) -> set[Address]:
-    """The pages among `pages`, rows a read found, that the reader may know of
-    (`link_targets.readable_rows`). Their checks and withheld-copies reads count in no
-    part of the request (`item_links_read.uncounted`): a page the reader may not read runs
-    them. Nothing is read for no page."""
-    if not pages:
-        return set()
+    are deleted ones, whose edges stay live. A read takes the first `limit + 1` keys of
+    each document in the reverse table, as many documents a read as fit in NAMING_MAX
+    keys, then the live edges at those keys; a document it leaves short of `limit + 1`
+    pages, with keys left, reads on from the last key it took, twice as many keys each
+    time up to NAMING_MAX, until it holds `limit + 1` or its keys end. A key decides
+    where the next read starts whether or not its edge is live, so a key whose edge is
+    gone is read past. No bound cuts what is listed or `more`: a page the reader may not
+    read takes a place in a read. Every statement counts in no part of the request
+    (`item_links_read.uncounted`): the reads take the keys of pages the reader may not
+    read, which decide whether a document reads on and which pages' checks and titles
+    are read."""
     # Imported here: the item links read reaches this module through its imports.
     from server.knowledge.app import item_links_read
 
-    return await item_links_read.uncounted(link_targets.readable_rows(org, pages))
+    return await item_links_read.uncounted(_derived_into(org, docs, limit))
+
+
+async def _derived_into(org: str, docs: Sequence[Key], limit: int) -> dict[Key, Into]:
+    into: dict[Key, list[DerivedIntoOut]] = {k: [] for k in docs}
+    wanted, each = list(into), min(limit + 1, document_links.NAMING_MAX)
+    after: dict[Key, document_links.Declaring] = {}  # the last key of each that reads on
+    while wanted:
+        reads: list[tuple[Sequence[Key], document_links.Declaring | None]]
+        if after:
+            reads = [((k,), after[k]) for k in wanted]
+        else:
+            fit = max(1, document_links.NAMING_MAX // each)
+            reads = [(part, None) for part in batched(wanted, fit)]
+        left: list[Key] = []
+        # One read's edges at a time, at most NAMING_MAX, and of each document's pages the
+        # first `limit + 1` by address, which decide what is listed and `more`: a later
+        # read's pages sort after an earlier one's.
+        for part, past in reads:
+            taken = await document_links.reverse_keys(
+                org, part, kind="derived_from", per_target=each, after=past
+            )
+            edges = await document_links.edges_at(org, taken, kind="derived_from")
+            for target, page in await _dependants(org, edges):
+                into[target].append(page)
+            for k in part:
+                into[k].sort(key=_address)
+                del into[k][limit + 1 :]
+                if len(taken[k]) == each and len(into[k]) <= limit:
+                    left.append(k)
+                    after[k] = taken[k][-1]
+        wanted, each = left, min(each * 2, document_links.NAMING_MAX)
+    return {k: (into[k][:limit], len(into[k]) > limit) for k in docs}
 
 
 async def _dependants(org: str, edges: Sequence[LinkRow]) -> list[tuple[Key, DerivedIntoOut]]:
-    """The live page each edge belongs to, when the reader reads it (`_readable_rows`),
-    with the source the edge names."""
-    readable = await _readable_rows(org, {(e["namespace"], e["source_uri"]) for e in edges})
+    """The live page each edge belongs to, when the reader reads it, with the source the
+    edge names."""
+    pages = {(e["namespace"], e["source_uri"]) for e in edges}
+    readable = await link_targets.readable_rows(org, pages) if pages else set()
     live = await titles(org, sorted(readable)) if readable else {}
     return [
         (

@@ -266,12 +266,8 @@ class CostSummaryOutput(BaseModel):
     # True when a measure read has a unit price: every `estimated_cost_usd` is an estimate
     # at those prices.
     estimated: bool = False
-    # The first day whose compute is counted: the first day of the window the query log
-    # holds on every replica, and for a caller who is not an org admin no day before the
-    # org's ledger retention allows. Compute leaves calls out by their ledger rows, so for
-    # such a caller it counts a day only while every row of the org from that day and the
-    # day before is kept. It falls after `to_date` when no day counts. Null when `compute`
-    # was not read or the log holds no day of the window.
+    # The first day of the window the query log holds on every replica; compute before it
+    # is not counted. Null when `compute` was not read or the log holds no day of it.
     compute_from: date | None = None
 
 

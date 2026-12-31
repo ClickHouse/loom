@@ -40,10 +40,10 @@ TABLE = "loom.worker_status"
 KEPT = timedelta(days=30)
 STATUSES = ("ok", "failed", "timeout", "partial", "cancelled", "idle")
 # `manual`: an operator ran the pass outside the supervisor (`loom code backfill`, the
-# scip-delta subcommand). `overdue`: the last pass was older than the interval at boot,
-# so the first pass starts within the due spread. `rerun`: a stop cut the last pass, so
-# the first pass runs it again within that spread. `interval` also marks a first pass
-# held until the last pass's interval ended.
+# scip-delta subcommand). `overdue`: the wait the last pass chose had ended at boot, so the
+# first pass starts within the due spread. `rerun`: a stop cut the last pass, so the first
+# pass runs it again within that spread. `interval` also marks a first pass held until the
+# wait the last pass chose ended.
 TRIGGERS = ("interval", "first_pass", "overdue", "rerun", "retry_backoff", "boot", "manual")
 
 FLUSH_INTERVAL_S = 15.0
@@ -125,6 +125,7 @@ COLUMNS = (
     "partial_failures",
     "detail",
     "version",
+    "next_wait_s",
 )
 
 _queue: list[dict[str, Any]] = []
@@ -256,8 +257,9 @@ def build_row(
     **fields: Any,
 ) -> dict[str, Any]:
     """One `loom.worker_status` row in COLUMNS order. Unknown fields are
-    ignored; missing ones take the migration's defaults. `version` is the
-    finish time in nanoseconds so a re-sent row supersedes cleanly."""
+    ignored; missing ones take the migration's defaults, `next_wait_s` its
+    interval. `version` is the finish time in nanoseconds so a re-sent row
+    supersedes cleanly."""
     stamps = fields.pop("stamps", None) or _stamps()
     started, finished = _utc(started), _utc(finished)
     row: dict[str, Any] = {
@@ -290,6 +292,9 @@ def build_row(
         "partial_failures": _clamp(fields.get("partial_failures"), 2**32 - 1),
         "detail": str(fields.get("detail") or "")[:_DETAIL_LIMIT],
         "version": int(finished.timestamp() * 1_000_000_000),
+        # How long the loop waits after this pass; a restart counts its next pass from it.
+        # Only an operator's pass, which sets no due time, names none.
+        "next_wait_s": float(fields.get("next_wait_s", fields.get("interval_s")) or 0.0),
     }
     return row
 
@@ -553,24 +558,27 @@ async def latest_rows(
 
 # When this worker's newest supervisor pass in this process's deployment family (every
 # colour of `deploy:workers:*`, never an iso or a bench server's rows) finished, how it
-# ended and why it ran, and when its newest pass that ended ok or idle finished. The
-# newest pass is the one that started last: a stop slower than its drain writes the cut
-# pass's row after the next holder's pass, stamped when it lands, and that row must not
-# pass for the newest. The `host_` columns are the same, limited to rows whose `process`
-# (`hostname:pid`) starts with `{host}` ('' matches every host). A manual pass carries the
-# label and process of the pod it ran in, for one scope, so it neither sets the due time
-# nor hides a cut pass; it still counts as a success. The first pass after a restart is
-# due an interval after the newest pass, or at once when a stop cut it and it was no
-# rerun; the success age starts at the last success.
+# ended, the wait its loop chose after it and the interval it ran with, and when its newest
+# pass that ended ok or idle finished. The newest pass is the one that started last: a stop
+# slower than its drain writes the cut pass's row after the next holder's pass, stamped when
+# it lands, and that row must not pass for the newest. The `host_` columns are the same,
+# limited to rows whose `process` (`hostname:pid`) starts with `{host}` ('' matches every
+# host). A manual pass carries the label and process of the pod it ran in, for one scope, so
+# it neither sets the due time nor hides a cut pass; it still counts as a success. The first
+# pass after a restart is due the newest pass's wait after it finished, a wait its interval
+# and the current settings bound (`supervisor._delay_until_due`); the success age starts at
+# the last success.
 LAST_PASSES_SQL = f"""
 WITH trigger != 'manual' AS supervised,
      supervised AND startsWith(process, {{host:String}}) AS on_host
 SELECT argMaxIf(pass_finished, pass_started, on_host) AS host_finished,
        argMaxIf(status, pass_started, on_host) AS host_status,
-       argMaxIf(trigger, pass_started, on_host) AS host_trigger,
+       argMaxIf(next_wait_s, pass_started, on_host) AS host_wait,
+       argMaxIf(interval_s, pass_started, on_host) AS host_interval,
        argMaxIf(pass_finished, pass_started, supervised) AS finished,
        argMaxIf(status, pass_started, supervised) AS last_status,
-       argMaxIf(trigger, pass_started, supervised) AS last_trigger,
+       argMaxIf(next_wait_s, pass_started, supervised) AS last_wait,
+       argMaxIf(interval_s, pass_started, supervised) AS last_interval,
        maxIf(pass_finished, status IN ('ok', 'idle')) AS succeeded
 FROM {TABLE}
 WHERE worker = {{worker:String}} AND startsWith(instance_label, {{family:String}})
@@ -579,12 +587,14 @@ WHERE worker = {{worker:String}} AND startsWith(instance_label, {{family:String}
 
 class LastPasses(NamedTuple):
     """When a worker's newest pass finished, and one that ended ok or idle; None for none.
-    `cut`: a stop cut the newest pass short (`cancelled`); `trigger`: why it ran."""
+    `cut`: a stop cut the newest pass short (`cancelled`); `wait`: the seconds its loop
+    chose to wait after it; `interval`: the interval it ran with."""
 
     finished: datetime | None
     succeeded: datetime | None
     cut: bool = False
-    trigger: str = ""
+    wait: float = 0.0
+    interval: float = 0.0
 
 
 # The first `:` segment of a deployment process's label (`deploy:<role>[:<colour>]`); an
@@ -604,12 +614,12 @@ def label_family(label: str) -> str:
 async def last_passes(
     worker: str, family: str, *, this_host: bool = False, ch: Any = None, timeout_s: float = 5.0
 ) -> LastPasses:
-    """When `worker`'s newest pass in `family` finished, whether a stop cut it and why it
-    ran, and when one last ended ok or idle, in one read; each None when there is none,
-    both when the store cannot answer (the caller then keeps the stagger and counts the
-    success age from its own start). With `this_host`, the newest pass is this host's, or
-    the family's when this host has none (a container whose host name changes at each
-    deploy, a pod a scale-up added)."""
+    """When `worker`'s newest pass in `family` finished, whether a stop cut it, the wait it
+    chose and the interval it ran with, and when one last ended ok or idle, in one read;
+    each None when there is none, both when the store cannot answer (the caller then keeps
+    the stagger and counts the success age from its own start). With `this_host`, the newest
+    pass is this host's, or the family's when this host has none (a container whose host
+    name changes at each deploy, a pod a scale-up added)."""
     params = {"worker": worker, "family": family, "host": _this_host() if this_host else ""}
     try:
         client = ch if ch is not None else _client()
@@ -619,13 +629,20 @@ async def last_passes(
         log.debug("%s: last passes not read (%s: %s)", worker, type(e).__name__, e)
         return LastPasses(None, None)
     row = row or {}
+    # This host's newest pass, else the family's.
     finished = _finished(row.get("host_finished"))
-    status, trigger = row.get("host_status"), row.get("host_trigger")
+    keys = ("host_status", "host_wait", "host_interval")
     if finished is None:
         finished = _finished(row.get("finished"))
-        status, trigger = row.get("last_status"), row.get("last_trigger")
-    succeeded = _finished(row.get("succeeded"))
-    return LastPasses(finished, succeeded, cut=status == "cancelled", trigger=str(trigger or ""))
+        keys = ("last_status", "last_wait", "last_interval")
+    status, wait, interval = (row.get(key) for key in keys)
+    return LastPasses(
+        finished,
+        _finished(row.get("succeeded")),
+        cut=status == "cancelled",
+        wait=float(wait or 0.0),
+        interval=float(interval or 0.0),
+    )
 
 
 def _finished(value: Any) -> datetime | None:

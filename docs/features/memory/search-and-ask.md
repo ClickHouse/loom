@@ -237,8 +237,10 @@ the refused read with an empty or partial result.
 
 A search that reads the whole namespace (scope `private`, no agent, `user_id`,
 `session_id` or `session_ids`) over a namespace past `LOOM_SEARCH_SCOPE_CEILING_ROWS`
-vector rows returns 422 `SCOPE_TOO_LARGE` with `field: read_scope`; `memory.search_trace`
-does the same. Narrow it by agent, user or session, or with `read_scope` ([search cost
+vector rows returns 422 `SCOPE_TOO_LARGE` with `field: read_scope` and `ceiling`;
+`memory.search_trace` does the same. The answer carries the namespace's count in
+`vector_rows` only when the caller's labels hide no row of the namespace. Narrow it by
+agent, user or session, or with `read_scope` ([search cost
 per tenant](../../architecture/failure-and-recovery.md#search-cost-per-tenant)).
 
 `namespace_scope: "taken_up"` answers the addressed namespace as `this` does and adds a
@@ -715,9 +717,11 @@ from the tags the search legs already read with each hit:
   `loom.memory` returns the fact, not the record. The records leg serves an active record
   while its `valid_to` has not passed, as `memory.record.query` does; a requirement,
   hypothesis, experiment or decision record whatever its end
-  ([typed records](writing.md#typed-records)). Under `unit` a record keeps the text the
-  records leg renders from its own row, the text `full` serves: up to 12 of its fields, with
-  no length clip. It is not marked `body_truncated`.
+  ([typed records](writing.md#typed-records)). It serves none to a reader its writer's
+  memory row at the key is not served to, whatever label the record carries
+  ([labels](../../architecture/labels.md#every-rewrite-carries-them)). Under `unit` a record
+  keeps the text the records leg renders from its own row, the text `full` serves: up to 12
+  of its fields, with no length clip. It is not marked `body_truncated`.
 - Under `source`, a fact is served the turn of its oldest live link whose evidence row the
   read's scope admits, with that link's span. `loom.memory_belief_sources` keeps one row
   per namespace, key and turn, with no memory id in its key, so a later link of another
@@ -958,7 +962,9 @@ records only when its composer knows that none of them is a rolling source's cop
 ([rolling sources](../../architecture/source-governance.md#rolling-sources)). A non-admin
 sees only its own rows, and an empty answer names its reason in `empty_reason`
 (`log_off`: the deployment does not record searches; `own_rows_only`: only the caller's
-own searches are listed).
+own searches are listed). A row lists only the keys whose rows, chunks, digests or summaries
+the reader's labels read now, and its `result_count` counts those alone
+([labels](../../architecture/labels.md)).
 `run.get` uses this log to report which keys a run was served.
 
 ## `memory.ask`
@@ -1146,25 +1152,34 @@ empty runs outside the cache. A hit is listed under its own key and under the ke
 memories it quotes or names, as its leg read them: a chunk's parent memory
 (`parent_memory_key`), the memories a session digest compressed, the memory a
 current-state observation repeats, the memories whose derived facts a derived aggregate
-lists and the memories the note on code that moved, changed or went
+lists, the memories the note on code that moved, changed or went
 ([memories linked to code](../../concepts/memory.md#memories-linked-to-code)) names
-(`derived_from`). A derived aggregate is a count, a sum or a date span over derived facts,
-and lists the object, amount and date of up to eight of them; a sum also prints the unit
-of the first fact that carries one, and names that fact's memory. The count, the total and
-a span's two dates are computed over every matching fact and add no key. A synthesis
-prompt stands for the ranked rows the window leaves out with one line (their count, a date
-span and some of their keys), the choice of the facts whose source turns to open prints
-them as candidates, and the consistency check reads an answer written from such a prompt.
-An entity summary restates memories and carries none of their keys, so a call that prints
-one runs outside the cache too. A hit that neither quotes nor restates a memory row (the
-interval between two event dates, which prints the dates alone, and a typed record or a
-session passage with no parent memory) is listed under its own key. A stored answer lists
-each hit of its window under the hit's own key alone, since the read that serves it
-compares that list with the fresh window. So an answer is not stored when its window holds
-an entity summary, or a hit that quotes or names a memory under another key (a chunk with
-a parent memory, a digest of memories it names, an observation, a derived aggregate, the
-note on code that moved, changed or went) while no hit of the window has that memory's
-key.
+(`derived_from`), and the row that replaced a superseded row (`superseded_by`), which that
+row's line names in an ask that includes superseded rows. A derived aggregate is a count,
+a sum or a date span over derived facts, and lists the object, amount and date of up to
+eight of them; a sum also prints the unit of the first fact that carries one, and names
+that fact's memory. The count, the total and a span's two dates are computed over every
+matching fact and add no key. A synthesis prompt stands for the ranked rows the window
+leaves out with one line (their count, a date span and some of their keys), the choice of
+the facts whose source turns to open prints them as candidates, and the consistency check
+reads an answer written from such a prompt. An entity summary restates memories and
+carries none of their keys, so a call that prints one runs outside the cache too. A hit
+that neither quotes nor restates a memory row (the interval between two event dates, which
+prints the dates alone, and a typed record or a session passage with no parent memory) is
+listed under its own key. A stored answer lists each hit of its window under the hit's own
+key alone, since the read that serves it compares those rows with the fresh window. So an
+answer is not stored when its window holds an entity summary, or a hit that quotes or
+names a memory under another key (a chunk with a parent memory, a digest of memories it
+names, an observation, a derived aggregate, the note on code that moved, changed or went,
+a superseded row that names the row that replaced it) while no hit of the window has that
+memory's key. A stored answer also lists each ranked row its window leaves out, under the
+row's key and the keys of the memories it quotes or names, as a cached response lists it.
+The read that serves a stored answer compares none of those rows. No answer is stored when
+one of them is a row of a namespace the ask does not read, or a labelled row its label
+scope leaves out, as for a row of the window
+([labels](../../architecture/labels.md#reading-labelled-rows)). A `user_id` erasure and
+`memory.redact` delete a stored answer by their keys, and a `namespace` erasure by the
+namespace such a row is stored in.
 
 Knowledge documents are searched too and cited as `[knowledge:<source>#<chunk>]` (per
 request `knowledge=false` opts out). The synthesis prompt fences each passage's text

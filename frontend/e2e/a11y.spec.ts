@@ -642,9 +642,6 @@ for (const width of [1400, 375]) {
                 linked: 4,
                 dropped: {},
                 serving: "lead",
-                labels: 12,
-                lower_bound: 0.7575,
-                labels_to_promote: 61,
               },
             ],
           },
@@ -693,7 +690,9 @@ for (const width of [1400, 375]) {
       await page.goto("/admin/review_queue?tab=link_audits");
       const card = page.getByRole("region", { name: "Sample from Deploy fails on boot" });
       await expect(card.locator("mark").filter({ hasText: "error E1042" })).toBeVisible();
-      await expect(page.getByText("61 more correct labels to promote", { exact: false })).toBeVisible();
+      await expect(
+        page.getByText("61 more correct labels the samples you can read would need to pass", { exact: false }),
+      ).toBeVisible();
       const buttons = ["Correct", "Incorrect", "Skip"].map((name) => card.getByRole("button", { name, exact: true }));
       // Let the counts settle before bringing the three actions above the bottom navigation.
       await page.waitForLoadState("networkidle");

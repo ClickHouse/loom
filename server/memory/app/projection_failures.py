@@ -22,7 +22,15 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, cast
 
-from server.core import governance_journal, jobs, label_scope, org_registry, pg, pg_lease
+from server.core import (
+    governance_journal,
+    jobs,
+    label_scope,
+    org_registry,
+    pg,
+    pg_lease,
+    request_work,
+)
 from server.core.ch import get_client, sequential_reads
 from server.core.ch_writes import async_insert_settings
 from server.core.datetimes import (
@@ -1073,6 +1081,10 @@ async def _retry_belief_sources(
         owner = str(failure.payload.get("user_id") or "-"), session
         params["uid"], params["sid"] = owner
         params["adopted"] = sorted(mid for _, mid in adopted)
+    # The rows are read whatever the caller is served, and the keys `_unpublished` reads
+    # next are those this read did not find: the org decides the request's store figures
+    # before either reads.
+    await request_work.withhold_store_parts_in(failure.org)
     # Read as `_written_links` reads them: a replica that has not seen a row answers none.
     with sequential_reads():
         rows = await ch.query_all(

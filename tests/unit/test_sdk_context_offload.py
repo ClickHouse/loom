@@ -157,3 +157,13 @@ def test_pack_carries_who_said_each_meeting_line() -> None:
     # A pack with no line of a meeting or chat lists none.
     ag.transport.pack = {"rendered": "x"}
     assert asyncio.run(client.pack("what did Ben say")).discussion == []
+
+
+def test_pack_sends_overflow_pointers_only_when_requested() -> None:
+    ag = _Agent()
+    client = ContextClient(ag)
+    asyncio.run(client.pack("topic", overflow_pointers=True))
+    asyncio.run(client.pack("topic"))
+    (_, enabled), (_, plain) = ag.transport.calls
+    assert enabled == {**plain, "overflow_pointers": True}
+    assert "overflow_pointers" not in plain
