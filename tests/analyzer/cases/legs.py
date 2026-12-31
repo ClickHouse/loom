@@ -1172,6 +1172,11 @@ async def _keys_and_fence(ch: RecordingCH, c: dict[str, Any]) -> None:
     await M.copy_hashes(ORG, NS, [(AGENT, "-", "-", "k", 1), (AGENT, "-", "-", "k", 2)], ch=ch)
     # memory.search's guidance heads, then the procedure fields of its procedural heads
     await reads.guidance_heads([(ORG, NS, AGENT, "-", "-", "k")])
+    # namespace.worklist's kind states: the head of each listed row's identity
+    await reads.kind_state_heads([(ORG, NS, AGENT, "-", "-", "k")])
+    # a kept version's trust read: whether the shared row beside it is served, and the
+    # label entries of a listed row's own head
+    await reads.served_live_heads([(ORG, NS, AGENT, "-", "-", "k")])
     # a parked search page's label test: every head, whatever the request may read
     await reads.judged_heads([(ORG, NS, AGENT, "-", "-", "k")])
     await shared.guidance_heads(ORG, [(NS, "k")])
@@ -1189,20 +1194,18 @@ async def _keys_and_fence(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _kind_heads(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The read of the rows at keys behind a chain and a worklist (`kind_heads`): the
-    served rows in the caller's scope, or with `held` every row that holds its value, the
-    identity `first` names leading its key; then a write's read over the whole namespace."""
+    """The read of the rows at keys behind a chain (`kind_heads`): the served rows in the
+    caller's scope, with `first` the row of the identity it names leading its key; then a
+    write's read over the whole namespace."""
     from server.memory.store import reads
 
-    held = c["held"]
     pinned = ReadFilters(scope="own_user", user_id="u1", session_id=None)
-    first = (AGENT, "-", "-") if held else None
+    first = (AGENT, "-", "-") if c["first"] else None
     await reads._kind_heads(
         ORG,
         ["k1", "k2"],
         label=label_for([NS]),
-        scope=pinned if held else WHOLE_NAMESPACE,
-        held=held,
+        scope=pinned if first else WHOLE_NAMESPACE,
         first=first,
         ch=ch,
         served=True,
@@ -2196,7 +2199,7 @@ def cases() -> list[Case]:
             _consolidation_candidates,
             {},
         ),
-        Case("memory_repo.kind_heads", MR, _kind_heads, {"held": (False, True)}),
+        Case("memory_repo.kind_heads", MR, _kind_heads, {"first": (False, True)}),
         Case(
             "memory_repo.live_revisions",
             MR,

@@ -36,6 +36,17 @@ from tests.unit.memory_store import MemoryStore, read_both_names, wire_memory_st
 ORG, NS, SHADOW, KEY = "acme", "c", "c~derived", "k"
 # How a refusal of a kind's row stored apart says to save the text instead.
 _NO_KIND = "under a type of no kind and without the `decision` tag."
+# What a refusal of a held restatement of a kind's row says to do: it keeps the held row's
+# type whatever type it sends, and a move of a row stored apart keeps that row's label
+# whatever the call reads.
+_HELD_REMEDY = (
+    "Nothing was written. Write the key from a call that reads none of the label and is "
+    "served no labelled version of the key."
+)
+_HELD_MOVE_REMEDY = (
+    "Nothing was written. The row you move is stored apart under its own label, which a "
+    "move keeps whatever the call reads, so move it to another key."
+)
 WHO = {"agent": "a", "user_id": "-", "session_id": "-"}
 LABELLED = LabelSet(("r1#0",), (), "bot", "agent")
 
@@ -1003,6 +1014,36 @@ async def _labelled(*_a: Any) -> LabelSet:
     return LABELLED
 
 
+# What memory.set's restatement changes of the row it reinforces (memory.pin's pins it
+# too), and what a move changes of the row it moves.
+_RESTATED = {"version", "updated_at", "reinforcement_count", "last_reinforced_at", "mentioned_at"}
+_MOVED = {"memory_id", "memory_key", "version", "created_at", "updated_at", "last_reinforced_at"}
+
+
+def _changed(before: dict[str, Any], after: dict[str, Any]) -> set[str]:
+    return {c for c in after if after[c] != before[c]}
+
+
+def _batch_in(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, ...]]:
+    """memory.bulk_set's batch path runs on the client `wire_memory_store` wired, as
+    memory.set does; the usage events it records, as (namespace, memory id, event type),
+    go on the list returned."""
+    from server.core import ch
+    from server.memory.app import bulk_set
+    from server.memory.store import usage
+    from tests.unit.memory_store import FixedEmbedder
+
+    events: list[tuple[str, ...]] = []
+
+    async def record(*, memory_id: str, namespace: str, event_type: str, **_: Any) -> None:
+        events.append((namespace, memory_id, event_type))
+
+    monkeypatch.setattr(bulk_set, "get_client", ch.get_client)
+    monkeypatch.setattr(bulk_set, "get_embedder", lambda: FixedEmbedder())
+    monkeypatch.setattr(usage, "record_usage_event", record)
+    return events
+
+
 async def test_a_decision_row_over_a_served_shadow_version_is_refused(
     store: MemoryStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1166,9 +1207,16 @@ async def test_a_held_restatement_of_a_kind_row_under_a_label_stored_apart_is_re
     memory.bulk_set entry written alone, or memory.move of a labelled fact of the same
     text onto its key) under a label stored apart, keeps the held head's type
     (`_as_held`), after the write was judged by its own: it is judged again, and refused
-    422 `label_too_wide`, cause `record`, with nothing stored. Fails when the restatement
-    is stored in the shadow under the kind's type, beside the person's version and apart
-    from the namespace's record, or when only a decision is judged again."""
+    422 `label_too_wide`, cause `record`, with nothing stored. Its text offers no type of
+    no kind, which the restatement would not keep. It says to write from a call that reads
+    none of the label: memory.set and memory.pin then reinforce the held row in the
+    namespace, and the bulk entry, which takes the batch's path, records the evidence of
+    a restatement on it. For the move, whose source is stored apart under a label the move
+    keeps whatever the call reads, it says to move the row to another key, which stores
+    the row there in the shadow and leaves a redirect. Fails when the restatement is stored
+    in the shadow under the kind's type, beside the person's version and apart from the
+    namespace's record, when only a decision is judged again, or when the text gives a
+    remedy that is refused again."""
     from server.core.errors import LabelTooWideError
     from server.memory.api.models_bulk import MemoryBulkSetInput
     from server.memory.api.models_move import MemoryMoveInput
@@ -1198,6 +1246,7 @@ async def test_a_held_restatement_of_a_kind_row_under_a_label_stored_apart_is_re
         (result,) = out.written
         assert result.conflict_verdict == "write_refused"
         assert result.next.startswith("VALIDATION_FAILED")
+        assert result.next.endswith(_HELD_REMEDY)
     else:
         with pytest.raises(LabelTooWideError) as refused:
             if op == "move":
@@ -1210,8 +1259,48 @@ async def test_a_held_restatement_of_a_kind_row_under_a_label_stored_apart_is_re
                 await handler(_body(value))
         extra = refused.value.extra
         assert (extra["cause"], extra["limit"], extra["namespaces"]) == ("record", 0, ["r1"])
+        message = refused.value.message
+        assert "r1" in message
+        assert message.endswith(_HELD_MOVE_REMEDY if op == "move" else _HELD_REMEDY)
     assert store.versions == before
     assert list(_live(store)) == [NS]
+    # The way out the text gives.
+    (held,) = _live(store).values()
+    if op == "move":
+        (source,) = _live(store, "moved").values()
+        elsewhere = MemoryMoveInput(
+            org=ORG, namespace=NS, agent="a", from_key="moved", to_key="elsewhere"
+        )
+        out = await move_mod.handle_memory_move(elsewhere)
+        (dest,) = _live(store, "elsewhere").values()
+        assert (dest["namespace"], dest["memory_id"]) == (SHADOW, out.memory_id)
+        assert _changed(source, dest) == _MOVED
+        redirect = _live(store, "moved")[SHADOW]
+        assert (redirect["status"], redirect["duplicate_of"]) == ("duplicate", out.memory_id)
+        assert _live(store) == {NS: held}
+        return
+
+    async def read_none(*_a: Any, **_kw: Any) -> LabelSet:
+        return LabelSet((), (), "bot", "agent")
+
+    monkeypatch.setattr(write, "_write_label", read_none)
+    monkeypatch.setattr(labels, "entry_label", read_none)
+    if op == "bulk_set":
+        # The batch path says a restatement again as an `evidence` event on its row and
+        # rewrites no row.
+        evidence = _batch_in(monkeypatch)
+        (result,) = (await bulk_labels.handle_memory_bulk_set_op(sent)).written
+        assert (result.conflict_verdict, result.version) == ("", 0)
+        assert evidence == [(NS, held["memory_id"], "evidence")]
+        assert _live(store) == {NS: held}
+        return
+    await handler(_body(value))
+    (head,) = _live(store).values()
+    assert (head["memory_id"], head["memory_type"]) == (held["memory_id"], kind)
+    assert head["version"] > held["version"]
+    assert head["reinforcement_count"] == 2
+    pinned = {"pinned", "pinned_by"} if op == "pin" else set()
+    assert _changed(held, head) == _RESTATED | pinned
 
 
 @pytest.mark.parametrize(
