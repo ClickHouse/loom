@@ -32803,7 +32803,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `owner_unadmitted` judges the owner of a `high` decision by its item's list at each
       read, whether or not the owner left; and a memory webhook whose `require_tag` is a
       people tag takes a write or a revision only when the change states a sensitivity
-      other than `high`. N-1 applies none of these rules, so until every replica runs N an
+      other than `high`. N-1 does not apply this rule, so until every replica runs N an
       answer can differ by the replica that serves it. Both builds read the same stored
       rows. Nothing is stored but the `namespace.taxonomy` answer the processes share,
       which N keeps under a key of its own (`taxonomy.v4`, where N-1's is `taxonomy.v3`),

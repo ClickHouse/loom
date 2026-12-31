@@ -30,7 +30,7 @@ from server.memory.api.models_proposals import (
     ProposalCitationCheck,
 )
 from server.memory.app import capture_review, proposals, proposals_ops
-from server.memory.domain import served_label
+from server.memory.domain import memory_stage, served_label
 from server.memory.domain.proposal_advice import REASON_TITLES
 from server.memory.domain.proposal_policy import ProposalPolicy
 from server.memory.store import proposals as store
@@ -561,6 +561,36 @@ async def test_a_high_proposal_lists_no_people_tag(listing: Any) -> None:
         "plain": tags,
         "secret": ["decision", "deploy"],
     }
+
+
+async def test_a_mine_listing_keeps_no_people_tag_of_a_high_proposal(
+    listing: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`kept_tags` are the tags a keep writes, built from the tags the listing serves.
+    Fails when a `mine` listing serves a people tag among the `kept_tags` of a `high`
+    proposal or drops another of its tags, or a proposal that is not `high` loses one."""
+    from server.memory.domain.capture_review import epoch_seconds
+    from server.memory.domain.provenance import pipeline_actor
+
+    async def every_capture(*_a: Any) -> str:
+        return ""
+
+    monkeypatch.setattr(capture_review, "captures_of", every_capture)
+    tags = ["decision", "decision:owner:ka", "Decision:Maker:kb", "deploy"]
+    waiting = {"session_id": "s1", "updated": epoch_seconds(_NOW) - 60, "tags": tags}
+    ch = _pending(
+        {**_located(_DEPLOY, "plain", 7), **waiting},
+        {**_located(_SECRET, "secret", 8, sensitivity="high"), **waiting},
+    )
+    with pipeline_actor("process:sa:agent"):
+        out = await listing(ch, graded={}, mine=True)
+    kept = {p.memory_key: p.kept_tags for p in out.proposals}
+    assert kept == {
+        "plain": memory_stage.adopted_tags(tags),
+        "secret": memory_stage.adopted_tags(["decision", "deploy"]),
+    }
+    people = ("decision:owner:", "decision:maker:")
+    assert not [t for t in kept["secret"] if t.lower().startswith(people)]
 
 
 @pytest.mark.parametrize(("tag", "kept_out"), [("Decision:Owner:ka", True), ("deploy", False)])
