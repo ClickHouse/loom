@@ -1026,6 +1026,25 @@ imports](#evidence-imports)), and judged by its parent there. The query-spelling
 counts every row of a namespace, so a search reads it only while its scope leaves no row
 of the namespace out (`LabelScope.narrows`); otherwise it counts the rows it may read.
 
+A `memory.search` or `memory.search_trace` that reads the whole namespace is refused 422
+`SCOPE_TOO_LARGE` past `LOOM_SEARCH_SCOPE_CEILING_ROWS` on a count of every vector row of
+the namespace, those a removal hides from the caller included. The refusal is a cost bound
+and stays. Its `vector_rows`, that count, goes only to a caller whose scope leaves no row of
+the namespace itself out (`LabelScope.leaves_out`), decided by the scope alone, before
+anything reads the rows (`scan_ceiling.refuse_search`). A caller who is served fewer rows
+gets the same message and `ceiling` whatever the count holds, and so does a caller whose
+scope cannot be loaded (`BACKEND_UNAVAILABLE`): the refusal stays the 422 no resend changes,
+not a 503. The count is kept in the process and refreshed under no caller's context, so the
+refusal sends no statement of it. It loads the caller's scope, as the search it stops would:
+the load's statements count in the refusal's ledger row and `Server-Timing`, a gate check it
+cannot verify writes that row with status class `server`, and a platform grant that admits
+one of its checks leaves a `namespace.platform_access` row. The load reads label state and
+grants, never the namespace's rows. The rows of the namespace's derived shadow are not in
+the count, so a caller who reads only some of its label sets is still told it. A taken-up
+namespace past the same ceiling is left unread and named with no count, and a write's
+`namespace_over_scan_ceiling` flag names the ceiling alone, whatever the caller reads of the
+namespace.
+
 The change watermark of a `memory.list` answer (`namespace_version`) is the later of the
 namespace's newest version and the newest among the rows of its shadow the request's scope
 reads (`reads.readable_shadow_version`); a `kept_only` list's is the newest among the rows
