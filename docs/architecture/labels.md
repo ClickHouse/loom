@@ -3627,6 +3627,19 @@ retired passes the request's label condition, in the statement, as the document 
 judge that ingestion, and one whose chunks are gone or stamped by an erasure counts for no
 caller.
 
+### Legal hold counts
+
+A legal hold preserves every document of its scope, a copy under a removal and a
+document in the derived shadow included, and its counts are the record of what it
+preserves. The hold ops answer them only to a caller whose label scope keeps every row of
+the namespace and of its shadow (`label_scope.keeps_every_row`), and answer them null with
+`counts_withheld: true` to any other admin, before any count is read. A hold's document
+list and a document target's title take the caller's removal condition, and so does a
+source's `documents_on_hold`; a source's `deferred_deletions` counts every document's
+records and is withheld from such a caller with `hold_counts_withheld: true`. A hold op's
+audit row records its counts only in an org that may hold no labelled row
+([legal holds](legal-holds.md#counts-and-labels)).
+
 ### The request ledger of labelled rows
 
 A request's row in `loom.agent_events` is filed under the namespace the request names, the

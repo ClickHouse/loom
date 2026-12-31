@@ -11,6 +11,7 @@ they call, and a provider round trip has no place in a statement corpus.
 from __future__ import annotations
 
 import datetime as _dt
+import functools
 import importlib
 import inspect
 import math
@@ -4562,6 +4563,8 @@ async def _legal_holds(ch: RecordingCH, c: dict[str, Any]) -> None:
     lacks or holds at an older version, and a page of the walk that records them; and a
     document purge's read of the originals the stored versions of held documents name, cut
     to the purge's hashes."""
+    from server.core import label_scope
+    from server.core.label_scope import LabelScope
     from server.knowledge.store import legal_holds as store
 
     other = "n2"
@@ -4592,7 +4595,14 @@ async def _legal_holds(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.documents_page(ORG, NS, 7, after="", limit=101, waiting_only=True, ch=ch)
     await store.documents_page(ORG, NS, 7, after="", limit=101, gone=gone, ch=ch)
     await store.documents_page(ORG, NS, 7, after="", limit=101, waiting_only=True, gone=gone, ch=ch)
-    await store.on_hold_by_source(ORG, [NS, other], ch=ch)
+    await store.on_hold_by_source(ORG, NS, ch=ch)
+    # A caller who does not hold a lapsed removal of the namespace: its page and its
+    # counts leave out the heads that carry it.
+    partial = LabelScope(targets=(NS,), unheld={NS: ("hr#1:everyone",)})
+    await store.on_hold_by_source(ORG, NS, scope=partial, ch=ch)
+    await store.documents_page(ORG, NS, 7, after="", limit=101, scope=partial, ch=ch)
+    admits = functools.partial(label_scope.admits, scope=partial)
+    await store.page_document_presence(ORG, pairs, admits=admits, ch=ch)
     await store.namespace_retention_days(ORG, NS, ch=ch)
     await store.would_run_counts(ORG, NS, 7, gone, ch=ch)
     groups = [("weekly", "store_retired"), ("", "retention")]

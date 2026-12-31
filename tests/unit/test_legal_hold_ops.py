@@ -942,7 +942,9 @@ def waiting(monkeypatch: pytest.MonkeyPatch) -> list[WouldRun]:
     """`would_run` answering something that waits: PR-06's never does."""
     answers = [_WAITING]
 
-    async def fake(org: str, ns: str, hold: Any, removed: Any) -> tuple[WouldRun, str]:
+    async def fake(
+        org: str, ns: str, hold: Any, removed: Any, counted: Any
+    ) -> tuple[WouldRun, str]:
         wr = answers[-1]
         if wr.empty():
             return wr, ""
@@ -951,7 +953,7 @@ def waiting(monkeypatch: pytest.MonkeyPatch) -> list[WouldRun]:
             hold.label,
             keys,
             groups=(),
-            counts=wr.deferred_deletions,
+            counts=wr.deferred_deletions or {},
             erasures=[],
             still_held=[],
             truncated=False,
@@ -1382,7 +1384,7 @@ def test_a_read_of_stored_holds_targets_reads_sequentially() -> None:
         await real_store.page_document_presence(ORG, holds, ch=client)
         await real_store.documents_page(ORG, NS, 7, after="", limit=1, ch=client)
         await real_store.let_go(ORG, NS, 7, ["k"], ch=client)
-        await real_store.on_hold_by_source(ORG, [NS], ch=client)
+        await real_store.on_hold_by_source(ORG, NS, ch=client)
         await real_store.would_run_counts(ORG, NS, 7, ["k"], ch=client)
         await real_store.would_run_addresses(ORG, NS, 7, ["k"], [("a", "x")], limit=1, ch=client)
         await real_store.still_held_addresses(ORG, NS, 7, ["k"], limit=1, ch=client)

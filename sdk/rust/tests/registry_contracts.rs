@@ -7701,6 +7701,11 @@ fn knowledge_source_inspect() {
         "knowledge.source.inspect:deferred_deletions"
     );
     assert_eq!(
+        encoded["hold_counts_withheld"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.inspect:hold_counts_withheld"
+    );
+    assert_eq!(
         encoded["retirements"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.source.inspect:retirements"

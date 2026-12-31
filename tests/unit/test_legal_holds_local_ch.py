@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 from collections.abc import AsyncIterator
 from pathlib import Path
 from types import SimpleNamespace
@@ -15,7 +16,8 @@ from typing import Any
 
 import pytest
 
-from server.core import ch_params
+from server.core import ch_params, label_scope
+from server.core.label_scope import LabelScope
 from server.knowledge.domain import legal_holds as d
 from server.knowledge.domain.legal_holds import Target, target_key
 from server.knowledge.store import legal_holds as store
@@ -116,7 +118,10 @@ async def _observe(ch: clickhouse_local.KeptCH) -> dict[str, Any]:
         "covered_only_by_let_go": _pairs(
             await ch.query_all(covered_only_by_let_go, team | _LET_GO_A)
         ),
-        "by_source": await store.on_hold_by_source(ORG, ["team", "other"], ch=ch),  # type: ignore[arg-type]
+        "by_source": {
+            ns: await store.on_hold_by_source(ORG, ns, ch=ch)  # type: ignore[arg-type]
+            for ns in ("team", "other")
+        },
         "page": [r["source_uri"] for r in page],
     }
 
@@ -145,10 +150,8 @@ EXPECTED = {
     # A record covered by the let-go target alone, by head tag or by the source recorded.
     "covered_only_by_let_go": {("team", "docs://gone"), ("team", "docs://purged")},
     "by_source": {
-        ("team", "source:a"): 4,
-        ("team", "source:b"): 1,
-        ("other", "source:a"): 1,
-        ("other", "source:b"): 1,
+        "team": {"source:a": 4, "source:b": 1},
+        "other": {"source:a": 1, "source:b": 1},
     },
     "page": ["docs://ab"],
 }
@@ -166,6 +169,64 @@ def test_coverage_reads_the_head_before_and_after_the_versions_fold(
     asyncio.run(ch.execute("OPTIMIZE TABLE loom.documents FINAL"))
     assert _rows(ch) == _ADDRESSES
     assert asyncio.run(_observe(ch)) == EXPECTED
+
+
+# A caller who does not hold a lapsed removal of team, and the hold that names an address
+# where a head carrying it may be stored.
+PARTIAL = LabelScope(targets=("team",), unheld={"team": ("hr#1:everyone",)})
+_NAMES_HIDDEN = """
+INSERT INTO loom.legal_holds
+  (org, namespace, hold_no, state, reason, targets, placed_by, placed_at, version)
+VALUES ('acme', 'team', 15, 'active', 'M', [('document', 'docs://hidden', '')],
+        'human:ana@acme.com', '2026-12-03 09:30:00', 1)
+"""
+# The second world: a head of source b at that address, carrying the removal, and an
+# older version of it that does not.
+_HIDDEN = """
+INSERT INTO loom.documents
+  (org, namespace, source_uri, title, tags, reach_removed, version, superseded_at, ingested_at)
+SETTINGS optimize_on_insert = 0 VALUES
+  ('acme', 'team', 'docs://hidden', 'Old', ['source:b'], [], 1, NULL, '2026-12-01 10:00:00'),
+  ('acme', 'team', 'docs://hidden', 'Hidden', ['source:b'], ['hr#1:everyone'], 2, NULL,
+   '2026-12-02 10:00:00')
+"""
+
+
+async def _served(ch: clickhouse_local.KeptCH) -> dict[str, Any]:
+    """What the reads that judge heads by the caller's label scope answer under
+    PARTIAL: H-9's page (source b), the held documents per source, and the titles of
+    H-15's document target."""
+    page = await store.documents_page(ORG, "team", 9, after="", limit=10, scope=PARTIAL, ch=ch)  # type: ignore[arg-type]
+    return {
+        "page": [r["source_uri"] for r in page],
+        "by_source": await store.on_hold_by_source(ORG, "team", scope=PARTIAL, ch=ch),  # type: ignore[arg-type]
+        "presence": await store.page_document_presence(
+            ORG,
+            [("team", 15)],
+            admits=functools.partial(label_scope.admits, scope=PARTIAL),
+            ch=ch,  # type: ignore[arg-type]
+        ),
+    }
+
+
+def test_a_head_the_caller_is_not_served_is_counted_and_listed_nowhere(
+    ch: clickhouse_local.KeptCH,
+) -> None:
+    """Fails when a held head carrying a removal the caller does not hold moves the page,
+    the per-source count or a target's title read under the caller's label scope, before
+    or after its versions fold; a read with no scope still counts it."""
+    asyncio.run(ch.execute(_NAMES_HIDDEN))
+    without = asyncio.run(_served(ch))
+    assert without == {
+        "page": ["docs://ab"],
+        "by_source": {"source:a": 4, "source:b": 1},
+        "presence": {},
+    }
+    asyncio.run(ch.execute(_HIDDEN))
+    assert asyncio.run(_served(ch)) == without
+    asyncio.run(ch.execute("OPTIMIZE TABLE loom.documents FINAL"))
+    assert asyncio.run(_served(ch)) == without
+    assert asyncio.run(store.on_hold_by_source(ORG, "team", ch=ch))["source:b"] == 2  # type: ignore[arg-type]
 
 
 def test_a_target_of_an_unknown_kind_fails_the_statement(ch: clickhouse_local.KeptCH) -> None:

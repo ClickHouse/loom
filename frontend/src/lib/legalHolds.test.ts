@@ -8,6 +8,7 @@ import {
   CAUSE_WORDS,
   causeBy,
   causeWords,
+  COUNTS_WITHHELD,
   conflictsLine,
   holdErrorCopy,
   holdLink,
@@ -199,6 +200,28 @@ describe("what a release lets go", () => {
     expect(runSentences({ ...NOTHING, deferred_deletions: { retention: 1 } }, false).join(" ")).not.toContain(
       "decisions",
     );
+  });
+
+  it("gives no count, and asks for confirming, when the preview withholds its counts", () => {
+    const withheld: WouldRun = {
+      ...NOTHING,
+      deferred_deletions: null,
+      decisions_deleted: null,
+      decisions_retired: null,
+      decisions_kept: null,
+      erasures: null,
+      still_held: null,
+      documents_let_go: null,
+      let_go_kept: null,
+      preview_sha256: "d".repeat(64),
+      counts_withheld: true,
+    };
+    expect(nothingRuns(withheld)).toBe(false);
+    expect(letGoSentence(withheld, "H-7")).toBe("Its documents are no longer preserved by H-7.");
+    expect(runSentences(withheld, false)).toEqual([
+      "This takes effect at once; deletions and erasures that waited on it start within 15 minutes and can't be undone.",
+      COUNTS_WITHHELD,
+    ]);
   });
 });
 

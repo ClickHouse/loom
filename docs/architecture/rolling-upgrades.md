@@ -30277,6 +30277,30 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_identity_key_reads_store_figures.py` checks N's side; the
       mixed-version gate does not check this rule.
 
+1158. **A legal hold's counts go whole only to a caller whose labels hide no document of
+      its namespace, and a source's hold count covers the documents its caller is served**
+      (no migration, no setting, no stored form; wire fields `counts_withheld` on a hold
+      and on `would_run`, `hold_counts_withheld` on a source entry, and every hold count
+      nullable; `label_scope.keeps_every_row`). For a caller whose label scope may hide a
+      row of the namespace or of its derived shadow, N answers `knowledge.legal_hold.place`,
+      `update`, `release`, `list` and `get` with every count null and
+      `counts_withheld: true`, runs none of the statements that count, and answers a
+      `would_run` whose `preview_sha256` binds the hold and the removed targets alone and
+      which always needs `confirm`; N-1 answers every count, over documents that caller cannot read, and a
+      hash over them. A dry run on one build and its confirm on the other is therefore 409
+      `preview_stale` for such a caller, who previews again; a change with nothing waiting
+      applies at once on N-1 where N asks for `confirm`. N lists in `get` and titles in a
+      document target only the documents the caller is served, and counts a source's
+      `documents_on_hold` over those alone, leaving out its `deferred_deletions` with
+      `hold_counts_withheld: true`; N-1 lists, titles and counts every held document. N
+      records a hold op's counts in its audit row only in an org that may hold no labelled
+      row, and holds the op's store figures back elsewhere; N-1 records and reports them
+      always. A caller whose labels hide nothing reads the same answer, hash and audit
+      subject on both. A client that reads an absent `counts_withheld` as false shows N-1's
+      counts as before. A rollback needs no step. `tests/unit/test_hold_counts_served.py`
+      and `tests/unit/test_legal_holds_local_ch.py` check N's side; the mixed-version gate
+      does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
