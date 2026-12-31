@@ -3121,7 +3121,7 @@ async def _text_write_settle(
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(knowledge_writes, "get_client", lambda: client)
         patch.setattr(unconfirmed, "_listing", listing)
-        await knowledge_writes._RowSent(attempts=ch.WriteAttempts(started=1)).unlanded(
+        await knowledge_writes.RowSent(attempts=ch.WriteAttempts(started=1)).unlanded(
             "acme", "team", [("docs/a.md", 5)], RuntimeError(), 0.0
         )
 

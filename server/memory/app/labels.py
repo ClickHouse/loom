@@ -2033,14 +2033,24 @@ KIND_ROW_SHADOW_TEXT: Final = (
     KIND_ROW_STORED + " This row is stored apart from the namespace, under a label, so a "
     "version {op} wrote from it would be stored apart too. Nothing was written. Write the "
     "content again from a call that reads none of the label and is served no labelled "
-    "version of the key, or save it with memory.set under another type."
+    "version of the key, or save it with memory.set under a type of no kind and without the "
+    "`decision` tag."
+)
+# memory.amend of such a row: it corrects a past span and keeps the current text, so the
+# way out is the current text written where a record pairs with it, then amended there.
+KIND_ROW_AMEND_TEXT: Final = (
+    KIND_ROW_STORED + " This row is stored apart from the namespace, under a label, so a "
+    "correction memory.amend wrote of it would be stored apart too. Nothing was written. "
+    "Write the key's current text again from a call that reads none of the label and is "
+    "served no labelled version of the key, then amend that."
 )
 # A copy of a kind's or a decision's row whose label stores it apart
 # (`_copied_kind_row`).
 KIND_COPY_APART_TEXT: Final = (
     KIND_ROW_STORED + " A copy keeps its source's type and tags, and this copy's label "
     "names namespaces or a person not every reader of the destination reads: {names}. "
-    "Nothing was copied. Save the content there with memory.set under another type."
+    "Nothing was copied. Save the content there with memory.set under a type of no kind "
+    "and without the `decision` tag."
 )
 
 
@@ -2051,15 +2061,20 @@ def is_kind_row(memory_type: str, tags: Collection[str]) -> bool:
 
 
 def refuse_kind_row_in_shadow(
-    op: str, namespace: str, memory_type: str, tags: Collection[str]
+    op: str,
+    namespace: str,
+    memory_type: str,
+    tags: Collection[str],
+    *,
+    text: str = KIND_ROW_SHADOW_TEXT,
 ) -> None:
-    """Refuse 422 `label_too_wide`, cause `record`, a revision or a restore of a kind's or
-    a decision's row stored in a derived shadow (`naming.is_shadow`): one a previous build
-    stored there, or a correction plan's item, a disclosure's copy of a kept row or
-    namespace.restore, which judge no kind's row. The refusal names none of its label,
-    which the caller may not read."""
+    """Refuse 422 `label_too_wide`, cause `record`, a revision, an amend or a restore of a
+    kind's or a decision's row stored in a derived shadow (`naming.is_shadow`): one a
+    previous build stored there, or a memory.consolidate summary or namespace.restore, which
+    judge no kind's row, in `text` (`KIND_ROW_AMEND_TEXT` for an amend). The refusal names
+    none of its label, which the caller may not read."""
     if naming.is_shadow(namespace) and is_kind_row(memory_type, tags):
-        raise not_carried(KIND_ROW_SHADOW_TEXT.replace("{op}", op), (), cause="record")
+        raise not_carried(text.replace("{op}", op), (), cause="record")
 
 
 def _copied_kind_row(src: Any, label: LabelSet) -> LabelSet:
@@ -3805,6 +3820,8 @@ async def view_of(
             int(rules.column(row, "label_set_id", 0) or 0),
             str(rules.column(row, "memory_id", "") or ""),
             hash_text(rules.column(row, "content_sha256", "")),
+            memory_type=str(rules.column(row, "memory_type", "") or ""),
+            tags=list(rules.column(row, "tags", ()) or ()),
         )
         if disclosable
         else disclosure.NO_FACTS
