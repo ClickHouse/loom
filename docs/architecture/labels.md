@@ -5346,12 +5346,16 @@ tombstoned one included.
   new address over a live document reads outdated to every reader and no publish could
   land it. A draft refused (a drafts limit, a conflict with the author's own draft)
   removes nothing, and a removal refused (a hold placed since the claim, a head moved, an
-  unfinished erasure) writes no draft. The document under the other name stays, since a
-  draft stores no row beside it. While an unfinished erasure holds back a document write
-  of the target, a draft under a label scope that may leave out the target's documents is
-  refused before anything is decided, wherever its address (`writes._refuse_draft_held`):
-  the removal would be refused only where a hidden document stands, and a draft at an
-  address that holds nothing writes no document row for the erasure check to meet. Over
+  unfinished erasure) writes no draft. A draft insert that fails after the removal leaves
+  the document removed, and the retry stores the draft as over a deleted head. The
+  document under the other name stays, since a draft stores no row beside it. While an
+  unfinished erasure holds back a document write of the target, a draft over no head its
+  caller is served, under a label scope that may leave out the target's documents, is
+  refused before anything is decided, whether the address holds a hidden document or
+  nothing (`writes._refuse_draft_held`): the removal would be refused only where a hidden
+  document stands, and a draft at an address that holds nothing writes no document row
+  for the erasure check to meet. A draft over a head its caller is served reads no hold,
+  as before. Over
   such a head, removed or deleted before, the draft is decided as at an address that
   holds nothing (`drafts.DraftBatch.store`'s `hidden`): only the author's own drafts there
   are judged, so the write stores none of another author's outdated (the removed
@@ -5532,8 +5536,9 @@ tombstoned one included.
   hidden head changes a word of it. Under its claims the batch decides the entries
   judged drafts, each as at an address that holds nothing when its head is one it is not
   served, as under a single write, and a call whose scope may leave out the target's
-  documents and that holds a draft is refused first while an unfinished erasure holds a
-  document write of the target back (`writes._refuse_draft_held`). It then removes every
+  documents and that holds a draft over no head it is served is refused first while an
+  unfinished erasure holds a document write of the target back
+  (`writes._refuse_draft_held`). It then removes every
   other such live head it stores over or holds a stored draft over at once, in one commit
   of their tombstones, and writes the drafts after it, none over a head that stays; each
   row lands above what its address then holds, its revision numbered past it, so the
