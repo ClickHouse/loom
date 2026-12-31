@@ -330,9 +330,10 @@ and its heartbeat keeps renewing the lease. The runner releases the lease in a
 `finally` when the apply returns (`server/core/schema/migrate.py`, `_apply_under_lease`;
 a view that lacks its variant takes the same lease in `_views_under_lease`), if the
 process is still alive. The steps after the files, such as the table settings, run only
-once that lease is released. The ready delay does not run, so the kubelet sends
-SIGKILL once `terminationGracePeriodSeconds` has passed since this SIGTERM, 95 s by
-default, the sum of the three `shutdown` values. A file waiting on a mutation can sit for
+once that lease is released. The ready delay does not run on this SIGTERM.
+The pod sets no preStop hook, so the kubelet sends SIGKILL once
+`terminationGracePeriodSeconds` has passed since this SIGTERM, 95 s by default,
+the sum of the three `shutdown` values. A file waiting on a mutation can sit for
 `LOOM_MIGRATE_MUTATION_WAIT_S` (600 s), longer than that grace period, so the pod is
 killed with the file still unrecorded unless the wait ends first.
 
