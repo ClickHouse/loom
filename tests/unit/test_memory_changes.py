@@ -24,7 +24,7 @@ from server.memory.app import changes
 from server.memory.app.past_time import Fence, HistoryStart, head_verdict
 from server.memory.domain.lineage import EXTRACTOR_AGENT
 from server.memory.store.past_time import ChangedKey, ChangedPage, ChangeQuery, Head, KeyBounds
-from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl, run
 
 SINCE = datetime(2020, 5, 1, 12, 0, tzinfo=UTC)
 UNTIL = SINCE + timedelta(hours=3)
@@ -1077,12 +1077,18 @@ async def test_the_fence_folds_a_user_id_as_its_names_are_folded(user: str) -> N
     with `lowerUTF8`: under the fence of the user, where the history starts leaves out the
     oldest version, stored for that user, and starts at the next one. The user is `Émile`,
     whose capital is past ASCII, or one whose id starts with U+A7DC, a capital ClickHouse
-    lowers and a Python whose Unicode data lacks it keeps. Run on clickhouse-local. Fails
-    when the stored id is folded with `lower`, which folds ASCII letters alone, so `Émile`
-    stays unlike `émile`, or when only the stored id is folded, so U+A7DC turns into
-    U+019B there and stays U+A7DC in the name: the version still starts the history."""
+    lowers and a Python whose Unicode data lacks it keeps; that case first checks that the
+    two folds still differ on it. Run on clickhouse-local. Fails when the stored id is
+    folded with `lower`, which folds ASCII letters alone, so `Émile` stays unlike `émile`,
+    or when only the stored id is folded, so U+A7DC turns into U+019B there and stays
+    U+A7DC in the name: the version still starts the history."""
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
     from server.memory.store import past_time as store
+
+    if user.startswith("\ua7dc"):
+        assert "\ua7dc".lower() == "\ua7dc"
+        low = run([], "SELECT lowerUTF8({c:String}) AS low", {"c": "\ua7dc"})
+        assert low == [{"low": "\u019b"}]
 
     erased, kept = SINCE - timedelta(hours=2), SINCE - timedelta(hours=1)
     ch = LocalCH(

@@ -1,7 +1,8 @@
 """Statement fragments and the read-your-writes switch shared by the reads
 and writes of the package: the served-value expression, the full-row projection
 over loom.memory FINAL, the reads of heads in one step or by sort key, the
-sequential-consistency suffix, the shared-version term, and the identity-key tuple type.
+sequential-consistency suffix, the shared-version term, the term that leaves out the users
+an erasure fences, and the identity-key tuple type.
 """
 
 from __future__ import annotations
@@ -171,6 +172,15 @@ SHARED_ROW_SQL: Final = (
     f"NOT arrayExists(e -> startsWith(e, '{label_scope.PERSON_ENTRY_PREFIX}')"
     f" AND endsWith(e, '{label_scope.KEPT_SUFFIX}'), input_namespaces)"
 )
+
+
+def unfenced_user_sql(param: str) -> str:
+    """The term that leaves out a row whose `user_id` is one of the names bound as `param`,
+    an `Array(String)` of the users an erasure's fence holds, which the fence lowercases in
+    Python (`app.past_time.Fence`). The term folds both the names and the stored id with
+    `lowerUTF8`, so they fold alike even for a capital Python keeps and `lowerUTF8` lowers
+    (U+A7DC); a character Python lowers and `lowerUTF8` keeps stays apart."""
+    return f"NOT has(arrayMap(u -> lowerUTF8(u), {{{param}:Array(String)}}), lowerUTF8(user_id))"
 
 
 def own_kept_sql(namespace: str, own_kept: OwnKept, params: dict[str, Any]) -> str:

@@ -27,7 +27,7 @@ from server.memory.domain.temporal_sql import record_holds_sql
 from server.memory.store import pg_records
 from server.memory.store.reads import label_heads_by_identity_keys
 from server.memory.store.rows import as_uuid, identity_key
-from server.memory.store.sql import _SEQUENTIAL
+from server.memory.store.sql import _SEQUENTIAL, unfenced_user_sql
 
 
 def _live_record(alias: str = "") -> str:
@@ -540,14 +540,11 @@ def _unfenced(fenced_users: Sequence[str], params: dict[str, Any]) -> str:
     """The term that leaves out of a read of records, or of their versions, the rows of
     `fenced_users`, the users an erasure's fence holds, lowercased (`past_time.Fence`), as
     `memory.record.query` at a past time drops a record of theirs, its value bound in
-    `params`; empty for no user, which binds nothing. The fence lowercases a name in
-    Python, so the term folds both the names and the stored id with `lowerUTF8`: an id and
-    the name Python lowered it to then fold alike wherever ClickHouse lowers what Python
-    lowers, past ASCII and for a capital that Python keeps and ClickHouse lowers."""
+    `params` (`sql.unfenced_user_sql`); empty for no user, which binds nothing."""
     if not fenced_users:
         return ""
     params["users"] = list(fenced_users)
-    return " AND NOT has(arrayMap(u -> lowerUTF8(u), {users:Array(String)}), lowerUTF8(user_id))"
+    return f" AND {unfenced_user_sql('users')}"
 
 
 async def record_history_start(
