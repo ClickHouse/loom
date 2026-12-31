@@ -4261,8 +4261,9 @@ class KnowledgeSettings(BaseModel):
     # Most vector candidates a search rescores; a shard returns at most this many.
     content_rescore_limit: Annotated[int, LIVE] = Field(default=2000, ge=1)
     # Residual standard deviations of the code score's fit to the int8 score that the best
-    # unrescored candidate is given: rescoring stops once that estimate is less than the
-    # 10th rescored score. A calibration of the codes' error against int8.
+    # unrescored candidate is given: rescoring stops once the rounds have sent the search's
+    # fusion depth and that estimate is less than the 10th rescored score. A calibration of
+    # the codes' error against int8.
     content_rescore_margin: Annotated[float, LIVE] = Field(default=4.0, ge=0)
     # Threads a content search's candidate statement runs on, half a 62-vCPU search
     # replica's (docs/architecture/content-shards.md#a-content-search). An estimate until

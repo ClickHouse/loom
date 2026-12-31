@@ -449,10 +449,11 @@ name in one Postgres statement. Versions whose keys pass what one form field car
 many statements as their keys need (`ch_params.chunks`). A read of the preview alone takes
 chunk 0 and the segments that start within the first `PREVIEW_BYTES` characters: a character
 takes at least one byte, so they hold the preview's bytes. A version the shard does not
-hold, whose newest head holds no wrapped key, whose source key was deleted, or whose rows
-are not each of its chunks once from 0 is left out, and its caller answers it as missing, so
-one version a write left short does not fail the rest of a page. A preview read leaves such
-a version out too: the number covers the rows it does not open. A wrapped key or a segment
+hold, whose newest head holds no wrapped key, whose source key was deleted and no active
+legal hold keeps it, unless a document hold's `held_keys` row opens it, or whose rows are
+not each of its chunks once from 0 is left out, and its caller answers it as missing, so one
+version a write left short does not fail the rest of a page. A preview read leaves such a
+version out too: the number covers the rows it does not open. A wrapped key or a segment
 that does not open is an internal error. `text_at` answers the text and its preview only; a
 content namespace's description, hidden-text columns and change note are not read here.
 
