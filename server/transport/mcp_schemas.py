@@ -427,11 +427,12 @@ _COMPACT_KEEP_KEYS = frozenset(
 
 def _first_sentence(text: str, limit: int) -> str:
     """`text` on one line, whole if it fits in `limit` characters. Else it ends at its last
-    sentence end in the second half of the limit, with the stop; else before the last
-    `; `, ` — ` or `, ` there; else at the limit, as a cut ends (`sentence_cut.cut_end`),
-    with "…". A sentence whose stop is the last character that fits ends there. A stop
-    inside a code span or of an "e.g." or "i.e." ends no sentence (`sentence_cut.stops`),
-    and a clause that ends there (`sentence_cut.unfinished`) is ended as a cut."""
+    sentence end in the second half of the limit, with the stop; else before a clause
+    separator there, the last `; ` if it holds one, else the last ` — `, else the last
+    `, `; else at the limit, as a cut ends (`sentence_cut.cut_end`), with "…". A sentence
+    whose stop is the last character that fits ends there. A stop inside a code span or of
+    an "e.g." or "i.e." ends no sentence (`sentence_cut.stops`), and a clause that ends
+    there (`sentence_cut.unfinished`) is ended as a cut."""
     text = " ".join(text.split())
     if len(text) <= limit:
         return text

@@ -66,23 +66,25 @@ def test_long_first_paragraph_is_cut_at_a_sentence_boundary():
     assert len(d) <= 281 and d.endswith(".")
 
 
+def _field(text: str) -> str:
+    """A field's description in the compact shape."""
+    return compact_input_schema({"description": text})["description"]
+
+
 def test_a_cut_inside_a_code_span_ends_before_the_span():
     """Fails when a compact description keeps half a code span, which names half an
     identifier: at the cut by length, at a cut on a comma the span holds, and at a stop it
     holds, which ends no sentence."""
 
-    def field(text: str) -> str:
-        return compact_input_schema({"description": text})["description"]
-
     lead = "Whether " + "word " * 15 + "is refused with 403"
-    assert field(lead + " `AUTH_INSUFFICIENT_FOR_A_REVIEW` and the reason") == lead + "…"
+    assert _field(lead + " `AUTH_INSUFFICIENT_FOR_A_REVIEW` and the reason") == lead + "…"
     lead = "Takes " + "word " * 15 + "as the pair"
-    assert field(lead + " `first_value, second_value` of the row it reads") == lead + "…"
+    assert _field(lead + " `first_value, second_value` of the row it reads") == lead + "…"
     # Backticks that do not pair in the whole text are cut as any other text.
     unpaired = "Whether " + "word " * 15 + "is refused with 403 `AUTH_INSUFFICIENT and the reason"
-    assert field(unpaired) == unpaired[:120] + "…"
+    assert _field(unpaired) == unpaired[:120] + "…"
     whole = "Reads the pair `first. second` of it."
-    assert field(whole + " Then more.") == whole
+    assert _field(whole + " Then more.") == whole
     first = "Reads " + "word " * 30 + "rows."
     told = compact_description(first + " It takes `first. second` of " + "word " * 30 + "it")
     assert told == first
@@ -92,14 +94,11 @@ def test_a_cut_by_length_renders_no_full_stop_before_its_ellipsis():
     """Fails when a compact description keeps a full stop before the "…": a stop inside a
     token at the limit, and a stop before the bracket of a code span the cut falls inside."""
 
-    def field(text: str) -> str:
-        return compact_input_schema({"description": text})["description"]
-
     lead = "Checks " + "word " * 22
     assert len(lead + "v1.") == 120
-    assert field(lead + "v1.2 of the row and more of it") == lead + "v1…"
+    assert _field(lead + "v1.2 of the row and more of it") == lead + "v1…"
     lead = "Whether " + "word " * 15 + "is refused with 403"
-    assert field(lead + ".(`AUTH_INSUFFICIENT_FOR_A_REVIEW` and the reason)") == lead + "…"
+    assert _field(lead + ".(`AUTH_INSUFFICIENT_FOR_A_REVIEW` and the reason)") == lead + "…"
 
 
 def test_a_sentence_that_ends_at_the_limit_is_kept_with_its_stop():
@@ -112,11 +111,6 @@ def test_a_sentence_that_ends_at_the_limit_is_kept_with_its_stop():
     assert told == first + second + "."
     longer = compact_description(first + second + "s. A third sentence follows.")
     assert longer == first + second + "s…"
-
-
-def _field(text: str) -> str:
-    """A field's description in the compact shape."""
-    return compact_input_schema({"description": text})["description"]
 
 
 def test_a_cut_ends_before_an_e_g_or_i_e_that_introduces_nothing():
@@ -190,8 +184,13 @@ def test_no_listed_compact_description_ends_on_an_abbreviation_or_a_mark():
         for tool in listed_tools(toolset, "compact", code=True).values()
     ]
     told = {text for tool in tools for text in _descriptions(tool)}
-    # The walk reaches the fields: more texts than the tools' own descriptions.
+    # The walk reaches the fields: more texts than the tools' own descriptions, and a
+    # field whose first sentence holds an "e.g." reads to that sentence's end.
     assert len(told) > len({tool["description"] for tool in tools})
+    assert (
+        "Rewrite the value on the destination (e.g. the claim-first text that replaces a "
+        "JSON blob)."
+    ) in told
     assert sorted(t for t in told if abbreviation.search(t) or mark.search(t)) == []
 
 

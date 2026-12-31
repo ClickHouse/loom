@@ -1,11 +1,11 @@
 """The first sentence of a docstring or description, and how a text cut to a length ends.
 
-One rule for every text Loom shortens. The reference pages and the worker registry take
-their sentences from `first_sentence`, and the TypeScript SDK cuts a field's comment with
-`shorten`. The compact MCP shapes (`server/transport/mcp_schemas.py`) and a ClickHouse
-setting's description (`server/code/domain/index/setting_facts.py`) cut at their own
-lengths: they find the stops that end a sentence with `stops`, ask whether a text may end
-at another place with `unfinished`, and end a cut with `cut_end`. Pure: no I/O.
+The reference pages and the worker registry take their sentences from `first_sentence`,
+and the TypeScript SDK cuts a field's comment with `shorten`. The compact MCP shapes
+(`server/transport/mcp_schemas.py`) and a ClickHouse setting's description
+(`server/code/domain/index/setting_facts.py`) cut at their own lengths: both find the
+stops that end a sentence with `stops` and end a cut with `cut_end`, and the compact
+shapes ask `unfinished` whether a text may end at a clause. Pure: no I/O.
 """
 
 from __future__ import annotations
@@ -17,14 +17,14 @@ _DROP = ".,;:—-/([ "
 # "e.g." or "i.e." as the last word of a cut, its own full stop dropped.
 _INTRODUCER = re.compile(r"(?:^|(?<=[ (\[]))(?:[eE]\.g|[iI]\.e)$")
 # A full stop before a space, except the stop of "e.g." or "i.e.", which never ends a
-# sentence ("etc." may).
-_STOP = re.compile(r"(?<![eE]\.g)(?<![iI]\.e)\. ")
+# sentence ("etc." may), and the last dot of "...".
+_STOP = re.compile(r"(?<![eE]\.g)(?<![iI]\.e)(?<!\.\.)\. ")
 
 
 def stops(text: str) -> list[int]:
     """The index of each full stop of `text` that ends a sentence another follows: a stop
-    before a space, except the stop of "e.g." or "i.e." and a stop inside a code span. A
-    `text` whose backticks do not pair has no span."""
+    before a space, except the stop of "e.g." or "i.e.", the last dot of "..." and a stop
+    inside a code span. A `text` whose backticks do not pair has no span."""
     spans = not text.count("`") % 2
     return [
         m.start() for m in _STOP.finditer(text) if not (spans and text.count("`", 0, m.start()) % 2)

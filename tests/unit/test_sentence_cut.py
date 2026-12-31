@@ -86,6 +86,8 @@ def test_shorten_keeps_whole_words_from_the_start(text, limit, cut) -> None:
         ("Reads one value, i.e. `x`", []),  # the stop of "i.e." ends no sentence
         ("Rows, keys, etc. Writes stay.", ["Rows, keys, etc."]),  # the stop of "etc." may
         ("Reads v1.2 of the row.", []),  # no space follows either stop
+        # The last dot of "..." ends no sentence.
+        ("Allows ALTER ... UPDATE on a replica. More.", ["Allows ALTER ... UPDATE on a replica."]),
         # A stop inside a code span ends no sentence.
         ("Reads `first. second` of it. More.", ["Reads `first. second` of it."]),
         # Backticks that do not pair make no span.
@@ -93,7 +95,7 @@ def test_shorten_keeps_whole_words_from_the_start(text, limit, cut) -> None:
     ],
 )
 def test_stops_are_the_full_stops_that_end_a_sentence_another_follows(text, ends) -> None:
-    """Fails when the stop of "e.g." or "i.e." ends a sentence, or a stop inside a token,
-    inside a code span or at the end of the text does: `ends` is the text up to each stop
-    found."""
+    """Fails when the stop of "e.g." or "i.e." ends a sentence, or the last dot of "...",
+    or a stop inside a token, inside a code span or at the end of the text does: `ends` is
+    the text up to each stop found."""
     assert [text[: i + 1] for i in stops(text)] == ends

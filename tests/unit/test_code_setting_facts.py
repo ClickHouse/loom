@@ -406,6 +406,16 @@ def test_the_first_sentence_does_not_end_at_the_stop_of_e_g_or_i_e() -> None:
     )
 
 
+def test_a_first_sentence_of_the_limit_is_kept_whole_and_one_character_more_is_cut() -> None:
+    """Fails when the bound on a setting's first sentence moves by one: a sentence of 240
+    characters, stop included, is the description, and one of 241 is cut at 240."""
+    sentence = "Limits " + "word " * 46 + "by."
+    assert len(sentence) == 240
+    assert _described(sentence + " Then more.") == sentence
+    longer = "Limits " + "word " * 46 + "byy."
+    assert _described(longer + " Then more.") == longer[:-1] + "…"
+
+
 def test_plain_string_descriptions_and_alias_declarations_are_found() -> None:
     """Shapes from the 248 CI-randomized settings: three declared with a
     plain C string instead of R"(...)", one reachable only as the alias of a
