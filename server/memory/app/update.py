@@ -334,13 +334,7 @@ async def handle_memory_update_by_id(
     notes, input._types = noted.notes, noted.types
     with _value_carried(input.value is not None):
         out = await _update_live_row(
-            input,
-            existing,
-            ch,
-            op="memory.update_by_id",
-            own_actor=own,
-            relabel=None if shared is None else shared.columns,
-            items_read=None if shared is None else shared.items_read,
+            input, existing, ch, op="memory.update_by_id", own_actor=own, shared=shared
         )
     if not out.updated:
         return _no_live_row()
@@ -1144,15 +1138,14 @@ async def _update_live_row(
     owed_ok: bool = False,
     if_match_version: int | None = None,
     own_actor: str = "",
-    relabel: Mapping[str, Any] | None = None,
-    items_read: bool | None = None,
+    shared: share.Share | None = None,
 ) -> MemoryUpdateByIdOutput:
     """A conditional update re-reads the head under the key's write lock, and a
     pipeline's (always conditional) is refused there over a head it may not revise, or
     whose `files` are not `if_match_files`. With `if_match_version` a revision since
     the caller's read refuses the update, even a change to tags alone that keeps
-    the content hash. `owed_ok`: as `revise_as_pipeline`'s; `relabel` and `items_read`:
-    as `_write_revision`'s. A resend of a keyed memory.update or memory.update_by_id
+    the content hash. `owed_ok`: as `revise_as_pipeline`'s; `shared`: as
+    `_write_revision`'s. A resend of a keyed memory.update or memory.update_by_id
     answers the revision its key recorded (`_replayed_revision`), before any precondition
     that revision has since moved."""
     if (bound := idempotency.row_key()) and not pipeline:
@@ -1162,13 +1155,7 @@ async def _update_live_row(
     if not input.if_match_sha256 and if_match_version is None:
         with review_policy.known():
             return await _write_revision(
-                input,
-                existing,
-                ch,
-                op=op,
-                pipeline=pipeline,
-                relabel=relabel,
-                items_read=items_read,
+                input, existing, ch, op=op, pipeline=pipeline, shared=shared
             )
     import server.memory.store as memory_repo
 
@@ -1212,8 +1199,7 @@ async def _update_live_row(
                 pipeline=pipeline,
                 files=files,
                 owed_ok=owed_ok,
-                relabel=relabel,
-                items_read=items_read,
+                shared=shared,
             )
 
 
@@ -1661,8 +1647,7 @@ async def _write_revision(
     pipeline: bool = False,
     files: Sequence[str] | None = None,
     owed_ok: bool = False,
-    relabel: Mapping[str, Any] | None = None,
-    items_read: bool | None = None,
+    shared: share.Share | None = None,
 ) -> MemoryUpdateByIdOutput:
     """The write half shared by memory.update_by_id and memory.update: lock, expiry/revive, hash
     precondition, char cap, blacklist, one new version row, its audit row, embedding refresh,
@@ -1671,13 +1656,14 @@ async def _write_revision(
     (and, for memory.update, confidence). `pipeline`: the revision is one nobody asked for
     (`revise_as_pipeline`), which may give the row's `files`; a caller's keeps them. With
     `owed_ok`, its `clear` revision that owes the resolver a judgement keeps the owed mark.
-    `relabel`: the label columns the row stores in place of its own, a share's
-    (`share.prepare`), and `items_read` whether every item of that label admits the caller,
-    as the share's settlement found (`share.Share.items_read`), for its pin guard. For a
-    row shared already `relabel` is None, and `items_read` speaks for the row's own label,
-    which the share keeps."""
+    `shared`: a share's (`share.prepare`): the row stores its label columns in place of its
+    own (`share.Share.columns`; None for a row shared already, which keeps its label), its
+    pin guard takes whether every item of that label admits the caller, as the share's
+    settlement found (`share.Share.items_read`), and its label set is stored right before
+    the row, after every refusal (`share.store_label`), so a refused share stores none."""
     import server.memory.store as memory_repo
 
+    relabel, items_read = (None, None) if shared is None else (shared.columns, shared.items_read)
     _refuse_unrevisable(input, existing, op=op)
 
     # Above the head it revises: one written on a replica whose clock is ahead included.
@@ -1786,6 +1772,8 @@ async def _write_revision(
         if embedder is not None
         else []
     )
+    # Right before the row, once every refusal above has passed.
+    await share.store_label(input.org, shared)
     pending = await _land_revision(
         existing,
         memory_row,

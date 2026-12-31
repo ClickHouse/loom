@@ -6400,9 +6400,10 @@ A person shares a kept row with `memory.update_by_id` and `per_item_outcome: lab
 (`server.memory.app.share`); `per_item_outcome` there takes `auto`, the default, which
 leaves the row's label as it is, or `labelled`, and refuses `kept` as a value the op does
 not act on. A share stores the row as it is, its `char_limit` included unless the call
-sends one. Its checks run in order, and each refusal names no item. A refusal by checks 1
-to 7 stores nothing. At the write, check 8 runs after the label set of the shared row is
-stored, so a refusal there leaves that set stored, serving no row:
+sends one. Its checks run in order, and each refusal names no item and stores nothing, as
+does a refusal by a check every revision runs at the write (a lock on the value, an
+expired row, a stale `if_match_sha256`): the label set of the shared row is stored right
+before the row, once every check has passed (`share.store_label`):
 
 1. The call changes nothing the row says: a `value`, `tags`, `concepts`, `entities`,
    `relations` or `entity_types` sent, empty or not, is refused 422 `VALIDATION_FAILED`
@@ -6831,16 +6832,20 @@ as the server's. A source's `disclosure` control, set by a namespace admin with
 `knowledge.source.update` on a mirrored source, the only kind whose items carry lists, is
 `declassify_role` (the default) or `off`, which no holder overrides. No refusal names an
 item. The preview runs the checks too, so it counts a target's readers only for a caller
-who could confirm. A labelled row's disclosure, its preview included, and a kept row's
-preview are then judged as the row they would store, without its items or its kept
-entry, beside the pinned rows of its key (`disclose_row._refuse_beside_pin`): another
-identity's pin of another text among the rows that label is judged beside refuses it 409
-`PINNED_CONFLICT` before anything is written, as for any text new to the readers it
-reaches ([reading labelled rows](#reading-labelled-rows)). Where the request's label sets
-could not be read and its scope does not read the set that label names, or the gate could
-not answer for an entry of that set, it is refused 503 `label_state_unavailable`, with
-nothing stored. A kept row's confirm meets that guard on `memory.set`'s path, over the
-version it is served.
+who could confirm. A labelled row's disclosure, its preview included, and the preview of a
+person's disclosure of their kept row to its own target are then judged as the row they
+would store, without its items or its kept entry, beside the pinned rows of its key
+(`disclose_row._refuse_beside_pin`): another identity's pin of another text among the
+rows that label is judged beside refuses it 409 `PINNED_CONFLICT` before anything is
+written, as for any text new to the readers it reaches ([reading labelled
+rows](#reading-labelled-rows)), and a kept row's pin is judged as `memory.set` judges
+the copy over it. Where the request's label sets could not be read and its scope does not
+read the set that label names, or the gate could not answer for an entry of that set, it
+is refused 503 `label_state_unavailable`, with nothing stored. A kept row's confirm meets
+that guard on `memory.set`'s path, over the version it is served. At a holder's confirm of
+another person's kept row, and at a person's confirm to a target other than the row's own,
+`memory.set` is served another version of the key, or none, never the kept row: their
+previews are not judged beside pins, and can pass where the confirm is refused 409.
 
 The confirm then writes:
 

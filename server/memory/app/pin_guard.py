@@ -305,10 +305,11 @@ async def refuse_relabelled(
 ) -> None:
     """Refuse, as `refuse_beside_pin` does, the next version of `head` stored with `columns`
     in place of its own name and label columns, its text and the rest as they are: a
-    share's dry run, and a labelled row's disclosure by id, its preview too. Where that
-    label reaches readers `head` does not (`reaches_past`), its text is new to them, and a
-    pinned row of another text holds the key against it. `items_read`: as
-    `refuse_beside_pin` takes it."""
+    share's dry run, a labelled row's disclosure by id, its preview too, and a kept row's
+    disclosure preview, judged as the copy its confirm writes. Where that label reaches
+    readers `head` does not (`reaches_past`), its text is new to them, and a pinned row of
+    another text holds the key against it. `items_read`: as `refuse_beside_pin` takes
+    it."""
     row = build_memory_version_row(head, **columns)
     await refuse_beside_pin(row, ch=ch, head=head, items_read=items_read)
 

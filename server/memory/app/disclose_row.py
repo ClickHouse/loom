@@ -12,11 +12,12 @@ answered as for a missing row, and the requests stay open. A kept row's disclosu
 recorded, closes its open requests to the target. A labelled row is rewritten in place
 without its items (`declassify.drop_items`), once no pinned row of another identity holds
 its key against the readers the rewrite adds (`_refuse_beside_pin`, at its preview too); a
-kept row, its preview judged so too, is copied into the target as a write of its key over
-memory.set's path, which judges the copy against the pins and stores the copy's label
-without the items or the kept entry once it is settled over the version it revises, and
-retires no kept row, so the kept row stays as it was; a copy the target already states in
-another row stores nothing and is refused (409 `already_stated`). A kind's row the
+kept row is copied into the target as a write of its key over memory.set's path, which
+judges the copy against the pins and stores the copy's label without the items or the kept
+entry once it is settled over the version it revises, and retires no kept row, so the kept
+row stays as it was; a copy the target already states in another row stores nothing and
+is refused (409 `already_stated`). A kept row's preview is judged as its copy where
+memory.set is served that row, its person's disclosure to its own target. A kind's row the
 disclosure would store apart, a kept row's copy or a labelled row rewritten in its shadow,
 is refused (422 `label_too_wide`), at the preview too. The call publishes the row as it is:
 a change to the row beside the disclosure is refused, and `dry_run` previews a disclosure,
@@ -124,14 +125,17 @@ async def handle_disclosure_by_id(
     # apart, a kept row's copy as memory.set's dry run refuses it, a labelled row rewritten
     # in place in its shadow. A kept row's copy judges again the version it is served, for
     # one that moved since this read, and meets the pin guard on memory.set's path at the
-    # confirm, so only its preview is judged here.
+    # confirm, so only its preview is judged here, and only where memory.set is served the
+    # kept row: its person's, to its own target. Another caller, a holder through a
+    # publication request, is served another version of the key or none, which the
+    # preview does not read, so it passes where that confirm may refuse.
     if revised.kept and serves_unread_text(row):
         raise nested_value_refusal()
     refused = disclosure.kind_disclosure_refusal(row.memory_type, row.tags, entries)
     if refused is not None:
         raise refused
-    if not revised.kept or preview is not None:
-        await _refuse_beside_pin(row, target, kept=revised.kept)
+    if not revised.kept or (preview is not None and target == read.own):
+        await _refuse_beside_pin(row, target)
     if preview is not None:
         return MemoryUpdateByIdOutput(updated=False, dry_run=True, disclosure_preview=preview)
     subject = await disclosure.with_item_set(subject)
@@ -152,19 +156,17 @@ async def handle_disclosure_by_id(
     return MemoryUpdateByIdOutput(updated=True)
 
 
-async def _refuse_beside_pin(row: MemoryRow, target: str, *, kept: bool) -> None:
+async def _refuse_beside_pin(row: MemoryRow, target: str) -> None:
     """Refuse a disclosure as `pin_guard.refuse_relabelled` refuses the version it would
-    store: the row without its items or a kept entry, as a labelled row is rewritten in
-    place (`declassify.drop_items_label`) or a `kept` row copied (`disclosure.copy_label`),
-    in the target's shadow while that label stores it apart, else in the target. Its text
-    reaches readers the items or the kept entry left out, so a pinned row of another
-    identity among the rows that label is judged beside holds the key against it, as
-    against a new text (`pin_guard.reaches_past`): a labelled row's disclosure and its
-    preview, and a kept row's preview, whose confirm memory.set judges so."""
-    if kept:
-        label = disclosure.copy_label(*label_rules.row_label(row))
-    else:
-        label = declassify.drop_items_label(row)
+    store: the row without its items or a kept entry (`disclosure.copy_label`; a labelled
+    row's rewrite also keeps the row's run, `declassify.drop_items_label`, which no pin
+    check reads), in the target's shadow while that label stores it apart, else in the
+    target. Its text reaches readers the items or the kept entry left out, so a pinned row
+    of another identity among the rows that label is judged beside holds the key against
+    it, as against a new text (`pin_guard.reaches_past`): a labelled row's disclosure and
+    its preview, and a kept row's preview by its person to its own target, whose confirm
+    memory.set judges so over that row."""
+    label = disclosure.copy_label(*label_rules.row_label(row))
     stored = naming.shadow_of(target) if label.stored_apart else target
     columns = {"namespace": stored, **labels.label_columns(label)}
     await pin_guard.refuse_relabelled(row, columns, ch=get_client())

@@ -8,6 +8,8 @@ with nothing to share answers as missing."""
 
 from __future__ import annotations
 
+import contextlib
+from collections.abc import AsyncIterator
 from types import SimpleNamespace
 from typing import Any
 
@@ -140,7 +142,10 @@ async def test_a_share_stores_the_row_without_its_kept_entry_and_replaces_the_sh
     assert prepared is not None
     assert prepared.label.entries == ("r1#0",) and prepared.label.items == (ITEM,)
     assert prepared.label.reach_removed == ("r9#1:bot",) and prepared.label.item_set_id == 70
-    # The label set is stored before the row, which takes its columns.
+    # The checks store nothing; the write stores the label set right before the row, which
+    # takes its columns.
+    assert world.recorded == []
+    await share.store_label(ORG, prepared)
     assert world.recorded == [(T, prepared.label)]
     assert prepared.columns == {
         "input_namespaces": ["r1#0"],
@@ -222,10 +227,15 @@ async def test_a_shares_write_takes_its_settlement_to_the_pin_guard(
     world.outside = outside
     out = await update.handle_memory_update_by_id(_input())
     assert out.updated
-    ((_, label),) = world.recorded
     (kw,) = revisions
-    assert kw["relabel"] == {"input_namespaces": ["r1#0"], "label_set_id": label.label_set_id}
-    assert kw["items_read"] is (outside is not None)
+    shared = kw["shared"]
+    assert shared.columns == {
+        "input_namespaces": ["r1#0"],
+        "label_set_id": shared.label.label_set_id,
+    }
+    assert shared.items_read is (outside is not None)
+    # The write, not the share's checks, stores the label set.
+    assert world.recorded == []
 
 
 async def test_a_shares_dry_run_is_refused_as_the_share_is(
@@ -295,6 +305,43 @@ async def test_a_share_of_a_kind_row_in_the_shadow_is_refused_and_stores_nothing
     with pytest.raises(LabelTooWideError) as raised:
         await update.handle_memory_update_by_id(body)
     assert (raised.value.extra["cause"], raised.value.extra["namespaces"]) == ("record", [])
+    assert world.recorded == [] and world.superseded == []
+
+
+# Fails when a share refused by a check its write runs, a lock on the row's value or a stale
+# `if_match_sha256`, has stored the label set of the row's next version, which then serves
+# no row: the write stores it right before the row, after every refusal.
+@pytest.mark.parametrize("refused", ["locked", "stale"])
+async def test_a_share_refused_at_its_write_stores_no_label_set(
+    world: World, unwritten: dict[str, Any], monkeypatch: pytest.MonkeyPatch, refused: str
+) -> None:
+    from fastapi import HTTPException
+
+    from server.memory.app import update
+
+    @contextlib.asynccontextmanager
+    async def hold(*_: Any) -> AsyncIterator[None]:
+        yield
+
+    monkeypatch.setattr(update, "get_client", lambda: None)
+    # A conditional write holds the key's lock while it reads the head again.
+    monkeypatch.setattr(update.key_write_lock.key_write_locks, "hold", hold)
+    monkeypatch.setattr(update, "key_in_namespace", lambda row: None)
+    fields: dict[str, Any] = {
+        "content_sha256": "",
+        "entities": [],
+        "value": "plan",
+        "sensitivity": "",
+    }
+    if refused == "locked":
+        fields |= {"lock_mode": "read_only", "lock_until": None}
+    unwritten["row"] = SimpleNamespace(**vars(_row()), **fields)
+    stale = {"if_match_sha256": "0" * 64} if refused == "stale" else {}
+    body = MemoryUpdateByIdInput(org=ORG, memory_id="m-kept", per_item_outcome="labelled", **stale)
+    with pytest.raises(HTTPException) as raised:
+        await update.handle_memory_update_by_id(body)
+    answered = (raised.value.status_code, raised.value.detail["code"])
+    assert answered == ((423, "LOCKED") if refused == "locked" else (409, "PRECONDITION_FAILED"))
     assert world.recorded == [] and world.superseded == []
 
 

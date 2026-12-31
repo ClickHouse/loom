@@ -6,10 +6,11 @@ name. Only the row's person shares it, with write access on its target; a share 
 also changes what the row says, a row of a personal collection, one past
 `write_label_max_items` and one that carries a person entry from an audience read are
 refused, with nothing stored, and so are one that would replace a shared version a person
-stands behind and one of a kind's or a decision's row. A share sent again over a row it
-shared and stopped before replacing the other name's versions replaces them. A share's
-dry run runs the same checks and answers as the share would, storing nothing: the
-dashboard's confirm states its count from it."""
+stands behind and one of a kind's or a decision's row. The label set the shared row carries
+is stored by its write, right before the row, so a share its write refuses stores nothing
+either. A share sent again over a row it shared and stopped before replacing the other
+name's versions replaces them. A share's dry run runs the same checks and answers as the
+share would, storing nothing: the dashboard's confirm states its count from it."""
 
 from __future__ import annotations
 
@@ -65,14 +66,16 @@ class Share:
     """A share the checks let through: the label the row's next version stores, how its
     answer reads (`resolved`), the key's versions under the other name it replaces, the
     label columns the revision stores in place of the kept row's (`columns`; None for a
-    row shared already, which keeps its own), and the cap it stores (`char_limit`): the
-    one the call sends, else the row's own, since a share stores the row as it is."""
+    row shared already, which keeps its own), the cap it stores (`char_limit`): the
+    one the call sends, else the row's own, since a share stores the row as it is, and the
+    row's target (`home`), under whose shadow its label set is stored (`store_label`)."""
 
     label: LabelSet
     resolved: Resolved
     replaced: tuple[MemoryRow, ...]
     columns: Mapping[str, Any] | None
     char_limit: int | None
+    home: str
 
     @property
     def items_read(self) -> bool:
@@ -137,23 +140,22 @@ async def refuse_unwritten(org: str, memory_id: str) -> None:
 
 async def prepare(input: MemoryUpdateByIdInput, existing: MemoryRow) -> Share:
     """The share of `existing`, fetched for a caller with write access on its target
-    whatever its label, as the revision `input` asks it, checked, with the label set its
-    next version carries stored, unless `input` is a dry run, which stores nothing and is
-    answered from the share returned (`answer`). A row that is neither kept nor carries
-    an item, which holds nothing to share, and a row the request is not served
-    (`labels.serves`) are answered as missing (`NotShared`), never revised with no
-    change. Its checks over a kept row, in order: the row is kept for the caller's person
-    (`NotShared` otherwise); its target is no personal collection (403
+    whatever its label, as the revision `input` asks it, checked, storing nothing: a dry
+    run is answered from the share returned (`answer`), and the write stores the label set
+    of a kept row's next version once its own checks pass (`store_label`). A row that is
+    neither kept nor carries an item, which holds nothing to share, and a row the request
+    is not served (`labels.serves`) are answered as missing (`NotShared`), never revised
+    with no change. Its checks over a kept row, in order: the row is kept for the caller's
+    person (`NotShared` otherwise); its target is no personal collection (403
     `personal_collection`); its items are within `write_label_max_items` (422
     `per_item_label_over_limit`, cause `share_width`); its label carries no person entry
     from an audience read (422 `audience_person_entry`).
     Then, over any row, no version it replaces is one a person stands behind, as
-    memory.set refuses (`protection_gate`), and the row is no kind's or decision's row
-    stored in a derived shadow, whose revision the write refuses (422 `label_too_wide`,
-    cause `record`, `labels.refuse_kind_row_in_shadow`). The label set the next version
-    of a kept row carries is stored last, before the row. A row that carries items and no
-    kept entry is shared already: the share replaces what the other name still holds of
-    its key, and writes it again under its own label."""
+    memory.set refuses (`protection_gate`). The checks every revision runs follow, at the
+    dry run and at the write (`update._refuse_unrevisable`): a kind's or a decision's row
+    stored in a derived shadow is refused there (422 `label_too_wide`, cause `record`). A
+    row that carries items and no kept entry is shared already: the share replaces what
+    the other name still holds of its key, and writes it again under its own label."""
     revised, item_set = await labels.revised_with_set(input.org, existing)
     if not (revised.kept or revised.items) or not await labels.serves(input.org, existing):
         raise NotShared()
@@ -175,21 +177,26 @@ async def prepare(input: MemoryUpdateByIdInput, existing: MemoryRow) -> Share:
     )
     replaced = pair.others(existing.namespace)
     await protection_gate.refuse_early(replaced, "text")
-    # Before the label set is stored; the write's own check (`update._refuse_unrevisable`)
-    # runs after it.
-    labels.refuse_kind_row_in_shadow(
-        "memory.update_by_id", existing.namespace, existing.memory_type, existing.tags
-    )
     # A row shared already names no person: its answer is the caller's.
     person = revised.person or labels.request_person()
     resolved = await labels.shared_outcome(input.org, revised.home, revised.items, person)
     cap = existing.char_limit if input.char_limit is None else input.char_limit
     if not revised.kept:
-        return Share(label, resolved, replaced, None, cap)
-    if not input.dry_run:
-        await labels.record_write(input.org, revised.home, label, actor=own)
+        return Share(label, resolved, replaced, None, cap, revised.home)
     columns = {"input_namespaces": list(label.entries), "label_set_id": label.label_set_id}
-    return Share(label, resolved, replaced, columns, cap)
+    return Share(label, resolved, replaced, columns, cap, revised.home)
+
+
+async def store_label(org: str, share: Share | None) -> None:
+    """Store the label set a kept row's shared version carries (`labels.record_write`),
+    which its write (`update._write_revision`) asks right before the row, once every check
+    of the share and of the write has passed: a refused share stores none. Nothing for a
+    revision that shares nothing (None) or a row shared already, which keeps its own."""
+    if share is None or share.columns is None:
+        return
+    await labels.record_write(
+        org, share.home, share.label, actor=app_provenance.writer_actor() or ""
+    )
 
 
 def _refuse_unshareable(revised: RevisedRow, existing: MemoryRow) -> None:

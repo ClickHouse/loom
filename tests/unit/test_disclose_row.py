@@ -168,7 +168,7 @@ def kept(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
     async def gate(op: str) -> None:
         return None
 
-    async def beside_no_pin(r: Any, target: str, *, kept: bool) -> None:
+    async def beside_no_pin(r: Any, target: str) -> None:
         return None
 
     async def revised(org: str, r: Any) -> RevisedRow:

@@ -20,7 +20,7 @@ from server.core import label_scope, naming, per_item_scope, request_work
 from server.core.datetimes import naive_utc_now
 from server.core.errors import BackendUnavailableError, LabelTooWideError
 from server.core.hashing import served_row_value, sha256_value
-from server.core.label_scope import AdmitContext, ItemRef, LabelScope
+from server.core.label_scope import AdmitContext, ItemRef, LabelScope, RequestedRow
 from server.core.per_item_scope import Items, PerItemScope, Rows
 from server.identity.domain.read_scope import (
     WHOLE_NAMESPACE,
@@ -36,6 +36,7 @@ from server.memory.app import (
     bulk_set,
     copy_ops,
     disclose_row,
+    disclosure,
     labels,
     pin_guard,
     write,
@@ -49,8 +50,10 @@ from server.memory.app.bulk_rows import (
     _pinned_holder,
 )
 from server.memory.app.bulk_set import _apply_verdicts
+from server.memory.app.get_output import set_input_from_row
 from server.memory.app.write import _guard_existing_row
 from server.memory.domain import fact_scope, review_policy
+from server.memory.domain import labels as label_rules
 from server.memory.domain.conflicts import ConflictResult, pinned_peer_text
 from server.memory.domain.labels import (
     Evidence,
@@ -1701,28 +1704,105 @@ _KEPT = (*_HELD, label_scope.kept_entry("alice"))
 async def test_a_kept_rows_disclosure_preview_meets_the_pin_its_copy_meets(
     pins: Any, monkeypatch: pytest.MonkeyPatch, where: str, pinned_text: str
 ) -> None:
-    """Fails when the preview of a kept row's disclosure by id meets no pinned row: the copy
-    its confirm writes on memory.set's path, without the items or the kept entry, reaches
-    readers the kept row does not, so another identity's pin of another text, in the set
-    the copy is stored with or in the target, refuses that confirm 409, and the preview
-    answers as its confirm would. A pin of its own text refuses nothing, and the preview
-    answers."""
+    """Fails when the preview of a person's disclosure of their kept row by id meets no
+    pinned row: the copy its confirm writes on memory.set's path, without the items or the
+    kept entry, reaches readers the kept row does not, so another identity's pin of another
+    text, in the set the copy is stored with or in the target, refuses that confirm 409,
+    and the preview answers as memory.set's checks of the copy over the kept row, the
+    version it is served, do. A pin of its own text refuses neither."""
     per_item = _reading_both(pins, monkeypatch)
     said = {"value": _PINNED, "content_sha256": sha256_value(_PINNED)}
     row = _labelled_head(label_scope.label_identity(_KEPT, _ITEMS), _KEPT).model_copy(update=said)
     await _hold(pins, _disclosure_pin(where, pinned_text))
-    copied = _disclosing(pins, monkeypatch, row, kept=True)
+    _disclosing(pins, monkeypatch, row, kept=True)
     sent, call = _disclosure_call(row, dry_run=True)
     with per_item_scope.bound(per_item):
-        if pinned_text == _PINNED:
-            out = await disclose_row.handle_disclosure_by_id(call, sent)
-            assert out.dry_run and out.disclosure_preview is not None
-            return
-        with pytest.raises(HTTPException) as refused:
-            await disclose_row.handle_disclosure_by_id(call, sent)
-    assert refused.value.status_code == 409
-    assert refused.value.detail["pinned_blocker_id"] == _PIN
-    assert copied == []
+        previewed = await _answer(disclose_row.handle_disclosure_by_id(call, sent))
+        confirmed = await _answer(_copy_confirm(row, row, pins.ch))
+    assert previewed == confirmed == ("landed" if pinned_text == _PINNED else f"409 {_PIN}")
+
+
+@pytest.mark.pinned_holders
+@pytest.mark.parametrize("pinned_by", ["agent", "alice"], ids=["agent", "person"])
+async def test_a_pinned_kept_rows_disclosure_preview_meets_the_pins_as_its_confirm_does(
+    pins: Any, monkeypatch: pytest.MonkeyPatch, pinned_by: str
+) -> None:
+    """Fails when the preview of a person's disclosure of their pinned kept row answers
+    otherwise than memory.set's checks of the copy its confirm writes over that row, the
+    version it is served: a pinned version meets the pin rules, never the 409 of an
+    unpinned text. An agent's pinned text is new to the copy's readers, so a row a person
+    pinned in the set the copy is stored with refuses it 423, named; a person's pin stands
+    beside other pins, so it lands."""
+    per_item = _reading_both(pins, monkeypatch)
+    said = {"value": _PINNED, "content_sha256": sha256_value(_PINNED)}
+    pin = {"pinned": True, "pinned_by": pinned_by}
+    row = _labelled_head(label_scope.label_identity(_KEPT, _ITEMS), _KEPT)
+    row = row.model_copy(update=said | pin)
+    await _hold(pins, _disclosure_pin("own-set", _OTHER))
+    _disclosing(pins, monkeypatch, row, kept=True)
+    sent, call = _disclosure_call(row, dry_run=True)
+    with per_item_scope.bound(per_item), review_policy.known(PEOPLE_ONLY):
+        previewed = await _answer(disclose_row.handle_disclosure_by_id(call, sent))
+        confirmed = await _answer(_copy_confirm(row, row, pins.ch))
+    assert previewed == confirmed == (f"423 {_PIN}" if pinned_by == "agent" else "landed")
+
+
+@pytest.mark.pinned_holders
+@pytest.mark.parametrize("pinned_text", [_PINNED, _OTHER], ids=["its-text", "another-text"])
+async def test_a_holders_kept_row_preview_never_refuses_where_its_confirm_lands(
+    pins: Any, monkeypatch: pytest.MonkeyPatch, pinned_text: str
+) -> None:
+    """Fails when the preview of a holder's disclosure of another person's agent-pinned
+    kept row, which a publication request lets the holder read, is judged as that person's
+    preview is, over the kept row: memory.set's split of the key serves another person's
+    kept version to that person alone, so the holder's confirm writes the copy unpinned
+    over the version it is served, here none, and a pin a person holds of the row's own
+    text, which refuses the kept row's agent pin 423, lets the copy land. The preview
+    passes; beside a pin of another text the confirm is refused 409, which the preview
+    does not predict."""
+    per_item = _reading_both(pins, monkeypatch)
+    said = {"value": _PINNED, "content_sha256": sha256_value(_PINNED)}
+    pin = {"pinned": True, "pinned_by": "agent"}
+    row = _labelled_head(label_scope.label_identity(_KEPT, _ITEMS), _KEPT)
+    row = row.model_copy(update=said | pin)
+    request = RequestedRow(*label_scope.row_version(row), target="n")
+    requested = LabelScope(
+        targets=("n",), requested={_SHADOW: (request,)}, kept={_SHADOW: (row.label_set_id,)}
+    )
+    # The request lets the holder read the kept version; memory.set's split of the key
+    # serves it to its person alone.
+    assert label_scope.admits(row, requested, table="loom.memory")
+    assert label_rules.pair_of([row], requested, table="loom.memory", person="bob").served is None
+    await _hold(pins, _disclosure_pin("own-set", pinned_text))
+    _disclosing(pins, monkeypatch, row, kept=True, holder=True)
+    sent, call = _disclosure_call(row, dry_run=True)
+    with per_item_scope.bound(per_item), review_policy.known(PEOPLE_ONLY):
+        previewed = await _answer(disclose_row.handle_disclosure_by_id(call, sent))
+        confirmed = await _answer(_copy_confirm(row, None, pins.ch))
+    assert previewed == "landed"
+    assert confirmed == ("landed" if pinned_text == _PINNED else f"409 {_PIN}")
+
+
+async def _answer(call: Awaitable[Any]) -> str:
+    """How the checks of a write answer: "landed", or the status and the row a refusal
+    names."""
+    try:
+        await call
+    except MemoryProtectedError as refused:
+        return f"423 {refused.extra['memory_id']}"
+    except HTTPException as refused:
+        return f"{refused.status_code} {refused.detail['pinned_blocker_id']}"
+    return "landed"
+
+
+async def _copy_confirm(row: MemoryRow, served: MemoryRow | None, ch: Any) -> None:
+    """memory.set's checks of the copy a kept row's disclosure confirm writes into `n`
+    (`disclose_row._publish_copy`): unpinned, under the label without the items or the kept
+    entry (`disclosure.copy_label`), over `served`, the version the write is served."""
+    body = set_input_from_row(row, namespace="n")
+    label = disclosure.copy_label(*label_rules.row_label(row))
+    holder = await write._key_holder(body, [], ch, label=label)
+    await _guard_existing_row(served, body, "", holder, label=label)
 
 
 @pytest.mark.pinned_holders
@@ -1760,15 +1840,16 @@ def _disclosure_pin(where: str, text: str) -> dict[str, Any]:
 
 
 def _disclosing(
-    pins: Any, monkeypatch: pytest.MonkeyPatch, row: MemoryRow, *, kept: bool
+    pins: Any, monkeypatch: pytest.MonkeyPatch, row: MemoryRow, *, kept: bool, holder: bool = False
 ) -> list[str]:
     """A disclosure by id of `row` to `n`, which the caller reads and may disclose, a `kept`
-    row or a labelled one with one item: the ids of the rows its confirm rewrote in place
-    or copied."""
+    row or a labelled one with one item, by the row's person, or by a `holder` of a
+    publication request to `n`, who reads the kept row through it alone: the ids of the
+    rows its confirm rewrote in place or copied."""
     written: list[str] = []
 
     async def read_row(_input: Any) -> Any:
-        return disclose_row._Read(row, "n", ())
+        return disclose_row._Read(row, "", ("n",)) if holder else disclose_row._Read(row, "n", ())
 
     async def nothing(*_: Any, **__: Any) -> None:
         return None
@@ -2275,10 +2356,10 @@ async def test_a_share_meets_the_pin_of_the_set_its_scope_left_out_past_a_bound(
     of its items: the request's scope left the set the row moves to out past a bound,
     unchecked, so only that settlement, every item admitting the caller, reads the set's
     pins, and another identity's pin of another text there refuses the share 409,
-    unnamed, with no version stored. The share stored its label set first (check 7 runs
-    at the write), which serves no row. Under `if_match_sha256` the share is written
-    from the head read again under the key's lock. With no pin the share lands, its next
-    version stored under the new set without the kept entry."""
+    unnamed, with no version stored and no label set either: the write stores the set
+    right before the row, after the pin check. Under `if_match_sha256` the share is
+    written from the head read again under the key's lock. With no pin the share lands,
+    its next version stored under the new set without the kept entry, after its set."""
     from server.memory.store import protection_gate
 
     kept = (*_S.entries, label_scope.kept_entry("alice"))
@@ -2360,13 +2441,16 @@ async def test_a_share_meets_the_pin_of_the_set_its_scope_left_out_past_a_bound(
             )
             assert (shared["memory_id"], shared["input_namespaces"]) == (row["memory_id"], ["r1#0"])
             assert shared["version"] > row["version"]
+            assert [(label.entries, label.item_set_id) for label in recorded] == [
+                (_S.entries, _ITEMS)
+            ]
             return
         with pytest.raises(HTTPException) as refused:
             await update_mod.handle_memory_update_by_id(body)
     assert refused.value.status_code == 409
     assert refused.value.detail["pinned_blocker_id"] == ""
     assert written.store.versions == stored
-    assert [(label.entries, label.item_set_id) for label in recorded] == [(_S.entries, _ITEMS)]
+    assert recorded == []
 
 
 @pytest.mark.pinned_holders
