@@ -208,11 +208,13 @@ async def _worker_passes(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.knowledge.store import conversations as conversation_repo
 
     since = datetime(2026, 1, 1)
-    window = {"since": since, "until": datetime(2026, 1, 2), "limit": 9}
+    until = datetime(2026, 1, 2)
     edge = conversation_repo.WalkedTurn(since, "", "", "", "", "")
-    first = await conversation_repo.turns_to_embed(edge, **window, ch=ch)
+    first = await conversation_repo.turns_to_embed(edge, since=since, until=until, limit=9, ch=ch)
     after = conversation_repo.WalkedTurn(since, ORG, NS, "t1", "a1", "m1")
-    await conversation_repo.turns_to_embed(first[-1] if first else after, **window, ch=ch)
+    await conversation_repo.turns_to_embed(
+        first[-1] if first else after, since=since, until=until, limit=9, ch=ch
+    )
 
 
 # The usage fold's cut always answers one row.
@@ -493,12 +495,10 @@ def _summary_page_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]
 
 async def _period_sources(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The facts a period's digests compressed: their ids and entities."""
-    from types import SimpleNamespace
-
     from server.memory.app import period_digest
 
-    period = SimpleNamespace(
-        org=ORG, namespace=NS, agent="bot", user_id="alice", digests=[{"derived_from": ["k"]}]
+    period = period_digest.Period(
+        org=ORG, namespace=NS, agent="bot", user_id="alice", digests=({"derived_from": ["k"]},)
     )
     await period_digest._source_memories(ch, period)
 
@@ -615,6 +615,7 @@ async def _activity(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.cli import instance_activity as activity
     from server.cli import instance_mirrored
     from server.core.label_scope import ItemRef
+    from server.tasks.api.models_task import TaskCreateInput
 
     params = {"org": ORG, "ns": NS}
     await ch.query_all(activity._TURNS, {**params, "days": 0, "shadow": False})
@@ -622,7 +623,7 @@ async def _activity(ch: RecordingCH, c: dict[str, Any]) -> None:
     await ch.query_all(activity._TODOS, params)
     await activity._inbox(
         ch,
-        activity.TaskCreateInput(org=ORG, namespace=NS, title="task", kind="todo", inbox="work"),
+        TaskCreateInput(org=ORG, namespace=NS, title="task", kind="todo", inbox="work"),
         dry=True,
     )
 
@@ -972,7 +973,7 @@ async def _graph_relink(ch: RecordingCH, c: dict[str, Any]) -> None:
     ):
         await store.key_slice(ch, tables, **scope, after="", limit=10)
         await store.key_slice(ch, tables, **scope, after=row, limit=10)
-        await store.key_slice(ch, tables, **scope, after=row, last=row)
+        await store.key_slice(ch, tables, org=ORG, namespace=NS, after=row, last=row)
         await store.key_links(ch, tables, **scope, after="", last=row)
         await store.key_links(ch, tables, **scope, after=row, last=row)
         await store.unlinked_page(ch, tables, **scope, after=(), limit=10, since=None)
@@ -1082,7 +1083,7 @@ async def _kind_records(ch: RecordingCH, c: dict[str, Any]) -> None:
     finally:
         for name, f in real.items():
             setattr(pg_records, name, f)
-        rmt_carry.measured_send_deadline = deadline  # type: ignore[assignment]
+        rmt_carry.measured_send_deadline = deadline
 
 
 _RECORD_ID = "00000000-0000-4000-8000-000000000002"

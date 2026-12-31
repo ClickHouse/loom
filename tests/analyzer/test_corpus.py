@@ -252,6 +252,14 @@ async def test_every_shape_passes_the_analyzer(migrated_ch) -> None:
         pytest.fail("\n".join(lines))
 
 
+async def test_the_recorder_keeps_form_parameters_and_reports_no_rows_written() -> None:
+    ch = corpus.RecordingCH()
+    sql = "SELECT {label:String}"
+    params = {"label": "x" * 4097}
+    assert await ch.execute(sql, params, form_params=True) == 0
+    assert ch.calls == [("execute", sql, params, None)]
+
+
 @pytest.mark.parametrize("operation", ["query_all", "execute"])
 async def test_each_statement_keeps_its_external_table_for_explain(migrated_ch, operation) -> None:
     from clickhouse_connect.driver.external import ExternalData
