@@ -1220,7 +1220,7 @@ def test_a_retirement_finds_the_turns_its_links_name_through_the_evidence_id_ind
         " toDateTime('2024-10-01 00:00:00') + number, toDateTime('2024-10-01 00:00:00')"
         " FROM numbers(20000)"
     )
-    setup = [ddl("memory_evidence"), *migration("548_memory_evidence_id_bloom.sql"), turns]
+    setup = [ddl("memory_evidence"), *migration("551_memory_evidence_id_bloom.sql"), turns]
     one = "00000000-0000-4000-8000-000000012345"
     plan = [
         str(r["explain"]).strip()
