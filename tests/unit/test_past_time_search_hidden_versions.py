@@ -576,14 +576,15 @@ async def test_a_hidden_deciding_version_leaves_the_head_check_of_the_readable_h
     """A key whose head at the time asked is a hidden version, or a hidden delete, above
     one the reader reads, and whose readable head today the history lacks or the
     retention window removes (past its own expiry, of a life the window has passed, or a
-    delete), is counted in that gap as in the namespace without the hidden version, about
-    the record alone and about a world time the head starts by: the head check answers
-    for a key before the label check, from the readable head today. The answer and the
-    statements the request counts, with their parameters, are that namespace's. Fails
-    when the set the legs rank leaves the key out for its hidden deciding version: the
-    namespace without it ranks the key for its readable version, and the head check
-    counts it. The life's shape fails when the set tests the window on another column
-    than the head's first write, and the delete's when it tests live heads alone."""
+    delete past its own expiry), is counted in that gap as in the namespace without the
+    hidden version, about the record alone and about a world time the head starts by: the
+    head check answers for a key before the label check, from the readable head today.
+    The answer and the statements the request counts, with their parameters, are that
+    namespace's. Fails when the set the legs rank leaves the key out for its hidden
+    deciding version: the namespace without it ranks the key for its readable version,
+    and the head check counts it. The life's shape fails when the set tests the window on
+    another column than the head's first write, and the delete's when it tests live heads
+    alone."""
     readable, today = _answered_first(monkeypatch, way, check)
     hidden = _hidden(way, at=_BETWEEN, deleted=deleted)
     answer, counted = await _search(
