@@ -693,10 +693,9 @@ async def test_the_parked_row_does_not_count_toward_the_bound(
         {"namespace": (_NS, _SHADOW)[seq % 2], "seq": seq, "marker": 0, "kind": "owed"}
         for seq in range(1, owing + 1)
     ]
-    rows.append({"namespace": None, "seq": None, "marker": None, "kind": "parked"})
+    rows.insert(0, {"namespace": None, "seq": None, "marker": None, "kind": "parked"})
 
     async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
-        # The parked row comes last, so the statement's own limit cuts it first.
         return rows[: args[int(re.findall(r"LIMIT \$(\d+)$", sql)[0]) - 1]]
 
     monkeypatch.setattr(pg, "fetch", fetch)

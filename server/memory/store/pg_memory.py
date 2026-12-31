@@ -969,11 +969,11 @@ class Pending(NamedTuple):
     parked: bool
 
 
-# not a setting: the most deliveries of one kind, or markers, of each name, and the most
-# owed deliveries and markers in all, that one wait over chosen revisions reads
-# (`unpublished`); a wait that finds more owed deliveries or markers reads again until its
-# deadline, then refuses, as one past its deadline does, and one that finds more parked
-# deliveries counts one as its caller's
+# not a setting: the most owed deliveries, and the most markers, of each name that one wait
+# over chosen revisions reads (`unpublished`), whoever reads them, and the most of those its
+# caller reads in all; a wait that finds more reads again until its deadline, then refuses,
+# as one past its deadline does. It reads as many parked deliveries of each name, and one
+# that finds more counts one as its caller's
 UNPUBLISHED_MAX: Final = 1000
 
 
@@ -1045,11 +1045,11 @@ async def unpublished(
     PAYLOAD_CLEARED, which that index does not tell apart), and each row read one probe of
     the journal's. So no plan scans the deployment's unsettled deliveries through
     memory_deliveries_due, and a backlog the caller does not read costs at most that many
-    probes a name. None when a name holds more owed deliveries or markers than that, or
-    there are more than `UNPUBLISHED_MAX` of them in all; a name holding more parked
-    deliveries than that holds a parked one of either kind, whoever reads them. Its
-    condition passes over rows the caller does not read, so that caller runs it as private
-    work."""
+    probes a name. None when a name holds more than that many owed deliveries or markers,
+    whoever reads them, or the names hold more than `UNPUBLISHED_MAX` the caller reads in
+    all; a name holding more parked deliveries than that holds a parked one of either kind,
+    whoever reads them. Its condition passes over rows the caller does not read, so that
+    caller runs it as private work."""
     # Each name once: the statement reads the deliveries once for each name listed.
     held = None if namespaces is None else sorted({n for n in namespaces if not pg.unstorable(n)})
     if pg.unstorable(org) or held == []:

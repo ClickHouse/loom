@@ -1488,20 +1488,20 @@ names from `loom.scope_generations`, as the barrier does), so a backlog in other
 does not slow it. It reads at most 1,000 rows of each kind in each name, whoever reads
 them, each one probe of its journal row, the parked ones in the order their index holds
 them, so none is sorted, and past those parked with their payload cleared, which that index
-does not tell apart. A name that holds more owed deliveries or markers, or more than 1,000
-of them in all, is read again until the deadline, and past it the read answers 503
-`PROJECTION_BEHIND`. That is the bound's trade-off: past 1,000 owed deliveries or markers
-in a name, the 503 says the backlog is that large, whether or not the caller reads them, as
-the wait for every revision refused under such a backlog, and a retry is answered once it
-drains. A parked delivery does not drain, so a name holding more than 1,000 parked ones,
-those parked with their payload cleared (which never send) not counted, holds a parked
-write for the read, whoever reads them and, for `memory.search_trace`, whether or not they
-are of a live head: the read names `writes_parked` and a review queue refuses. The names
-share one deadline, `LOOM_PG_PROJECTION_WAIT_MS`, which the time of the probe and of the
-statement does not count toward. On self-managed replicas the read confirms only the
-markers of the revisions it keeps; on SharedMergeTree one of them makes the read
-sequential. Both statements pass over every revision of those names, so the wait runs as
-private work.
+does not tell apart. A name holding more than 1,000 owed deliveries or 1,000 markers,
+whoever reads them, or names holding more than 1,000 the caller reads in all, are read
+again until the deadline, and past it the read answers 503 `PROJECTION_BEHIND`. That is the
+bound's trade-off: past 1,000 owed deliveries or markers in a name, the 503 says the
+backlog is that large, whether or not the caller reads them, as the wait for every revision
+refused under such a backlog, and a retry is answered once it drains. A parked delivery
+does not drain, so a name holding more than 1,000 parked ones, those parked with their
+payload cleared (which never send) not counted, holds a parked write for the read, whoever
+reads them and, for `memory.search_trace`, whether or not they are of a live head: the read
+names `writes_parked` and a review queue refuses. The names share one deadline,
+`LOOM_PG_PROJECTION_WAIT_MS`, which the time of the probe and of the statement does not
+count toward. On self-managed replicas the read confirms only the markers of the revisions
+it keeps; on SharedMergeTree one of them makes the read sequential. Both statements pass
+over every revision of those names, so the wait runs as private work.
 
 Below that bound, a revision the caller does not read that ClickHouse lacks, has not shown
 on every replica, or whose delivery parked, holds no wait, answers no 503, names no
