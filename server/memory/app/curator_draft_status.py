@@ -1,5 +1,6 @@
-"""The `drafts` section of `curator.status`: the curator's drafted answers that wait
-for review, each beside the question it answers and the passage it quotes.
+"""The `drafts` section of `curator.status`: the count of the curator's drafted
+answers that wait for review, and each one whose cited document the request's label
+condition keeps, beside the question it answers and the passage it quotes.
 
 A draft's text is a model's sentence until a person accepts its hash. The section
 gives the reviewer what to check it against: the question, while `knowledge.gaps.list`
