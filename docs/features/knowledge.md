@@ -12919,8 +12919,11 @@ A restore also brings back the decisions mined from the document that the decisi
 cascade retired when it was deleted, within 14 days of their retirement, after the
 document is live again: `decisions_restored` counts them in the namespaces the caller
 may read, and `decisions_not_restored` counts those that stay retired: `replaced` (a
-newer row or another writer's took the key, or a person deleted, blacklisted or
-redacted its text since) and `expired` (retired more than 14 days ago). A decision whose
+newer row or another writer's took the key, a person deleted, blacklisted or redacted
+its text since, or its row carries a
+[removal entry](../architecture/labels.md#reading-labelled-rows) you do not hold, which
+counts as a decision with no row and is revived by the `decision_cascade` worker within
+the 14 days) and `expired` (retired more than 14 days ago). A decision whose
 restore failed counts in neither: the answer notes the degradation `decisions_deferred`,
 and the `decision_cascade` worker restores it within the 14 days. A decision purged
 after a privacy removal never comes back.
@@ -12928,7 +12931,11 @@ after a privacy removal never comes back.
 Before a delete, `knowledge.inspect` with `decisions_of` (up to 50 addresses) answers,
 per address, the decisions a removal would retire or purge (`decisions_unfrozen`) and
 those it would keep because a person stood behind them (`decisions_frozen`); it reads
-no other section.
+no other section. Both count only decisions you can read: one in a namespace you do not
+read, or whose row carries a
+[removal entry](../architecture/labels.md#reading-labelled-rows) you do not hold, counts
+in neither, as a decision with no row does. Another document that keeps a decision live
+counts as no document when it carries a removal entry you do not hold.
 
 `knowledge.list` with `deleted_only: true` lists the namespace's deleted documents a
 restore can still bring back, newest deletion first, with `uri_prefix` and `cursor`; a
@@ -12940,7 +12947,8 @@ sync's own delete); `deleted_source`; `moved_to`, for a moved document the names
 went to when the caller reads it; `decisions_retired`, the decisions the cascade
 retired for it; of those and the ones it has not retired yet, `decisions_restorable`,
 the ones a restore now brings back, with `decisions_restorable_until` and
-`decisions_restorable_ids` (at most 50); and `deleted_reason`, the first that holds:
+`decisions_restorable_ids` (at most 50), each over the decisions the caller can read as
+`decisions_of` counts them; and `deleted_reason`, the first that holds:
 
 | `deleted_reason` | Meaning                                                  | Restore                                                                                          |
 | ---------------- | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |

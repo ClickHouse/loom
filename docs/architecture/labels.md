@@ -1205,17 +1205,20 @@ search guidance and the worklist reach, and the rule's ladder and Postgres heads
 that `decision.pr_block` and a knowledge read's decision parts read (`records.key_row_facts`
 and `decision_rows_in_scope`, through `records._in_scope`, `active_decision_records`, and
 `records._run_records`, which `run_decision_keys` and `decision.decisions_for_runs` read, so
-a block not yet sent reads the same with and without hidden decisions) and a render of
-working-memory blocks (`working_memory._render_rows`). A write that passes one of them the
-plain filter of the names it decides on has the figures held back where labels may be, as a
-read does. The namespaces a decision part's bare key is hinted in are found by an org-wide
-lookup (`records.namespaces_holding`) that holds nothing back: its statement counts, and the
-rows and bytes it reads grow with the active decision records at the key that the caller's
-labels admit in namespaces the caller does not read. By the same sort as above, a read under
-the plain filter at a key in a granule at the edge of its namespace's rows reads the rows
-there of a neighbouring namespace (`team-eu` beside `team`), which the caller may not reach.
-In an org that may hold a labelled row the org check holds the read's figures back anyway;
-in an org that holds none, nothing holds them back for those rows.
+a block not yet sent reads the same with and without hidden decisions), a render of
+working-memory blocks (`working_memory._render_rows`), and the decision heads and the other
+documents a removal or a restore of documents counts by (`decision_lineage._admitted_heads`,
+`document_state.admitted_head_facts`; **Removal counts** under
+[mined decisions](#mined-decisions)). A write that passes one of them the plain filter of
+the names it decides on has the figures held back where labels may be, as a read does. The
+namespaces a decision part's bare key is hinted in are found by an org-wide lookup
+(`records.namespaces_holding`) that holds nothing back: its statement counts, and the rows
+and bytes it reads grow with the active decision records at the key that the caller's labels
+admit in namespaces the caller does not read. By the same sort as above, a read under the
+plain filter at a key in a granule at the edge of its namespace's rows reads the rows there
+of a neighbouring namespace (`team-eu` beside `team`), which the caller may not reach. In an
+org that may hold a labelled row the org check holds the read's figures back anyway; in an
+org that holds none, nothing holds them back for those rows.
 
 The scans of `memory.list`, of the counts of a namespace's rows and of `memory.search`,
 which have no key or id to find, read by the names alone too: the label condition sits in
@@ -2875,6 +2878,29 @@ person. Who reads such a decision is the current list of the item it governs fro
   wait holds for the source's other documents too and stops the source's mining in that
   pass. The pass goes on past the wait of a document that carries its own label, of one
   written again, or of a candidate (`ExtractReport.label_wait_own`).
+- **Removal counts.** What a removal of documents would do to the decisions mined from
+  them (`knowledge.inspect` `decisions_of`, a source's or a legal hold's preview), what
+  a restore of a deleted document brings back (`knowledge.list` `deleted_only`), and
+  what `knowledge.restore` counts, count a decision only when the caller's scope of its
+  target admits its row (`decision_lineage._admitted_heads`: `admits` on `loom.memory`'s
+  rules, with no requested version, as `reads.kind_heads` and
+  `decision_sources.source_decisions` judge their rows). The scope of each target is
+  read before the heads, a namespace the caller may not read included, which the loader
+  builds as any other. A row it leaves out counts as a key with no row, and nothing
+  after the heads (the decision's other edges, the documents they name, the author of
+  its text, its writer record, its memory.restore) asks for it, so the answer, the notes
+  and the statements, with what each asks, are those of a decision with no row. The
+  heads read and the read of the other documents below take a row before it is judged,
+  so each scope and the org decide before them whether the request holds its store
+  figures back (`request_work.withhold_store_parts_under`): `Server-Timing` and the
+  ledger row then tell a hidden row from none no more than the answer does. A restore
+  restores none of such a decision, as memory.restore under the same scope would not;
+  the cascade revives it later (R3). The other documents that keep a decision live are
+  judged by the same condition (`document_state.admitted_head_facts`,
+  `documents.label_hidden`): one the caller's labels hide reads as an address with no
+  row, so a count can say a removal retires a decision that such a document keeps live.
+  That happens only while the decision's row lacks a removal entry of that document
+  (**Revisions** above); otherwise the caller is not served the decision either.
 
 ## Derived rows
 
