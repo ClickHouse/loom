@@ -2172,17 +2172,25 @@ and Loom Lite have no content shard:
    is aborted, and what an aborted move copied turns `dropping` on its target, as a
    namespace erasure does ([moving a namespace](#moving-a-namespace)); then its writer
    leases are taken, its `placement` row on each shard turns `dropping`, a flipped move's
-   source copy included, read back, and its directory row turns `dropping`, refused for a
-   row that turned `moving` since, whose move the next pass aborts. The leases come with
-   none of a take's wait ([leases](content-writers.md#leases)), which the org's stop wait
-   ([deleting an org](cells.md#deleting-an-org)) has outlasted. A namespace whose directory
-   row reads `dropping` already leaves out the org's dedicated shards: the row keeps reads
-   and writes off it, and step 2 drops those shards whole, or has dropped them. The
-   namespaces go in name order, each org at this step in an even share of the pass's time,
-   as at the job's other steps: one whose share runs out stops before the next namespace,
-   keeps the last one it stopped on its record, and goes on after it at the next pass. Then
-   one Postgres transaction deletes the org's source keys, hold keys and held source keys,
-   and records the org's content id and, the first time, the commit's time as the deletion's
+   source copy included, read back, and its directory row turns `dropping`. That last write
+   is refused for a row that changed since the step read it, and the next pass stops the
+   namespace as it is then: a row that turned `moving`, whose move the next pass aborts, or
+   one that a flip, a renumbering, a change of writer buckets or a restore changed, after
+   which the marks may miss a shard or a bucket, or sit below its new generation. The step's
+   own leases come with none of a take's wait ([leases](content-writers.md#leases)), which
+   the org's stop wait ([deleting an org](cells.md#deleting-an-org)) has outlasted. The
+   abort's leases come with it: a move run is not a writer the stop wait counts, and one
+   that stopped unheard may still have a write to its target under way that it never
+   announced, such as its flip's `placement` row. A namespace whose directory row reads
+   `dropping` already leaves out the org's dedicated shards: the row keeps reads and writes
+   off it, and step 2 drops those shards whole, or has dropped them. The namespaces go in
+   name order, each org at this step in an even share of the pass's time, as at the job's
+   other steps: one whose share runs out stops before the next namespace, keeps the last one
+   it stopped on its record, and goes on after it at the next pass. So does one whose share
+   left is shorter than an abort's take wait or than the wait for an aborted move's last
+   announced write, and the next pass finishes that move's abort or drop. Then one Postgres
+   transaction deletes the org's source keys, hold keys and held source keys, and records
+   the org's content id and, the first time, the commit's time as the deletion's
    `unreadable_at`; the job's record takes them only once that transaction committed. From
    that commit no sealed byte of the org opens, in a shard, a batch log or a backup, held
    versions included: an org's deletion is outside a hold's scope. The org's wraps go with
@@ -2223,15 +2231,16 @@ The org's batch logs on the cell's service go with the job's ClickHouse tables, 
 content id the deletion recorded. Both steps can run again, so a deletion stopped anywhere
 resumes. The key step goes on after the namespace its record keeps; `loom org erase`, which
 runs a deletion again, clears that and starts the step from the first namespace. The shard
-step repeats from the start. A failure runs the deletion's next round; a wait (a step out
-of time in the pass, the masking pass, a backup, a cache, a Cloud configuration not read)
-counts none, leaves the org for the next pass, is logged, and counts in the
-`loom.org_delete.waiting_orgs` gauge. Once `backups_expire_at` has passed, the
-`deleted_org_warehouses` line of `loom doctor` warns about each dropped dedicated warehouse
-whose services still answer, probing the warehouses side by side: they hold no database,
-and are the operator's to delete. A pooled shard's backups keep the org's plaintext rows
-until they expire; its sealed rows there cannot be opened from step 1 on. The deletion's
-[receipt](cells.md#deleting-an-org) answers `unreadable_at` and `backups_expire_at`.
+step repeats from the start. A failure runs the deletion's next round; a wait (a step out of
+time in the pass, the masking pass, a pooled shard that does not answer, a backup, a cache,
+a Cloud configuration not read) counts none, leaves the org for the next pass, is logged,
+and counts in the `loom.org_delete.waiting_orgs` gauge. Once `backups_expire_at` has passed,
+the `deleted_org_warehouses` line of `loom doctor` warns about each dropped dedicated
+warehouse whose services still answer, probing the warehouses side by side: they hold no
+database, and are the operator's to delete. A pooled shard's backups keep the org's
+plaintext rows until they expire; its sealed rows there cannot be opened from step 1 on. The
+deletion's [receipt](cells.md#deleting-an-org) answers `unreadable_at` and
+`backups_expire_at`.
 
 ## Backups
 

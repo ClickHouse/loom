@@ -1032,7 +1032,8 @@ async def test_an_org_deletion_aborts_an_unflipped_move_and_waits_for_its_target
 ) -> None:
     """The deletion's key step aborts the move, so no run flips it after, and marks what
     the target holds `dropping`; the shard step waits until the target's masking pass
-    dropped that copy, which the directory never named."""
+    dropped that copy, which the directory never named. With less time left than the
+    abort's take wait, the key step leaves the move to a later pass."""
     org = unique_org("cm-org")
     source, target = shards.pooled
     entry = await directory_cases.place(org, "docs", source)
@@ -1046,8 +1047,12 @@ async def test_an_org_deletion_aborts_an_unflipped_move_and_waits_for_its_target
     record = await org_deletions.start(org, 0.0)
     record.step = CONTENT_KEYS
     await org_deletions.save(record)
+    # Time left shorter than the abort's take wait leaves the move to a later pass.
+    wait_s = cw.take_wait_s(None)
+    assert not await org_delete_content.key_step(record, lambda: wait_s - 1)
+    assert await _move_row(org) == {"step": "copied", "target": target, "ended": False}
 
-    assert await org_delete_content.key_step(record, lambda: 600.0)
+    assert await org_delete_content.key_step(record, lambda: wait_s + 60)
 
     assert await _move_row(org) == {"step": "aborted", "target": target, "ended": True}
     assert (await _now(org, "docs")).state == "dropping"
