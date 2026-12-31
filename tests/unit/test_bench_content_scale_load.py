@@ -1,15 +1,17 @@
 """bench/content_scale_load.py: a document's write and its vectors as the writers' batch
-takes them, each by its writer bucket, namespace-wide documents in the namespace's group,
-the load's writes of one namespace each and no more of them in flight than it is given, a
-resumed load writing only what did not land, the loader's leases and pool wait, the wait for
-each slice's training and the path it leaves, the refusal of a shared directory and of a
-stack whose tables are not on an object store behind a cache, a chunk's key, the cache drops
-of each state, a search's reads summed from the query log under its own tag and tried again
-on a busy server, and the generator's query vectors served in place of an embed. No server:
-the writers' batch, the shards and Postgres are fakes."""
+takes them, built off the loop, each by its writer bucket, a new version written over the
+live head read before it, namespace-wide documents in the namespace's group, the load's
+writes of one namespace each and no more of them in flight than it is given, a resumed load
+writing only what did not land, the loader's leases and pool wait, the wait for each slice's
+training and the path it leaves, the refusal of a shared directory and of a stack whose
+tables are not on an object store behind a cache, a chunk's key, the cache drops of each
+state, a search's reads summed from the query log under its own tag and tried again on a
+busy server, and the generator's query vectors served in place of an embed. No server: the
+writers' batch, the shards and Postgres are fakes."""
 
 from __future__ import annotations
 
+import threading
 from types import SimpleNamespace
 from typing import Any
 
@@ -26,7 +28,7 @@ from server.knowledge.app import content_search
 from server.knowledge.app.writer_client import WriterStarting
 from server.knowledge.domain import vector_lists
 from server.knowledge.domain.access_groups import namespace_group
-from server.knowledge.domain.content_batch import Refusal
+from server.knowledge.domain.content_batch import Read, Refusal
 from server.knowledge.domain.content_seal import DIRECT, doc_address
 from server.llm.embedding_route import Reads
 from server.settings import settings
@@ -59,16 +61,22 @@ class Writers:
         self.starting = starting
         self.writes: list[tuple[int, list[Any]]] = []
         self.vectors: list[Any] = []
+        self.calls: list[str] = []
 
     async def write(self, org: str, namespace: str, bucket: int, entries: list[Any]):
         if self.starting:
             self.starting -= 1
             raise WriterStarting(0)
         self.writes.append((bucket, entries))
+        self.calls.append("write")
         return [Refusal.MOVED if e.source_uri in self.refuse else None for e in entries]
 
     async def heads_of(self, shard: Any, org_id: int, ns_id: int, keys: list[bytes]):
-        return [SimpleNamespace(doc_key=k, content_version=4, state="live") for k in keys]
+        self.calls.append("heads")
+        return [
+            SimpleNamespace(doc_key=k, content_version=4, head_version=9, revision=2, state="live")
+            for k in keys
+        ]
 
     async def submit_vectors(self, entry: Any, vectors: list[Any]) -> list[bool]:
         self.vectors += vectors
@@ -135,6 +143,35 @@ async def test_a_batch_writes_each_document_then_its_vectors_of_record(writers) 
     ]
 
 
+def test_a_new_version_is_written_over_the_live_head_at_its_address() -> None:
+    doc = corpus.document(SPEC, 3)
+    group = load.access_group(_entry(), 2)
+    live = SimpleNamespace(content_version=4, head_version=9, revision=2)
+
+    entry = load.entry_of(doc, group, live)
+
+    assert (entry.over, entry.revision) == (Read(4, 9), 3)
+    assert entry.segments == load.entry_of(doc, group).segments
+    first = load.entry_of(doc, group)
+    assert (first.over, first.revision) == (None, 1)
+
+
+async def test_an_upsert_batch_writes_over_the_heads_it_reads_first(writers) -> None:
+    docs = list(corpus.documents(SPEC, 0, 3))
+    layout = corpus.Layout(3, wide_every=NO_WIDE)
+
+    got = await load.write_batch(_entry(), docs, layout, upserts=True)
+
+    assert writers.calls == ["heads", "write", "heads"]
+    [(_, entries)] = writers.writes
+    assert {(e.over, e.revision) for e in entries} == {(Read(4, 9), 3)}
+    assert got.documents == 3
+    writers.calls.clear()
+    await load.write_batch(_entry(), docs, layout)
+    assert writers.calls == ["write", "heads"]
+    assert {e.over for e in writers.writes[-1][1]} == {None}
+
+
 async def test_a_batch_writes_each_document_by_its_writer_bucket(writers) -> None:
     docs = list(corpus.documents(SPEC, 0, 40))
     entry = _entry(writer_buckets=4)
@@ -174,6 +211,26 @@ async def test_a_namespace_wide_document_is_written_in_the_namespaces_group(writ
     [(_, entries)] = writers.writes
     assert {e.group for e in entries} == {namespace_group(11, DIRECT)}
     assert load.access_group(_entry(), None) == namespace_group(11, DIRECT)
+
+
+async def test_a_batch_builds_its_writes_and_vectors_off_the_loop(writers, monkeypatch) -> None:
+    built: list[tuple[str, int]] = []
+
+    def on_thread(name: str, build: Any) -> Any:
+        def recorded(*args: Any, **kwargs: Any) -> Any:
+            built.append((name, threading.get_ident()))
+            return build(*args, **kwargs)
+
+        return recorded
+
+    monkeypatch.setattr(load, "entry_of", on_thread("write", load.entry_of))
+    monkeypatch.setattr(load, "embedded", on_thread("vectors", load.embedded))
+
+    await load.write_batch(_entry(), list(corpus.documents(SPEC, 0, 3)), corpus.Layout(3))
+
+    # Rung L's writer times its writes on the loop (`content_scale_run.timed_chain`).
+    assert sorted(name for name, _ in built) == ["vectors"] * 3 + ["write"] * 3
+    assert threading.get_ident() not in {thread for _, thread in built}
 
 
 def test_the_first_namespace_takes_three_documents_in_ten() -> None:

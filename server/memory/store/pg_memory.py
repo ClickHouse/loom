@@ -3329,8 +3329,8 @@ async def key_heads_across_sessions(
 ) -> list[dict[str, Any]]:
     """`reads.key_heads_across_sessions` from the authority: the newest head of each key
     across the identity's sessions in `scope`, tombstones and every status included, with
-    its version and label fields (`head_version`, `head_input_namespaces`,
-    `head_label_set_id`, `head_reach_removed`)."""
+    its version, writer and label fields (`head_version`, `head_actor`,
+    `head_input_namespaces`, `head_label_set_id`, `head_reach_removed`)."""
     keys = sorted({k for k in memory_keys if not pg.unstorable(k)})
     if (
         not keys
@@ -3346,7 +3346,8 @@ async def key_heads_across_sessions(
         "coalesce(row->>'status', 'active') AS head_status, content_sha256 AS head_sha256, "
         "coalesce(row->>'sensitivity', '') AS head_sensitivity, "
         "(row->>'valid_to')::timestamp AS head_valid_to, "
-        f"version AS head_version, {_label_fields('head_')} "
+        "version AS head_version, coalesce(row->>'actor', '') AS head_actor, "
+        f"{_label_fields('head_')} "
         "FROM loom.memory_current WHERE org = $1 AND namespace = $2 AND agent = $3 "
         f"AND user_id = $4 AND memory_key = ANY($5::text[]){pg_scope_and(scope, args)} "
         "ORDER BY memory_key, version DESC",
@@ -5221,14 +5222,15 @@ async def usage_rows(
 ) -> list[dict[str, Any]]:
     """`memory.search`'s `include_usage` rows from the heads, by (org, namespace,
     memory_key): for each (namespace, memory_key) with a live head, every live head's
-    memory_id (`mids`) and the greatest `pinned`, `evidence_count` (a head's counter row's
-    when greater) and `reinforcement_count` (`reinforcement_base`) over them. Only the
-    heads of `user_id`, of `session_id` and of the sessions in `session_ids` count when
-    given, inside the request's label scope with no version an open publication request
-    lets in, which no search serves (`label_scope.without_requested`): the copies the
-    reader may see. The three are required, so no caller counts every user's or session's
-    heads by leaving them out. A set none of whose sessions Postgres can store names no
-    head. None of those fields is sealed, so the rows are not opened."""
+    memory_id (`mids`), each head's (agent, user_id, memory_id) (`copies`) and the greatest
+    `pinned`, `evidence_count` (a head's counter row's when greater) and
+    `reinforcement_count` (`reinforcement_base`) over them. Only the heads of `user_id`, of
+    `session_id` and of the sessions in `session_ids` count when given, inside the
+    request's label scope with no version an open publication request lets in, which no
+    search serves (`label_scope.without_requested`): the copies the reader may see. The
+    three are required, so no caller counts every user's or session's heads by leaving
+    them out. A set none of whose sessions Postgres can store names no head. None of those
+    fields is sealed, so the rows are not opened."""
     namespaces = [ns for ns in namespaces if not pg.unstorable(ns)]
     memory_keys = [k for k in memory_keys if not pg.unstorable(k)]
     sessions = pg.storable(session_ids)
@@ -5249,6 +5251,7 @@ async def usage_rows(
     # store it as 1 or as true.
     sql = f"""
 SELECT c.namespace, c.memory_key, array_agg(c.memory_id::text) AS mids,
+       array_agg(ARRAY[c.agent, c.user_id, c.memory_id::text]) AS copies,
        coalesce(bool_or((c.row->>'pinned')::boolean), false)::int AS pinned,
        max(greatest(coalesce((c.row->>'evidence_count')::bigint, 1), uc.folded_evidence))
          AS evidence_count,
@@ -5256,7 +5259,11 @@ SELECT c.namespace, c.memory_key, array_agg(c.memory_id::text) AS mids,
 FROM loom.memory_current c {_COUNTERS}
 WHERE {where}
 GROUP BY c.namespace, c.memory_key"""
-    return [dict(r) for r in await pg.fetch(sql, *args)]
+    # Each copy arrives as one (agent, user_id, memory_id) array of a two-dimensional one.
+    return [
+        {**dict(r), "copies": [tuple(copy) for copy in r["copies"]]}
+        for r in await pg.fetch(sql, *args)
+    ]
 
 
 async def live_versions(
@@ -5830,7 +5837,7 @@ async def live_key_heads(
 
 
 # A served head has neither expired (a demoted one still serves) nor passed its validity:
-# `reads._CURRENT_SQL` over a head's `row`.
+# `reads._KIND_HEADS_SQL`'s condition over a head's `row`.
 _CURRENT = (
     f" AND (NOT {_EXPIRED} OR row->>'on_expire' = 'demote')"
     " AND coalesce((row->>'valid_to')::timestamp > (now() AT TIME ZONE 'UTC'), true)"
@@ -5843,22 +5850,20 @@ async def readable_key_heads(
     *,
     label: LabelScope,
     scope: ReadFilters,
-    statuses: Iterable[str],
-    current: bool,
     first: tuple[str, str, str] | None,
     per: int,
 ) -> list[dict[str, Any]]:
     """`reads.kind_heads` from the authority, as its ClickHouse statement reads it: the
-    live heads of `keys` in `statuses` in the names `label` reads, kept by its condition
-    rendered on `loom.memory`, of every identity `scope` may read, so a key's kept version
-    and its shared one are two heads. With `current`, only the served ones
-    (`reads._CURRENT_SQL`). At most `per` a key, by (agent, user_id, session_id), the
-    identity `first` names leading its key, so a key held in many sessions fetches only
-    the rows kept; in key order, each key's rows in that order."""
+    live, served heads of `keys` (`SERVED_STATUSES`, `reads._KIND_HEADS_SQL`) in the names
+    `label` reads, kept by its condition rendered on `loom.memory`, of every identity
+    `scope` may read, so a key's kept version and its shared one are two heads. At most
+    `per` a key, by (agent, user_id, session_id), the identity `first` names leading its
+    key, so a key held in many sessions fetches only the rows kept; in key order, each
+    key's rows in that order."""
     wanted = sorted({k for k in keys if not pg.unstorable(k)})
     if not wanted or pg.unstorable((org, *(label.targets or ()))):
         return []  # no head holds what Postgres cannot store
-    args: list[Any] = [org, wanted, sorted(statuses), per]
+    args: list[Any] = [org, wanted, sorted(SERVED_STATUSES), per]
     # With the keys, the names make the read a lookup in `memory_current_by_key` per name.
     condition = label_scope.pg_namespaces_with_key(
         label, label_scope.binder(args), table="loom.memory"
@@ -5874,7 +5879,7 @@ async def readable_key_heads(
         f"FROM loom.memory_current WHERE org = $1 AND {condition} "
         "AND memory_key = ANY($2::text[]) AND row->>'tombstoned_at' IS NULL "
         "AND coalesce(row->>'status', 'active') = ANY($3::text[])"
-        f"{_CURRENT if current else ''}{pg_scope_and(scope, args)}"
+        f"{_CURRENT}{pg_scope_and(scope, args)}"
     )
     rows = await pg.fetch(
         _counted_pick(ranked) + "WHERE c.key_rank <= $4 ORDER BY c.memory_key, c.key_rank",

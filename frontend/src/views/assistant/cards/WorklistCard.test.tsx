@@ -661,7 +661,7 @@ describe("Assistant: the worklist card", () => {
       items: WORKLIST.items.map((i) => ({ ...i, served_count: 0, served_agents: 0, last_served_at: null })),
     });
     expect(card).toHaveTextContent(
-      "No agent read is recorded in this namespace in the last 30 days; the order is by last write.",
+      "No agent read of a row you can read is recorded in the last 30 days; the order is by last write.",
     );
     // A count the namespace does not record is not a row's own zero.
     for (const li of within(card).getAllByRole("listitem")) {
@@ -2519,14 +2519,14 @@ describe("Assistant: the worklist card", () => {
     expect(within(withheldCard).queryByRole("heading", { name: "Reports" })).toBeNull();
   });
 
-  // Fails when the served count, the namespace's reads, the runs and the grades are not
-  // on one line, or the used and harm totals share it.
+  // Fails when the served count, the reads of the rows the reader can read, the runs and
+  // the grades are not on one line, or the used and harm totals share it.
   it("shows the window's numbers and the row's totals on two lines", async () => {
     const card = await openWorklist(evidence());
     const lines = linesOf(rowsOf(card, "Conflicts")[0]);
     const windowed = lines.filter((line) => line.startsWith("Served"));
     expect(windowed).toEqual([
-      "Served 12× to 3 agents, of the namespace's 240 reads in the last 30 days · " +
+      "Served 12× to 3 agents, of the 240 reads of rows you can read in the last 30 days · " +
         "7 runs: 3 passed, 2 failed, 2 ungraded of 7 readable here",
     ]);
     const own = lines.filter((line) => line.includes("used"));
@@ -2546,7 +2546,7 @@ describe("Assistant: the worklist card", () => {
       }),
     );
     expect(rowsOf(single, "Conflicts")[0]).toHaveTextContent(
-      "Served 12× to 1 agent, of the namespace's 240 reads in the last 30 days · 1 run: 1 passed, 0 failed, 0 ungraded of 1 readable here",
+      "Served 12× to 1 agent, of the 240 reads of rows you can read in the last 30 days · 1 run: 1 passed, 0 failed, 0 ungraded of 1 readable here",
     );
     cleanup();
     resetInsights();
@@ -2593,7 +2593,7 @@ describe("Assistant: the worklist card", () => {
     const card = await openWorklist(evidence(UNREAD, { runs_evidence: "not_recorded" }));
     const [row] = rowsOf(card, "Conflicts");
     expect(row).toHaveTextContent(
-      "Served 12× to 3 agents, of the namespace's 240 reads in the last 30 days · runs: not recorded",
+      "Served 12× to 3 agents, of the 240 reads of rows you can read in the last 30 days · runs: not recorded",
     );
     expect(row).not.toHaveTextContent(/no run|\b0 (runs|passed|failed|ungraded)|readable/);
     expect(within(row).queryByRole("button", { name: /^Runs / })).toBeNull();
@@ -2771,7 +2771,7 @@ describe("Assistant: the worklist card", () => {
       /^Served 12× to 3 agents in the last 30 days · used 4×, harm 1× \(this row, all time\) · last written /,
     );
     expect(stewardOf(first)).toBeNull();
-    expect(first).not.toHaveTextContent(/run|Steward|of the namespace's/);
+    expect(first).not.toHaveTextContent(/run|Steward|reads of rows you can read/);
     expect(within(card).queryByRole("button", { name: /^Runs / })).toBeNull();
     const legend = linesOf(card.querySelector("[data-legend]") as HTMLElement);
     expect(legend[1].trim()).toBe(

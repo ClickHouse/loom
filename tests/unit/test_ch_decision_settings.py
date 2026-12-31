@@ -251,6 +251,7 @@ from server.knowledge.store import (
 from server.knowledge.store import catalog as catalog_store
 from server.knowledge.store import chunks as chunk_store
 from server.knowledge.store import composites as composite_store
+from server.knowledge.store import content_restores as content_restore_store
 from server.knowledge.store import decision_strata as decision_strata_store
 from server.knowledge.store import facet_query as facet_query_store
 from server.knowledge.store import field_classes as field_class_store
@@ -285,7 +286,11 @@ from server.live.domain import reduce as live_reduce
 from server.live.store import handles as live_handles
 from server.live.store import sources as live_sources
 from server.live.store import specs as live_specs
-from server.memory.api.models_records import MemoryRecordWriteInput, RecordFieldInput
+from server.memory.api.models_records import (
+    MemoryRecordConflictsInput,
+    MemoryRecordWriteInput,
+    RecordFieldInput,
+)
 from server.memory.api.models_unreadable import MemoryDeleteUnreadableInput
 from server.memory.app import (
     curation,
@@ -343,9 +348,12 @@ from server.memory.store import (
     review_gate,
     withheld_writer_keys,
 )
+from server.memory.store import code_links as code_link_store
 from server.memory.store import decision_purge as decision_purge_store
 from server.memory.store import declassify as declassify_store
+from server.memory.store import past_time as past_time_store
 from server.memory.store import shared as shared_repo
+from server.memory.store.records import KindRecord
 from server.observability import invocation
 from server.tasks.store import repo as task_repo
 from server.tracker.app import github_feed as tracker_feed
@@ -1717,6 +1725,43 @@ def _sent_with(client: _SettingsRecorder) -> list[tuple[str, Any, Any]]:
     ]
 
 
+async def _past_time_fence_and_sizes(client: _SettingsRecorder) -> None:
+    """The erasure fence of a past-time memory read, which carries the refusal sizes of
+    the keys it would serve as a leg of the same statement: one statement with no key
+    to probe and one with a key, each at sequential consistency."""
+    probe = refusals.read_probe(("acme", "team", "ada"), ["a value"], erasure_only=False)
+    for probes in ([], [probe]):
+        await past_time_store.ledger_and_sizes(
+            "acme",
+            "team",
+            1_767_200_000,
+            60,
+            probes,
+            ch=client,  # type: ignore[arg-type]
+        )
+    assert [sent[1:] for sent in _sent_with(client)] == [(1, 0), (1, 0)]
+
+
+async def _resolver_erasure_reads(client: _SettingsRecorder) -> None:
+    """Whether an org is under erasure right before a resolver write, and the orgs a
+    resolver pass and a projection repair leave out: one statement each, which asks for
+    sequential consistency in its own text."""
+    texts: list[str] = []
+
+    async def query_all(
+        sql: str, params: Any = None, settings: dict[str, Any] | None = None, **_: Any
+    ) -> list[dict[str, Any]]:
+        texts.append(sql)
+        return await _SettingsRecorder.query_all(client, sql, params, settings)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(client, "query_all", query_all)
+        assert not await conflict_resolver.under_erasure("acme", ch=client)  # type: ignore[arg-type]
+        assert await conflict_resolver.erasing_orgs(ch=client) == []  # type: ignore[arg-type]
+    assert len(texts) == 2
+    assert all(t.endswith("SETTINGS select_sequential_consistency = 1") for t in texts), texts
+
+
 async def _hold_change_deferred_records(client: _SettingsRecorder) -> None:
     """The deferred records a hold update or release lets run, by group: one statement at
     sequential consistency, and no group where no record waits."""
@@ -2695,10 +2740,10 @@ async def _decision_narrowing_reads(client: _SettingsRecorder) -> None:
     """What decides whether a narrowing waits for a source's decisions and what a split
     copies or leaves: whether a decision holds an edge from the source's documents, a
     writer's own edit, read from the key's memory versions and its records in any state,
-    the records at a mirror key a copy waits on,
-    the mirror's keys a stopped move of the decision whole left its ids at, which the run
-    removes, and the mirror's decision a part is copied into, by its served head and its
-    edges."""
+    the records at a mirror key a copy waits on, what each memory version of a mirror key
+    cites, which tells a mining's records there from a copy's, the mirror's keys a
+    stopped move of the decision whole left its ids at, which the run removes, and the
+    mirror's decision a part is copied into, by its served head and its edges."""
     n = decision_narrowing
     assert not await n._supported("acme", "team", "notes")
     change = n._Change("acme", "team", "team-items", "notes", "s1", "narrowed:s1:t")
@@ -2708,6 +2753,9 @@ async def _decision_narrowing_reads(client: _SettingsRecorder) -> None:
     assert await n._edits(change, read) == (True, False)
     # Nor at the mirror's key a copy waits on, where a pending send would.
     assert await n._stated_unlanded(change, n._Target("k", [], _HEAD, {})) == set()
+    # Nor any version at a mirror key whose records a mining may have written.
+    copy = KindRecord("k", EXTRACTOR_WRITER, "c1", json.dumps({"outcome": "x"}), naive_utc_now())
+    assert await n._cited(change, n._Target("k", [copy], _HEAD, {}), [copy]) == ()
     own = n._Own({"00000000-0000-4000-8000-00000000000a"}, {"00000000-0000-4000-8000-00000000000b"})
     assert await n._keys_moved_to(change, own) == set()
     assert await n._served_head("acme", ("team-items", *EXTRACTOR_WRITER, "k")) is None
@@ -3322,6 +3370,15 @@ async def _record_history_start(client: _SettingsRecorder) -> None:
     await record_query.record_history_start("acme", "team", label, ch=client)  # type: ignore[arg-type]
 
 
+async def _record_conflicts(client: _SettingsRecorder) -> None:
+    """The record conflicts for a request whose label scope leaves out a removal: a row is
+    served only when its records are, those whose writer's memory row carries one left
+    out as `hidden_records` judges them."""
+    label = LabelScope(targets=("team",), unheld={"team": ("ops#0:default_label",)})
+    conflicts = MemoryRecordConflictsInput(org="acme", namespace="team")
+    await record_query.record_conflicts(conflicts, label, ch=client)  # type: ignore[arg-type]
+
+
 async def _accountable_reread(client: _SettingsRecorder) -> None:
     """A user erasure's read again, under a namespace's sources lease, of the rows whose
     bindings name the person: the live rows it writes `<erased>` on. It reads at
@@ -3574,6 +3631,59 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         [("acme", "00000000-0000-4000-8000-00000000000a")],
         datetime(2026, 1, 1),
         ch=c,  # type: ignore[arg-type]
+    ),
+    # The erasure fences: which unfinished erasures hold back what a read serves (an
+    # org's for the cached answers and originals, a namespace's for history and
+    # past-time reads, whose memory read sends the fence with its refusal sizes), and
+    # which erasures that will still run refuse a source add, are judged by a user
+    # erasure's steps, or take a session delete. Each at sequential consistency.
+    "erasure fence of an org": _sequential(
+        lambda c: ledger.unfinished_since(
+            "acme",
+            1_767_200_000,
+            60,
+            ch=c,  # type: ignore[arg-type]
+        )
+    ),
+    "erasure fence of a namespace": _sequential(
+        lambda c: ledger.unfinished_reaching(
+            "acme",
+            "team",
+            None,
+            1_767_200_000,
+            60,
+            ch=c,  # type: ignore[arg-type]
+        )
+    ),
+    "past-time memory read's erasure fence": _past_time_fence_and_sizes,
+    # The other reads of the ledger an erasure's outcome rests on: the users a content
+    # restore leaves out, whether the conflict resolver may write in an org and which
+    # orgs its pass and a projection repair leave out, both at sequential consistency, and
+    # the orgs whose just-written link rows of gone memories are dropped.
+    "users a content restore leaves out": lambda c: content_restore_store.erasures_since(
+        c,  # type: ignore[arg-type]
+        "acme",
+        datetime(2026, 1, 1),
+    ),
+    "orgs under erasure for the conflict resolver": _resolver_erasure_reads,
+    "orgs whose new link rows of gone memories drop": lambda c: code_link_store.erasing_orgs(
+        c,  # type: ignore[arg-type]
+        ["acme"],
+    ),
+    "namespace erasures that will still run": _sequential(
+        lambda c: ledger.open_namespace_erasures("acme", ch=c)  # type: ignore[arg-type]
+    ),
+    "user erasures that will still run": _sequential(
+        lambda c: ledger.open_user_erasures("acme", ch=c)  # type: ignore[arg-type]
+    ),
+    "session sagas that will still run": _sequential(
+        lambda c: ledger.open_session_sagas(
+            "acme",
+            "team",
+            "s1",
+            requester="ada",
+            ch=c,  # type: ignore[arg-type]
+        )
     ),
     "erasure residue census": lambda c: census.residue_census(
         "acme",
@@ -5063,6 +5173,8 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "writers of the records a record read judges": _record_writers,
     # The record history's start leaves out those records by the same rows.
     "record history start under a removal": _record_history_start,
+    # The record conflicts leave out the rows that quote those records.
+    "record conflicts under a removal": _record_conflicts,
     # The heads a write revises pick the version it keeps the label of.
     "label heads of revised keys": lambda c: label_heads_by_identity_keys(
         [("acme", "team", "a", "-", "-", "k1")],

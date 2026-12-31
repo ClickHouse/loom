@@ -26,9 +26,6 @@ SHADOW = "team~derived"
 # holder a request that could not read the removals still holds (`LabelScope.allowed`).
 REMOVED = "src#1:everyone"
 HELD = "mine#1:everyone"
-# The time the list reads while a case runs: the key of its remembered counts ends in the
-# UTC day, so the lists of one case fall on one day.
-NOON = datetime(2031, 5, 1, 12)
 
 
 class _Calls:
@@ -87,11 +84,8 @@ class _Shadow:
 
 
 @pytest.fixture(autouse=True)
-def _fakes(monkeypatch: pytest.MonkeyPatch):
-    from server.memory.app import query
-
-    query.reset_list_counts_cache()
-    monkeypatch.setattr(query, "naive_utc_now", lambda: NOON)
+def _fakes(monkeypatch: pytest.MonkeyPatch, list_counts_day: datetime):
+    """The store's reads counted, on one UTC day (`list_counts_day`)."""
     _Calls.version, _Calls.lists, _Calls.counts = 0, 0, 0
 
     async def namespace_version(org: str, ns: str, **kw: Any) -> int:
@@ -147,7 +141,7 @@ async def test_a_stale_or_absent_known_version_gets_the_full_answer_with_the_wat
 
 @pytest.mark.asyncio
 async def test_the_counts_are_read_again_on_the_next_utc_day(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, list_counts_day: datetime
 ) -> None:
     """`today` counts the rows created since UTC midnight, so the key of the remembered
     counts ends in the UTC day: the first list of the next day counts again."""
@@ -156,7 +150,7 @@ async def test_the_counts_are_read_again_on_the_next_utc_day(
     for _ in range(2):
         assert (await query._handle_memory_list(_listed(), None)).namespace_version == "4200"
     assert _Calls.counts == 2, "the same version on the same day remembers the counts"
-    monkeypatch.setattr(query, "naive_utc_now", lambda: NOON + timedelta(days=1))
+    monkeypatch.setattr(query, "naive_utc_now", lambda: list_counts_day + timedelta(days=1))
     assert (await query._handle_memory_list(_listed(), None)).namespace_version == "4200"
     assert _Calls.counts == 4, "the next UTC day: counted again"
 

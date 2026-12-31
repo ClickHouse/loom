@@ -303,7 +303,8 @@ What the measures leave out:
   call tag, in `log_comment` or `query_id`: an empty `log_comment`, or the first word of
   the query tag for work under `ch.op_named` (the op for an audit page's reads, a
   summary's measure, source-name and grouped `idp_group` reads, a derived shadow's
-  document heads read by address inside a request, a write's reads of the memories it
+  document heads read by address inside a request and the confirm reads of a document
+  read by address under the Postgres authority, a write's reads of the memories it
   cites, a write's or delete's removal of the rows its caller is not served
   (`labels.remove_unserved`), an op by id's lookup of the namespaces that hold the id with
   their reach checks, a refusal's write of its pattern's hit count, the grant reads of a
@@ -850,9 +851,9 @@ stay at the last fold ([usage
 counters](../../architecture/storage-authority.md#usage-counters)).
 
 The `usage_fold` worker (every 300 s, `LOOM_USAGE_FOLD_ENABLED`, on) folds the totals onto
-`loom.memory_reinforcement.reinforcement_count` and `last_reinforced_at`, which the search
-leg's reinforcement boost reads, and under the Postgres authority onto the same three
-counters in `loom.memory_usage_counters`, beside the heads
+`loom.memory_folds.reinforcement_count` and `last_reinforced_at`, one row per memory, which
+the search leg's reinforcement boost reads, and under the Postgres authority onto the same
+three counters in `loom.memory_usage_counters`, beside the heads
 ([usage counters](../../architecture/storage-authority.md#usage-counters)). Each pass
 re-reads the totals stamped up to `LOOM_USAGE_FOLD_VISIBILITY_LAG_SECONDS` (120) before its
 first read, so an event a replica shows late is still folded

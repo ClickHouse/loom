@@ -12,6 +12,7 @@ from typing import Any
 import httpx
 import pytest
 
+from tests.integration import _erasure_counts as erasure_counts
 from tests.integration._eventually import wait_until
 from tests.integration._resources import unique_org
 
@@ -111,7 +112,9 @@ def test_code_calls_record_their_caller_and_a_user_erasure_reaches_them(
     assert r.status_code == 200, r.text
     result = r.json()
     assert result["status"] == "completed", result
-    steps = {s["step"]: s for s in result["steps"]}
+    # The answer withholds its counts from its signed-in caller; the audit row keeps them.
+    erasure_counts.withheld(result)
+    steps, _ = erasure_counts.kept(ch_client, result["erasure_id"])
     assert steps["code_search_trace.delete"]["rows_affected"] == 2
     assert [r[0] for r in _rows(ch_client, "code_search_outcome", "actor", org, ns)] == [
         f"human:{bob}"

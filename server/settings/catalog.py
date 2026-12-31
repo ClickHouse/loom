@@ -5153,6 +5153,11 @@ class KnowledgeSettings(BaseModel):
     knowledge_source_reads_as_count_max_rows_to_read: Annotated[int, LIVE] = Field(
         default=5_000_000, ge=1
     )
+    # Rows a held list's page or held_now's count may read where the caller's labels hide
+    # documents of the namespace; past it the list answers 422 held_list_too_large, held_now null.
+    knowledge_source_held_max_rows_to_read: Annotated[int, LIVE] = Field(
+        default=5_000_000, ge=100_000
+    )
 
     # Phrases a source or item description on a source card may not contain,
     # comma-separated and matched case-insensitively; `<op>` and `<tool>` stand for an
@@ -12164,7 +12169,7 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # the served copies) joined to the window's served rows, the read receipts of the
     # listed keys in the window with at most 50 run rows a key, and the stewardship
     # derivation over at most 500 items (their heads and their stewards' grants);
-    # namespace-sized.
+    # namespace-sized. A call whose label scope is not plain is priced as a shape.
     "namespace.worklist": 3000,
     "observe.crystallize": 2000,
     # Hot path: single insert, no LLM/embedding.
@@ -12753,8 +12758,15 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # namespace, a list that misses both caches (the holder read, then the aggregate)
     # measured p99 230 ms from one merged part, 410 ms with five recheck parts beside it
     # and 640 ms across six unmerged parts on 16 threads; 300, 540 and 830 ms on 8. On 4
-    # threads six unmerged parts take 1,550 ms, past the budget.
-    "knowledge.source.list": {"unresolved": 1500},
+    # threads six unmerged parts take 1,550 ms, past the budget. "held_labels": a namespace
+    # admin's list whose request holds its store figures back, which includes every list
+    # whose held_now count reads the labels of the documents at every listed source's held
+    # addresses (`held_items.held_counts`), under `knowledge_source_held_max_rows_to_read`;
+    # no other caller's list sends the count. On clickhouse-local with 8 threads that count
+    # measured 180-310 ms at 1 million documents, 310-840 ms at 10 million when it answers
+    # and 400-540 ms when the rows budget refuses it; at the 5 million-row default,
+    # interpolated between the measured counts, about 1.2 s, beside the list's own 300 ms.
+    "knowledge.source.list": {"unresolved": 1500, "held_labels": 1500},
     # "assigned": a source assigned to a worker subject, whose copies the request retires
     # before it answers: up to 20 s of pages of knowledge.bulk_delete, then the page in
     # hand and one count. "for_good": a removal with its documents, which removes the
@@ -12964,6 +12976,16 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # most 50 stored tokens under the caller's token: the listing's 400 ms and the
     # check's 300 ms.
     "memory.proposals": {"citations": 700},
+    # "matched_served_total": a call whose label scope is not plain, so its served total is
+    # matched to the rows the caller may read (`served.read_sum`), a third FINAL read of
+    # the namespace and its shadow over two scans of the window's ledger; its ranking also
+    # reads the derived shadow when the caller reads one of its label sets. One call of the
+    # memory-row kinds on clickhouse-local (max_threads 8, its 11 statements one at a time,
+    # three runs) over 5M rows in the namespace, 1M in its shadow and 36M ledger rows took
+    # 5.5-5.7 s, the sum 1.0-1.1 s of it, where a call under a plain scope over the same
+    # rows took 3.5 s, its ledger-only sum 36 ms. Priced at the base budget times that
+    # ratio, so both hold to the same size of namespace.
+    "namespace.worklist": {"matched_served_total": 5000},
     # "kinds" of these six: as memory.bulk_set's. memory.move's "webhook_kinds": its
     # source's tombstone announced to a webhook after the hook, as memory.delete's.
     "memory.restore": {"undo": 130, "webhook": 130, "kinds": 2800},

@@ -200,7 +200,8 @@ class CuratorFinding(BaseModel):
     # candidate it carries the content hash memory.get serves for the fact, and leaves
     # the value to the person. Null for such a fact whose hash a report does not cite: a
     # high-sensitivity fact, or a value over `namespace_report_hash_max_bytes`. An unpin
-    # carries no hash and is complete.
+    # carries no hash and is complete; it is null when another copy a write could reach
+    # holds the pin's id, such as a person's kept version beside the shared row.
     apply: TuneApply | None = None
     # For `problem_reported`, the correction that changed last among those that name
     # the report in `ref`, whoever opened it. Null when no correction names the report,
@@ -222,8 +223,8 @@ class CuratorFindings(BaseModel):
     items: list[CuratorFinding] = Field(default_factory=list)
     # `too_large` when a read behind the section reached its scan cap: `items` is empty
     # because a cut list would read as complete. `no_usage_labels` for the `unpin`
-    # section of a namespace where no fact has a `used` label: a pin without one is not
-    # known to be unused there. "" when the section was computed.
+    # section when no live fact the caller reads has a `used` label: a pin without one is
+    # not known to be unused there. "" when the section was computed.
     unavailable: str = ""
     # What a listed section leaves out, on `pin` alone: `breadth_unread` when the read
     # record could not be counted, so `items` holds the facts served on 3 of the last 7

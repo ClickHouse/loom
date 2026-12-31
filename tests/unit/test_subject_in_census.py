@@ -1067,7 +1067,7 @@ SUBJECT_READS: dict[str, tuple[int, str]] = {
         1,
         "the ledger's caller: the token's subject beside the org it acted in",
     ),
-    "server/identity/app/me_callers.py::caller_identity": (
+    "server/identity/app/me_callers.py::_verified_caller": (
         1,
         "the token's subject beside its own org (`info.org`)",
     ),

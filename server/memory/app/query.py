@@ -88,7 +88,13 @@ from server.memory.app.serve_line import person_label
 from server.memory.app.served_superseded import ServedFlags, shown_successors
 from server.memory.domain import memory_stage, provenance, usage_score
 from server.memory.domain import trust as _trust
-from server.memory.domain.decision_filters import DecisionFilter, filter_sql
+from server.memory.domain.decision_filters import (
+    DecisionFilter,
+    filter_sql,
+    keeps_high,
+    people_tag_where,
+)
+from server.memory.domain.decision_schema import without_people_tags
 from server.memory.domain.delete_marks import trace_body
 from server.memory.domain.entity_sentinels import public_entities
 from server.memory.domain.identity_columns import IdentityColumn
@@ -180,7 +186,9 @@ async def handle_memory_list(
     its commit, and the caller's own write is listed. With a time field the list is read
     from the version history (`past_time_list`), which waits there as every read of
     another time does (`past_time.read_scope`). A decision filter lists decisions only
-    (`decision_filters.decisions_only`), and is refused at another time."""
+    (`decision_filters.decisions_only`), and is refused at another time. A list that names
+    a person, by a person filter or by a tag filter that names a people tag, withholds its
+    store parts (`request_work.withhold_store_parts`), today and at another time."""
     from server.core.ch import own_write_reads
     from server.memory.app import kept_count, past_time_list
     from server.memory.app.search import pg_validation
@@ -190,6 +198,11 @@ async def handle_memory_list(
     narrowed = decision_filters.decisions_only(input, input.memory_type)
     if narrowed is not None:
         input = input.model_copy(update={"memory_type": "decision"})
+    if decision_filters.names_person(input) or not keeps_high(
+        list_tag_filter(input.tags, every=input.tags_every)
+    ):
+        # A read that names a person reports no store figures.
+        request_work.withhold_store_parts()
     at = past_time_list.asked(input)
     if at is not None:
         out = await past_time_list.list_at(input, *at)
@@ -447,28 +460,29 @@ async def _hidden_under_prefix(
     }
 
 
-def _moves_with_time(input: MemoryListInput, decision_filter: DecisionFilter | None) -> bool:
-    """Whether the rows a list matches change with no write: a session or branch ends, a
-    row expires, a lineage edge an origin filter reads changes state. The namespace version
-    then says nothing about the answer."""
+def _moves_with_no_write(input: MemoryListInput, decision_filter: DecisionFilter | None) -> bool:
+    """Whether the rows a list matches change with no write to the namespace: a session or
+    branch ends, a row expires, a lineage edge an origin filter reads changes state, or a
+    sync, which writes the refs and no version of the namespace, changes the ids an
+    `instruction_state` filter matches. The namespace version then says nothing about the
+    answer: a `known_version` poll reads the page (`_version_misses`) and no count is
+    remembered (`_list_counts`)."""
     return (
         input.applies == "ended"
         or input.deleted_only
+        or bool(input.instruction_state)
         or (decision_filter is not None and bool(decision_filter.origin))
     )
 
 
 def _version_misses(input: MemoryListInput, decision_filter: DecisionFilter | None) -> bool:
     """Whether a list's answer can change while the namespace version stands still, so a
-    `known_version` poll reads the page: its rows move with no write (`_moves_with_time`),
-    the ids an `instruction_state` filter matches do with a sync, which writes the refs
-    and no version of the namespace, or a person filter's keys do, which the person's
-    records and grants in other namespaces and their account give. The counts stay cached
-    under a person filter: their key holds the keys the person resolved to."""
-    return (
-        _moves_with_time(input, decision_filter)
-        or bool(input.instruction_state)
-        or (decision_filter is not None and bool(decision_filter.tag_groups))
+    `known_version` poll reads the page: its rows move with no write to the namespace
+    (`_moves_with_no_write`), or a person filter's keys do, which the person's records and
+    grants in other namespaces and their account give. The counts stay cached under a
+    person filter: their key holds the keys the person resolved to."""
+    return _moves_with_no_write(input, decision_filter) or (
+        decision_filter is not None and bool(decision_filter.tag_groups)
     )
 
 
@@ -684,7 +698,9 @@ async def _handle_memory_list(
                 recall_count=r.recall_count,
                 last_recalled_at=r.last_recalled_at,
                 sensitivity=r.sensitivity,
-                tags=list(r.tags or []),
+                # A people tag names a decision's owner or decision maker, and a list
+                # serves a `high` row without its value.
+                tags=without_people_tags(r.tags) if r.sensitivity == "high" else list(r.tags or []),
                 kind_state=kind_state(r.memory_type, r.tags),
                 # A row labelled high after the extractor ran keeps entities mined from
                 # its value.
@@ -881,10 +897,10 @@ async def _list_counts(
     """The total and today counts, the second 0 for a list that skips it (`_count_today`).
     A list that names a watermark remembers them under the key the comment of
     `_list_counts_cache` lists, so a changed page counts under FINAL once and not on every
-    poll that saw the change; a list that names none counts on every call. So does a list
-    under an `instruction_state` filter: a sync changes the ids it matches and leaves the
-    watermark as it was; and one whose matched rows move with no write
-    (`_moves_with_time`), an origin filter's lineage edges among them."""
+    poll that saw the change; a list that names none counts on every call. So does one
+    whose matched rows move with no write to the namespace (`_moves_with_no_write`), the
+    ids an `instruction_state` filter matches and an origin filter's lineage edges among
+    them: such a change leaves the watermark as it was."""
     import server.memory.store as memory_repo
 
     _today_start = naive_utc_now().replace(hour=0, minute=0, second=0, microsecond=0)
@@ -917,11 +933,7 @@ async def _list_counts(
         input._count_today,
         decision_filter,
     )
-    remembered = (
-        bool(mark.served)
-        and ids["ref_states"] is None
-        and not _moves_with_time(input, decision_filter)
-    )
+    remembered = bool(mark.served) and not _moves_with_no_write(input, decision_filter)
     count_key = (
         input.org,
         input.namespace,
@@ -1346,7 +1358,8 @@ def _score_filters(
 ) -> None:
     """Adds to `where` the predicates of a score-sorted list past its scope and writer,
     their values bound in `params`: the statuses `served` leaves out, the input's filters,
-    and `decision_filter` over the names of `label`."""
+    and `decision_filter` over the names of `label`. A person filter, and a tag filter that
+    names a people tag, keep no 'high' row, as by recency (`reads._content_where`)."""
     import server.memory.store as memory_repo
 
     if not served["include_duplicates"]:
@@ -1363,6 +1376,7 @@ def _score_filters(
         params["p"] = input.prefix
     if tag_filter is not None:
         where.append(tag_where(tag_filter, params))
+        where.extend(people_tag_where(tag_filter))
     if input.contains:
         where.append(memory_repo.CONTAINS_PREDICATE)
         params["contains"] = input.contains
@@ -1415,9 +1429,9 @@ async def _list_by_score(
         _score_filters(where, bound, input, tag_filter, served, ids, decision_filter, label)
         return where
 
-    # `ns` stays bound for the usage fold's join, whose table holds no label column. The
-    # caller's own per-item rows, under own or of a set a collection limit refuses, are
-    # listed, as by recency.
+    # `ns` stays bound for the usage fold's join, whose table holds no label column and
+    # joins each listed row by its name, identity and memory id. The caller's own per-item
+    # rows, under own or of a set a collection limit refuses, are listed, as by recency.
     names = label_scope.namespaces_sql(label, params, table="loom.memory")
     where = where_under(label, names, params)
     # Wider pool so per-type quota trimming has rows to choose from.
@@ -1490,8 +1504,9 @@ def _score_identity(
     `*` on an identity axis drops that axis from WHERE, the rule the recency path
     (`memory_repo.list_by_namespace`) applies; comparing `agent = '*'` literally would return
     0 rows for every namespace-wide caller. The fold's table has no session column, so its
-    join is narrowed by the writer's predicates alone, and the kept rows sit in the derived
-    shadow, which the join does not read."""
+    join is narrowed by the writer's predicates alone. The kept rows sit in the derived
+    shadow, and each is ordered by its own memory's folded score there
+    (`usage_counters.folded_join`), never by the shared row's."""
     scope = request_scope()
     writer = user_where(scope, params)
     statement = list(writer)
@@ -1602,7 +1617,8 @@ def _score_entry(
     r: dict[str, Any], refs: list[InstructionRef], label: LabelView | None
 ) -> _MemoryListEntry:
     """One score-ordered list row, its instruction-file refs and its label. A 'high' row's
-    value, hash and entities are readable by key only, through an audited read."""
+    value, hash, entities and people tags are readable by key only, through an audited
+    read."""
     high = r.get("sensitivity") == "high"
     return _MemoryListEntry(
         memory_key=r["memory_key"],
@@ -1621,7 +1637,7 @@ def _score_entry(
         evidence_count=int(r.get("evidence_count") or 1),
         recall_count=int(r.get("recall_count") or 0),
         last_recalled_at=r.get("last_recalled_at"),
-        tags=list(r.get("tags") or []),
+        tags=without_people_tags(r.get("tags")) if high else list(r.get("tags") or []),
         kind_state=kind_state(r["memory_type"], r.get("tags") or ()),
         entities=[] if high else public_entities(r.get("entities")),
         agent=r.get("agent") or "",
