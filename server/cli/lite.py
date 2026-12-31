@@ -39,6 +39,13 @@ from typing import Any
 
 from server.cli import local_llm_preset
 from server.cli._client import server_shown
+from server.cli._lite_stdio import (
+    STDIO_MCP_QUERY,
+    StdinLines,
+    StdioSession,
+    bridge_stdio,
+    reserve_stdout,
+)
 from server.cli._paths import write_private
 from server.cli.up import _http_get_json, print_connect
 from server.core.document_formats import serves_documents
@@ -212,11 +219,13 @@ def _port_error(port: int) -> OSError | None:
 
 
 def port_of(args: argparse.Namespace) -> int:
-    """The port a start asks for: `--port`, else a free one (0) for an ephemeral start
-    and `DEFAULT_PORT` for any other."""
+    """The port a start asks for: `--port`, else a free one (0) for an ephemeral or
+    stdio start and `DEFAULT_PORT` for any other."""
     if args.port is not None:
         return int(args.port)
-    return 0 if getattr(args, "ephemeral", False) else DEFAULT_PORT
+    if getattr(args, "ephemeral", False) or getattr(args, "stdio", False):
+        return 0
+    return DEFAULT_PORT
 
 
 def _local_alias(settings: Any) -> str | None:
@@ -256,7 +265,7 @@ def _fetch_model(settings: Any, env: dict[str, str], service_stop: Path | None =
             ) as proc,
         ):
             while proc.poll() is None:
-                if service_stop.is_file():
+                if service_stop.is_file() or _stdio_closed():
                     _stop([proc])
                     raise KeyboardInterrupt
                 time.sleep(_HEALTH_POLL_S)
@@ -266,6 +275,8 @@ def _fetch_model(settings: Any, env: dict[str, str], service_stop: Path | None =
         try:
             while proc.poll() is None:
                 _check_signalled()  # an ephemeral start has its handlers in by now
+                if _stdio_closed():
+                    raise KeyboardInterrupt
                 time.sleep(_HEALTH_POLL_S)
             _check_signalled()  # a signal that ended the download too ends the start
         except BaseException:
@@ -429,6 +440,11 @@ def _say(notice: str) -> None:
 # as on a foreground Ctrl-C. A list, not an event: a handler can run inside another,
 # where a lock is not free.
 _STOPPING: list[int] = []
+_STDIO: StdioSession | None = None
+
+
+def _stdio_closed() -> bool:
+    return _STDIO is not None and _STDIO.stdin_lines.closed()
 
 
 def _record_stop(signum: int, frame: object) -> None:
@@ -528,6 +544,9 @@ def _held_by_another_start(
     deadline = time.monotonic() + _OTHER_START_S
     while time.monotonic() < deadline:
         if service_stop and service_stop.is_file():
+            raise KeyboardInterrupt
+        _check_signalled()
+        if _stdio_closed():
             raise KeyboardInterrupt
         _check_stdin(stop_on_stdin_close)
         if known := _already_running(data):
@@ -879,7 +898,11 @@ def _offered_local_llm(args: argparse.Namespace, data: Path, target: Path) -> bo
     next, or of one that stops on stdin close, whose standard input is its caller's, nor
     where Lite's settings would refuse the preset or their check cannot write its temp
     file (`_preset_refused`): a yes would end the start, and the next would ask again."""
-    if getattr(args, "ephemeral", False) or getattr(args, "stop_on_stdin_close", False):
+    if (
+        getattr(args, "ephemeral", False)
+        or getattr(args, "stop_on_stdin_close", False)
+        or getattr(args, "stdio", False)
+    ):
         return False
     if not _on_terminal() or not local_llm_preset.ollama_answers():
         return False
@@ -1070,13 +1093,52 @@ def _configure_output() -> None:
                 stream.reconfigure(encoding="utf-8", errors="backslashreplace")
 
 
+def _stdio_token(settings: Any) -> str:
+    """Bearer token forwarded by `--stdio`: only when auth is required on this Lite."""
+    if not settings.auth_actually_required():
+        return ""
+    return os.environ.get("LOOM_API_KEY", "").strip()
+
+
+def _proxy_stdio(url: str, settings: Any, stdio: StdioSession) -> int:
+    """Proxy MCP over stdio to an already-running Lite without touching its lifecycle."""
+    previous = {s: signal.getsignal(s) for s in (signal.SIGINT, *_TERMINATION)}
+    _take_stop_signals()
+    try:
+        return bridge_stdio(
+            url,
+            stdin_lines=stdio.stdin_lines,
+            rpc_out=stdio.rpc_out,
+            tick=_check_signalled_tick,
+            token=_stdio_token(settings),
+        )
+    except KeyboardInterrupt:
+        return 0
+    finally:
+        for signum, handler in previous.items():
+            signal.signal(signum, handler)
+
+
+def _check_signalled_tick() -> int | None:
+    _check_signalled()
+    return None
+
+
 def run(args: argparse.Namespace) -> int:
+    global _STDIO
     _configure_output()
     try:
+        if getattr(args, "stdio", False):
+            with reserve_stdout() as rpc_out:
+                _STDIO = StdioSession(StdinLines(), rpc_out)
+                if getattr(args, "ephemeral", False):
+                    return _start_ephemeral(args)
+                return _start(args)
         if getattr(args, "ephemeral", False):
             return _start_ephemeral(args)
         return _start(args)
     finally:
+        _STDIO = None
         _STOPPING.clear()
 
 
@@ -1092,7 +1154,7 @@ def _start_ephemeral(args: argparse.Namespace) -> int:
         scratch = tempfile.TemporaryDirectory(prefix="loom-lite-")  # 0700
         return _start(argparse.Namespace(**{**vars(args), "path": scratch.name}))
     except KeyboardInterrupt:
-        return 130
+        return 0 if _stdio_closed() else 130
     finally:
         if scratch is not None:
             _remove(scratch)
@@ -1110,6 +1172,7 @@ def _remove(scratch: tempfile.TemporaryDirectory[str]) -> None:
 
 
 def _start(args: argparse.Namespace) -> int:
+    stdio = _STDIO
     settings = _settings(args)
     if settings is None:
         return 2
@@ -1117,7 +1180,8 @@ def _start(args: argparse.Namespace) -> int:
     data = Path(settings.chdb_path).expanduser().resolve()
     _prepare_data(data)
     service_stop = getattr(args, "service_stop", None)
-    stop_on_stdin_close = getattr(args, "stop_on_stdin_close", False)
+    # In --stdio mode stdin carries JSON-RPC frames, so never drain it with _stdin_closed().
+    stop_on_stdin_close = bool(getattr(args, "stop_on_stdin_close", False)) and stdio is None
     try:
         # Before the lock, so a Lite that holds the directory gets the preset too.
         changed = _local_llm(args, settings, data)
@@ -1127,9 +1191,17 @@ def _start(args: argparse.Namespace) -> int:
             return 2
         lock, known = _held_by_another_start(data, service_stop, stop_on_stdin_close)
     except KeyboardInterrupt:  # Ctrl-C at the question, or while another start held it
-        return 130
+        return 0 if _stdio_closed() else 130
     if lock is None:
         if known:
+            if stdio is not None:
+                print(
+                    f"Loom Lite on {data} is already running at {known}; proxying MCP over stdio.",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                _restart_hint(changed)
+                return _proxy_stdio(known, settings, stdio)
             print(f"Loom Lite on {data} is already running at {known}")
             _restart_hint(changed)
             return 0
@@ -1140,6 +1212,17 @@ def _start(args: argparse.Namespace) -> int:
     try:
         # Its supervisor is gone, but the server it started may still serve.
         if known := _already_running(data):
+            if stdio is not None:
+                # Release the directory lock before proxying so another command can inspect it.
+                os.close(lock)
+                lock = None
+                print(
+                    f"Loom Lite on {data} is already running at {known}; proxying MCP over stdio.",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                _restart_hint(changed)
+                return _proxy_stdio(known, settings, stdio)
             print(f"Loom Lite on {data} is already running at {known}")
             _restart_hint(changed)
             return 0
@@ -1170,11 +1253,12 @@ def _start(args: argparse.Namespace) -> int:
         except KeyboardInterrupt:
             return 0
     except KeyboardInterrupt:  # Ctrl-C before a child started (the model fetch, say)
-        return 130
+        return 0 if _stdio_closed() else 130
     finally:
         for signum, handler in previous.items():
             signal.signal(signum, handler)
-        os.close(lock)
+        if lock is not None:
+            os.close(lock)
 
 
 def _ready_file(args: argparse.Namespace) -> Path | None:
@@ -1225,6 +1309,8 @@ def _check_stop(
     _check_signalled()
     if _WINDOWS and ((data / "lite.stop").is_file() or (service_stop and service_stop.is_file())):
         raise KeyboardInterrupt  # Same shutdown path as a foreground Ctrl-C.
+    if _stdio_closed():
+        raise KeyboardInterrupt
     _check_stdin(stop_on_stdin_close)
 
 
@@ -1310,6 +1396,7 @@ def _supervise(
     `ready` (the `--ready-file` copy of it, which also names the directory), name the
     server while it serves. `named` is the port to serve; 0 takes a free one, picked
     here, after the extractor's."""
+    stdio = _STDIO
     running = data / RUNNING_FILE
     # A fresh process: the settings this one loaded name no chDB.
     serve = ["serve", "--host", "127.0.0.1", "--port"]
@@ -1319,16 +1406,22 @@ def _supervise(
         if extractor is not None:
             extractor.start()
         service_stop = getattr(args, "service_stop", None)
-        stop_on_stdin_close = getattr(args, "stop_on_stdin_close", False)
+        stop_on_stdin_close = bool(getattr(args, "stop_on_stdin_close", False)) and stdio is None
         if _WINDOWS and service_stop is not None:
             serve[:0] = ["--service-dir", str(service_stop.parent)]
+        child_io: dict[str, Any] = {}
+        if stdio is not None:
+            child_io["stdout"] = sys.stderr
+            child_io["stderr"] = sys.stderr
+            if not _WINDOWS:
+                child_io["stdin"] = subprocess.DEVNULL
         picks = _PORT_PICKS
         while True:
             port = named or _server_port(extractor)
             url = f"http://127.0.0.1:{port}"
             if _WINDOWS:
                 (data / "lite.pid").unlink(missing_ok=True)
-            server = _child("server.cli", [*serve, str(port)], _labelled(env, port))
+            server = _child("server.cli", [*serve, str(port)], _labelled(env, port), **child_io)
             body = _wait_until_serving(server, url, data, service_stop, stop_on_stdin_close)
             # The server binds its port at the end of its boot, after the schema is
             # applied: a picked port can go to another process first. Only the server
@@ -1352,13 +1445,41 @@ def _supervise(
         wrote = True
         if ready is not None:
             write_private(ready, json.dumps({**known, "path": str(data)}))
-        _banner(settings, url, body, ephemeral=getattr(args, "ephemeral", False))
+        if stdio is not None:
+            print(
+                f"Loom Lite stdio ready ({url}/mcp?{STDIO_MCP_QUERY})",
+                file=sys.stderr,
+                flush=True,
+            )
+        else:
+            _banner(settings, url, body, ephemeral=getattr(args, "ephemeral", False))
         if args.open:
             import webbrowser
 
             # On a thread of its own: a browser that runs in the terminal returns when
             # it is closed, and the supervisor looks for a stop request meanwhile.
             threading.Thread(target=webbrowser.open, args=(f"{url}/",), daemon=True).start()
+        if stdio is not None:
+
+            def _tick() -> int | None:
+                _check_signalled()
+                if _WINDOWS and (
+                    (data / "lite.stop").is_file() or (service_stop and service_stop.is_file())
+                ):
+                    raise KeyboardInterrupt
+                if extractor is not None:
+                    extractor.keep_up()
+                if server.poll() is not None:
+                    return server.returncode
+                return None
+
+            return bridge_stdio(
+                url,
+                stdin_lines=stdio.stdin_lines,
+                rpc_out=stdio.rpc_out,
+                tick=_tick,
+                token=_stdio_token(settings),
+            )
         return _until_exit(server, extractor, data, service_stop, stop_on_stdin_close)
     finally:
         try:

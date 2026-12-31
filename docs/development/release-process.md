@@ -288,8 +288,8 @@ in seconds, before any build, and names the fix for each one it finds missing:
 | Prerequisite                                                                                                                                                  | Checked by                                           |
 | ------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------- |
 | The repository is public                                                                                                                                      | `preflight`                                          |
-| `ghcr.io/clickhouse/loom`, `loom-extractor` and `loom-transcriber` give this repository Write access                                                          | `preflight` (an upload session it opens and cancels) |
-| The three packages are public, since an install pulls without signing in                                                                                      | `preflight` (an anonymous pull token)                |
+| `ghcr.io/clickhouse/loom`, `loom-extractor`, `loom-transcriber` and `loom-lite` give this repository Write access                                             | `preflight` (an upload session it opens and cancels) |
+| The four packages are public, since an install pulls without signing in                                                                                       | `preflight` (an anonymous pull token)                |
 | A `pypi` environment and a PyPI trusted publisher for `release.yml`                                                                                           | the `pypi` job                                       |
 | A `pypi-lite` environment and a PyPI trusted publisher for `release.yml` on `clickhouse-loom-server` and `clickhouse-loom-lite`                               | the `pypi-lite` job                                  |
 | An `npm` environment and an npm trusted publisher for `release.yml` on each of `@clickhouse/loom` and `@clickhouse/loom-lite`                                 | the `npm` and `npm-lite` jobs                        |
@@ -375,12 +375,13 @@ there costs a candidate number, not a final version.
    (`scripts/release/rust_sdk.py verify-package`) and refuses a version crates.io lists as yanked;
 6. `docker` builds `ghcr.io/clickhouse/loom` (with the tag's commit as `LOOM_BUILD_COMMIT`,
    what `/v1/health` reports as `build_commit`), `ghcr.io/clickhouse/loom-extractor`
-   (the document extractor service) and `ghcr.io/clickhouse/loom-transcriber` (the extractor
-   Dockerfile's `stt` target), each for linux/amd64 and linux/arm64 on that
+   (the document extractor service), `ghcr.io/clickhouse/loom-transcriber` (the extractor
+   Dockerfile's `stt` target) and `ghcr.io/clickhouse/loom-lite` (the single-container
+   stdio Lite image from `lite/Dockerfile`), each for linux/amd64 and linux/arm64 on that
    architecture's own runner and without the build cache (so from the package archives as
    they are that day), with provenance and an SBOM, pushes each by digest and scans it;
    `docker-tag` joins each image's two digests under its tags, and tags no image until
-   all six builds and `rust-package` have passed (a failure there can leave one tagged, and re-running it tags each);
+   all eight builds and `rust-package` have passed (a failure there can leave one tagged, and re-running it tags each);
    `sign` then signs, by digest, the index `docker-tag` made for each image, with a keyless
    signature (cosign, with the run's GitHub identity, so the certificate names `release.yml`
    and the tag); a run on a tag whose images are out signs nothing. Every run then verifies

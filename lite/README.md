@@ -55,6 +55,33 @@ Connect Claude Code:
 claude mcp add --transport http loom "http://127.0.0.1:7777/mcp?toolset=coding&schema_profile=compact" -s user
 ```
 
+## Stdio mode and single-container MCP
+
+A client or launcher that starts stdio MCP servers itself needs no separate terminal and no
+`mcp-remote` bridge. Pass `--stdio` to serve MCP over standard input and output with the
+`coding` toolset and `compact` schemas, stopping when the client closes the pipe. If Lite is
+already serving the same data directory, `--stdio` proxies to the running server without
+opening the store a second time and leaves it running when stdin closes:
+
+```json
+{
+  "mcpServers": {
+    "loom": {
+      "command": "uvx",
+      "args": ["--python", "3.13", "clickhouse-loom-lite", "--stdio"]
+    }
+  }
+}
+```
+
+For launchers or MCP catalogs that run each server in one container, each release publishes
+`ghcr.io/clickhouse/loom-lite` (built from `lite/Dockerfile`), which runs
+`clickhouse-loom-lite --stdio` with `/home/loom/.loom/lite` as a volume:
+
+```bash
+docker run --rm -i -v loom-lite:/home/loom/.loom/lite ghcr.io/clickhouse/loom-lite
+```
+
 ## A throwaway instance for tests
 
 `--ephemeral` starts a Loom that keeps nothing: it serves a new temporary directory on

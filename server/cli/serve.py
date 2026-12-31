@@ -142,14 +142,14 @@ def _lite_misplaced(args: argparse.Namespace) -> str:
         return "--abandon goes without --to-clickhouse, --to-postgres and --forget-deleted-orgs"
     if (args.out or args.orgs or args.namespaces) and not args.export:
         return "--out, --org and --namespace go with --export"
-    if (args.open or args.ready_file or args.stop_on_stdin_close or args.local_llm) and (
-        args.restore_cleanup or args.move or args.export
-    ):
-        # These runs serve nothing: no dashboard opens, no ready file is written, and
-        # nothing reads a model preset.
+    if (
+        args.open or args.ready_file or args.stop_on_stdin_close or args.stdio or args.local_llm
+    ) and (args.restore_cleanup or args.move or args.export):
+        # These runs serve nothing: no dashboard opens, no ready file is written, no
+        # stdio MCP session runs, and nothing reads a model preset.
         return (
-            "--open, --ready-file, --stop-on-stdin-close and --local-llm go with a start "
-            "that serves"
+            "--open, --ready-file, --stop-on-stdin-close, --stdio and --local-llm go with "
+            "a start that serves"
         )
     return ""
 
@@ -287,6 +287,13 @@ def _add_serve_and_migrate_parsers(sub: Any) -> None:
         action="store_true",
         help="Stop Lite when its standard input closes, for a caller that holds a pipe to "
         "it: Lite then stops when the caller closes the pipe or exits",
+    )
+    p_lite.add_argument(
+        "--stdio",
+        action="store_true",
+        help="Serve MCP over standard input and output with the coding toolset and compact "
+        "schemas, stopping when standard input closes. Proxies to a Lite already serving "
+        "this data directory instead of opening it a second time",
     )
     p_lite.add_argument(
         "--restore-cleanup",

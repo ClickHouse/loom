@@ -1873,7 +1873,7 @@ enter (mode 0700: a looser one is refused, not changed).
 
 Every release publishes a multi-arch image (linux/amd64 and linux/arm64) to
 `ghcr.io/clickhouse/loom`, tagged `X.Y.Z`, `X.Y` and, for a stable release, `latest`.
-Every image (`loom`, `loom-extractor` and `loom-transcriber`, below) includes build
+Every image (`loom`, `loom-extractor`, `loom-transcriber` and `loom-lite`, below) includes build
 provenance and an SBOM, and carries a keyless signature from the release workflow (a release
 published before the workflow signed carries none). Check one with cosign 3 or later:
 
@@ -1920,6 +1920,11 @@ OpenAI-compatible transcription endpoint you name. It is published as
 and answers `/healthz` once its startup check has transcribed a bundled clip. The Helm chart
 runs it when `transcriber.enabled` is set ([Kubernetes](kubernetes.md#transcriber)); the
 compose stack does not.
+
+Loom Lite is also published as a standalone single-container image,
+`ghcr.io/clickhouse/loom-lite` (built from [`lite/Dockerfile`](../../lite/Dockerfile)),
+running `clickhouse-loom-lite --stdio` as uid 999 with `/home/loom/.loom/lite` declared as a
+volume for stdio MCP launchers and catalogs.
 
 The matching GitHub Release carries `loom-stack.tar.gz`, its SHA-256 file, and
 `install.sh`. The bundle is the supported source-free laptop deployment: it contains

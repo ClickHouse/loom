@@ -32,6 +32,7 @@ _SERVICE_REFUSES = {
     "ephemeral": "--ephemeral",
     "ready_file": "--ready-file",
     "stop_on_stdin_close": "--stop-on-stdin-close",
+    "stdio": "--stdio",
     "local_llm": "--local-llm",
     "move": "--move",
     "to_clickhouse": "--to-clickhouse",
@@ -382,7 +383,7 @@ def _manage(manager: _Manager, args: argparse.Namespace) -> int | _Config:
 
 def run(args: argparse.Namespace) -> int:
     lite._configure_output()
-    given = [flag for name, flag in _SERVICE_REFUSES.items() if getattr(args, name)]
+    given = [flag for name, flag in _SERVICE_REFUSES.items() if getattr(args, name, False)]
     if given:
         print(f"Run service without {', '.join(given)}", file=sys.stderr)
         return 2
