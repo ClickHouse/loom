@@ -29991,6 +29991,25 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       again. `tests/unit/test_held_rows_label_aware.py` checks N's side; the mixed-version
       gate does not check this rule.
 
+1149. **`knowledge.source.list` counts `held_now` for a namespace admin alone** (no
+      migration, no setting, no stored form; the field's answer changes;
+      `sources._count_held` asks `_WorkerViewer.admin_in` before it loads the scope). On N,
+      a caller who is not an admin of the namespace, or whose request an audience narrows,
+      gets `held_now` null on every namespace source with no `held_counts_unread` note in
+      `degraded`. That caller's list loads no label scope for the count, sends no count
+      statement and is not priced as the `held_labels` shape, so it is held to the list's
+      300 ms budget, and N does not hold its store figures back for the count. N-1 counts
+      `held_now` for every reader of the namespace, holds the figures back for the count
+      and prices the list as `held_labels` wherever they are held. While both builds
+      serve, such a caller gets a number from N-1 and null from N, and its `Server-Timing`
+      and ledger row can carry `ch` and `pg` figures from N where N-1 held them back. A
+      namespace admin gets the same answer from both. The dashboard shows the **Held (N)**
+      link and the **Held values…** item to a namespace admin alone, so it draws the same
+      page through either build. No operator step is needed, and a rollback needs no step:
+      N-1 counts for every caller again. `tests/unit/test_knowledge_sources.py` and
+      `tests/unit/test_source_list_held_now.py` check N's side; the mixed-version gate does
+      not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

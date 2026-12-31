@@ -1326,17 +1326,19 @@ no audit row.
 
 Where the scope leaves rows of that namespace out, the statement that reads a page of the
 list (`held_items.listed`) keeps a held row only where the condition admits the newest
-`loom.documents` row of its document, a deleted one included, read by key at the
-addresses of the source's held rows past the page's position. So a hidden document's rows
-fill no page, end no run of the list's five pages and place no cursor: the items,
-`next_cursor` and the statements a list sends are those of a source that holds no such
-row. `held_now` on `knowledge.source.list` counts the same way (`held_items.held_counts`),
-so it counts no value of a hidden document. Under the Postgres authority a document is
-judged by its row in ClickHouse until its newer head is published: one the newer head
-hides still fills the list's pages, though none of its values is listed, and counts in
-`held_now`; one the newer head makes readable lists and counts none of its values. A
-scope that leaves no row of the namespace out sends the statements it would send with no
-label, which read no document.
+`loom.documents` row of its document, a deleted one included, read by key at the addresses
+of the source's held rows past the page's position. So a hidden document's rows fill no
+page, end no run of the list's five pages and place no cursor: the items, `next_cursor`
+and the statements a list sends are those of a source that holds no such row. `held_now`
+on `knowledge.source.list` counts the same way (`held_items.held_counts`), so it counts no
+value of a hidden document. Only a namespace admin's list counts it, since only an admin
+may list the values; any other caller's list answers null and sends no count, so its cost,
+its figures and its budget shape never depend on the held rows. Under the Postgres
+authority a document is judged by its row in ClickHouse until its newer head is published:
+one the newer head hides still fills the list's pages, though none of its values is
+listed, and counts in `held_now`; one the newer head makes readable lists and counts none
+of its values. A scope that leaves no row of the namespace out sends the statements it
+would send with no label, which read no document.
 
 Each of those two statements reads at most `knowledge_source_held_max_rows_to_read` rows.
 `loom.documents` is partitioned by month, so each held address costs a granule of it in
