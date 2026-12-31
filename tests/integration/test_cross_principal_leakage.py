@@ -20292,9 +20292,10 @@ def test_a_users_erasure_hides_a_restricted_namespaces_holds_from_an_org_admin(
     """A user's erasure that waits on holds in restricted namespace R and in ordinary
     namespace N, read by an org admin who holds no grant and claim for R: on
     `erasure.status` and `erasure.list` alike, `waiting_on_holds` names N's hold only,
-    `held_skipped` counts N's rows only and `holds_partial` is set, and the fields read
-    the same as those of an erasure that waits in N alone, so they tell nothing of R. An
-    org admin with R's grant and claim reads both (the positive control)."""
+    without a document count, `held_skipped` is withheld and `holds_partial` is set, and
+    the fields read the same as those of an erasure that waits in N alone, so they tell
+    nothing of R. An org admin with R's grant and claim reads both holds (the positive
+    control); the stored waiting rows hold the documents of both namespaces."""
     org = unique_org("leak-erasure-restricted")
     tag = uuid.uuid4().hex[:6]
     n, r = f"n-{tag}", f"vault-{tag}"

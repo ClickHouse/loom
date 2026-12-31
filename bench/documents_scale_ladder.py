@@ -1365,8 +1365,7 @@ def erasure_leg(lad: Ladder, point: Point) -> dict[str, Any]:
     census, residue = status.get("census") or {}, status.get("residue") or {}
     steps = {x["step"]: x["rows_affected"] for x in answer.get("steps") or []}
     if status.get("counts_withheld"):
-        census, steps = ledger_figures(stores, str(answer.get("erasure_id")))
-        residue = {table: n for table, n in census.items() if n}
+        census, residue, steps = ledger_figures(stores, str(answer.get("erasure_id")))
     return lad.row(
         "namespace-erasure",
         point,
@@ -1380,13 +1379,18 @@ def erasure_leg(lad: Ladder, point: Point) -> dict[str, Any]:
     )
 
 
-def ledger_figures(stores: Stores, erasure_id: str) -> tuple[dict[str, int], dict[str, int]]:
-    """The census and each step's rows of an erasure as the stored rows keep them, its
-    ledger row and its `erasure.completed` audit row: the harness's token is answered a
-    namespace erasure's receipt without its counts (`counts_withheld`)."""
+def ledger_figures(
+    stores: Stores, erasure_id: str
+) -> tuple[dict[str, int], dict[str, int], dict[str, int]]:
+    """The census, the residue (each store the last census found rows in, kept also when
+    a store went uncounted and the census is not) and each step's rows of an erasure as
+    the stored rows keep them, its ledger row and its `erasure.completed` audit row: the
+    harness's token is answered a namespace erasure's receipt without its counts
+    (`counts_withheld`)."""
     db, ch = stores.loom_db, stores.ch
-    [(census,)] = ch.query(
-        f"SELECT argMax(census, version) FROM {db}.erasure_requests WHERE id = {{id:UUID}}",
+    [(census, residue)] = ch.query(
+        f"SELECT argMax(census, version), argMax(residue, version) FROM {db}.erasure_requests"
+        " WHERE id = {id:UUID}",
         parameters={"id": erasure_id},
     ).result_rows
     audited = ch.query(
@@ -1396,7 +1400,8 @@ def ledger_figures(stores: Stores, erasure_id: str) -> tuple[dict[str, int], dic
         parameters={"id": erasure_id},
     ).result_rows
     steps = {s["step"]: s["rows_affected"] for s in json.loads(audited[0][0])} if audited else {}
-    return dict(json.loads(census or "{}")), steps
+    left = {str(t): int(n) for t, n in json.loads(residue or "{}").items() if n}
+    return dict(json.loads(census or "{}")), left, steps
 
 
 def own_residue(stores: Stores, namespace: str | None) -> dict[str, int]:

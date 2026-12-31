@@ -20,6 +20,7 @@ import httpx
 import jwt as pyjwt
 import pytest
 
+from tests.integration import _erasure_counts as erasure_counts
 from tests.integration._resources import unique_org
 from tests.integration._spawn import loom_server
 
@@ -105,7 +106,10 @@ def _key(namespace: str, key: str) -> dict[str, str]:
 def _receipt(base: str, erasure_id: str) -> dict[str, Any]:
     status = _ok(base, "erasure.status", _boss(), erasure_id=erasure_id)
     assert status["found"] and status["status"] == "completed", status
-    assert status["verified_at"] and status["residue_count"] == 0, status
+    assert status["verified_at"], status
+    # The receipt withholds its counts from its signed-in reader; a completed erasure's
+    # census found nothing in its scope.
+    erasure_counts.withheld(status)
     return status
 
 

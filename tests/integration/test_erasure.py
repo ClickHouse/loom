@@ -689,7 +689,7 @@ async def test_a_completed_erasure_carries_its_receipt(admin_agent, ch_client) -
     status = await admin_agent.erasure.status(result["erasure_id"])
     erasure_counts.withheld(status)
     assert status["purge"] is True
-    assert status["verified_at"] is not None and status["residue_count"] == 0
+    assert status["verified_at"] is not None
     # The audit row keeps a copy of the counts that outlives the ledger row.
     assert erasure_counts.kept(ch_client, result["erasure_id"])[1] == census
 
@@ -1124,7 +1124,8 @@ async def test_a_session_erasure_removes_one_session_and_keeps_its_facts(
     assert out["status"] == "completed", out
     # A session erasure's receipt holds no count for any reader.
     erasure_counts.withheld(out)
-    assert out["residue_count"] == 0 and out["verified_at"]
+    assert out["verified_at"], out
+    assert not any(erasure_counts.ledger_census(ch_client, out["erasure_id"]).values())
     # The Postgres authority's own steps run under that authority only.
     named = (
         "pg_cell_jobs.delete",

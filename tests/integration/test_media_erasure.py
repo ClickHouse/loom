@@ -396,7 +396,11 @@ async def test_a_mirrors_open_job_is_counted_and_its_receipt_withheld(
             headers={"Authorization": f"Bearer {admin}"},
         )
     assert r.status_code == 200, r.text
-    assert (r.json()["status"], r.json()["census"]) == ("completed", None)
+    # A mirror's receipt is codes only (`codes_only`): no verification time and no store
+    # reached, which a withheld receipt of another namespace keeps.
+    shown = r.json()
+    assert (shown["status"], shown["census"], shown["verified_at"]) == ("completed", None, None)
+    assert shown["copies_reached"] == [], shown
 
 
 @pytest.mark.asyncio

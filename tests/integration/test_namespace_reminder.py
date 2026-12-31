@@ -130,6 +130,14 @@ def _seed(
     return task_id
 
 
+def _left(ch_client: Any, erased: dict[str, Any]) -> dict[str, int]:
+    """What a completed erasure's census found in its scope, as its ledger row keeps it:
+    the answer withholds the census from its signed-in caller."""
+    erasure_counts.withheld(erased)
+    census = erasure_counts.ledger_census(ch_client, erased["erasure_id"])
+    return {table: rows for table, rows in census.items() if rows}
+
+
 def _tasks(ch_client: Any, org: str, where: str = "1", **parameters: Any) -> set[tuple[str, str]]:
     """The (task id, namespace) of every row version of the org's tasks that matches
     `where`, read without FINAL: a version a merge has not folded away yet counts."""
@@ -377,7 +385,7 @@ async def test_a_user_erasure_beside_a_namespace_erasure_leaves_no_reminder(
     assert _tasks(ch_client, org) == seeded
 
     user, namespace = await asyncio.gather(api.erase("user_id", ERIN), api.erase("namespace", main))
-    assert (user["residue_count"], namespace["residue_count"]) == (0, 0), (user, namespace)
+    assert (_left(ch_client, user), _left(ch_client, namespace)) == ({}, {}), (user, namespace)
 
     assert _tasks(ch_client, org, REMINDER_ACCOUNTS, spellings=[ERIN]) == set()
     assert _tasks(ch_client, org, "namespace = {ns:String}", ns=main) == set()
@@ -653,7 +661,7 @@ async def test_a_review_40_days_old_posts_one_task_and_the_next_pass_none(
 
     # Erasing the namespace removes the task.
     erased = await api.erase("namespace", main)
-    assert erased["residue_count"] == 0, erased
+    assert _left(ch_client, erased) == {}, erased
     assert _reminders(ch_client, org) == {}
 
 
@@ -913,7 +921,7 @@ async def test_a_user_erasure_during_eight_passes_leaves_no_account(
     assert len(before) > 1 and all(b["accounts"] == [ERIN] for b in before), before
     # The account is erased under a spelling with upper-case letters.
     finished = await api.erase("user_id", "Erin@Example.com")
-    assert finished["residue_count"] == 0, finished
+    assert _left(ch_client, finished) == {}, finished
     erased.set()
     done = await asyncio.gather(*passes)
     assert sum(d["failed"] for d in done) == 0, done

@@ -209,7 +209,7 @@ async def test_a_users_erasure_neither_deletes_nor_counts_such_a_receipt(
     async with desk.admin() as admin:
         result = await _erased(admin, ch_client, USER)
 
-    assert result["residue_count"] == 0
+    assert _residue_stores(ch_client, result) == set()
     # the one receipt that names the user, whichever run of the erasure deleted it
     assert _receipts_deleted(ch_client, result) <= 1
     assert _receipts(ch_client, desk.ns, desk.org, request_id=as_user) == []
@@ -226,7 +226,7 @@ async def test_the_subjects_erasure_deletes_it(desk: _Desk, ch_client: Any) -> N
     async with desk.admin() as admin:
         result = await _erased(admin, ch_client, SUBJECT)
 
-    assert result["residue_count"] == 0
+    assert _residue_stores(ch_client, result) == set()
     assert _receipts(ch_client, desk.ns, desk.org, request_id=rid) == []
 
 
