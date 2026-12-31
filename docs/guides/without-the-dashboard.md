@@ -1243,6 +1243,11 @@ work stopped early. `--json` holds it under `opinions.request`.
 request curq-1799999940: done, 2 of 2 answered, $0.0026
 ```
 
+The curator's worker reads every row of the namespace. When your labels may hide a row
+there, the request's line and the last run's line give the id, the state or status and
+`its figures are withheld: your labels may hide a row of the namespace` in place of the
+counts and the cost ([withheld figures](../architecture/curator.md#withheld-figures)).
+
 `loom curator mode` sets whether the curator's scheduled pass reads a namespace you
 administer: `off`, `findings`, under which the pass reports what `loom curator status`
 reports and calls no model, or `assist`, under which it also asks a model whether each

@@ -36,6 +36,10 @@ export function cutSentence(shown: number, listed: number, limit: number): strin
 /** The control that draws the `n` listed rows a folded list holds back. */
 export const showOther = (n: number): string => `Show the other ${fmtInt(n)}`;
 
+/** What the tab says in place of the figures of the newest pass or request, which the
+ *  server withholds from a caller whose labels may hide a row of the namespace. */
+export const FIGURES_WITHHELD = "Figures withheld: your labels may hide a fact or document of this namespace.";
+
 const modelCalls = (calls: number): string => `${fmtInt(calls)} model ${calls === 1 ? "call" : "calls"}`;
 // Four decimals, as the estimate shown before a request is sent.
 const usd = (amount: number): string => `$${amount.toFixed(4)}`;

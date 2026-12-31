@@ -4874,7 +4874,11 @@ why when fewer did and, for a request that made model calls, what they cost ("3 
 proposals got an opinion, $0.0123 for 4 model calls.", or ", cost unknown"); that the
 request was not started within 20 minutes and was dropped,
 or stopped before it finished, with what to do; or that the namespace left `assist` mode
-before it finished, with the calls the request made and their cost. The line comes with
+before it finished, with the calls the request made and their cost. When your labels may
+hide a row of the namespace, the line says that the model is reading the proposals or
+finished the request and "Figures withheld: your labels may hide a fact or document of
+this namespace.", with no count and no cost
+([withheld figures](../architecture/curator.md#withheld-figures)). The line comes with
 the tab's read of the opinions on the first 100
 rows listed. While the request is queued or running and the page is visible, the tab
 makes that one read again every 15 seconds, and once more when a request has been queued

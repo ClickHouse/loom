@@ -34099,6 +34099,31 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_knowledge_bulk_entry_labels.py` check N's side; the mixed-version
       gate does not check this rule.
 
+1296. **`curator.status` serves the figures of the newest pass and request only to a
+      caller whose labels hide no row of the namespace** (no migration, no setting, no
+      stored form; one wire field added, `counts_withheld` on `last_pass` and on
+      `opinions.request`; `curator_status._pass_shown`, `curator_status._request_shown`).
+      N decides from the request's label scope, before any read, whether it keeps every
+      row of the namespace and of its derived shadow (`label_scope.keeps_every_row`). To a
+      caller whose scope does not, or whose label state cannot be read, N answers
+      `last_pass` with its `run_id`, `started_at`, `status` and `mode`, and
+      `opinions.request` with its `request_id`, `state` and `filed_at`, each with
+      `counts_withheld: true` and every other field empty or 0, `usd` null. N-1 serves
+      every figure of the two rows to every admin of the namespace. While both builds
+      serve, such a caller reads the figures from an N-1 replica and not from an N one, so
+      the window serves nothing N-1 did not serve before the upgrade. N's dashboard and
+      `loom curator status` read a missing `counts_withheld` as false and show N-1's
+      figures as counted. N-1's dashboard and command, answered by N, ignore the field:
+      the **Scheduled reviews** card shows the last run's start and status with no
+      outcome, duration or model line, and the request's line reads "The model is reading
+      0 proposals." or "0 of 0 proposals got an opinion.", which `loom curator status`
+      prints as `0 of 0 answered, cost unknown`. Both builds write the same pass and
+      request rows, so a rollback leaves nothing behind and no operator step is needed.
+      `tests/unit/test_curator_status.py`, `tests/unit/test_cli_curator.py`,
+      `frontend/src/views/admin/Curator.test.tsx` and
+      `frontend/src/views/admin/ProposalOpinionsState.test.tsx` check N's side; the
+      mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

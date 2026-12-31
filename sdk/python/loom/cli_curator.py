@@ -725,9 +725,15 @@ def _budget(answer: Mapping[str, Any]) -> list[str]:
     ]
 
 
+# What the state lines say in place of the figures of the newest pass and request, which
+# the server withholds from a caller whose labels may hide a row of the namespace.
+_WITHHELD = "its figures are withheld: your labels may hide a row of the namespace"
+
+
 def _state(answer: Mapping[str, Any]) -> list[str]:
     """The state line and what the curator still needs, then the newest pass's line when
-    the namespace has one, then the budget's. A server on a build without the state
+    the namespace has one, then the budget's. A pass whose figures the server withholds
+    prints its id, start and status and says so. A server on a build without the state
     sends none, and no line is printed."""
     state = answer.get("state")
     if not state:
@@ -741,7 +747,12 @@ def _state(answer: Mapping[str, Any]) -> list[str]:
         out = [f"curator: {_line(state)}{mode}" + (f"; {words}" if words else "")]
     out += unmet
     last = answer.get("last_pass")
-    if isinstance(last, Mapping):
+    if isinstance(last, Mapping) and last.get("counts_withheld"):
+        out.append(
+            f"last run: {_line(last.get('run_id'))}, started {_line(last.get('started_at'))}, "
+            f"{_line(last.get('status'))}; {_WITHHELD}"
+        )
+    elif isinstance(last, Mapping):
         outcome = f" ({_line(last['outcome'])})" if last.get("outcome") else ""
         took = f", {_line(last['duration_ms'])} ms" if last.get("duration_ms") else ""
         counts = last.get("counts")
@@ -922,12 +933,15 @@ def _request(section: Mapping[str, Any]) -> list[str]:
     """The line of the namespace's newest request for opinions: its id and state, how
     many of the proposals it names were answered, and what its calls cost, which a
     `queued` request has none of. The model's words follow for a request that stopped
-    before its last proposal. No line for a namespace with no request, and none from a
+    before its last proposal. A request whose figures the server withholds prints its id
+    and state and says so. No line for a namespace with no request, and none from a
     server that sends none."""
     request = section.get("request")
     if not isinstance(request, Mapping):
         return []
     state = request.get("state")
+    if request.get("counts_withheld"):
+        return [f"request {_line(request.get('request_id'))}: {_line(state)}; {_WITHHELD}"]
     asked, answered = _count(request.get("asked")), _count(request.get("answered"))
     said = f"request {_line(request.get('request_id'))}: {_line(state)}, "
     said += f"{answered} of {asked} answered"

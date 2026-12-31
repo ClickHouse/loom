@@ -255,6 +255,30 @@ def test_status_leads_with_the_state_line(
                 "1500 ms; counted proposals 3, flagged 2",
             ],
         ),
+        # A pass whose figures the server withholds from the caller: its id, start and
+        # status, and why nothing else is printed.
+        (
+            {
+                **RUNNING,
+                "last_pass": {
+                    **RUNNING["last_pass"],
+                    "outcome": "",
+                    "duration_ms": 0,
+                    "counts": {},
+                    "model": "",
+                    "llm_calls": 0,
+                    "spend_usd": 0.0,
+                    "questions": [],
+                    "corrections": [],
+                    "counts_withheld": True,
+                },
+            },
+            [
+                "curator: ok, mode findings; the next run is due 2027-01-16T07:59:00.000Z",
+                "last run: cur-1799999940, started 2027-01-15T07:59:00.000Z, completed; "
+                "its figures are withheld: your labels may hide a row of the namespace",
+            ],
+        ),
         # A state a later server names: the code, with no words of this build's.
         (
             {"mode": "assist", "state": "paused", "next_due_at": None},
@@ -2214,6 +2238,13 @@ def test_status_prints_the_newest_request(wire: _Wire, capsys: pytest.CaptureFix
     ]
     # The model's words are for a request that stopped early: all answered prints none.
     assert _request_lines(wire, capsys, _request(model_title=over_cap)) == [DONE]
+    # A request whose figures the server withholds from the caller prints no count and no
+    # spend, and says why.
+    withheld = _request(asked=0, answered=0, calls=0, usd=None, counts_withheld=True)
+    assert _request_lines(wire, capsys, withheld) == [
+        f"request {REQUEST_ID}: done; "
+        "its figures are withheld: your labels may hide a row of the namespace"
+    ]
     # The line follows the opinions lines, and a section that was not computed keeps it.
     wire.reply = {"opinions": {**OPINIONS, "request": _request()}}
     _, out, _ = _status(capsys)

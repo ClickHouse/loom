@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import type { CuratorRequest } from "../../api/curator";
-import { requestCost, requestMade } from "../../lib/curatorWords";
+import { FIGURES_WITHHELD, requestCost, requestMade } from "../../lib/curatorWords";
 import { errorLine } from "../../lib/errorWords";
 import { timeOfDay } from "../../lib/format";
 import { parseChTime } from "../../lib/chTime";
@@ -22,7 +22,8 @@ export const counted = (n: number) => `${n.toLocaleString()} ${n === 1 ? "propos
 
 /** What the tab says of a request in each state; null for a state it has no words for. A
  *  request that made model calls says what they cost once it is done, and once the
- *  namespace left assist mode under it. */
+ *  namespace left assist mode under it. A request whose figures the server withholds says
+ *  so in place of its counts. */
 function lineOf(request: CuratorRequest): string | null {
   switch (request.state) {
     case "queued": {
@@ -30,8 +31,11 @@ function lineOf(request: CuratorRequest): string | null {
       return `Opinions requested${at ? ` at ${at}` : ""}. The curator starts at its next check, within 5 minutes.`;
     }
     case "running":
-      return `The model is reading ${counted(request.asked)}.`;
+      return request.counts_withheld
+        ? `The model is reading the proposals. ${FIGURES_WITHHELD}`
+        : `The model is reading ${counted(request.asked)}.`;
     case "done": {
+      if (request.counts_withheld) return `The model finished the request. ${FIGURES_WITHHELD}`;
       const said = `${request.answered.toLocaleString()} of ${counted(request.asked)} got an opinion${requestCost(request)}.`;
       // Why the model work stopped early, in the server's words.
       return request.answered < request.asked && request.model_title ? `${said} ${request.model_title}.` : said;

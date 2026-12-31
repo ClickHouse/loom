@@ -32,6 +32,7 @@ import { ListState } from "../../components/ui/ListState";
 import { queueReadSignal } from "./queueReadSignal";
 import {
   cutSentence,
+  FIGURES_WITHHELD,
   needNewOpinion,
   OVER_SCAN_CAP,
   QUESTIONS,
@@ -361,7 +362,8 @@ function passSchedule(status: CuratorStatus) {
  *  with who can change each, its newest pass with how long it took, its model work, what it
  *  decided about its questions and its corrections, and the way to the passes on the Runs
  *  page. A pass that is still running, and a row that holds no duration, say no duration.
- *  A server that sends no state draws nothing. */
+ *  A pass whose figures the server withholds says so under its start and status. A server
+ *  that sends no state draws nothing. */
 function ScheduledPass({ status }: { status: CuratorStatus }) {
   const navigate = useStore((s) => s.navigate);
   if (!status.state) return null;
@@ -392,6 +394,7 @@ function ScheduledPass({ status }: { status: CuratorStatus }) {
         )}
         <UnmetSetup entries={missing} />
         {last && <LastPass pass={{ startedAt: last.started_at, status: last.status, outcome: last.outcome }} />}
+        {last?.counts_withheld && <Line>{FIGURES_WITHHELD}</Line>}
         {last?.maintenance?.matched !== undefined && (
           <Line>
             {last.maintenance.preview
