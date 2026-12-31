@@ -1452,6 +1452,12 @@ so a job can run on Claude while the rest run on GPT, as long as both keys are s
 job naming `LOOM_LLM_MODEL` itself, or a name with no provider prefix, runs on
 `LOOM_LLM_PROVIDER`. An empty value uses `LOOM_LLM_MODEL`.
 
+`LOOM_MEMORY_EXTRACT_MODEL` selects the model that extracts facts from messages.
+The coding-session durability check keeps its own models. Before saving the **Memory
+extraction** override in **Models & keys**, upgrade every replica. Older replicas
+reject the saved configuration if it contains this key. Clear the override and save
+before rolling back.
+
 The calls of a job whose model has no key are refused; the job does not move to the main
 model. Only the session brief does. `/v1/health` lists each such job as
 `job_model_key_missing:<setting>`, with what stops and the ways out. The conflict
@@ -1461,7 +1467,8 @@ on its own model
 
 | Job                                   | Setting                                 | Default           |
 | ------------------------------------- | --------------------------------------- | ----------------- |
-| Extraction, rerank, entities          | `LOOM_LLM_MODEL`                        | provider default  |
+| Rerank, entities                      | `LOOM_LLM_MODEL`                        | provider default  |
+| Memory extraction                     | `LOOM_MEMORY_EXTRACT_MODEL`             | `LOOM_LLM_MODEL`  |
 | Conflict resolver                     | `LOOM_CONFLICT_RESOLVER_MODEL`          | `gpt-6.1-sol`     |
 | Answer when the primary keeps failing | `LOOM_LLM_FALLBACK_MODEL`               | off               |
 | Embeddings                            | `LOOM_EMBEDDING_MODEL`                  | `fake-ngram-3072` |

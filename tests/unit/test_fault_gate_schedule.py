@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import ast
 import itertools
+import math
+import zlib
 from dataclasses import replace
 
 import pytest
@@ -106,6 +108,20 @@ def test_f4_turns_compaction_on_once_org_d_left_its_wait_never_on_a_time(profile
     assert step.after == "org_d_left_wait" and step.at_s == 0
 
 
+@pytest.mark.parametrize("profile", ["postgres", "clickhouse"])
+def test_f4_waits_for_org_d_past_the_last_pass_that_can_end_its_stop_wait(profile: str) -> None:
+    """A cell starts a scheduled deletion one pass later, so its own is immediate."""
+    (step,) = [s for s in _phase(profile, "F4").steps if s.name == "suspend_and_delete_d"]
+    assert step.args == {"immediate": profile == "postgres"}
+    env = schedule.gate_env(profile)
+    interval = int(env["LOOM_ORG_DELETE_INTERVAL_SECONDS"])
+    s, d = int(env["LOOM_JWT_REVOCATION_MAX_STALE_SECONDS"]), 900
+    phase = zlib.crc32(b"org_delete") % 300
+    first = schedule.LEASE_TTL_S + phase + interval
+    last = first + math.ceil((s + d) / interval) * interval
+    assert last < schedule.ORG_D_WAIT_S < _phase(profile, "F4").budget_min * 60
+
+
 @pytest.mark.parametrize("profile", schedule.PROFILES)
 def test_the_servers_name_the_model_whose_vectors_the_stub_answers(profile: str) -> None:
     """Under a name of its own the servers calibrate it as a real model, and facts that share
@@ -152,8 +168,8 @@ def test_each_profile_has_a_job_with_its_timeout_and_profile() -> None:
 
 
 def test_each_profile_covers_the_faults_its_timeline_opens_and_its_oracles_checks() -> None:
-    assert schedule.cases("content") == {"I1", "I2", "I3", "I4", "R"}
-    assert schedule.cases("postgres") == set(schedule.CASES) - {"I4"}
+    assert schedule.cases("content") == {"I1", "I2", "I3", "I4", "I5", "R"}
+    assert schedule.cases("postgres") == set(schedule.CASES) - {"I4", "I5"}
     assert schedule.cases("clickhouse") == {
         *("F2", "F4", "F5", "F6", "F8a", "F8b"),
         *("I1", "I2", "I3", "R"),

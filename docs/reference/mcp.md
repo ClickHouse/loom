@@ -1359,7 +1359,7 @@ Other combinations of the selectors:
 | `tracker`, `compact` | 16 | 14,988 | 15.0 | 3,747 |
 | `readonly`, `compact` | 54 | 57,626 | 57.6 | 14,406 |
 | `assistant`, `compact` | 39 | 58,777 | 58.8 | 14,694 |
-| `all`, `compact` | 89 | 114,384 | 114.4 | 28,596 |
+| `all`, `compact` | 89 | 114,444 | 114.4 | 28,611 |
 | `context`, `compact` | 4 | 10,944 | 10.9 | 2,736 |
 | `core+context`, `compact` | 11 | 22,034 | 22.0 | 5,508 |
 | `coding+context`, `compact` | 26 | 39,550 | 39.5 | 9,887 |
@@ -1537,7 +1537,9 @@ the full body is present, Loom can omit a short name already in the qualified
 name and a signature already in the source declaration.
 
 A `loom_code_search` reply lists places (path, span, definition, `reason` and
-matching lines) within 600 estimated tokens, without `next_cursor`. Pass
+matching lines) within 600 estimated tokens, without `next_cursor`. A question
+about one named function can spend the same budget on its body or an excerpt
+around a matching statement while keeping the other locations. Pass
 `bodies: "auto"` for source and paging
 ([search replies over MCP](../features/code-index/operations.md#search-replies-over-mcp)).
 

@@ -160,6 +160,13 @@ class Provisioner:
             self._build_log(command, result.stdout, result.stderr, result.returncode)
         return result
 
+    def _source_git(self, *args):
+        # The controller runs as root over the owner's read-only checkout, and git refuses
+        # a repository that another user owns unless the command names it as safe.
+        return self._cmd(
+            ["git", "-c", f"safe.directory={self.source_root}", "-C", str(self.source_root), *args]
+        )
+
     def _build_log(self, command, stdout, stderr, returncode):
         folder = self.output / "logs"
         folder.mkdir(exist_ok=True)
@@ -415,19 +422,8 @@ class Provisioner:
 
         context = self.output / "build-source"
         require(not context.exists(), "A partial build context requires owned cleanup before retry")
-        names = self._cmd(
-            [
-                "git",
-                "-C",
-                str(self.source_root),
-                "ls-files",
-                "-z",
-                "--",
-                "server",
-                "sdk",
-                "schemas",
-                "scripts/scip_harness",
-            ]
+        names = self._source_git(
+            "ls-files", "-z", "--", "server", "sdk", "schemas", "scripts/scip_harness"
         ).stdout.split("\0")
         names = [name for name in names if name]
         names += [
@@ -536,28 +532,23 @@ class Provisioner:
             self.runtime = runtime
             self._healthy()
             return runtime
-        commit = self._cmd(["git", "-C", str(self.source_root), "rev-parse", "HEAD"]).stdout.strip()
+        commit = self._source_git("rev-parse", "HEAD").stdout.strip()
         require(
             re.fullmatch(r"[0-9a-f]{40}", commit),
             "Runtime source requires a full committed revision",
         )
-        dirty = self._cmd(
-            [
-                "git",
-                "-C",
-                str(self.source_root),
-                "status",
-                "--porcelain",
-                "--",
-                "server",
-                "sdk",
-                "schemas",
-                "pyproject.toml",
-                "hatch_build.py",
-                "uv.lock",
-                "Dockerfile",
-                "scripts/scip_harness",
-            ]
+        dirty = self._source_git(
+            "status",
+            "--porcelain",
+            "--",
+            "server",
+            "sdk",
+            "schemas",
+            "pyproject.toml",
+            "hatch_build.py",
+            "uv.lock",
+            "Dockerfile",
+            "scripts/scip_harness",
         ).stdout
         require(not dirty, "Native runtime inputs differ from source HEAD")
         context = self._build_context()
@@ -726,10 +717,8 @@ class Provisioner:
             for key in ("provider", "embedding_model", "dimension", "source", "revision", "files")
         }
         self.runtime["require_real_providers"] = model["require_real_providers"]
-        tracked = self._cmd(
-            ["git", "-C", str(self.source_root), "ls-files", "-z", "--", "server", "schemas", "sdk"]
-        ).stdout.split("\0")
-        relative = {name: sha(self.source_root / name) for name in tracked if name}
+        tracked = self._source_git("ls-files", "-z", "--", "server", "schemas", "sdk").stdout
+        relative = {name: sha(self.source_root / name) for name in tracked.split("\0") if name}
         actual = self._rpc("source_identity", {"paths": ["/app/" + path for path in relative]})
         require(
             actual == {"/app/" + path: hashed for path, hashed in relative.items()},

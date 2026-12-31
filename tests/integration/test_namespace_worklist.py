@@ -104,6 +104,7 @@ _LISTING_ROLES = {
     "entity_suggestion": "admin",
     SECTION: "viewer",
     "stale_term": "admin",
+    "skill_evidence_changed": "writer",
     REPORT: "admin",
     "answer_report": "admin",
     STALE: "viewer",
@@ -2110,7 +2111,7 @@ def test_a_viewer_lists_disputes_and_a_high_definition_is_never_named(tenant: _T
         out = _disputes(tenant, token)
         assert [e["target_key"] for e in out["entries"]] == ["active user"]
         assert _kinds(out)[DISPUTE]["total"] == 1
-        # The kind is every reader's: a viewer is withheld the skill drafts alone.
+        # The kind is every reader's: a viewer is withheld a writer's and an admin's kinds alone.
         assert all(n["kind"] != DISPUTE for n in out["not_listed"])
         assert "door" not in str(out).lower() and "quartz" not in str(out)
 

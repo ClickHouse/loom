@@ -216,9 +216,9 @@ async def count_by_owner(
 
 
 async def directory_orgs(*, ch: _CHClient | None = None) -> list[str]:
-    """Every org of the namespace directory, in order, whatever its state, at most
-    ORGS_READ: each org an account of a person who left can key decisions in. Under
-    Postgres, from the registry head."""
+    """Every org of the namespace directory, in order, whatever its state: each org an
+    account of a person who left can key decisions in. At most ORGS_READ under
+    ClickHouse; under Postgres, every org of the registry head."""
     if pg.enabled():
         return await pg_registry.orgs()
     rows = await (ch or _default_client()).query_all(

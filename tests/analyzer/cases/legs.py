@@ -40,6 +40,8 @@ MR = "server.memory.store"
 DE = "server.memory.app.deep_evidence"
 
 _AS_OF = datetime(2026, 1, 1, tzinfo=UTC)
+# A caller's scope of NS that leaves out the rows carrying a removal entry it does not hold.
+_REMOVED_OUT = label_scope.LabelScope((NS,), unheld={NS: ("other#1:everyone",)}, org=ORG)
 # The decision filters a leg case binds (`decision_filter`).
 _DECISION_KINDS = ("chat", "recorded", "person")
 
@@ -1036,7 +1038,7 @@ async def _memory_finders(ch: RecordingCH, c: dict[str, Any]) -> None:
         ORG, [NS], ["00000000-0000-0000-0000-000000000001"], scope=dup_scope, ch=ch
     )
     await M.superseded_successors(ORG, rows[:1], scope=dup_scope, ch=ch)
-    await M.live_ids_in_scope(
+    await M.read_ids_in_scope(
         ORG, [NS], ["00000000-0000-0000-0000-000000000001"], scope=dup_scope, ch=ch
     )
     await M.find_duplicate_pairs(ORG, NS, key_prefix="user_" if c["vector"] else "", ch=ch)
@@ -1087,6 +1089,11 @@ async def _expired_candidates(ch: RecordingCH, c: dict[str, Any]) -> None:
     ns = NS if c["filters"] else None
     refused = ("held",) if c["filters"] else ()
     await M.find_expired_candidates(org_filter=org, namespace_filter=ns, ch=ch, refused=refused)
+    if c["filters"]:
+        # memory.sweep_expired's caller's removal entries, beside the namespace it names
+        await M.find_expired_candidates(
+            org_filter=org, namespace_filter=ns, label=_REMOVED_OUT, ch=ch, refused=refused
+        )
 
 
 # A live head that no embedding row mirrors, so the queue reaches its keyed read of the
@@ -1320,11 +1327,19 @@ async def _memory_workers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await key_slices.agent_keys_through(ORG, after, (NS, AGENT, "-", "-", "k9"), ch=ch)
     await key_slices.agent_key_at(ORG, NS, AGENT, 7, ch=ch)
     # memory.reindex's read, with and without the missing-model filter, from the
-    # newest memory and below a cursor's position
+    # newest memory and below a cursor's position, under a caller's removal entries too
     for below in (None, M.ReindexPosition(1_700_000_000, AGENT, "-", "-", "k9")):
-        await M.find_memories_to_reindex(
-            ORG, NS, embedding_model="m", force=not c["filters"], limit=10, after=below, ch=ch
-        )
+        for label in (label_scope.LabelScope((NS,)), _REMOVED_OUT):
+            await M.find_memories_to_reindex(
+                ORG,
+                NS,
+                embedding_model="m",
+                force=not c["filters"],
+                limit=10,
+                label=label,
+                after=below,
+                ch=ch,
+            )
     await M.find_unentitied_keys(
         batch_size=10,
         org_filter=org,
@@ -1821,7 +1836,7 @@ async def _event_refs(ch: RecordingCH, c: dict[str, Any]) -> None:
         limit=5,
         ch=ch,
     )
-    await event_refs.code_namespaces_of(ORG, NS, ch=ch)
+    await event_refs.code_namespaces_of(ORG, NS, scope=WHOLE_NAMESPACE, ch=ch)
     repos = ["code-a", "repo:0123456789"]
     await event_refs.has_cued_refs(ORG, NS, repos, scope=WHOLE_NAMESPACE, ch=ch)
     memory = (NS, AGENT, "u1", "s1", "k", _REF_MID)
@@ -1830,10 +1845,12 @@ async def _event_refs(ch: RecordingCH, c: dict[str, Any]) -> None:
     await code_links.served_heads(ORG, [memory[:5]], scope=WHOLE_NAMESPACE, ch=ch)
     if c["scoped"]:
         # a session-start slot narrowed to one session: its refs, its gap check, its heads,
-        # and the heads behind the code state of its listing's rows
+        # and the heads behind the code state of its listing's rows; memory.health's
+        # repositories under that scope
         own = ReadFilters(scope="own_session", user_id="u1", session_id="s1")
         await event_refs.cued_in_namespace(ORG, NS, scope=own, cns="code-a", limit=5, ch=ch)
         await event_refs.has_cued_refs(ORG, NS, repos, scope=own, ch=ch)
+        await event_refs.code_namespaces_of(ORG, NS, scope=own, ch=ch)
         await code_links.heads_by_identity(ORG, [memory], scope=own, ch=ch)
         await code_links.served_heads(ORG, [memory[:5]], scope=own, ch=ch)
     await event_refs.ref_repos(ch=ch)

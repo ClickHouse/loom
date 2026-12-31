@@ -12,7 +12,8 @@ import dataclasses
 import json
 import time
 from collections import defaultdict
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import AsyncIterator, Collection, Mapping, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
@@ -23,6 +24,7 @@ from server.auth import aliases, machines
 from server.code.app import person_rows
 from server.core import keyed_hash
 from server.core.datetimes import naive_utc_now
+from server.core.errors import OverloadedError
 from server.core.naming import is_reserved_name
 from server.erasure.app import hold_waits, saga_steps, speaker_entries, speaker_saga
 from server.erasure.domain import scopes
@@ -422,6 +424,12 @@ class World:
     # leaves and the edges a version stamp leaves; key -> what a kept decision still holds
     # by census key, and each page of kept decisions the census read
     kept_changes: list[tuple[str, MemoryKey, Any]] = field(default_factory=list)
+    # the writers' decision keys whose review lease the step holds now (`rewrite_lease`:
+    # every writer's at the memory key), those another holder keeps, and each kept change
+    # written to a writer's key outside that key's lease
+    leased: list[MemoryKey] = field(default_factory=list)
+    lease_busy: set[MemoryKey] = field(default_factory=set)
+    unleased: list[tuple[str, MemoryKey]] = field(default_factory=list)
     restamp_left: int = 0
     stamp_left: int = 0
     kept_left: dict[MemoryKey, dict[str, int]] = field(default_factory=dict)
@@ -969,7 +977,25 @@ class World:
             """Every writer's decision key at `key`'s memory key."""
             return [k for k in w.people_rows if (k[0], k[4]) == (key[0], key[4])]
 
+        @asynccontextmanager
+        async def rewrite_lease(org: str, key: MemoryKey) -> AsyncIterator[None]:
+            # Every writer's key at the memory key, the purged key's included.
+            keys = sorted({key, *at_key(key)})
+            if w.lease_busy.intersection(keys):
+                raise OverloadedError("another review of this decision is being saved; retry")
+            w.leased.extend(keys)
+            try:
+                yield
+            finally:
+                for k in keys:
+                    w.leased.remove(k)
+
+        def leased(what: str, *keys: MemoryKey) -> None:
+            w.unleased.extend((what, k) for k in keys if k not in w.leased)
+
         async def restamp_kept(org: str, key: MemoryKey, scrub: Any, **kw: Any) -> int:
+            # A rewrite takes every writer's records at the memory key.
+            leased("restamp", key, *at_key(key))
             w.kept_changes.append(("restamp", key, (sorted(scrub), sorted(kw["person_keys"]))))
             if kw["person_keys"] and not w.restamp_left:
                 for k in at_key(key):
@@ -979,16 +1005,19 @@ class World:
             return w.restamp_left
 
         async def scrub_versions(org: str, key: MemoryKey, scrub: Any, **kw: Any) -> int:
+            leased("scrub", key)
             if scrub:
                 w.kept_changes.append(("scrub", key, {r: list(v) for r, v in scrub.items()}))
             return w.stamp_left
 
         async def delete_proposals(org: str, key: MemoryKey, ids: Sequence[str]) -> int:
+            leased("proposals", key)
             if ids:
                 w.kept_changes.append(("proposals", key, list(ids)))
             return 0
 
         async def clear_people(org: str, key: MemoryKey, person_keys: Any) -> int:
+            leased("clear", key, *at_key(key))
             w.kept_changes.append(("clear", key, sorted(person_keys)))
             for k in at_key(key):
                 w.people_rows[k].pop("loom.memory", None)
@@ -1286,6 +1315,7 @@ class World:
         monkeypatch.setattr(speaker_decisions, "holding_pages", holding_pages)
         monkeypatch.setattr(speaker_decisions, "served_keys", served_keys)
         monkeypatch.setattr(speaker_decisions, "decision_namespaces", decision_namespaces)
+        monkeypatch.setattr(speaker_decisions, "rewrite_lease", rewrite_lease)
         monkeypatch.setattr(speaker_decisions, "restamp_kept", restamp_kept)
         monkeypatch.setattr(speaker_decisions, "scrub_versions", scrub_versions)
         monkeypatch.setattr(speaker_decisions, "delete_proposals", delete_proposals)

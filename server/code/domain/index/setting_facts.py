@@ -26,6 +26,8 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
+from server.core import sentence_cut
+
 DECLARATION_FILES: tuple[str, ...] = (
     "src/Core/Settings.cpp",
     "src/Storages/MergeTree/MergeTreeSettings.cpp",
@@ -114,21 +116,19 @@ class Facts:
 
 
 def _first_sentence(text: str, *, limit: int = 240) -> str:
+    """The first sentence of a setting's description, on one line, when it ends within
+    `limit` characters; else the description whole if it fits; else its first `limit`
+    characters as a cut ends (`sentence_cut.cut_end`), with "…". The stop of an "e.g." or
+    "i.e." and a stop inside a code span end no sentence (`sentence_cut.stops`)."""
     t = " ".join((text or "").split())
     if not t:
         return ""
-    # A text that fits is kept whole; a cut has no full stop before its ellipsis.
-    kept = t if len(t) <= limit else t[:limit].rstrip(" .") + "…"
-    for stop in (". ", "\n"):
-        i = t.find(stop)
-        if 0 < i < limit:
-            kept = t[: i + 1].strip()
-            break
-    if kept.count("`") % 2 and not t.count("`") % 2:
-        # The cut falls inside a code span, and half a span names half an identifier:
-        # end before the span, the bracket around it and a full stop before them.
-        kept = kept[: kept.rfind("`")].rstrip(".,;:—-/([ ") + "…"
-    return kept
+    ends = sentence_cut.stops(t)
+    if ends and 0 < ends[0] < limit:
+        return t[: ends[0] + 1]
+    if len(t) <= limit:
+        return t
+    return sentence_cut.cut_end(t[:limit], t) + "…"
 
 
 def tier_of(flags: str) -> str:

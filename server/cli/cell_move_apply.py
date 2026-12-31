@@ -12,7 +12,8 @@ while C1 trusts an end-user issuer for the org that this cell does not.
    marks dirty while it waits for the org's knowledge jobs, open erasures and unfinished
    mutations at C1.
 2. **Fence Postgres.** `draining -> moving`, and the same wait. The write pause starts.
-3. **Delivery drain.** Every delivery and outbox row of the org at C1 has gone out.
+3. **Delivery drain.** Every delivery and outbox row of the org at C1 has gone out, and no
+   C1 content writer holds a lease of the org (`cell_move_content`).
 4. **Fence ClickHouse.** A constraint on each `fenced` table of C1 refuses the org's
    inserts; once every server shows it, the inserts already running are waited for. A job,
    erasure or mutation that started meanwhile sends C1 back to `draining` (at most three
@@ -34,9 +35,10 @@ while C1 trusts an end-user issuer for the org that this cell does not.
    while the org's directory row is `active`; the row is written into C2's `loom.orgs`.
    (b) C2's task stamps move above the org's copied ones. (c) One C2 transaction, once every
    C2 reader row acknowledges the org's registry row: C2's row `incoming -> held`, the org's
-   cache generations bumped. This commit is the authority switch, and ends the write pause.
-   Then C2's audit trail of the org gains an `org.move_in` row. (d) The router moves the
-   placement to C2.
+   content namespaces one generation on, the org's cache generations bumped. This commit is
+   the authority switch, and ends the write pause. Then each content shard's `placement` row
+   of the org names C2 at that generation, and C2's audit trail of the org gains an
+   `org.move_in` row. (d) The router moves the placement to C2.
 10. **C1.** C1's row `sealed -> moved`, naming C2 and the org's host there.
 
 Before 9a a passed `--max-window` or a failed check lifts the run: C1's constraints dropped,
@@ -71,12 +73,21 @@ from collections.abc import Awaitable, Iterable
 from dataclasses import dataclass
 from typing import Any
 
-from server.cli import cell_attach_pg, cell_move, cell_move_copy
+from server.cli import cell_attach_pg, cell_move, cell_move_content, cell_move_copy
 from server.cli import cell_move_fence as fence
 from server.cli import cell_move_inventory as inventory
 from server.cli.cell_move import Blocked, Lifted, LiftFailed, Refused, Unfinished
 from server.cli.copy_units import FORM
-from server.core import cell_ch, ch_errors, ch_names, org_move, org_registry, pg, pg_generations
+from server.core import (
+    cell_ch,
+    ch_errors,
+    ch_names,
+    content_directory,
+    org_move,
+    org_registry,
+    pg,
+    pg_generations,
+)
 from server.erasure.app.ledger_reads import LEDGER_CLOCK_MARGIN_S
 from server.settings import settings
 
@@ -627,6 +638,16 @@ async def drain_deliveries(run: Run) -> None:
         await asyncio.sleep(POLL_S)
 
 
+async def writers_stopped(run: Run) -> None:
+    """Step 3b: no C1 content writer holds a lease of the org, so none of its inserts into
+    C1's batch logs, term statistics or org lists runs into the ClickHouse fence: each
+    writer releases a fenced org's buckets once their queues are empty, and the row of one
+    that stopped unheard expires (`cell_move_content.writers`)."""
+    while held := await cell_move_content.writers(run.cells.source_pg, run.org):
+        run.pause.require(f"C1's content writers ({len(held)} leases of the org held)")
+        await asyncio.sleep(POLL_S)
+
+
 async def fence_clickhouse(run: Run) -> bool:
     """Step 4: the constraints, proved on every server, then the inserts already running
     waited for and the replicas synced. False when a job, an erasure or a mutation started
@@ -776,6 +797,7 @@ async def flip(run: Mover, flipping: dict[str, Any]) -> dict[str, Any]:
     await raise_task_seq(run.cells, run.org)
     switched = await switch(run.cells, run.ident)
     run.pause.stop()
+    await cell_move_content.take_over(run.cells, run.org)
     await move_in(run.cells, run.ident)
     flipped = await run.directory.call(
         "POST", f"/{run.ident.move_id}/flipped", {"owner": run.ident.owner}
@@ -852,8 +874,9 @@ async def switch(
     cells: cell_move.Cells, ident: cell_move_copy.Move, frm: tuple[str, ...] = ("incoming",)
 ) -> bool:
     """9c: one C2 transaction, once every C2 reader row acknowledges the org's registry
-    row: C2's row `held` from a state of `frm`, the org's cache generations bumped. False
-    when a re-run finds it done."""
+    row: C2's row `held` from a state of `frm`, the org's content namespaces one generation
+    on (`content_directory.next_generation`), the org's cache generations bumped. False when
+    a re-run finds it done."""
     conn, org = cells.target_pg, ident.org
     found = await _row(conn, org)
     if found["state"] == org_move.HELD and found["move_id"] == ident.move_id:
@@ -884,7 +907,10 @@ async def switch(
                         f"C2's row of {org!r} is no longer {' or '.join(frm)} under this run: an "
                         "abort or another run took it; read `loom cell move status`"
                     )
+                content = content_directory.Writing(conn)
+                await content_directory.next_generation(content, org)
                 notices = await pg_generations.bump(conn, org, FLIP_GENERATIONS)
+                notices += content.notices
                 break
         if time.monotonic() - said >= WAITING_LINE_S:
             names = ", ".join(w.participant for w in waiting)
@@ -1068,6 +1094,7 @@ async def to_the_flip(run: Run) -> None:
     for fences in range(1, FENCE_TRIES + 1):
         await fence_postgres(run)
         await drain_deliveries(run)
+        await writers_stopped(run)
         if await fence_clickhouse(run):
             break
         if fences == FENCE_TRIES:

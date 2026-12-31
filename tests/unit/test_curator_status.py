@@ -412,10 +412,19 @@ def _draft_reads(
     `questions` as the question of each gap the gaps list still shows, or what that
     read raises, `checks` as the quote check's answers for the tokens of the
     document at each address, and `decided` as the drafts accepted, rejected and
-    rewritten in the last 30 days, or what that count raises. Returns the addresses
-    checked, in order."""
+    rewritten in the last 30 days, or what that count raises. The label condition
+    keeps each cited document: a test that leaves one out answers that check itself,
+    after this. Returns the addresses checked, in order."""
+    from server.knowledge.store import documents
+
     held = rows or []
     checked: list[str] = []
+
+    async def label_split(org: str, ns: str, uris: list[str]) -> tuple[dict[str, Any], set[str]]:
+        assert (org, ns) == (ORG, NS)
+        return {}, set()
+
+    monkeypatch.setattr(documents, "label_split", label_split)
 
     async def curator_draft_decisions(org: str, ns: str) -> dict[str, int]:
         assert (org, ns) == (ORG, NS)
@@ -770,12 +779,23 @@ def _store(
     monkeypatch.setattr(curator_citing.decision_sources, "kept_edges", kept_edges)
 
     async def revisions_for(
-        org: str, ns: str, samples: list[dict[str, Any]], *, scope: Any, for_update: bool = False
+        org: str,
+        ns: str,
+        samples: list[dict[str, Any]],
+        *,
+        scope: Any,
+        for_update: bool = False,
+        hashes: bool = True,
     ) -> dict[str, dict[str, Any]]:
-        """The live revision of each row asked for by id, as `live_revisions` answers."""
+        """The live revision of each row asked for by id, as `live_revisions` answers,
+        with no hash when none was asked for."""
         assert scope == WHOLE_NAMESPACE
         asked = {s["memory_id"] for s in samples}
-        return {r["id"]: _revision(r) for r in live if r["id"] in asked}
+        return {
+            r["id"]: _revision(r) | ({} if hashes else {"content_sha256": ""})
+            for r in live
+            if r["id"] in asked
+        }
 
     for name, fn in (
         ("proposal_queue", proposal_queue),
@@ -3520,6 +3540,193 @@ async def test_copies_outside_the_report_cannot_receive_an_id_edit(
     assert seen == ["human:reader"]
 
 
+def _one_id_at_two_keys(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A harm report and a pin candidate on an id the report reads at two keys, beside a
+    fact of each at one key."""
+    first, other, single = _row(1, "first"), _row(1, "other") | {"version": 2}, _row(2, "single")
+    _store(
+        monkeypatch,
+        rows=[first, other, single],
+        harmed=[(1, 5), (2, 1)],
+        served=[(1, 6), (2, 4)],
+    )
+
+    async def revisions(*args: Any, **kwargs: Any) -> dict[str, dict[str, Any]]:
+        return {_id(1): _revision(other) | {"ambiguous_id": True}, _id(2): _revision(single)}
+
+    monkeypatch.setattr(curator_status, "revisions_for", revisions)
+
+
+def _reported_restored_copy(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A report on a row whose id a read by id answers at another user's restored copy."""
+    row = _row(1, "refund-window")
+    _store(
+        monkeypatch,
+        rows=[row, row | {"user_id": "private"}],
+        open_reports=(0, 1, 0),
+        targets=[_reported("refund-window", 1, "r-1")],
+    )
+
+
+def _failed_restored_copy(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A failed run on a key whose id a read by id answers at a restored copy."""
+    row = _row(1, "refund-window")
+    other = row | {"user_id": "another", "status": "duplicate", "sha": _sha(2)}
+    _store(monkeypatch, rows=[row, other], failed=[("refund-window", 1)])
+
+
+def _pinned_restored_copy(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two unused pins that share an id, of which a read by id answers the second."""
+    first, second = _row(1, "a"), _row(1, "b")
+    _store(monkeypatch, rows=[first, second], used={})
+
+    async def pinned_rows(org: str, ns: str, **_: Any) -> list[dict[str, Any]]:
+        return [first | {"namespace": ns}, second | {"namespace": ns}]
+
+    async def shown_chars(org: str, ns: str, rows: list[dict[str, Any]], **_: Any) -> dict:
+        return {store.citation_key(r): 40 for r in rows}
+
+    monkeypatch.setattr(store, "pinned_rows", pinned_rows)
+    monkeypatch.setattr(store, "shown_chars", shown_chars)
+
+
+def _failed_kept_version(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A failed run on a key whose row the reader reads under the namespace and, as a
+    person's kept version, under its shadow: one fact, at one identity."""
+    row = _row(1, "refund-window")
+    _store(
+        monkeypatch,
+        rows=[row, row | {"namespace": naming.shadow_of(NS)}],
+        failed=[("refund-window", 2)],
+    )
+
+
+def _tagged_older_version(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A fact tagged as having a changed source at a version since revised."""
+    row = _row(1, "a")
+    _store(monkeypatch, rows=[row | {"version": 2}], tagged=[row])
+
+
+def _read_by_many_kept_version(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A fact read by many readers, served on one day, whose key the reader reads under
+    the namespace and, as a person's kept version, under its shadow: one fact."""
+    row = _row(1, "a")
+    _store(
+        monkeypatch,
+        rows=[row, row | {"namespace": naming.shadow_of(NS)}],
+        served=[(1, 1)],
+        broad=[("a", 4, 3)],
+    )
+
+
+@pytest.mark.parametrize(
+    ("world", "section", "keys"),
+    [
+        (_one_id_at_two_keys, "flagged", ["single"]),
+        (_one_id_at_two_keys, "pin", ["single"]),
+        (_reported_restored_copy, "flagged", []),
+        (_failed_restored_copy, "flagged", []),
+        (_pinned_restored_copy, "unpin", ["b"]),
+        (_failed_kept_version, "flagged", ["refund-window"]),
+        (_tagged_older_version, "stale", []),
+        (_read_by_many_kept_version, "pin", ["a"]),
+    ],
+)
+async def test_the_pass_counts_the_findings_the_status_lists(
+    monkeypatch: pytest.MonkeyPatch, world: Any, section: str, keys: list[str]
+) -> None:
+    """Fails when the scheduled pass counts a fact the answer leaves out because its id
+    is read at another key than the one the section found it at: the stored count of a
+    section would then disagree with its list."""
+    world(monkeypatch)
+    listed = getattr(await _status(sections=[section]), section)
+    assert listed is not None and [i.memory_key for i in listed.items] == keys
+    counted = await curator_status.count_sections(ORG, NS, [section], 20)
+    assert counted == {section: (len(keys), "")}
+
+
+async def test_a_step_whose_sections_list_nothing_sends_no_revision_statement(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the pass sends a statement to read revisions for a step whose sections
+    list no fact, or more than the one statement for a step that lists one: the pass
+    reads neither a hash nor the write targets of an id."""
+    from tests.unit.ch_fake import RecordingCH
+
+    ch = RecordingCH(strict=False)
+
+    def real_reads() -> None:
+        # `_store` answers the revision read from its lists; this test sends it.
+        monkeypatch.setattr(curator_status, "revisions_for", finding_evidence.revisions_for)
+        monkeypatch.setattr(reads, "_default_client", lambda: ch)
+
+    _store(monkeypatch, pinned=[(1, 40)], used={1: 1}, labelled=True)
+    real_reads()
+    counted: dict[str, tuple[int, str]] = {}
+    for sections in codes.PASS_STEPS:
+        counted |= await curator_status.count_sections(ORG, NS, sections, 20)
+    assert {name: counted[name] for name in ("flagged", "stale", "pin", "unpin")} == {
+        "flagged": (0, ""),
+        "stale": (0, ""),
+        "pin": (0, ""),
+        "unpin": (0, ""),
+    }
+    assert ch.calls == []
+
+    _store(monkeypatch, rows=[_row(1, "harmful")], harmed=[(1, 2)])
+    real_reads()
+    # The recording client holds no row, so the harm report is no longer live.
+    assert await curator_status.count_sections(ORG, NS, ("flagged",), 20) == {"flagged": (0, "")}
+    (sent,) = ch.calls
+    assert "FROM loom.memory FINAL" in sent.sql and sent.params["ids"] == [_id(1)]
+
+
+async def test_a_copy_the_report_does_not_read_neither_hides_nor_counts_a_fact(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a harm report or a pin candidate is left out of the answer, or out of
+    the pass's count, because its id has a second write target that the report does not
+    read: the writer's own labelled copy. Such a fact is listed once, with no write. The
+    pass, which offers no write, reads neither the write targets nor a hash."""
+    from server.memory.app import provenance
+    from server.memory.store.rows import IdHead
+
+    visible = _row(1, "listed")
+    _store(monkeypatch, rows=[visible], harmed=[(1, 5)], served=[(1, 6)])
+    reads_made: list[str] = []
+
+    async def revisions(*args: Any, hash_max_bytes: int, **kwargs: Any) -> list[dict[str, Any]]:
+        reads_made.append(f"revisions:{hash_max_bytes}")
+        return [_revision(visible)]
+
+    async def targets(org: str, ids: list[str], *args: Any, **kwargs: Any) -> list[IdHead]:
+        reads_made.append("targets")
+        return [
+            IdHead(NS, ids[0], None, "active", False),
+            IdHead(naming.shadow_of(NS), ids[0], None, "active", False),
+        ]
+
+    monkeypatch.setattr(curator_status, "revisions_for", finding_evidence.revisions_for)
+    monkeypatch.setattr(finding_evidence, "live_revisions", revisions)
+    monkeypatch.setattr(provenance, "writer_actor", lambda: "human:reader")
+    monkeypatch.setattr(reads, "live_heads", targets)
+    out = await _status(sections=["flagged", "pin"])
+    assert out.flagged is not None and out.pin is not None
+    assert [(i.memory_key, i.code, i.apply) for i in out.flagged.items] == [
+        ("listed", "harm_reported", None)
+    ]
+    assert [(i.memory_key, i.code, i.apply) for i in out.pin.items] == [
+        ("listed", "served_often", None)
+    ]
+    hashed = f"revisions:{settings.namespace_report_hash_max_bytes}"
+    assert reads_made == [hashed, "targets"]
+    reads_made.clear()
+    for section in ("flagged", "pin"):
+        counted = await curator_status.count_sections(ORG, NS, [section], 20)
+        assert counted == {section: (1, "")}
+    assert reads_made == ["revisions:0", "revisions:0"]
+
+
 async def test_a_failed_head_read_is_not_nothing_stale(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails unless a head read that raises is served as `citing_unavailable:
     unavailable`, the two existing kinds keep their items and the failure is noted."""
@@ -4696,6 +4903,37 @@ async def test_the_drafts_section_counts_the_namespace_and_lists_the_named(
     assert (await _status(sections=["proposals"])).drafts is None
 
 
+async def test_the_drafts_section_lists_a_draft_where_the_request_reads_its_document(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the section lists a draft whose cited document the request's label
+    condition leaves out, checks that draft's quotes, drops it from the count of the
+    drafts that wait, or checks the listed addresses in more than one call."""
+    from server.knowledge.store import documents
+
+    asked: list[tuple[str, str, list[str]]] = []
+
+    async def label_split(
+        org: str, namespace: str, source_uris: list[str]
+    ) -> tuple[dict[str, Any], set[str]]:
+        asked.append((org, namespace, list(source_uris)))
+        return {}, {"kb://doc-2.md"}
+
+    _store(monkeypatch)
+    text = "The refund window is 30 days."
+    checked = _draft_reads(
+        monkeypatch,
+        rows=[_draft(n, tokens=(_token(4, 13),)) for n in (1, 2, 3)],
+        checks={f"kb://doc-{n}.md": [_found(text, 4, 17)] for n in (1, 2, 3)},
+    )
+    monkeypatch.setattr(documents, "label_split", label_split)
+    out = (await _status(sections=["drafts"])).drafts
+    assert out is not None
+    assert (out.open, [item.candidate_id for item in out.items]) == (3, [_id(1), _id(3)])
+    assert asked == [(ORG, NS, ["kb://doc-1.md", "kb://doc-2.md", "kb://doc-3.md"])]
+    assert checked == ["kb://doc-1.md", "kb://doc-3.md"]
+
+
 async def test_a_report_s_draft_names_its_report_and_keeps_its_question_state(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -4933,6 +5171,38 @@ async def test_an_unread_drafts_section_is_said(monkeypatch: pytest.MonkeyPatch)
     draft waiting without a note in `degraded`."""
     _store(monkeypatch)
     _draft_reads(monkeypatch, rows=[_draft(1)], questions=ConnectionError("no answer"))
+    degradations.begin()
+    out = await _status(sections=["drafts", "proposals"])
+    assert out.drafts is not None and out.proposals is not None
+    assert out.drafts.model_dump() == {
+        "open": 0,
+        "cap": 20,
+        "items": [],
+        "unavailable": "unreadable",
+        "accepted_30d": 0,
+        "rejected_30d": 0,
+        "rewritten_30d": 0,
+    }
+    assert [note.split(" (")[0] for note in degradations.current()] == [
+        "curator.status: drafts_unread"
+    ]
+
+
+async def test_a_drafts_section_whose_label_check_fails_is_said(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the section lists a draft, or reads as no draft waiting, while the
+    check of the documents its drafts cite could not be made, or when that fails the
+    op."""
+    from server.knowledge.store import documents
+
+    _store(monkeypatch)
+    _draft_reads(monkeypatch, rows=[_draft(1)])
+
+    async def label_split(org: str, ns: str, uris: list[str]) -> Any:
+        raise ConnectionError("no answer")
+
+    monkeypatch.setattr(documents, "label_split", label_split)
     degradations.begin()
     out = await _status(sections=["drafts", "proposals"])
     assert out.drafts is not None and out.proposals is not None

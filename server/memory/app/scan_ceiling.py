@@ -16,7 +16,8 @@ that many running skips its refresh. `namespace.audit` reports the same ceiling 
 same count (`vector_rows`, finding `namespace_over_scan_ceiling`).
 
 The same count bounds a memory.search or memory.search_trace that reads the whole
-namespace: past `search_scope_ceiling_rows` it answers 422 SCOPE_TOO_LARGE (`refuse_search`).
+namespace: past `search_scope_ceiling_rows` it answers 422 SCOPE_TOO_LARGE (`refuse_search`),
+which names the count only to a caller who reads every row of the namespace.
 The search never waits for the count either, so a process's first such search, or one after
 a failed count, serves. A search with `namespace_scope: taken_up` that reads its namespaces
 whole leaves a taken-up namespace past the same ceiling unread, on the same kept count
@@ -38,10 +39,10 @@ import time
 from typing import Any
 
 from server.auth.context import org_quota_key
-from server.core import tenant_pool
+from server.core import label_scope, tenant_pool
 from server.core.background import detached_task
 from server.core.ch import set_query_tag, set_quota_key
-from server.core.errors import ScopeTooLargeError
+from server.core.errors import BackendUnavailableError, ScopeTooLargeError
 from server.core.ttl_cache import TtlCache
 from server.memory.store import embeddings
 from server.observability import degradations
@@ -162,18 +163,28 @@ def past_search_ceiling(org: str, namespace: str) -> bool:
     return _past_search_ceiling(org, namespace) is not None
 
 
-def refuse_search(org: str, namespace: str) -> None:
+async def refuse_search(org: str, namespace: str) -> None:
     """Raise SCOPE_TOO_LARGE when the kept count of the namespace's vector rows is past
     `search_scope_ceiling_rows`. The caller decides that its search reads the whole
-    namespace; no count yet serves."""
+    namespace; no count yet serves. The count takes every row, those a removal hides from
+    the caller included, so the refusal names it (`vector_rows`) only to a caller whose
+    label scope leaves out no row of the namespace itself, decided by the scope alone; the
+    message and the ceiling are the same for every caller. The scope loads only for a
+    refusal. One that cannot be loaded (the label state or a grant unread) may leave rows
+    out, so the count is withheld and the refusal stays the 422 no resend changes."""
     past = _past_search_ceiling(org, namespace)
-    if past is not None:
-        rows, ceiling = past
-        raise ScopeTooLargeError(
-            f"The namespace holds more than {ceiling:,} vector rows, too many to search whole. "
-            "Narrow the search with read_scope (own_user with user_id, own_session with "
-            "session_id), user_id, session_id or session_ids, or an agent under scope private.",
-            field="read_scope",
-            vector_rows=rows,
-            ceiling=ceiling,
-        )
+    if past is None:
+        return
+    rows, ceiling = past
+    try:
+        whole = not (await label_scope.scope(org, [namespace])).leaves_out(namespace)
+    except BackendUnavailableError:  # `LabelStateUnavailable` and an unread grant
+        whole = False
+    raise ScopeTooLargeError(
+        f"The namespace holds more than {ceiling:,} vector rows, too many to search whole. "
+        "Narrow the search with read_scope (own_user with user_id, own_session with "
+        "session_id), user_id, session_id or session_ids, or an agent under scope private.",
+        field="read_scope",
+        **({"vector_rows": rows} if whole else {}),
+        ceiling=ceiling,
+    )

@@ -24,6 +24,7 @@ from server.code.domain.rename.patch import (
     render_file,
 )
 from server.code.domain.rename.plan import Edit, TargetInfo
+from tests._inner_run import run_inner
 
 _ENV = {
     "GIT_AUTHOR_NAME": "t",
@@ -158,9 +159,8 @@ def test_an_edit_off_the_old_name_raises_even_under_python_o() -> None:
         "try:\n    apply_edits(b'x = Foo\\n', [(1, 3, 6, 'Bar')], old='Foo', path='m.py')\n"
         "except ValueError as e:\n    print(e)\n"
     )
-    done = subprocess.run(
-        [sys.executable, "-O", "-c", program], capture_output=True, text=True, check=True
-    )
+    done = run_inner([sys.executable, "-O", "-c", program])
+    assert done.returncode == 0, done.stdout + done.stderr
     assert done.stdout == "edit mismatch at m.py:1:3\n"
 
 
