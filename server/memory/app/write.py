@@ -7,7 +7,7 @@ import dataclasses
 import json
 import logging
 import time
-from collections.abc import Iterator, Sequence
+from collections.abc import Collection, Iterator, Sequence
 from contextlib import AbstractAsyncContextManager, AsyncExitStack, contextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final, NamedTuple
@@ -15,7 +15,7 @@ from typing import Any, Final, NamedTuple
 from fastapi import HTTPException
 
 from server.code.app.member_writes import assert_own_row
-from server.core import audit_label, label_scope, org_quota, pg, pg_lease
+from server.core import audit_label, idempotency, label_scope, naming, org_quota, pg, pg_lease
 from server.core.background import gather_or_cancel
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
@@ -113,7 +113,7 @@ from server.memory.store.rows import (
     served_now,
     version_over,
 )
-from server.observability import degradations
+from server.observability import degradations, metrics
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -708,6 +708,19 @@ async def _set_fetch_existing(input: MemorySetInput, ch: Any) -> _KeyReads:
             _key_holder(input, input.tags, ch),
         )
     heads, holder = found
+    head, pair, stored, asked = await _settled_at_key(input, identity, heads)
+    if head is not None and is_sweep_tombstone(head):
+        blacklist_guard.read_again()
+    return _KeyReads(_cfg_task, head, holder, pair, stored, asked)
+
+
+async def _settled_at_key(
+    input: MemorySetInput, identity: Identity, heads: list[Any]
+) -> tuple[Any, Pair[Any], LabelSet | None, Pair[Any] | None]:
+    """`_set_fetch_existing`'s settling of the write's label over the key's `heads`, read
+    under both names: the head under the name the row lands in, the key's versions split
+    by the request's label scope, the label the row stores and the key as the request
+    read it under the user it named (`_KeyReads`), refused as the write is refused."""
     pair = _compared(input, await labels.split_key(identity, _live(heads)))
     # A write the server makes (no label) keeps the served version's items as they are.
     ctx = _write_context(input, input._audited_as) if input._label is not None else None
@@ -723,9 +736,30 @@ async def _set_fetch_existing(input: MemorySetInput, ch: Any) -> _KeyReads:
     stored_in = _stored_in(input, stored)
     head = next((h for h in heads if h.namespace == stored_in), None)
     labels.refuse_over_other_side(pair, head, stored)
-    if head is not None and is_sweep_tombstone(head):
-        blacklist_guard.read_again()
-    return _KeyReads(_cfg_task, head, holder, pair, stored, asked)
+    return head, pair, stored, asked
+
+
+async def refuse_as_stored(input: MemorySetInput) -> None:
+    """Raise what memory.set of `input`, its label computed (`_label`), would raise as it
+    settles that label at its key, and store nothing: for the dry run of a write made
+    through memory.set (memory.move's preview), which runs no memory.set. The key's heads
+    are read under both names in one statement, whatever the request's label scope admits,
+    as the write reads them, and split by it, so it answers what the move would,
+    `row_key_held` included (`_settled_at_key`). A kept row filed
+    under its person's user is settled under that user, as the write runs again holding
+    that key's lock too (`_FiledUnderPerson`)."""
+    import server.memory.store as _mr
+
+    input = input.model_copy()
+    identity = _writer(input)
+    heads = await _mr.live_heads_of_key(
+        identity, input.memory_key, scope=request_scope(), strong=True, include_tombstoned=True
+    )
+    try:
+        await _settled_at_key(input, identity, heads)
+    except _FiledUnderPerson as moved:
+        input._locked_person = moved.user_id
+        await _settled_at_key(input, identity, heads)
 
 
 def _live(heads: Sequence[Any]) -> list[Any]:
@@ -763,27 +797,177 @@ async def _label_over(
     return stored
 
 
+async def _rewriter_label(ctx: labels.WriteContext) -> LabelSet:
+    """The label of what a writer puts in place of a stored row's text, tags or entities
+    (a move's override, a revision): its own, as memory.set computes a write's from what
+    its runs read (`labels.label_for_write`). These ops take no declaration, so the write
+    stands on an implicit `labels: []` when no run of the request recorded a read
+    (`Declared.implicit_empty`): what it writes then takes the row's label alone."""
+    return await labels.label_for_write(ctx, labels.Declared.implicit_empty())
+
+
 async def rewritten_label(input: MemorySetInput, row: Any) -> LabelSet:
-    """The label of `input`, new text written in place of `row`, a stored row its request
-    is served, under another key (memory.move with a `value`): the write's own label as
-    memory.set computes it from what its runs read (`labels.label_for_write`), a person's
-    entry filing the row under that person (`labels.file_under_person`), with `row`'s
-    joined and settled again over both labels' items, as memory.set stores a revision of a
-    version of its key it is served (`_label_over`): refused as memory.set refuses that
-    label, 422 `label_too_wide` where the join widens past the limit and past `row`'s
-    label among them. The op takes no declaration, so it stands on an implicit
-    `labels: []` when no run of the request recorded a read (`Declared.implicit_empty`):
-    its text then takes `row`'s label alone. The write then stores it over the version of
-    its own key it is served, as any labelled memory.set does. `input.user_id` is the user
-    a person's entry files the row under."""
+    """The label of `input`, what its writer wrote in place of `row`'s text, tags or
+    entities, a stored row its request is served, under another key (memory.move with an
+    override): the writer's own label (`_rewriter_label`), a person's entry filing the row
+    under that person (`labels.file_under_person`), with `row`'s joined and settled again
+    over both labels' items, as memory.set stores a revision of a version of its key it is
+    served (`_label_over`): refused as memory.set refuses that label, 422
+    `label_too_wide` where the join widens past the limit and past `row`'s label among
+    them. The write then stores it over the version of its own key it is served, as any
+    labelled memory.set does. `input.user_id` is the user a person's entry files the row
+    under."""
     ctx = _write_context(input, MEMORY_SET)
-    label = await labels.label_for_write(ctx, labels.Declared.implicit_empty())
-    label = await labels.file_under_person(ctx, label, input)
+    label = await labels.file_under_person(ctx, await _rewriter_label(ctx), input)
     # Read again: the row's outcome is settled for the user the person's entry filed it under.
     filed = _write_context(input, MEMORY_SET)
     stored = await _label_over(input, filed, label, row)
     assert stored is not None  # a computed label is joined, never dropped
     return stored
+
+
+# A kind row's revision whose label would store it in the derived shadow
+# (`_refuse_kind_apart`), by what the label rests on: per-item reads alone, or namespaces
+# or a person. Its record is kept only beside a row of its namespace.
+REVISION_KIND_FROM_ITEMS_TEXT: Final = (
+    "This revision draws on restricted documents this writer read, each served through "
+    "its own access list, and a decision, requirement, hypothesis or experiment is served "
+    "to every reader of its namespace; nothing was written. Save the content under another "
+    "type, without the decision tag, or send it from a run that read none once this "
+    "writer's reads of them have left labels_token_run_window_s."
+)
+REVISION_KIND_LABEL_TEXT: Final = (
+    "A decision, requirement, hypothesis or experiment is stored in its namespace and "
+    "served to every reader there, and this revision's label names namespaces or a person "
+    "that not every reader there reads: {names}. Nothing was written. Save the content "
+    "under another type, without the decision tag, or revise the memory from a run that "
+    "read none of them."
+)
+# A revision leaves who its row is served to as it was (`revised_label`).
+REVISION_OUTCOME_TEXT: Final = (
+    "This revision was refused: what it draws on would change who its memory is served "
+    "to, keeping for one person or one writer a memory others read, sharing one kept for "
+    "one person, or filing it under another user. A revision leaves its memory's readers "
+    "as they are. Nothing was stored; save it with memory.set, which stores such text "
+    "beside the version every other reader reads."
+)
+# A revision whose writer reads for a person other than the user its row is stored under
+# (`_filed_user`): memory.update_by_id and memory.amend take no user_id to name theirs.
+REVISION_PERSON_ENTRY_USER_TEXT: Final = (
+    "This revision carries the entry of a person other than the user its memory is stored "
+    "under, and a revision keeps its memory's user. Nothing was stored; save the text with "
+    "memory.set under that person's user_id."
+)
+
+
+def _revision_context(org: str, row: Any) -> labels.WriteContext:
+    """The label context of what a revision writes over `row` in place: a write into its
+    target under its user that asks for the outcome the row holds, kept when its label
+    holds a kept entry and labelled otherwise, so the per-item reads that attribute it
+    settle it as the row is settled, or `revised_label` refuses it."""
+    return labels.WriteContext.current(
+        org,
+        naming.target_of(str(row.namespace)),
+        MEMORY_SET,
+        user_id=str(row.user_id),
+        requested="kept" if label_rules.holds_kept(row) else "labelled",
+    )
+
+
+async def revision_label(org: str, row: Any) -> LabelSet:
+    """The label the writer's reads give what a revision of `row` in place sends
+    (memory.update, memory.update_by_id, memory.amend), computed once, before any lock, as
+    memory.set computes a write's (`_rewriter_label`): refused as memory.set refuses it,
+    503 `derivation_pending` when a run record or the label state cannot be read, 422
+    `label_too_wide` or `per_item_label_over_limit`, 503 `rollout_incomplete`."""
+    return await _rewriter_label(_revision_context(org, row))
+
+
+class StoredApart(Exception):
+    """Raised by `revised_label` for a revision whose label only a row of the derived
+    shadow carries (`stored`) over `row`, a row stored in its target itself, which a
+    revision in place cannot carry. memory.update and memory.update_by_id hand the revision
+    to memory.set, which stores it in the shadow and supersedes `row`
+    (`update._revise_apart`); memory.amend refuses it (`amend.refused_apart`)."""
+
+    def __init__(self, row: Any, stored: LabelSet) -> None:
+        super().__init__("the revision's label stores its row in the derived shadow")
+        self.row, self.stored = row, stored
+
+
+def revises_kind_row(row: Any, tags: Collection[str]) -> bool:
+    """Whether a revision of `row` that stores `tags` writes a kind row
+    (`labels.is_kind_row`): `row` is one, or the revision's tags make it a decision."""
+    memory_type = str(row.memory_type)
+    return labels.is_kind_row(memory_type, row.tags or ()) or labels.is_kind_row(memory_type, tags)
+
+
+def _refuse_kind_apart(row: Any, stored: LabelSet, tags: Collection[str]) -> None:
+    """Refuse `stored`, the label a revision of `row` storing `tags` would store, when the
+    revision writes a kind row (`revises_kind_row`) of the namespace itself and only a row
+    of the derived shadow carries `stored`: its record is kept only beside a row of that
+    namespace, so it is refused in a kind row's words, 422 `label_too_wide` with limit 0
+    and cause `record`: naming the namespaces and people the label names, or, for a label
+    that names none and rests on per-item reads alone, saying the revision draws on
+    restricted documents, which it does not name (counted as a refused write drawn from a
+    mirror)."""
+    if not stored.stored_apart or naming.is_shadow(str(row.namespace)):
+        return
+    if not revises_kind_row(row, tags):
+        return
+    if stored.items:
+        metrics.count_write_derived_from_mirror("refused", stored.writer_kind)
+    text = REVISION_KIND_LABEL_TEXT if stored.names else REVISION_KIND_FROM_ITEMS_TEXT
+    raise labels.not_carried(text, stored.names, cause="record")
+
+
+async def revised_label(
+    org: str, label: LabelSet, row: Any, *, tags: Collection[str]
+) -> LabelSet | None:
+    """The label a revision of `row`, the head it is written over, that stores `tags`
+    stores in place, given the writer's `label` (`revision_label`): None when `label` adds
+    no entry, removal or item to the row's, which keeps its own; else the row's label with
+    `label`'s joined and settled again over both labels' items for the outcome the row
+    holds, as memory.set stores a revision of a version it is served (`label_rules.union`,
+    `labels.with_revised_items`), refused 422 `label_too_wide` where the join widens past
+    the limit and past the row's label. A revision keeps its row's user and readers, so a
+    label that would not be read by them is refused with nothing written
+    (`labels.same_readers`, 422 `renamed_readers` as a move's is,
+    `labels.refuse_renamed_readers`): other kept entries, which would keep for one person
+    or one writer the version every reader reads, or the reverse, or a person entry that
+    files it under another user than the row's (`_filed_user`, 422 `person_entry_user`). A
+    person entry over that person's own row leaves its readers as they are. A revision that
+    writes a kind row of the namespace, one already or one its `tags` make a decision,
+    refuses a label that would store it apart (`_refuse_kind_apart`); over any other row of
+    the target such a label raises `StoredApart`, for the caller to hand the revision to
+    memory.set or refuse it. Nothing is stored here: the revision stores the label's set
+    and removal entries right before its row (`labels.record_write`)."""
+    replaced = label_rules.row_label(row)
+    if not label.items and label_rules.joined(replaced, (label.entries, label.reach_removed)) == (
+        replaced
+    ):
+        return None
+    ctx = _revision_context(org, row)
+    stored = await labels.with_revised_items(org, label_rules.union(replaced, label), row, ctx=ctx)
+    labels.held_to_width(stored, replaced)
+    _refuse_kind_apart(row, stored, tags)
+    user = str(row.user_id)
+    if not labels.same_readers(stored, await _filed_user(ctx, stored, user), replaced, user):
+        raise ValidationError(REVISION_OUTCOME_TEXT, reason=labels.RENAMED_READERS)
+    if stored.stored_apart and not naming.is_shadow(str(row.namespace)):
+        raise StoredApart(row, stored)
+    return stored
+
+
+async def _filed_user(ctx: labels.WriteContext, label: LabelSet, user: str) -> str:
+    """The user memory.set would file a row of `label` written under `user` under: the
+    person a person entry names (`labels.person_user`, which refuses 422
+    `person_entry_user` for a row of another named user, in a revision's words), `user`
+    itself when it is that person or the label holds no person entry."""
+    if not label.person:
+        return user
+    handle = await labels.person_user(ctx, label, user, text=REVISION_PERSON_ENTRY_USER_TEXT)
+    return user if handle.lower() == user.lower() else handle
 
 
 def _compared(input: MemorySetInput, pair: Pair[Any]) -> Pair[Any]:
@@ -800,8 +984,10 @@ def _compared(input: MemorySetInput, pair: Pair[Any]) -> Pair[Any]:
 
 
 def _needs_key_lock(input: MemorySetInput) -> bool:
-    """Recording a decision again must wait for a review checking the same row."""
-    return bool(input.if_match_sha256 or input.pinned or input.memory_type == "decision")
+    """Whether memory.set holds the key's write lock from its read to its insert: a write
+    held to the version it read (`MemorySetInput.held_to_read`), a pin, and a decision,
+    whose recording again must wait for a review checking the same row."""
+    return bool(input.held_to_read or input.pinned or input.memory_type == "decision")
 
 
 async def _kept_beside(
@@ -887,6 +1073,9 @@ async def _set_expiry(
         expires_at = None
     elif input.ttl_seconds is not None:
         expires_at = datetime.now(UTC) + timedelta(seconds=input.ttl_seconds)
+    elif input._revises is not None:
+        # A revision keeps its row's expiry, none included; `revive` clears it above.
+        expires_at = getattr(existing, "expires_at", None)
     elif (
         existing is not None
         and existing.expires_at is not None
@@ -997,13 +1186,14 @@ async def _set_prepare_value(w: _SetWrite) -> None:
     from server.memory.domain.sensitive_retention import sensitive_retention
 
     # A restatement of a held row that leaves its level and end alone starts no window, which
-    # would end sooner what a person stands behind.
+    # would end sooner what a person stands behind; nor does a revision, which keeps its
+    # row's expiry as one stored in place does (`_set_expiry`).
     unchanged = w.held and (effective_sensitivity, expires_at) == (
         existing.sensitivity,
         existing.expires_at,
     )
     expires_at, _sens_on_expire, _sens_windowed = sensitive_retention(
-        sensitivity="" if unchanged else effective_sensitivity,
+        sensitivity="" if unchanged or input._revises is not None else effective_sensitivity,
         expires_at=expires_at,
         on_expire=input.on_expire
         or ((getattr(existing, "on_expire", "") or "") if existing is not None else ""),
@@ -1068,6 +1258,21 @@ async def _set_check_if_match(w: _SetWrite) -> None:
         )
     ):
         raise stale_hash_refusal(existing, current_sha)
+
+
+def _refuse_moved_revision(input: MemorySetInput, served: Any) -> None:
+    """For a revision memory.update or memory.update_by_id hands to memory.set
+    (`_revises`), which holds the key's write lock from its read and holds its commit to
+    the heads it read, as a conditional write does: refused 503
+    `ContendedBeforeCommitError`, which a resend reads again, before the guards that read
+    the version it is `served`, when that version is not the one the revision read and
+    drew its unsent fields from, since a write over another would retire a change it never
+    saw, and one over none would store a new memory."""
+    if input._revises is None:
+        return
+    if served is not None and (str(served.memory_id), int(served.version)) == input._revises:
+        return
+    raise ContendedBeforeCommitError(f"{input.memory_key!r} changed while it was revised")
 
 
 async def _set_read_notes(w: _SetWrite) -> write_notes.Noted:
@@ -1195,8 +1400,12 @@ def _set_build_memory_row(w: _SetWrite) -> None:
         "entities": canonical_entities(input.entities or []) or _head_entities(w),
         # The caller's files, else those the value names, else the row's.
         "files": files_for_set(input.files, input.value, serialized_value, existing),
-        "concepts": [],
+        "concepts": list(input._concepts),
         "sensitivity": effective_sensitivity,
+        # A keyed memory.update or memory.update_by_id records its key on the row, as its
+        # own revision does, so a resend answers this version (`update._replayed_revision`);
+        # '' for any other request (`idempotency.client_op_id`).
+        "client_op_id": idempotency.client_op_id(),
     }
     if not input._extracted:
         memory_row |= app_provenance.vouched(existing, new_sha, at=now_naive)
@@ -1220,6 +1429,9 @@ def _set_build_memory_row(w: _SetWrite) -> None:
         memory_row = memory_repo.build_first_version_row(
             memory_row, now=now_naive, capture_origin=app_provenance.capture_origin()
         )
+    # A revision memory.update or memory.update_by_id hands over keeps what a revision in
+    # place keeps.
+    memory_row.update(input._kept_columns)
     if w.label is not None:
         # The stored label, in place of the one carried from the row it replaces.
         memory_row.update(namespace=_stored_in(input, w.label), **labels.label_columns(w.label))
@@ -1268,7 +1480,7 @@ async def _handle_memory_set(
     # and lands under the person's: it holds both locks, the named key's first.
     def lock(user_id: str) -> AbstractAsyncContextManager[None]:
         key = (input.org, input.namespace, input.agent, user_id, input.session_id, input.memory_key)
-        if input.if_match_sha256 or not input.pinned:
+        if input.held_to_read or not input.pinned:
             return key_write_lock.key_write_locks.hold(*key)
         # A pin: busy, the answer says what to retry.
         return key_write_lock.key_lock_for(*key, what=retry_what, operation=op)
@@ -1356,6 +1568,10 @@ def _stored_source(w: _SetWrite) -> tuple[str, str, str]:
     trace = getattr(input, "_trace", "") or input.source_trace
     requested = getattr(input, "source_class", None)
     decided = _prov.source_class_for(default="asserted", requested=requested, source_trace=trace)
+    if "source_class" in input._kept_columns:
+        # A revision memory.update or memory.update_by_id hands over keeps its row's class,
+        # as one in place does.
+        decided = str(input._kept_columns["source_class"])
     if not _restating_pin(w):
         return trace, decided, input.source_resource_id
     served = w.existing
@@ -1498,6 +1714,7 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
     # its type (`_judge_kind_again`).
     own_kind_row = labels.is_kind_row(input.memory_type, input.tags)
     existing = pair.served
+    _refuse_moved_revision(input, existing if asked is None else asked.served)
     input, holder = await _over_note(input, existing, holder, ch)
     if existing is None and not input.dry_run:
         # A new live head as the caller sees the key, refused at the org's limit before
@@ -1705,7 +1922,7 @@ async def _set_decided(
     await _set_check_if_match(w)
     if review:
         await _refuse_proposal_over_fact(w, review=review)
-    if input.if_match_sha256:
+    if input.held_to_read:
         # The precondition's head was read under the key lock: the version is drawn after
         # it, so only a delete that lands after the read is above it (write_fence).
         w.version = next_version()

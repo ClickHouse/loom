@@ -288,19 +288,21 @@ class MemoryStore:
     async def get_by_id(
         self, memory_id: str, *, org: str, namespace: str, own_actor: str = "", **_: Any
     ) -> mr.MemoryRow | None:
-        """The id's row under `namespace`, or under its derived shadow when the request's
-        label scope admits it (`label_scope.key_sql`)."""
+        """The id's newest live row under `namespace`, or under its derived shadow when the
+        request's label scope admits it (`label_scope.key_sql`): a version deleted under one
+        name leaves the other's."""
         names = {namespace} if is_shadow(namespace) else {namespace, shadow_of(namespace)}
         scope = await label_scope.scope(org, [namespace])
-        for r in self.final().values():
-            if (
-                str(r["memory_id"]) == str(memory_id)
-                and r["org"] == org
-                and r["namespace"] in names
-                and label_scope.admits(r, scope, own_actor=own_actor, table="loom.memory")
-            ):
-                return self._hydrate(r) if r["tombstoned_at"] is None else None
-        return None
+        live = [
+            r
+            for r in self.final().values()
+            if str(r["memory_id"]) == str(memory_id)
+            and r["org"] == org
+            and r["namespace"] in names
+            and r["tombstoned_at"] is None
+            and label_scope.admits(r, scope, own_actor=own_actor, table="loom.memory")
+        ]
+        return self._hydrate(max(live, key=lambda r: int(r["version"]))) if live else None
 
     async def served_heads_by_ids(
         self, org: str, namespace: str, memory_ids: Sequence[str], label: Any, **_: Any

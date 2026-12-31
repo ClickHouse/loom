@@ -4851,7 +4851,9 @@ address, the replaces edges and their declaring namespaces read inside a request
 reads below that take in other principals' rows, and the lookup of the namespaces that hold
 an id an op is addressed by, with each holder's reach check:
 `reads.live_heads` with no namespace, `id_namespace._holders_verdicts`, and
-`past_time.namespaces_of_id` for a read at a past time; `ch.uncounted_in_request`; for a
+`past_time.namespaces_of_id` for a read at a past time; `ch.uncounted_in_request`, and
+for a document write's effects on other documents, and its wave that holds a derived
+shadow's document, `context.uncounted_apart` in `document_effects`; for a
 links read's pages and the reads that find its starting items, `knowledge.links.read`,
 `knowledge.links.expand`, `knowledge.links.filter`, `knowledge.links.derived` or
 `code.bisect.causes`, and the op itself for a tracker's edges, the decision chain, the

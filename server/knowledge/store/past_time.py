@@ -7,9 +7,10 @@ served at a record time are read with `live_chunk_at_sql`. A read takes the chun
 namespace and of each derived shadow its reader may read, and the retirements filed under
 those names (`label_scope.read_names`): an ingestion's retirement is filed under the name
 it is stored under. A restore removes the retirement rows of the delete it undoes; its
-row in `loom.audit_log`, filed under the name those rows were, holds the delete's time and
-the version the restore wrote. `restores_after` reads those rows under the same names, and
-`passages_at` and `ingestions_at` leave out the ingestions they say were deleted.
+row in `loom.audit_log`, filed under the namespace with the name those rows were filed
+under in its label, holds the delete's time and the version the restore wrote.
+`restores_after` reads the rows of those names, and `passages_at` and `ingestions_at`
+leave out the ingestions they say were deleted.
 
 A person's kept revision of a document lies in the derived shadow at the document's
 address, live beside the shared one, and is no ingestion of the document for any other
@@ -50,7 +51,7 @@ _NAMES = "org = {org:String} AND namespace IN {nss:Array(String)}"
 _LIVE_AT_DOC = live_chunk_at_sql(namespaces="nss", source_uri="uri")
 _LIVE_AT_DOCS = live_chunk_at_sql(namespaces="nss", source_uris="uris")
 # Not of a document a restore's record says was deleted at the stamp asked, each bound in
-# `gone` as (namespace, source_uri) by the name the record is filed under.
+# `gone` as (namespace, source_uri) by the name the record's label names (`_STORED_NAME`).
 _NOT_GONE = "(namespace, source_uri) NOT IN {gone:Array(Tuple(String, String))}"
 _REVISION = "JSONExtractUInt(chunk_metadata, 'revision')"
 # The name a chunk is stored under and its label columns are read for the request's
@@ -61,6 +62,13 @@ _PASSAGE = (
     "namespace, label_set_id, reach_removed"
 )
 
+# The name a restore record's document is stored under: the one its label names
+# (`audit_label.subject_field`, which names a document in a shadow by the shadow), else the
+# name the record is filed under.
+_STORED_NAME = (
+    f"if(JSONExtractString(subject, '{audit_label.FIELD}', 1, 'namespace') = '', namespace,"
+    f" JSONExtractString(subject, '{audit_label.FIELD}', 1, 'namespace'))"
+)
 # The most restore records one read of the past takes; one more means cut.
 RESTORES_BOUND = 10_000  # not a setting: a bound on one read's rows, flagged when reached
 # The most ingestions under another embedding model one search judges; one more means cut.
@@ -74,31 +82,33 @@ REVISIONS_LISTED = 50  # not a setting: a bound on one report's rows, flagged wh
 async def restores_after(
     org: str, namespace: str, k: int, k_s: datetime, *, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
-    """The restores recorded at or after the second `k_s` under the names a read at a
-    past time takes chunks from, the namespace and the derived shadows the request may
-    read (`label_scope.read_names`), one row a name, a document and a label its restore
-    records carry (`audit_label.LABELS_SQL`). A record is filed under the name its
-    document is stored under, as the retirement rows the restore removed were, so a row
-    speaks for the ingestions stored under its `namespace` alone: `absent` when one of
-    its records undid a delete made by `k_s` with a version written after the stamp `k`,
-    so the document stored under that name was deleted at `k`; `in_second` when that
-    delete was made in the second `k_s` itself, where the restore left no retirement row
-    to count; `unrecorded` when one names no delete time and is no refusal, as a build
-    that keeps none writes it. `in_second` is counted across the namespace, so it holds
-    only for a record the request is served (`audit_label.served_labels`): a restore of
-    a document stored with a label counts for a reader whose label scope admits it.
+    """The restores recorded at or after the second `k_s` of a document stored under the
+    names a read at a past time takes chunks from, the namespace and the derived shadows
+    the request may read (`label_scope.read_names`), one row a name, a document and a
+    label its restore records carry (`audit_label.LABELS_SQL`). Every record is filed under
+    the namespace, as every knowledge write's is, and names the name its document is
+    stored under in its label (`audit_label.subject_field`): a document in a shadow by the
+    shadow, one in the namespace by none or by the namespace. A row speaks for the
+    ingestions stored under that name, its `namespace`, alone: `absent` when one of its
+    records undid a delete made by `k_s` with a version written after the stamp `k`, so
+    the document stored under that name was deleted at `k`; `in_second` when that delete
+    was made in the second `k_s` itself, where the restore left no retirement row to
+    count; `unrecorded` when one names no delete time and is no refusal, as a build that
+    keeps none writes it. `in_second` is counted across the namespace, so it holds only
+    for a record the request is served (`audit_label.served_labels`): a restore of a
+    document stored with a label counts for a reader whose label scope admits it.
     `absent` and `unrecorded` hold whatever the label: each speaks for the ingestions
-    stored under its `namespace` at its address, which a read leaves out or marks only
-    when it would serve one. A record filed under a shadow would so leave out or mark the
-    shadow's ingestions at its address for a reader whose scope does not admit the
-    record's label too; no build files one there, since `knowledge.restore` restores the
-    namespace's own document. `records` is the number of rows read, the same on every
-    row; above `RESTORES_BOUND` the read was cut. The table is ordered by (org,
+    stored under its name at its address, which a read leaves out or marks only when it
+    would serve one. A name holds one document at an address, so the ingestions a shadow's
+    record speaks for are its restored document's own, which carry the record's label.
+    `records` is the number of rows read, of the names the request reads alone, the same
+    on every row; above `RESTORES_BOUND` the read was cut. The table is ordered by (org,
     namespace, event_type, ts)."""
     names = label_scope.read_names(await label_scope.scope(org, [namespace]))
     rows = await (ch or _default_client()).query_all(
         """
-        SELECT namespace, JSONExtractString(subject, 'source_uri') AS source_uri, labels,
+        SELECT stored AS namespace, JSONExtractString(subject, 'source_uri') AS source_uri,
+               labels,
                max(JSONHas(subject, 'deleted_at')
                    AND parseDateTimeBestEffortOrZero(JSONExtractString(subject, 'deleted_at'))
                        <= {k_s:DateTime}
@@ -112,17 +122,27 @@ async def restores_after(
                             AND NOT JSONExtractBool(subject, 'restored'))) AS unrecorded,
                sum(count()) OVER () AS records
         FROM (
-            SELECT namespace, subject, """
+            SELECT """
+        + _STORED_NAME
+        + """ AS stored, subject, """
         + audit_label.LABELS_SQL
-        + f""" AS labels FROM loom.audit_log
-            WHERE {_NAMES}
-              AND event_type = 'knowledge.restore' AND ts >= {{k_s:DateTime}}
+        + """ AS labels FROM loom.audit_log
+            WHERE org = {org:String} AND namespace = {ns:String}
+              AND event_type = 'knowledge.restore' AND ts >= {k_s:DateTime}
+              AND stored IN {nss:Array(String)}
             ORDER BY ts
-            LIMIT {{cap:UInt32}}
+            LIMIT {cap:UInt32}
         )
-        GROUP BY namespace, source_uri, labels
+        GROUP BY stored, source_uri, labels
         """,
-        params={"org": org, "nss": names, "k": k, "k_s": k_s, "cap": RESTORES_BOUND + 1},
+        params={
+            "org": org,
+            "ns": namespace,
+            "nss": names,
+            "k": k,
+            "k_s": k_s,
+            "cap": RESTORES_BOUND + 1,
+        },
     )
     shown = await audit_label.served_labels(
         org, (str(r["labels"]) for r in rows if int(r["in_second"]))
