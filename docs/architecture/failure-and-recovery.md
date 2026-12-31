@@ -1211,6 +1211,28 @@ refresh, the card probe, the cards run and the graph settle name their org as a 
 (`customer.for_org`), which sends no quota key under ClickHouse alone; the reads before
 them send it under either authority.
 
+A write a request moves off its path, into a task with none of the request's context,
+keeps the request's tenant key and quota key and nothing else (`callers_keys` in
+`server/core/background.py`), so it counts where the request's own statements do. These
+are such writes:
+
+- the namespace write key a write lands before its answer under ClickHouse alone
+  (`namespace_write_marks.key`);
+- an MCP session's run begin, check and close (`mcp.session_run`);
+- a graph projection's end (`graph_write_marks.end`);
+- a profile section's re-embed stub, queued by a profile write or by a search that finds
+  the section's vector stale;
+- the shared embedding cache's write (`embedding_cache.put`) and the LLM response cache's
+  (`llm_response_cache.put`);
+- an embedding route's last error, stored or cleared (`embedding_route.last_error`).
+
+`DELETE /mcp` holds no tenant slot: it takes its token's org as its key, so the run close
+counts against that org. Work that serves many requests at once, or the process, counts
+against `-` whichever request started it: the flushes that send the rows of many requests
+in one statement (the namespace and graph write marks, the events stream, the usage meter,
+the read batch sender), the process's loops, and a security canary round, of which one
+runs in the deployment at a time.
+
 A code index status counts against the org of its namespace, whichever call started it; a
 `curator.status` call against the org of its tenant slot; and the auth check of a token
 exchange against the org of its trust, once its bot or workload is proved.

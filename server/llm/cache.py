@@ -274,7 +274,7 @@ class CachedLLMClient:
                     errors += 1
                     log.debug("llm response cache write failed: %s", str(e)[:120])
 
-            _TASKS.spawn(_bg(), name="llm-response-cache-put", detached=True)
+            _TASKS.spawn(_bg(), name="llm-response-cache-put", detached=True, keep_keys=True)
         except Exception as e:  # noqa: BLE001 — the write is optional, the answer is not
             errors += 1
             log.debug("llm response cache write skipped: %s", str(e)[:120])

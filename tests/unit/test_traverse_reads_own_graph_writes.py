@@ -642,6 +642,44 @@ async def test_a_projections_end_is_attributed_in_the_query_log(
     assert tags == [gwm.END_QUERY_TAG]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("projected", [False, True], ids=["no_projection", "projection"])
+async def test_a_projections_end_counts_under_the_writers_tenant_and_quota_keys(
+    server: _Server, monkeypatch: pytest.MonkeyPatch, projected: bool
+) -> None:
+    """The end runs in a task with none of the write's context but its keys, whether the
+    write ends it or its projection's end does: its statements count in the pools' tenant
+    reserve under the writer's org and against the writer's quota. Fails when they count
+    under `-`: the ends of every org's writes would then share the slots the tenant
+    reserve leaves one key."""
+    from server.core import tenant_pool
+
+    seen: list[tuple[str, str]] = []
+
+    async def _end(*_: Any, **__: Any) -> None:
+        seen.append((tenant_pool.current_key(), ch_mod.quota_key_var.get()))
+
+    monkeypatch.setattr(gp, "end", _end)
+
+    async def write() -> None:
+        tenant_pool.set_key("o")
+        ch_mod.set_quota_key("o:alice")
+        landed = asyncio.Event()
+
+        async def projection() -> None:
+            await landed.wait()
+
+        task = after_write.schedule(projection(), name="t-projection") if projected else None
+        await gwm.track("o", "n", task)
+        landed.set()
+        if task is not None:
+            await task
+
+    await asyncio.create_task(write())
+    await gwm.drain(timeout_s=2.0)
+    assert seen == [("o", "o:alice")]
+
+
 def test_a_path_waits_for_the_projections_in_flight_like_a_walk(monkeypatch) -> None:
     from server.memory.api.models_facts import FactsPathInput
     from server.memory.app import facts

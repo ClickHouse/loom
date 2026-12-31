@@ -288,7 +288,7 @@ def _shared_put(model: str, key: str, text: str, vec: list[float], org: str) -> 
         except Exception:  # noqa: BLE001 — a lost cache write costs one provider call later
             shared_errors += 1
 
-    _SHARED_TASKS.spawn(_bg(), name="embedding-cache-put", detached=True)
+    _SHARED_TASKS.spawn(_bg(), name="embedding-cache-put", detached=True, keep_keys=True)
 
 
 def clear_for_model_transition() -> None:
