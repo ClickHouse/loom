@@ -25,7 +25,7 @@ from loom.file_selection import (
 )
 from loom.file_subjects import _module_path, _scope, absolute_import, named_import
 from loom.file_validators import _bindings
-from loom.pointers import _TEST_PATH, implementation_path
+from loom.pointers import _TEST_PATH
 
 _Lines = tuple[tuple[str, tuple[int, ...]], ...]
 _USES = re.compile(
@@ -44,12 +44,7 @@ _IMPLICIT = frozenset(dir(ModuleType)).union(
 def _child(init: str, name: str, files: set[str]) -> bool:
     # Importing a submodule sets an attribute on its parent package.
     child = init.removesuffix("__init__.py") + name
-    return (
-        not implementation_path(child + ".py")
-        or not implementation_path(child + "/__init__.py")
-        or child + ".py" in files
-        or any(p.startswith(child + "/") for p in files)
-    )
+    return child + ".py" in files or any(p.startswith(child + "/") for p in files)
 
 
 def _caches(fn: ast.FunctionDef, guard: ast.If) -> frozenset[ast.expr]:
@@ -258,15 +253,15 @@ def suggest(
     package, key = anchors[0].split(".")
     if key in _IMPLICIT:
         return ()
-    files = set(catalog.source_paths)
-    roots = {prefix + package + "/__init__.py" for prefix in ("", "src/")} & files
+    visible = set(catalog.source_paths)
+    roots = {prefix + package + "/__init__.py" for prefix in ("", "src/")} & visible
     if len(roots) != 1:
         return ()
     init = roots.pop()
     root = init.removesuffix("/__init__.py")
+    files = visible | catalog._excluded_python
     if (
-        not implementation_path(package + ".py")
-        or not absolute_import(root.replace("/", "."), package, files)
+        not absolute_import(root.replace("/", "."), package, files)
         or _child(init, key, files)
         or _child(init, "__getattr__", files)
     ):
@@ -283,10 +278,9 @@ def suggest(
     docs = sources._passage_docs
     other = tuple(p for p in preview if p not in paths)
     if (
-        not _locations(query, paths)
+        edge.target.path not in visible
+        or not _locations(query, paths)
         or not all(_module_path(p, files) for p in paths)
-        # An excluded package can take precedence over its sibling source file.
-        or not implementation_path(edge.target.path[:-3] + "/__init__.py")
         or (other and not _verified(other, docs, texts, openings))
         or not (checked := verified_pair(paths, docs, texts, openings))
     ):

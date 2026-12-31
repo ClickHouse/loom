@@ -417,7 +417,9 @@ helper its branch calls. Both files can be outside the preview. The
 catalog must link the getter to that helper. A nested getter also
 needs a factory that returns it and a package assignment that calls
 the factory. The host checks direct assignments and writes such as
-`setattr` with a literal name. These lines suggest where to read.
+`setattr` with a literal name. A competing module can change the import.
+The catalog checks the paths of excluded Python files for that conflict
+without reading their contents. These lines suggest where to read.
 An earlier branch, a decorator or a dynamic write can still change
 the result at runtime.
 

@@ -320,6 +320,32 @@ async def test_a_child_package_outside_the_source_set_can_replace_an_import() ->
     assert not await _inspect(edits=files)
 
 
+@pytest.mark.parametrize("name", ["release", "extern"])
+async def test_an_excluded_package_can_take_precedence_over_the_source_root(name: str) -> None:
+    files = {path.replace("cargo", name): _FILES[path] for path in (_MODULE, _FORMAT)}
+    start = len(_FILES)
+    links = ((start, 0, start + 1, 0),)
+    query = _QUERY.replace("cargo", name)
+    assert await _inspect(query, edits=files, links=links) == tuple(
+        (p.replace("cargo", name), lines) for p, lines in _MATCH
+    )
+    files[f"{name}/__init__.py"] = "tracking = 123\n"
+    assert not await _inspect(query, edits=files, links=links)
+
+
+async def test_an_excluded_module_can_redirect_an_absolute_import() -> None:
+    files = {
+        _MODULE: _FILES[_MODULE].replace(".codes", "setup"),
+        "src/setup.py": _FILES[_FORMAT],
+    }
+    links = ((0, 0, len(_FILES), 0),)
+    assert await _inspect(edits=files, links=links) == (_MATCH[0], ("src/setup.py", (1, 2, 3)))
+    files["setup.py"] = "def normalize(value): return None\n"
+    catalog = _catalog(_FILES | files, links, nested=True)
+    assert "setup.py" not in catalog.source_paths
+    assert not await _inspect(edits=files, links=links)
+
+
 async def test_an_excluded_package_can_hide_the_target_module() -> None:
     files = {
         _MODULE: _FILES[_MODULE].replace(".codes", ".test"),
