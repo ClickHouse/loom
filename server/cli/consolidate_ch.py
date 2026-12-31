@@ -92,6 +92,10 @@ IDENTITY_LAST: tuple[str, ...] = (
 # other row of the org here is then the absorb's copy. The start's audit row is the
 # deployment's (org '-'), which no absorb reads.
 STARTED = "origin = 'config' AND version = 1"
+# The tables whose writes of an org take its lease with no router (`org_admins.lease_name`):
+# a pass reads them again under the orgs' leases before it deletes a start's row
+# (`instance_absorb._drop_started`).
+LEASED_TABLES = ("org_admins", "org_directory")
 # The row of an absorb's record that lists, as JSON in `source_parts`, the orgs whose checks
 # its passes passed: those it copies rows of here, and whose copies a pass deletes once the
 # source let them go. Table '' names no table.
@@ -280,17 +284,22 @@ def held_orgs(client: Any, database: str, orgs: Sequence[str]) -> dict[str, int]
 
 
 def held_rows(
-    client: Any, database: str, orgs: Sequence[str], *, but_started: bool = False
+    client: Any,
+    database: str,
+    orgs: Sequence[str],
+    *,
+    but_started: bool = False,
+    tables: Sequence[str] | None = None,
 ) -> dict[str, dict[str, int]]:
-    """This side's tables an absorb copies that hold rows of `orgs`: table -> org -> rows;
-    with `but_started`, not counting the directory row a start writes (`STARTED`). Until the
-    Postgres copy commits, a pass deletes the orgs' rows in each unit it copies, and every
-    row of an org that left the source (`_Unit._drop_ours`, `drop_orgs`): those are the
-    absorb's own copies only when none but a start's directory row were here as each org's
-    check passed, once its claim named the org, and that row is deleted then
-    (`drop_started`)."""
+    """Of `tables`, by default this side's tables an absorb copies, those that hold rows of
+    `orgs`: table -> org -> rows; with `but_started`, not counting the directory row a start
+    writes (`STARTED`). Until the Postgres copy commits, a pass deletes the orgs' rows in
+    each unit it copies, and every row of an org that left the source (`_Unit._drop_ours`,
+    `drop_orgs`): those are the absorb's own copies only when none but a start's directory
+    row were here as each org's check passed, once its claim named the org, and that row is
+    deleted then (`drop_started`)."""
     out = {}
-    for name in sorted(org_tables(client, database)):
+    for name in sorted(org_tables(client, database) if tables is None else tables):
         where, params = _where(orgs, None, _but_started(name) if but_started else NO_FILTER)
         rows = client.query(
             f"SELECT org, count() FROM {move_ch.quoted(database)}.{move_ch.quoted(name)} "
@@ -1372,7 +1381,8 @@ def copied_objects(dst: Any, database: str, orgs: Sequence[str], root: str) -> l
 
 def drop_started(dst: Any, database: str, orgs: Sequence[str]) -> list[str]:
     """Delete the directory rows a start wrote here of `orgs` (`STARTED`), once an absorb's
-    claim names them and their checks passed; the orgs it deleted one of, in name order.
+    claim names them and their checks passed, under their leases
+    (`instance_absorb._drop_started`); the orgs it deleted one of, in name order.
     The org has no row here until the absorb lands it, or lets it go and the pass or abandon
     that did so ends, which gives a configured org its row back
     (`instance_absorb.give_rows_back`). Read first, so a pass with none to delete runs no

@@ -133,11 +133,13 @@ def public_spelling(query: str) -> tuple[str, str] | None:
         return None
     names, _ = spelled_names(query, settings.code_search_places_query_max_words + 1)
     qualified = {parts for parts in names if len(parts) > 1}
-    if len(qualified) != 1 or len(parts := qualified.pop()) != 2:
+    if len(qualified) != 1 or len(parts := qualified.pop()) not in (2, 3):
         return None
-    package, name = parts
     if not all(p.isascii() and p.isidentifier() and not p.startswith("_") for p in parts):
         return None
+    if len(parts) == 3 and not parts[1][0].isupper():
+        return None
+    package = parts[0]
     spelling = ".".join(parts)
     # General symbol matching drops receivers and treats several separators alike.
     if package != package.lower() or not re.search(
@@ -146,7 +148,7 @@ def public_spelling(query: str) -> tuple[str, str] | None:
         return None
     if named_function([spelling], query) is None:
         return None
-    return package, name
+    return package, ".".join(parts[1:])
 
 
 def _focus_order(

@@ -4727,6 +4727,21 @@ retired passes the request's label condition, in the statement, as the document 
 judge that ingestion, and one whose chunks are gone or stamped by an erasure counts for no
 caller.
 
+### Legal hold counts
+
+A legal hold preserves every document of its scope, a copy under a removal and a document
+in the derived shadow included, and its counts are the record of what it preserves. The
+hold ops answer them only to a caller whose label scope keeps every row of the namespace
+and of its shadow (`label_scope.keeps_every_row`), and answer them null with
+`counts_withheld: true` to any other admin, before any count is read. A shadow's waiting
+document counts only where the caller is served its head, since the label state cannot
+vouch for a set this process has not loaded; a request with no caller counts every one. A
+hold's document list and a document target's title take the caller's removal condition,
+and so does a source's `documents_on_hold`; a source's `deferred_deletions` counts every
+document's records and is withheld from such a caller with `hold_counts_withheld: true`. A
+hold op's audit row records its counts only in an org that may hold no labelled row, and
+none for any caller elsewhere ([legal holds](legal-holds.md#counts-and-labels)).
+
 ### The request ledger of labelled rows
 
 A request's row in `loom.agent_events` is filed under the namespace the request names, the
@@ -6052,7 +6067,13 @@ erased with the session. The answer counts what each step deleted only in an org
 no labelled row (`label_scope.may_hold_labelled_rows`, decided before the erasure): elsewhere
 `rows_affected` is `{}` and `total` 0, since the steps delete the shadow's turns of every
 label set, and the evidence turns and chunks a capture stored there, so a count would tell
-the caller how many rows the session held that they cannot read. `memory.clear` tombstones
+the caller how many rows the session held that they cannot read. It never counts
+`instance_transfers.drop`, which drops the org's transfer bundles whole, read by a platform
+admin alone. The session erasure's own receipt counts nothing in any org
+(`receipts.uncounted`): `erasure.status`, `erasure.list` and `erasure.request` answer its
+state, steps and reason codes with no residue, census, store reached or step rows, and a
+residue failure without its counts, and its audit rows keep none, since its census counts
+the shadow's turns and the org's transfer rows too. `memory.clear` tombstones
 every live head of its filter, and leaves the locked and protected ones, whatever its caller
 is served, but reads only rows under the namespace's own name: a head it counts is kept from
 its caller only by a removal they do not hold. It answers its counts only where the caller's
