@@ -31419,7 +31419,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_conversation_delete.py` and `tests/unit/test_memory_clear.py` check
       N's side; the mixed-version gate does not check this rule.
 
-1148. **A read addressed by a report's id counts the report's read only for a maintainer,
+1195. **A read addressed by a report's id counts the report's read only for a maintainer,
       and asks the caller's role before it** (no migration, no setting, no stored form, no
       wire field; `reports.report_for_reader`, `reports._own_report`, `reports._linked`,
       `reports.readable_by_caller`, `report_refs.served_report`,
