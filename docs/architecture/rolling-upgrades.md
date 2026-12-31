@@ -32966,7 +32966,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_curator_usage_rows.py` check N's side; the mixed-version gate does
       not check this rule.
 
-1249. **The checks of the pages built from a document and of the documents resting on a
+1253. **The checks of the pages built from a document and of the documents resting on a
       decision keep what they note only up to the last row the answer stands on** (no
       migration, no setting, no wire field; no stored row changes shape;
       `link_targets.notes_held`, `links_read.derived_into`,
