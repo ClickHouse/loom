@@ -502,21 +502,21 @@ async def namespace_hints(
     caller's labels admit (`records.namespaces_holding`), the first `_HINT_HOLDERS_MAX` of
     them in name order: those the caller cannot reach or whose rows lie outside its read
     scope are among them. The walk checks and reads them `_HINT_HOLDERS_AT_ONCE` at a time
-    and stops once it has named `ELSEWHERE_MAX`, so before its deadline a holder it does
-    not name takes the place of none it names; past the bound it names no namespace. At
-    its deadline (`_walk_deadline`) it cuts the checks and reads under way and names, of
-    those, the holders whose check and read finished, never one whose did not. Past the
-    deadline, the time the walk spent on holders before a readable one, of its key and of
-    the keys walked before it, keeps the hint from naming that one: that time depends on
+    and stops once it has named `ELSEWHERE_MAX`, so before its deadline a holder it does not
+    name takes the place of none it names; past the bound it names no namespace. At its
+    deadline (`_walk_deadline`) it cuts the checks and reads under way and names, of the
+    holders it walked, those whose check and read finished, never one whose did not. Past
+    the deadline, the time the walk spent on holders before a readable one, of its key and
+    of the keys walked before it, keeps the hint from naming that one: that time depends on
     records the caller cannot read, as the request's wall time does. What the pass reads
-    grows with records the caller cannot read, so inside a request it runs apart from it,
-    as the lookup of an id's holders does (`id_namespace.apart_blocks`): none of its
-    statements counts in the request's figures, it reads and fills copies of the request's
-    memos, of those bound to its principal and of its collection limits, so no later read
-    of the request skips a statement for what it learned or fails on a read that failed
-    there, and nothing its scopes let in, count or leave out reaches the run's record or
-    the answer's per-item entry. The lookups run without `scopes`, so what the org-wide
-    scope's build notes for the caller stays the request's. The walk runs with them
+    grows with records the caller cannot read, so inside a request it runs apart from it, as
+    the lookup of an id's holders does (`id_namespace.apart_blocks`): none of its statements
+    counts in the request's figures, it reads and fills copies of the request's memos, of
+    those bound to its principal and of its collection limits, so no later read of the
+    request skips a statement for what it learned or fails on a read that failed there, and
+    nothing its scopes let in, count or leave out reaches the run's record or the answer's
+    per-item entry. The lookups run without `scopes`, so what the org-wide scope's build
+    notes for the caller stays the request's. The walk runs with them
     (`id_namespace.apart_read`): the reach check of a holder, its label scope and its read
     note nothing on the request, no check a repeat must pass, platform grant, audience cut,
     mirror mark, degraded read or check that could not be verified, as a hidden row answers
@@ -526,10 +526,10 @@ async def namespace_hints(
     pass ends (`fail_closed.noting_unverified_private`); a namespace that read finds no live
     row in is not named. The reach check the callers pass
     (`decision_mark_reads.reads_namespace`) counts a grant it could not read as no and marks
-    nothing. A failed lookup, or a failed check or read of a namespace the walk named,
-    fails the pass; a holder whose check or read fails in the walk is left out, as one with
-    no live row in scope, so the answer does not change with a failure at a holder the
-    caller may not read, and once the walk ends its failures are logged in one line where
+    nothing. A failed lookup, or a failed check or read of a namespace the walk named, fails
+    the pass; a holder whose check or read fails in the walk is left out, as one with no
+    live row in scope, so the answer does not change with a failure at a holder the caller
+    may not read, and once the walk ends its failures are logged in one line where
     diagnostics are public (`_log_unread`).
 
     Once the pass ends, the run's record takes what each namespace a hint names rests on,
