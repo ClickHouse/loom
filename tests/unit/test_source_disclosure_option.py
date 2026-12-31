@@ -365,6 +365,39 @@ def test_allowing_disclosure_over_a_row_that_does_not_decode_is_refused(
     assert steps == [FLEET] and inserted == []
 
 
+# Fails when `off` over a row of another source id, left by a removed source of the name,
+# is refused or carries that row into the source's own: the source stores no controls, so
+# the option is written over the defaults, whatever the other row holds: values this
+# build does not read, or ones it reads.
+@pytest.mark.parametrize(
+    "held",
+    [{"recording_links": 7, "disclosure": "everyone"}, {"retention_days": 30}],
+    ids=["values this build does not read", "values it reads"],
+)
+def test_off_over_a_row_of_another_source_id_is_written_over_the_defaults(
+    fake: _Store,
+    steps: list[tuple[str, str]],
+    monkeypatch: pytest.MonkeyPatch,
+    held: dict[str, Any],
+) -> None:
+    from server.knowledge.app import source_controls
+
+    inserted = _stored_row(fake, monkeypatch, {"source_id": "a-removed-source", **held})
+    write = source_controls.write_controls  # the fixture's, which logs the option alone
+    written: list[Controls] = []
+
+    async def kept(src: Any, c: Controls, **kw: Any) -> None:
+        written.append(c)
+        await write(src, c, **kw)
+
+    monkeypatch.setattr(source_controls, "write_controls", kept)
+    _send(disclosure="off")
+    assert steps == [FLEET, ("journal", "restrictive"), ("write", "off")] and inserted == []
+    # The defaults of the source's kind with the option: nothing the other row holds.
+    source_id = fake.rows[(ORG, NS, NAME)].source_id
+    assert written == [Controls(source_id, retention_scope="discussions", disclosure="off")]
+
+
 # Fails when a read of a mirrored source answers the field's default for an option its
 # controls store as `off` (a mirrored source has no governance view to fill the field
 # from), when the read names a source that is not mirrored, or when an inspect, which can

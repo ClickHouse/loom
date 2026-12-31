@@ -148,6 +148,7 @@ def test_cell_stores_without_a_router_skips_before_the_clickhouse_pair_is_create
     result = pytester.runpytest_inprocess(
         "-p", "no:randomly", "-p", "no:cacheprovider", "-o", "asyncio_mode=auto"
     )
+    assert result.ret == pytest.ExitCode.OK, result.stdout.str() + result.stderr.str()
     result.assert_outcomes(skipped=1)
     assert reached == []
 

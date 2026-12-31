@@ -39,6 +39,12 @@ def source(path: str) -> bool:
     )
 
 
+def ranked_entries(rows: list[Row], callers: list[Row]) -> list[str]:
+    """Try only conventional source entries already named by the file rankings."""
+    paths = [str(r["scope_path"]) for r in rows] + [str(r["path"]) for r in callers]
+    return list(dict.fromkeys(p for p in paths if re.fullmatch(ENTRY_FILES, p) and source(p)))[:4]
+
+
 def roots(
     declared: tuple[str, ...], files: list[Row], readers: list[Row], *, repository: str
 ) -> list[str]:
@@ -620,6 +626,72 @@ def _select_snippets(
         if len(chosen) >= limit:
             break
     return [f"{n} {chosen[n]}" for n in sorted(chosen)]
+
+
+def entry_example(test: Row, excerpts: Excerpts) -> list[str]:
+    """Keep the example only when both files yield numbered source."""
+    path = test["to_qualified_name"]
+    usage = test_calls([test], excerpts)
+    entry = _snippets(excerpts.get(path, {}), usage, 3)
+    example = _example(excerpts.get(test["path"], {}), usage)[:3]
+    if not entry or len(example) < 3 or not _same_test(example, excerpts[test["path"]]):
+        return []
+    return [
+        "## Entry candidate and importing test (indexed source)",
+        f"- {_label(path)}",
+        *(f"  {_label(line)}" for line in entry),
+        f"- {_label(test['path'])} (indexed import of {_label(path)})",
+        *(f"  {_label(line)}" for line in example),
+    ]
+
+
+_QUOTED = r"""(?:'[^'\\]*'|"[^"\\]*")"""
+_CALLBACK = re.compile(
+    rf"(it|test|describe)\s*\(\s*{_QUOTED}\s*,\s*(?:async\s+)?(?:\(\s*\)\s*=>|function\s*\(\s*\))\s*\{{"
+)
+_IMPORT = re.compile(rf"import\s+(?:[\w$*,{{}} \t]+?\s+from\s+)?{_QUOTED}\s*;?")
+
+
+def _test_prefix(line: str) -> bool:
+    """Accept only an unbroken preamble of imports, comments and plain suites."""
+    if len(line.splitlines()) > 1:
+        return False
+    if not line or line.startswith("//"):
+        return True
+    if line.startswith("/*"):
+        return line.find("*/", 2) == len(line) - 2
+    return bool(
+        _IMPORT.fullmatch(line) or (line.startswith("describe") and _CALLBACK.fullmatch(line))
+    )
+
+
+def _same_test(example: list[str], source: dict[int, str]) -> bool:
+    # The longer tour can skip lines. A three-line illustration has no room to
+    # explain a gap that could hide the end of the test or a second callback.
+    first, _, header = example[0].partition(" ")
+    callback = _CALLBACK.fullmatch(header)
+    if not callback or callback[1] == "describe" or len(header.splitlines()) > 1:
+        return False
+    # A test inside a skipped suite or a string can have an intact title and
+    # assertions. Skip the example if the enclosing lines are missing or unclear.
+    start = int(first)
+    if start > 120:
+        return False
+    for n in range(1, start):
+        raw = source.get(n)
+        if raw is None or len(raw) > _SOURCE_LINE_LIMIT or not _test_prefix(raw.strip()):
+            return False
+    for number, line in enumerate(example[1:], start + 1):
+        label, _, text = line.partition(" ")
+        if label != str(number) or len(text.splitlines()) > 1:
+            return False
+        if re.search(r"[{}`]|/\*|\\$", text):
+            return False
+        if re.match(
+            r"^(?:it|test|describe|before|after|beforeEach|afterEach|beforeAll|afterAll)\b", text
+        ):
+            return False
+    return True
 
 
 def _example(source: dict[int, str], usage: Counter[str]) -> list[str]:

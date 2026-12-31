@@ -7629,12 +7629,12 @@ async def test_only_current_links_into_readable_code_are_named(served, monkeypat
 @pytest.mark.asyncio
 async def test_memory_get_serves_a_links_lines_and_what_it_was_written_as(monkeypatch) -> None:
     head = _row("m")
-    stamp = {"memory_id": "m", "inputs_hash": _inputs(head)}
+    stamp = {"namespace": head["namespace"], "memory_id": "m", "inputs_hash": _inputs(head)}
     rows = [
         _full(_moved_link() | stamp),
         _full(_moved_link(state="missing", path="src/gone.py") | stamp),
         _full(_moved_link(code_namespace="code-secret", path="src/z.py") | stamp),
-        _full(_moved_link(path="src/stale.py") | {"memory_id": "m", "inputs_hash": "older"}),
+        _full(_moved_link(path="src/stale.py") | stamp | {"inputs_hash": "older"}),
     ]
 
     async def for_memories(org, ids):

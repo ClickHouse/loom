@@ -17,6 +17,8 @@
 
 import os from "node:os";
 import { redactHead } from "./loom-client.mjs";
+import { recordingHead } from "./recording.mjs";
+import { parseSwitch } from "./session-switches.mjs";
 import { readCursor, readPrivateFile, sessionStatePath, writePrivateFile } from "./tmp-state.mjs";
 
 export const JOURNAL_MAX_CHARS = 8000;
@@ -33,7 +35,9 @@ export function journalCursorPath(sessionId, dir = os.tmpdir()) {
 /** One journal row from a role + text, or null when there is nothing to keep. */
 export function journalRow(role, content, at = new Date().toISOString()) {
   // Redact before the cut, so a clipped secret cannot slip past its pattern.
-  const text = redactHead(content, JOURNAL_MAX_CHARS).trim();
+  // Keep recording switches intact until keptTurns has applied them.
+  const head = role === "user" && parseSwitch(content).kind ? redactHead : recordingHead;
+  const text = head(content, JOURNAL_MAX_CHARS).trim();
   if (!text) return null;
   const r = role === "assistant" ? "assistant" : "user";
   return { role: r, content: text.length > JOURNAL_MAX_CHARS ? text.slice(0, JOURNAL_MAX_CHARS) : text, at };
