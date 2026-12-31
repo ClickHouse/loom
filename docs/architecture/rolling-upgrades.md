@@ -30981,7 +30981,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       (`tests/integration/test_pg_delivery_barrier.py`); the mixed-version gate does not
       check this rule.
 
-1178. **`cost.summary` joins a call's compute by the call tag the server minted for it**
+1179. **`cost.summary` joins a call's compute by the call tag the server minted for it**
       (migration 544: `call_tag` on `loom.agent_events` and
       `loom.agent_events_private`, a `UUID` that reads the zero UUID where no tag was
       written; no wire field): N mints a call tag of 128 random bits for each call and
