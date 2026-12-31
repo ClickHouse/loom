@@ -12904,6 +12904,11 @@ which no decision is mined; and `deleted_reason`, the first that holds:
 | `copy_expired`   | Its source's connection expired or lost access.          | `knowledge.restore`; the source's next sync may delete it again.                                 |
 | `""`             | Nothing read says why.                                   | `knowledge.restore`.                                                                             |
 
+A document deleted in the namespace and one deleted at the same address in its derived
+shadow are two rows, and each reads the delete or move of its own deletion: the move of
+one never reads as the other's. The shadow's row of a document a declassification moved
+into the namespace reads `moved`, with `moved_to` the namespace itself.
+
 `loom docs deleted [PREFIX]` prints the list, one line per document with why it was
 deleted and what a restore brings back, then the `loom call knowledge.restore` command
 that restores it, the `loom call knowledge.source.exclude` command that lets an excluded

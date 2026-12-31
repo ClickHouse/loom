@@ -1,6 +1,8 @@
-"""The removal-events statement on clickhouse-local over `loom.audit_log`: each address's
-move row, else its newest delete row, that counts for its tombstone, a move counted only by
-its own row, written where the documents went, which names where they went."""
+"""The removal-events statement on clickhouse-local over `loom.audit_log`: each deleted
+row's move row, else the newest delete row of its address, that counts for its tombstone, a
+move counted only by its own row, written where the documents went, which names where they
+went, and only for the row under the name it came from, the namespace or its derived
+shadow."""
 
 from __future__ import annotations
 
@@ -112,14 +114,50 @@ _ROWS = [
         {"from_namespace": "team", "source_uris": ["s.md", "e.md"]},
         "human:bo",
     ),
+    # A declassification moved the derived shadow's row of x.md into the namespace, where a
+    # person deleted it ten minutes later.
+    _row(
+        "2030-01-01 02:00:00",
+        "knowledge.move",
+        "team",
+        {"from_namespace": "team~derived", "source_uris": ["x.md"]},
+        "human:cy",
+    ),
+    _row("2030-01-01 02:10:00", "knowledge.delete", "team", {"source_uri": "x.md"}, "human:ana"),
+    # The namespace's row of y.md moved; ten minutes later a person deleted the shadow's
+    # row a labelled write stored at the address since.
+    _row(
+        "2030-01-01 02:20:00",
+        "knowledge.move",
+        "col-q3",
+        {"from_namespace": "team", "source_uris": ["y.md"]},
+        "human:bo",
+    ),
+    _row("2030-01-01 02:30:00", "knowledge.delete", "team", {"source_uri": "y.md"}, "human:ana"),
 ]
 _T = datetime(2030, 1, 1, tzinfo=UTC)
 _MOVED = ("knowledge.move", "human:bo", "col-q3")
 
 
 def _events(deleted_at: dict[str, datetime]) -> dict[str, tuple[str, str, str]]:
+    """The events of the namespace's rows deleted at `deleted_at`, by address."""
+    return {
+        uri: event
+        for (name, uri), event in _row_events(
+            {("team", u): t for u, t in deleted_at.items()}
+        ).items()
+        if name == "team"
+    }
+
+
+def _row_events(
+    deleted_at: dict[tuple[str, str], datetime],
+) -> dict[tuple[str, str], tuple[str, str, str]]:
     rows = asyncio.run(deletions.removal_events("acme", "team", deleted_at, ch=LocalCH(*_ROWS)))
-    return {r["source_uri"]: (r["event_type"], r["actor"], r["moved_to"]) for r in rows}
+    return {
+        (r["doc_namespace"], r["source_uri"]): (r["event_type"], r["actor"], r["moved_to"])
+        for r in rows
+    }
 
 
 def test_a_move_counts_only_by_its_own_row_and_names_where_it_went() -> None:
@@ -217,3 +255,26 @@ def test_the_restores_move_read_answers_as_the_removal_events() -> None:
         asyncio.run(deletions.moved_to("acme", "team", "m.md", _T + minute, ch=LocalCH(*_ROWS)))
         == "col-q3"
     )
+
+
+def test_each_row_at_an_address_reads_its_own_tombstones_event_and_only_its_own_move() -> None:
+    """Fails when the events are read by address over the namespace's row and its derived
+    shadow's: one tombstone then picks one event for both, and a move of one row reads as
+    the other's. A delete's row, written in the namespace, counts for either."""
+    shadow = "team~derived"
+    at = {
+        (shadow, "x.md"): _T + timedelta(hours=2),
+        ("team", "x.md"): _T + timedelta(hours=2, minutes=10),
+        ("team", "y.md"): _T + timedelta(hours=2, minutes=20),
+        (shadow, "y.md"): _T + timedelta(hours=2, minutes=30),
+    }
+    assert _row_events(at) == {
+        (shadow, "x.md"): ("knowledge.move", "human:cy", "team"),
+        ("team", "x.md"): ("knowledge.delete", "human:ana", ""),
+        ("team", "y.md"): _MOVED,
+        (shadow, "y.md"): ("knowledge.delete", "human:ana", ""),
+    }
+    # The shadow's move, at the namespace's row's tombstone, is not the namespace's row's.
+    assert _events({"x.md": _T + timedelta(hours=2)}) == {
+        "x.md": ("knowledge.delete", "human:ana", "")
+    }

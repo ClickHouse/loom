@@ -4198,8 +4198,8 @@ async def _review_queue(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _deleted_documents(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The reads of a page of deleted documents (`knowledge.list deleted_only`): the
-    page, with and without a cursor and prefixes, then the removal events of its
-    addresses and the retirement rows of its sources; and the move row `knowledge.restore`
+    page, with and without a cursor and prefixes, then the removal events of its rows
+    under the namespace and its derived shadow and the retirement rows of its sources; and the move row `knowledge.restore`
     reads for one deleted address."""
     from server.knowledge.store import deletions, documents
 
@@ -4214,7 +4214,9 @@ async def _deleted_documents(ch: RecordingCH, c: dict[str, Any]) -> None:
         limit=51,
         ch=ch,
     )
-    await deletions.removal_events(ORG, NS, {"a.md": since, "b.md": since}, ch=ch)
+    await deletions.removal_events(
+        ORG, NS, {(NS, "a.md"): since, (shadow_of(NS), "b.md"): since}, ch=ch
+    )
     await deletions.retirements(
         ORG, NS, ["drive"], since=since, until=_dt.datetime(2026, 2, 1), ch=ch
     )

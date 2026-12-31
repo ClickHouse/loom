@@ -30309,6 +30309,24 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_decision_counts_served_rows.py` checks N's side; the mixed-version
       gate does not check this rule.
 
+1159. **Each row of `knowledge.list` with `deleted_only` reads the removal of its own
+      deletion** (no migration, no setting, no stored form, no wire field;
+      `deletions.removal_events` keyed by each row's namespace and address). For a
+      document deleted in the namespace and one deleted at the same address in its derived
+      shadow, N reads each row's move row, else the newest delete row of the address, for
+      that row's own tombstone, and a move's own row only for the row under the name it
+      names in `from_namespace`: the shadow's row of a document a declassification moved
+      into the namespace answers `moved`, with `moved_to` the namespace. N-1 reads one
+      event for the address, at the older of the two tombstones, for both rows, and no move
+      whose own row names the shadow: a person's delete of one row can read as the other's
+      move, with that move's `moved_to` and `deleted_by` and, for the namespace's row, no
+      restorable decision, and the declassified shadow's row answers the address's delete.
+      While both serve, a row's `deleted_reason`, `deleted_by`, `moved_to` and restorable
+      counts follow the build that served the request; the decision cascade reads its
+      causes for the namespace's rows alone, the same on both. A rollback needs no step.
+      `tests/unit/test_knowledge_list_deleted.py` and `tests/unit/test_removal_events_sql.py`
+      check N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

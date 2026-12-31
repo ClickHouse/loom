@@ -4,6 +4,7 @@ brings back, a privacy removal left out, and its cursor, over fakes of every rea
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -27,9 +28,12 @@ from server.knowledge.store import sources as source_store
 from server.memory.app import decision_lineage
 from server.memory.app.decision_lineage import RestorableCounts
 from server.observability import degradations
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
 NOW = datetime.now(UTC).replace(microsecond=0)
 AT = (NOW - timedelta(days=2)).replace(tzinfo=None)
+# The removal events as the server reads them, kept before a world fakes them.
+_READ_EVENTS = document_state.removal_events
 
 
 def doc(
@@ -39,9 +43,10 @@ def doc(
     tags: tuple[str, ...] = (),
     doc_id: str = "",
     source_class: str = "",
+    namespace: str = "eng",
 ) -> dict[str, Any]:
     return {
-        "namespace": "eng",
+        "namespace": namespace,
         "source_uri": uri,
         "title": uri.removesuffix(".md"),
         "source_class": source_class,
@@ -97,7 +102,7 @@ class _World:
             return {u: self.counts[u] for u in deleted if u in self.counts}
 
         async def events(org: str, ns: str, deleted_at: Any) -> Any:
-            return {u: self.events[u] for u in deleted_at if u in self.events}
+            return {k: self.events[k[1]] for k in deleted_at if k[1] in self.events}
 
         async def list_sources(org: str, ns: str, **kw: Any) -> list[Any]:
             return list(self.sources)
@@ -387,3 +392,134 @@ async def test_an_unread_retention_answers_without_the_warning_and_says_so(
         [row] = (await world.page()).rows
     assert (row["past_retention"], row["retention_days"]) == (False, 0)
     assert notes == ["knowledge.list: retention_unread (RuntimeError)"]
+
+
+def _audit(
+    at: datetime, event_type: str, namespace: str, subject: dict[str, Any], actor: str
+) -> str:
+    """A row of `loom.audit_log` in the org `acme`."""
+    ts = at.strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+    return (
+        "INSERT INTO loom.audit_log (ts, event_type, org, namespace, actor, subject) VALUES "
+        f"('{ts}', '{event_type}', 'acme', '{namespace}', '{actor}', '{json.dumps(subject)}')"
+    )
+
+
+def _logged(monkeypatch: pytest.MonkeyPatch, *rows: str) -> None:
+    """The removal events read by the server's statement over `rows`, the whole audit log."""
+    local = LocalCH(ddl("audit_log"), *rows)
+    monkeypatch.setattr(document_state, "removal_events", _READ_EVENTS)
+    monkeypatch.setattr(deletions, "_default_client", lambda: local)
+
+
+_SQL = pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+_MS = timedelta(milliseconds=300)
+
+
+def _why(rows: list[dict[str, Any]]) -> dict[str, tuple[str, str, str, int]]:
+    """namespace -> the row's reason, who deleted it, where it went and its restorable
+    decisions, for a page of one address."""
+    return {
+        r["namespace"]: (
+            r["deleted_reason"],
+            r["deleted_by"],
+            r["moved_to"],
+            r["decisions_restorable"],
+        )
+        for r in rows
+    }
+
+
+@_SQL
+async def test_the_targets_row_and_the_shadows_row_each_read_their_own_removal(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the removal events are read by address over the namespace's row and its
+    derived shadow's: the older tombstone picks one event for both, so the shadow's row, a
+    labelled document a person deleted ten minutes after the namespace's document at its
+    address moved, reads as moved, by the mover, to where the other document went."""
+    later = AT + timedelta(minutes=10)
+    world.rows = [doc("q4.md"), doc("q4.md", namespace="eng~derived", at=later)]
+    world.readable = {"col-q3"}
+    _logged(
+        monkeypatch,
+        _audit(
+            AT + _MS,
+            "knowledge.move",
+            "col-q3",
+            {"from_namespace": "eng", "source_uris": ["q4.md"]},
+            "human:bo",
+        ),
+        _audit(later, "knowledge.delete", "eng", {"source_uri": "q4.md"}, "human:ana"),
+    )
+    assert _why((await world.page()).rows) == {
+        "eng": ("moved", "human:bo", "col-q3", 0),
+        "eng~derived": ("person", "human:ana", "", 0),
+    }
+
+
+@_SQL
+async def test_a_shadow_rows_move_is_its_own_and_leaves_the_targets_row_as_it_is(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the derived shadow's row never reads its own move, or reads it by
+    address: a declassification moved the shadow's document into the namespace, where a
+    person deleted it ten minutes later. The shadow's row then reads as deleted by that
+    person, not moved; read by address, the namespace's row would read as moved too, with
+    no decision to restore."""
+    later = AT + timedelta(minutes=10)
+    world.rows = [doc("plan.md", namespace="eng~derived"), doc("plan.md", at=later)]
+    world.counts = {
+        "plan.md": RestorableCounts(
+            retired=4, restorable=3, until=NOW + timedelta(days=12), ids=("m1",)
+        )
+    }
+    _logged(
+        monkeypatch,
+        _audit(
+            AT + _MS,
+            "knowledge.move",
+            "eng",
+            {"from_namespace": "eng~derived", "source_uris": ["plan.md"]},
+            "human:cy",
+        ),
+        _audit(later, "knowledge.delete", "eng", {"source_uri": "plan.md"}, "human:ana"),
+    )
+    assert _why((await world.page()).rows) == {
+        "eng": ("person", "human:ana", "", 3),
+        "eng~derived": ("moved", "human:cy", "eng", 0),
+    }
+
+
+@_SQL
+async def test_a_shadow_row_the_caller_is_not_served_tells_nothing_of_its_removal(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the derived shadow's moves are read for every address of a page that
+    holds a shadow row: the namespace's row then reads the move of the shadow's row at its
+    address, which the caller is not served, as its own."""
+    later = AT + timedelta(minutes=10)
+    world.rows = [doc("plan.md", at=later), doc("notes.md", namespace="eng~derived")]
+    world.counts = {
+        "plan.md": RestorableCounts(
+            retired=4, restorable=3, until=NOW + timedelta(days=12), ids=("m1",)
+        )
+    }
+    _logged(
+        monkeypatch,
+        _audit(later, "knowledge.delete", "eng", {"source_uri": "plan.md"}, "human:ana"),
+        # the move of the shadow's row at plan.md, which the caller is not served
+        _audit(
+            later + _MS,
+            "knowledge.move",
+            "eng",
+            {"from_namespace": "eng~derived", "source_uris": ["plan.md"]},
+            "human:cy",
+        ),
+        _audit(AT, "knowledge.delete", "eng", {"source_uri": "notes.md"}, "human:ana"),
+    )
+    rows = {(r["namespace"], r["source_uri"]): r for r in (await world.page()).rows}
+    assert _why([rows["eng", "plan.md"]]) == {"eng": ("person", "human:ana", "", 3)}
+    assert _why([rows["eng~derived", "notes.md"]]) == {
+        "eng~derived": ("person", "human:ana", "", 0)
+    }

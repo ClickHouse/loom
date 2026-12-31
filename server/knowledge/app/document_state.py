@@ -1,7 +1,7 @@
 """The state of a namespace's documents by address: what a reader that holds a stored
 reference to a document compares it with. `head_states` answers shared documents alone,
 `head_facts` every owner's, `stored_at` the address hashes whose live head the label
-condition keeps, and `removal_events` how an address last left. No text is read."""
+condition keeps, and `removal_events` how a deleted row last left. No text is read."""
 
 from __future__ import annotations
 
@@ -142,17 +142,18 @@ class RemovalEvent(NamedTuple):
 
 
 async def removal_events(
-    org: str, namespace: str, deleted_at: Mapping[str, datetime]
-) -> dict[str, RemovalEvent]:
-    """The move, else the newest delete or bulk delete, of each address that counts for
-    its tombstone at `deleted_at[address]` (`deletions.removal_events`): the source
-    namespace's rows, and each move's own row, written where the documents went, that
-    names this namespace as where they came from. An address with none is absent."""
+    org: str, namespace: str, deleted_at: Mapping[tuple[str, str], datetime]
+) -> dict[tuple[str, str], RemovalEvent]:
+    """The move, else the newest delete or bulk delete, that counts for each deleted row's
+    tombstone at `deleted_at[(name, address)]`, `name` being `namespace` or its derived
+    shadow (`deletions.removal_events`): the delete rows of `namespace`, which tell of the
+    address under both names, and each move's own row, written where the documents went,
+    that names `name` as where they came from. A row with none is absent."""
     from server.knowledge.store import deletions
 
     rows = await deletions.removal_events(org, namespace, deleted_at)
     return {
-        str(r["source_uri"]): RemovalEvent(
+        (str(r["doc_namespace"]), str(r["source_uri"])): RemovalEvent(
             str(r["event_type"]), str(r["actor"]), as_aware_utc(r["ts"]), str(r["moved_to"])
         )
         for r in rows

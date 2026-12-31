@@ -5,9 +5,9 @@ document").
 
 A document removed for privacy is left out: its privacy record of that very `doc_id` says
 it is deleted for good. The reason comes from what the page reads (`deleted_reasons`):
-the address's move row, else its newest delete row, and for a page with source copies
-the active sources, their exclusion lists as they stand and the source retirement
-rows."""
+the row's move row, else the newest delete row of its address, each read for the row's
+own tombstone, and for a page with source copies the active sources, their exclusion
+lists as they stand and the source retirement rows."""
 
 from __future__ import annotations
 
@@ -68,11 +68,11 @@ _SOURCE: str = "source:"
 
 
 class _Why(NamedTuple):
-    """What the page read about how its documents left: each address's counting event,
-    the active sources, the address each active source's exclusion list names, and the
-    retirement rows of the page's sources."""
+    """What the page read about how its documents left: each row's counting event, by its
+    namespace and address, the active sources, the address each active source's exclusion
+    list names, and the retirement rows of the page's sources."""
 
-    events: Mapping[str, RemovalEvent]
+    events: Mapping[tuple[str, str], RemovalEvent]
     active: frozenset[str]
     listed: Mapping[str, str]  # address -> the active source whose list names it
     retirements: Sequence[Retirement]
@@ -133,20 +133,25 @@ async def list_deleted(input: KnowledgeListInput) -> KnowledgeListOutput:
     return output
 
 
+def _key(row: Mapping[str, Any]) -> tuple[str, str]:
+    """A deleted row's key: the address under the namespace or its derived shadow."""
+    return row["namespace"], row["source_uri"]
+
+
 def _sources(row: Mapping[str, Any]) -> list[str]:
     """The row's source names, sorted, so the first is stable."""
     return sorted(t.removeprefix(_SOURCE) for t in source_tags(list(row["tags"])))
 
 
 async def _why(org: str, ns: str, rows: Sequence[dict[str, Any]]) -> _Why:
-    """The reads behind each row's reason: one events read; for a page with source copies
-    one sources read and one exclusion-lists read, and one retirement read when a copy
-    has no event of its own."""
+    """The reads behind each row's reason: one events read, keyed by each row's namespace
+    and address, so the namespace's row and its derived shadow's at one address each read
+    the event of their own tombstone and only their own move; for a page with source
+    copies one sources read and one exclusion-lists read, and one retirement read when a
+    copy has no event of its own."""
     if not rows:
         return _Why({}, frozenset(), {}, (), {})
-    events = await document_state.removal_events(
-        org, ns, {r["source_uri"]: r["deleted_at"] for r in rows}
-    )
+    events = await document_state.removal_events(org, ns, {_key(r): r["deleted_at"] for r in rows})
     copies = [r for r in rows if _sources(r)]
     if not copies:
         return _Why(events, frozenset(), {}, (), {})
@@ -164,7 +169,7 @@ async def _why(org: str, ns: str, rows: Sequence[dict[str, Any]]) -> _Why:
             continue  # an unreadable list names no address
         for entry in entries:
             listed.setdefault(entry.source_uri, name)
-    silent = [r for r in copies if r["source_uri"] not in events]
+    silent = [r for r in copies if _key(r) not in events]
     retirements: list[Retirement] = []
     if silent:
         rows_read = await deletions.retirements(
@@ -243,7 +248,7 @@ def _entry(
 ) -> _KnowledgeListEntry:
     uri = r["source_uri"]
     sources = _sources(r)
-    event = why.events.get(uri)
+    event = why.events.get(_key(r))
     retirement = (
         matched_retirement(why.retirements, sources, r["deleted_at"]) if event is None else None
     )

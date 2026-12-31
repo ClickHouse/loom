@@ -84,13 +84,13 @@ class _World:
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.events: dict[str, RemovalEvent] = {}
-        self.event_reads: list[tuple[str, dict[str, datetime]]] = []
+        self.event_reads: list[tuple[str, dict[tuple[str, str], datetime]]] = []
         self.retention_days = 0
         self.postgres = False
 
         async def removal_events(org: str, ns: str, deleted_at: Any) -> Any:
             self.event_reads.append((ns, dict(deleted_at)))
-            return {u: self.events[u] for u in deleted_at if u in self.events}
+            return {k: self.events[k[1]] for k in deleted_at if k[1] in self.events}
 
         async def retention(org: str, ns: str) -> int:
             return self.retention_days
