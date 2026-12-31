@@ -9,7 +9,13 @@ from collections import Counter
 from typing import Any, NamedTuple
 
 from server.code.domain.draft_doc import code
-from server.code.domain.extract import bounded_parse, lang_go, lang_python, py_layouts
+from server.code.domain.extract import (
+    bounded_parse,
+    edges_treesitter,
+    lang_go,
+    lang_python,
+    py_layouts,
+)
 from server.code.domain.index.package_entries import is_ci_or_docs_path
 from server.code.domain.index.test_conventions import is_test_unit_path
 from server.code.domain.index.test_gate import is_test_named, is_test_path
@@ -53,6 +59,20 @@ def manifest_texts(names: list[str], sources: Excerpts) -> dict[str, str]:
     }
 
 
+def go_roots_pattern(manifests: dict[str, str]) -> str:
+    """Narrow a saturated global listing to the module roots."""
+    roots = dict.fromkeys(
+        f"{directory}/" if directory else "" for _, directory in lang_go.go_module_index(manifests)
+    )
+    if not roots:
+        return ""
+    return "^(?:" + "|".join(re.escape(r) for r in roots if len(r) <= 512) + r")[^/]+\.go$"
+
+
+def eligible_entry(path: str) -> bool:
+    return production(path) and not (path.endswith(".go") and "internal" in path.split("/"))
+
+
 def go_paths(manifests: dict[str, str], paths: list[str]) -> list[str]:
     """Start with commands and module roots, including modules in a workspace."""
     index = lang_go.go_module_index(manifests)
@@ -61,8 +81,7 @@ def go_paths(manifests: dict[str, str], paths: list[str]) -> list[str]:
         p
         for p in paths
         if p.endswith(".go")
-        and production(p)
-        and "internal" not in p.split("/")
+        and eligible_entry(p)
         and any(not root or p.startswith(root + "/") for root in roots)
     ]
     leads, unresolved = lang_go.go_resolve_imports_indexed(
@@ -483,7 +502,10 @@ def _go_body(
         while pending:
             node, inside = pending.pop()
             inside = inside or node.type == "func_literal"
-            if node.type == "call_expression" and lang_go.go_callee(node, data)[0] == callee:
+            if (
+                edges_treesitter._is_call(node, "call_expression", "go")
+                and edges_treesitter._call_name(node, data) == callee
+            ):
                 # The synthetic package clause occupies row zero.
                 (nested if inside else direct).add(start + node.start_point.row - 1)
             pending.extend((child, inside) for child in node.named_children)

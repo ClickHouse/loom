@@ -317,8 +317,13 @@ async def _go_entries(
     sources = await _source(repo, org, ns, model, names)
     manifests = package.manifest_texts(names, sources)
     if ranked is None:
-        files, _ = await repo.list_files(org, ns, glob_re=r"\.go$", limit=400)
+        files, total = await repo.list_files(org, ns, glob_re=r"\.go$", limit=400)
         paths = [r["path"] for r in files]
+        if total > len(files) and (roots := package.go_roots_pattern(manifests)):
+            # Generated and test files can fill the global page before the first module.
+            local, _ = await repo.list_files(org, ns, glob_re=roots, limit=100)
+            mains = await repo.live_paths_named(org, ns, "main.go", limit=48)
+            paths = list(dict.fromkeys([*mains, *(r["path"] for r in local), *paths]))
     else:
         live = await repo.live_paths_present(org, ns, ranked)
         paths = [p for p in ranked if p in live]

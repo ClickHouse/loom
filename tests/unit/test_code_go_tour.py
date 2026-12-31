@@ -330,3 +330,38 @@ async def test_go_requires_a_test_function_instead_of_a_suite_or_helper(
         'package dispatch\nimport "testing"\n' + f"func {name}({argument}) {{ Send() }}"
     )
     assert (repo.go_test in await repo.render()) == test
+
+
+@pytest.mark.parametrize("counted", [False, True])
+@pytest.mark.parametrize("call", ["(Send)()", "Send[int](nil)"])
+async def test_go_callable_forms_follow_the_extractor(counted: bool, call: str) -> None:
+    repo = _Go(counted=counted)
+    prefix = 'package dispatch\nimport "testing"\nfunc TestDelivery(t *testing.T) { '
+    repo.files[repo.go_test] = prefix + call + " }"
+    assert "TestDelivery" in await repo.render()
+    repo.files[repo.go_test] = prefix + "_ = func() { " + call + " }; other.Send() }"
+    assert "TestDelivery" not in await repo.render()
+
+
+@pytest.mark.parametrize("command", [False, True])
+async def test_go_entries_survive_a_page_of_generated_code(command: bool) -> None:
+    class Large(_Go):
+        async def list_files(
+            self, org: str, ns: str, **kw: Any
+        ) -> tuple[list[dict[str, Any]], int]:
+            if kw["glob_re"] == r"\.go$":
+                return [{"path": f"generated/{i}.pb.go"} for i in range(400)], 500
+            return await super().list_files(org, ns, **kw)
+
+    assert "TestDelivery" in await Large(command=command).render()
+
+
+def test_ranked_python_candidate_survives_go_hubs() -> None:
+    from server.code.domain.orientation import ranked_entries
+
+    rows = [{"scope_path": f"internal/{n}.go"} for n in range(24)]
+    rows.extend({"scope_path": f"lib/{n}.go"} for n in range(24))
+    result = ranked_entries(rows, [{"path": "parcel/cli.py"}])
+    assert "parcel/cli.py" in result
+    assert "internal/0.go" not in result
+    assert len(result) == 25
