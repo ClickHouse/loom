@@ -225,6 +225,72 @@ describe("the token form", () => {
     expect(request.namespaces).not.toContain("*");
   });
 
+  it("clears the old save hint after switching to capture", async () => {
+    vi.mocked(registerNamespace).mockResolvedValueOnce({
+      registered: true,
+      created: true,
+      namespace: "weekly-review",
+      updated_at: "",
+    });
+    render(<Setup />);
+    await userEvent.click(await screen.findByRole("radio", { name: "Standard token" }, WAIT));
+    await userEvent.click(screen.getByRole("radio", { name: "Only what you choose" }));
+    await userEvent.click(await screen.findByRole("checkbox", { name: "Read ns-a" }, WAIT));
+    await userEvent.click(screen.getByRole("checkbox", { name: "Read ns-b" }));
+    await pickOption(/Saves memories to/, /^ns-b$/);
+    vi.mocked(listMine).mockResolvedValueOnce([row("ns-a", { role: "writer" }), row("weekly-review")]);
+    await createNamespaceNamed("weekly-review");
+    const old = "Saves to ns-a now: ns-b is no longer ticked.";
+    expect(await screen.findByText(old, undefined, WAIT)).toHaveAttribute("aria-live", "polite");
+    await userEvent.click(screen.getByRole("radio", { name: "Codex capture" }));
+    expect(savesTo()).toHaveTextContent("weekly-review");
+    expect(savesTo()).not.toHaveAccessibleDescription(old);
+    expect(screen.queryByText(old)).toBeNull();
+    expect(await create()).toMatchObject({
+      namespaces: [{ namespace: "weekly-review", role: "writer" }],
+      saves_to: "weekly-review",
+      capture_origin: "codex",
+    });
+  });
+
+  it("keeps claim-only names out of the everything summary without dropping pending joins", async () => {
+    vi.mocked(listMine).mockResolvedValue([
+      row("ns-a"),
+      row("pending-team", { status: "pending" }),
+      row("token-only", { role: "jwt", token_role: "admin" }),
+      row("claim-repo", { kind: "code", role: "jwt", token_role: "viewer" }),
+    ]);
+    render(<Setup />);
+    const scope = await screen.findByTestId("token-read-scope", undefined, WAIT);
+    expect(await within(scope).findByText("ns-a", undefined, WAIT)).toBeVisible();
+    expect(scope).not.toHaveTextContent("token-only");
+    expect(scope).not.toHaveTextContent("claim-repo");
+    expect(scope).toHaveTextContent("Awaiting approval: pending-team.");
+    expect((await create()).namespaces).toEqual(["ns-a", "*"]);
+  });
+
+  it("uses the grant when the optional status is absent during a refresh", async () => {
+    vi.mocked(registerNamespace).mockResolvedValueOnce({
+      registered: true,
+      created: true,
+      namespace: "weekly-review",
+      updated_at: "",
+    });
+    render(<Setup />);
+    await userEvent.click(await screen.findByRole("radio", { name: "Standard token" }, WAIT));
+    vi.mocked(listMine).mockResolvedValueOnce([...ROWS, row("weekly-review", { status: undefined })]);
+    await createNamespaceNamed("weekly-review");
+    await waitFor(() => expect(listMine).toHaveBeenCalledTimes(2), WAIT);
+    expect(screen.queryByRole("button", { name: "Retry loading namespaces" })).toBeNull();
+    await userEvent.click(screen.getByRole("radio", { name: "Codex capture" }));
+    expect(screen.getByRole("checkbox", { name: "Read weekly-review" })).toBeChecked();
+    expect(await create()).toMatchObject({
+      namespaces: [{ namespace: "weekly-review", role: "writer" }],
+      saves_to: "weekly-review",
+      capture_origin: "codex",
+    });
+  });
+
   it("a namespace still awaiting approval is named as readable once approved", async () => {
     vi.mocked(listMine).mockResolvedValue([...ROWS, row("ns-asked", { status: "pending" })]);
     render(<Setup />);

@@ -110,11 +110,11 @@ function writableWhenNamed(ns: string, mine: readonly MyNamespaceEntry[] | null)
 
 // A name in the caller's token alone cannot be delegated.
 function isTokenGrant(entry: MyNamespaceEntry): entry is MyNamespaceEntry & { role: GrantRole } {
-  return entry.status === "active" && isGrantRole(entry.role);
+  return (entry.status === undefined || entry.status === "active") && isGrantRole(entry.role);
 }
 
 function captureGrant(entry: MyNamespaceEntry, rows: MyNamespaceEntry[]): boolean {
-  return entry.role === "admin" && entry.status === "active" && canSaveIn(entry.namespace, rows);
+  return isTokenGrant(entry) && entry.role === "admin" && canSaveIn(entry.namespace, rows);
 }
 
 /** What the token reads: everything you belong to, or only what is ticked. */
@@ -884,7 +884,7 @@ function TokenForm({
   const scope = useMemo(
     () =>
       everythingScope(
-        rows,
+        rows?.filter((entry) => entry.status === "pending" || isTokenGrant(entry)) ?? null,
         Object.entries(repoInfo).map(([namespace, f]) => ({ namespace, ...f })),
       ),
     [rows, repoInfo],
@@ -1091,6 +1091,8 @@ function TokenForm({
         value={type}
         onChange={(value) => {
           setType(value);
+          setMoved("");
+          setPickNote("");
           captureRequested.current = isCapture(value);
           if (isCapture(value)) {
             setReach("listed");
