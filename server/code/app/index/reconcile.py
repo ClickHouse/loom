@@ -677,9 +677,10 @@ async def _heal_rounds(
 def _close_round(out: HealResult, head: str, reads: Any, batch: list[str]) -> None:
     if reads.unwritten:
         out.errors += 1
-        # a refused file's retire may be among the dropped writes, so none of the round's
-        # paths is recorded as refused (`backfill_missing`): the next measure sends each
-        # again
+        # No file row of the round lands behind the lost write (`RoundReads.flush`), so a
+        # path whose rows were dropped keeps an older file row or none and the next
+        # measure sends it again. A refused file's retire may be among those rows, so
+        # none of the round's paths is recorded as refused (`backfill_missing`).
         cut = set(batch)
         out.skipped_paths = [p for p in out.skipped_paths if p not in cut]
         logger.warning(

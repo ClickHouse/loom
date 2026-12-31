@@ -310,6 +310,78 @@ async def test_a_round_names_the_error_of_a_write_a_step_swallowed() -> None:
     landed.check_landed()
 
 
+# -- a file row lands behind its path's other rows --------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_file_row_is_written_behind_the_rows_buffered_before_it() -> None:
+    """a.py's file row is buffered before b.py's edge row. Fails when the flush writes the
+    file row first: the edge INSERT then fails behind a file row that already landed."""
+    repo = _TimesOutOnce()
+    reads = RoundReads(repo, "o", "n")
+    await reads.insert_rows("code_files", [{"path": "a.py"}])
+    await reads.insert_rows("code_edges", [{"path": "b.py"}])
+    with pytest.raises(TimeoutError):
+        await reads.flush()
+    assert repo.written == []
+    assert reads.unwritten == {"code_edges": 1, "code_files": 1}
+
+
+@pytest.mark.asyncio
+async def test_no_file_row_is_written_once_a_flush_of_the_round_lost_rows() -> None:
+    """A best-effort step swallows a flush that dropped a.py's edge row. b.py's rows flush
+    next: its symbol row lands and its file row does not, since a landed file row tells the
+    reconcile the path is indexed. Fails when b.py's file row is written."""
+    repo = _TimesOutOnce()
+    reads = RoundReads(repo, "o", "n")
+    await reads.insert_rows("code_edges", [{"path": "a.py"}])
+    with pytest.raises(TimeoutError):
+        await reads.flush()
+    await reads.insert_rows("code_symbols", [{"path": "b.py"}])
+    await reads.insert_rows("code_files", [{"path": "b.py"}])
+    await reads.flush()
+    assert repo.written == [("code_symbols", "b.py")]
+    assert reads.unwritten == {"code_edges": 1, "code_files": 1}
+    with pytest.raises(TimeoutError):
+        reads.check_landed()
+
+
+@pytest.mark.asyncio
+async def test_a_heal_round_that_lost_a_write_leaves_its_paths_for_the_next_measure() -> None:
+    """One round of three files. c.py's read flushes the round's rows, the edge INSERT
+    fails, and c.py's ingest counts it. Fails when a.py's or b.py's file row lands: the next
+    measure finds the path at head's blob and never sends it again, while b.py's edge row,
+    or a contract tombstone in its place, was never written."""
+
+    async def ingest_file(reads: Any, org: str, ns: str, *, path: str, **kw: Any) -> Any:
+        if path == "a.py":
+            await reads.insert_rows("code_symbols", [{"path": path}])
+        if path == "b.py":
+            await reads.insert_rows("code_edges", [{"path": path}])
+        if path == "c.py":
+            await reads.flush()  # as a read of its own pending path does
+        else:
+            await reads.insert_rows("code_files", [{"path": path}])
+        return types.SimpleNamespace(chunks_new=0, chunks_moved=0, symbols_moved=0)
+
+    async def show_file(git_dir: str, head: str, path: str, max_bytes: int = 0) -> bytes:
+        return b"x = 1\n"
+
+    repo = _TimesOutOnce()
+    out = await reconcile.heal(
+        repo,
+        repo_config(org="o", namespace="n", git_dir="/x"),
+        "h" * 40,
+        PATHS,
+        embedder=types.SimpleNamespace(model_name="m"),
+        ingest_file=ingest_file,
+        show_file=show_file,
+        round_files=3,
+    )
+    assert out.errors == 2  # c.py, and the round's lost write
+    assert repo.written == [("code_symbols", "a.py")]
+
+
 @pytest.mark.asyncio
 async def test_a_dependents_batch_whose_round_lost_a_write_fails() -> None:
     """b.py's re-extraction needs the buffer written, and that write, which holds a.py's
