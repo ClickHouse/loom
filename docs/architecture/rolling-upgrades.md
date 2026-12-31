@@ -31816,6 +31816,78 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       both. A rollback needs no step. `tests/unit/test_link_audits_app.py` checks N's side;
       the mixed-version gate does not check this rule.
 
+1211. **A `memory.for_file` holds the request's store figures back where a row it reads may
+      be one its caller is not served** (no migration, no setting, no stored form, no wire
+      field; `request_work.withhold_store_parts_under`,
+      `request_work.withhold_store_parts_in`). N holds back the statement count, rows and
+      bytes read of a `memory.for_file`, and of a code answer that lists its files' rows
+      through it (`for_file.listing_rows`), under a scope whose condition reads a label
+      column, and of every one in an org that may hold a labelled row, under either memory
+      authority: its reads of the request's namespace and extra ones, the caller's other
+      namespaces, the taken-up namespaces and the caller's private notes hold them by their
+      scope (`for_file._held_terms`), and its read of the file's links by the org. Its
+      `Server-Timing` carries no `ch` or `pg` part and its ledger row no `out_ch_*`,
+      `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms`. N-1 counts them, so
+      while both builds serve, the figures N-1 reports for such a request still grow with a
+      row the caller is not served. Both builds answer the same body and write the same
+      rows. A rollback needs no step. `tests/unit/test_for_file_store_figures.py` checks N's
+      side; the mixed-version gate does not check this rule.
+
+1212. **A read of memory at a past time counts a key whose head under one name the history
+      lacks no more than once, as a read of that key answers it** (no migration, no
+      setting, no wire field; `past_time.judge_names`, `past_time.heads_behind`,
+      `past_time.read_scope`, `past_time.read_ranked`). Take a key held under the namespace
+      and its derived shadow whose head under one name is above that name's history. On N a
+      read by key (`memory.get` and the other reads at keys with `known_as_of` or `as_of`),
+      a list and a search judge it alike: where the other name's row is the one served
+      today and the missing head's life began by the end of the settle window after the
+      record time, the answer serves the other name's version and adds `pending`, where
+      N-1's read by key serves that version with no gap. N's list leaves out of the heads
+      the history lacks each key a page judged, a key the guards dropped included, and N's
+      search each candidate it judged, less a kept one it did not reach (past `top_k` or
+      the per-key cap), which it counts as N-1 does. N-1 counts such a head again whenever
+      its name's history holds no row of the key the caller may read. So while both builds
+      serve, a page of `memory.list` or a `memory.search` with a time field can count such
+      a key `pending` twice on N-1 where the missing head is the one served today, not at
+      all where the other name's row is served and the history holds an older row the
+      caller may read under the missing head's name, and once where the guards dropped the
+      key; N counts it once, once and not at all. Where the retention window has passed the
+      missing head, N-1 counts the key `retention_window` once where the other name's row is
+      served today or the guards dropped the key, and twice where the missing head is; N
+      counts it not at all, not at all and once. `complete` can differ with them. Both
+      builds answer the same entries, hits and versions served and write nothing. N skips
+      the erasure ledger read after the heads statement when every head it returned was
+      judged. A rollback needs no step.
+      `tests/unit/test_past_time_list_hidden_keys.py` and
+      `tests/unit/test_past_time_search.py` check N's side; the mixed-version gate does not
+      check this rule.
+
+1213. **A namespace's out-of-date reads count only the refs of memories the caller's labels
+      admit** (no migration, no setting, no stored form, no wire field;
+      `event_refs._shown`). For a request whose label scope leaves out rows of the
+      namespace, N's reads of the namespace's event refs (`event_refs.cued_in_namespace`,
+      `has_cued_refs`, `code_namespaces_of`) leave out the refs of each memory whose head
+      the condition leaves out, before their limit. N-1 reads every ref of the namespace.
+      So while both serve, such a caller's startup `context.pack` can carry the gap line on
+      N-1 and none on N, `memory.health` can list a repository, or set
+      `event_flagged_lower_bound`, on N-1 alone, `namespace.validate` can skip
+      `event_stale` for another cause on N-1, and an instruction plan's out-of-date check
+      can stop at the 10,000-ref bound on N-1 alone, by a memory the caller cannot read.
+      N's reads for such a caller grow with the namespace's memories, so in a namespace near
+      10,000,000 memories, and sooner under load, N's startup slot can run past its 1.5 s
+      and be left out where N-1 serves it.
+      N also applies the request's read scope to the repositories `memory.health` lists and
+      `namespace.validate`'s skip cause reads, which N-1 takes from every user's refs. N
+      holds the request's store figures back for those reads under a scope that reads a
+      label column and, under the plain filter, in an org that may hold a labelled row, so
+      such a `memory.health`, `namespace.validate`, startup `context.pack` or instruction
+      plan carries no `ch` part in `Server-Timing` and no `out_ch_*` in its ledger row on N
+      where N-1 reports them. A scope that leaves out no row of the namespace sends the
+      same statements on both. Both builds read the same rows and write none, so a
+      rollback needs no step, and the upgrade needs no operator step.
+      `tests/unit/test_event_refs_store.py` and `tests/unit/test_event_ref_reads.py`
+      check N's side; the mixed-version gate does not check this rule.
+
 1211. **The pages built from a document and the documents resting on a decision are read
       on until their bound holds rows the reader may read** (no migration, no setting, no
       wire field; no stored row changes shape; `links_read.derived_into`,

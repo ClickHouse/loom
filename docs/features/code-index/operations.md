@@ -1146,6 +1146,12 @@ It normally shows up to two matching `lines` of at most 120 characters each.
   reserves matching lines in possible helpers before expanding the source.
   Other results can still show matching lines that mention the function by name.
   A mention alone does not establish a call.
+- A test can supply the inputs. For example, `In my test I await Queue.message().
+  What happens if the next item is an exception?` can show the method's
+  source. Asking which tests cover it keeps the ordinary matches.
+- When a short Python method takes its result from another method on `self`,
+  MCP can include that method's body too. It must already appear later in the
+  results under the same class and in the same file. Both bodies must fit.
 - This choice fits within the ordinary page's estimated cost. It applies only
   with a finite budget, one namespace in the results and no `cursor` or `bodies`
   option. `LOOM_CODE_SEARCH_PLACES_SOURCE_MAX_LINES` caps both forms of extra source.
