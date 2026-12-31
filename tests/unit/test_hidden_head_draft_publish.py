@@ -268,9 +268,10 @@ async def test_a_draft_held_over_a_hidden_head_publishes_over_a_row_deleted_sinc
     """Fails when the publish of a draft held over a document its author was not served
     decides over any deleted row at the address as over none: a document written and
     deleted there since the draft, whose tombstone an outdating missed, would lose its
-    label and sticky columns to the published row, which could widen who reads it. Only
-    the deleted row the author's write left is decided over as none; the publish builds on
-    a later one as stored, taking its removal entries and numbering past it."""
+    sticky columns to the published row. Only the deleted row the author's write left is
+    decided over as none; the publish builds on a later one as stored, numbering past it,
+    and stores the label its author's write computed, which keeps no removal of a deleted
+    row, as that author's direct write over it would."""
     _, seam, names, _ = await _world(monkeypatch, _upsert, postgres=postgres)
     names[NS][URI] = _hidden(removed=removed)
     _deciding(monkeypatch, seam)
@@ -281,7 +282,7 @@ async def test_a_draft_held_over_a_hidden_head_publishes_over_a_row_deleted_sinc
     await _published(seam, monkeypatch)
     mine = names[NS][URI]
     assert _mine(seam)["unserved_version"] == left.version
-    assert (mine.reach_removed, mine.revision) == ([REMOVAL], later.revision + 1)
+    assert (mine.reach_removed, mine.revision) == ([], later.revision + 1)
 
 
 @pytest.mark.asyncio

@@ -1144,7 +1144,10 @@ async def test_a_hidden_heads_lock_pin_and_writer_guard_no_set(
     token = member_writes._member_write.set(True)
     try:
         for value in ("old", "new"):
-            assert await _guard_existing_row(None, _set_input(value), "") == (False, None)
+            assert await _guard_existing_row(None, _set_input(value), "", label=None) == (
+                False,
+                None,
+            )
     finally:
         member_writes._member_write.reset(token)
 

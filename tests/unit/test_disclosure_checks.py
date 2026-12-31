@@ -35,6 +35,7 @@ from server.core.hashing import sha256_value
 from server.core.label_scope import ItemRef
 from server.memory.api.models_labels import Disclosure, DisclosurePreview
 from server.memory.app import disclosure
+from server.memory.domain import labels as label_rules
 from server.observability import degradations
 from server.operations.base import Role
 
@@ -316,7 +317,7 @@ def test_a_rights_fact_that_cannot_be_read_answers_unread(
 
 # Fails when a disclosure stores its items or a kept entry.
 def test_a_disclosed_label_keeps_its_namespaces_alone() -> None:
-    label = disclosure.label_rules.LabelSet(
+    label = label_rules.LabelSet(
         entries=("eng", "kb", "user:x@acme.example#kept"),
         reach_removed=("hr#3:declassify",),
         writer_rule="person",
@@ -324,7 +325,7 @@ def test_a_disclosed_label_keeps_its_namespaces_alone() -> None:
         items=(P,),
         item_set_id=9,
     )
-    stored = disclosure.disclosed_label(label)
+    stored = label_rules.disclosed_label(label)
     assert stored.entries == ("eng", "kb")
     assert stored.items == () and stored.item_set_id == 0
 

@@ -126,9 +126,10 @@ def test_a_row_not_served_drops_its_namespace(monkeypatch: pytest.MonkeyPatch) -
 
 @pytest.fixture
 def kept(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
-    """The caller's own row kept in the target `t`'s shadow, every check of the disclosure
-    passed: each decision, each copy written (its namespace) and each record (the id it
-    names), with the copy's write answering `copied`."""
+    """The caller's own row kept in the target `t`'s shadow, the version memory.set is
+    served, every check of the disclosure passed, beside no pinned row: each decision, each
+    copy written (its namespace) and each record (the id it names), with the copy's write
+    answering `copied`."""
     seen: dict[str, list[Any]] = {
         "decided": [],
         "stored": [],
@@ -168,6 +169,12 @@ def kept(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
     async def gate(op: str) -> None:
         return None
 
+    async def beside_no_pin(r: Any, target: str) -> None:
+        return None
+
+    async def served_the_row(read: Any, target: str) -> bool:
+        return True
+
     async def revised(org: str, r: Any) -> RevisedRow:
         return RevisedRow(items=(P,), kept=True, person=PERSON, home="t")
 
@@ -187,6 +194,8 @@ def kept(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
 
     monkeypatch.setattr(disclose_row, "_read_row", read_row)
     monkeypatch.setattr(disclose_row, "gate_row", gate)
+    monkeypatch.setattr(disclose_row, "_refuse_beside_pin", beside_no_pin)
+    monkeypatch.setattr(disclose_row, "_confirm_serves_row", served_the_row)
     monkeypatch.setattr(disclose_row.labels, "revised_row", revised)
     # The input carries the row's type and tags, as `set_input_from_row` copies them.
     monkeypatch.setattr(
