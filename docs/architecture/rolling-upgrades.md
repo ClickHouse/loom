@@ -33773,7 +33773,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       rows on each build. `tests/unit/test_record_rewrite_stored_values.py` checks N's
       side; the mixed-version gate does not check this rule.
 
-1209. **A `put_batch` call of a turn whose claim listed `batch_past_refusals` goes on past
+1283. **A `put_batch` call of a turn whose claim listed `batch_past_refusals` goes on past
       an entry refused for its own document** (no migration, no setting, no stored column,
       no op field; `source_worker_turns.PAST_REFUSALS_FEATURE`,
       `ingest_lane.ALONE_CODES`). N's worker lists the word among a claim's `features`,
