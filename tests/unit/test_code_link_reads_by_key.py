@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from server.core import pg, request_work
-from server.core.ch_params import FIELD_BYTES, rendered_width
+from server.core.ch_params import fits
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.store import code_links, code_plane_reads, pg_memory
 from tests.unit import clickhouse_local
@@ -290,7 +290,7 @@ async def test_under_postgres_a_long_identity_list_is_read_in_slices_that_fit(
     for params in sent:
         assert [ids[i] for i in params["ids"]] == params["mids"]  # type: ignore[index]
         for name in ("ids", "mids"):
-            assert sum(map(rendered_width, params[name])) + 2 <= FIELD_BYTES
+            assert fits(params[name])
 
 
 async def test_the_reads_by_memory_take_their_keys_from_the_index_first() -> None:

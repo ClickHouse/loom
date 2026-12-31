@@ -216,7 +216,8 @@ _CALLERS = {
     "server/memory/app/update.py": "a write's guard; the write commits",
     "server/memory/app/write.py": "a write's guard; the write commits",
     "server/memory/store/code_links.py": "the code-link worker's heads and linkable ids "
-    "are read durably before it writes or deletes ClickHouse links",
+    "are read durably before it writes or deletes ClickHouse links; the ids and heads of a "
+    "search's hits go to the caller and send nothing",
     "server/memory/store/conflict_candidates.py": "the pinned heads a write is judged on: "
     "a refusal before its commit, or the write, which commits",
     "server/memory/store/conflicts.py": "reads durably whether a writer still holds the "
