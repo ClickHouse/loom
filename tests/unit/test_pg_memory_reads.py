@@ -196,6 +196,49 @@ async def test_a_first_page_of_live_heads_reads_the_whole_namespace(fake: _PG) -
     assert args == ("o", "n", 1000) and "user_id =" not in sql and ") >" not in sql
 
 
+# The columns of a head's key after its org and namespace, in the order a page sorts by.
+_PAGE_KEY = ("agent", "user_id", "session_id", "memory_key")
+
+
+@pytest.mark.asyncio
+async def test_a_served_page_takes_the_next_heads_by_key_and_ends_at_their_largest(
+    fake: _PG,
+) -> None:
+    """Fails when the page takes its heads in another order than the key's, so its LIMIT
+    takes any of them and the next page starts past heads it did not take, or when the key
+    it ends at is not its largest, so the next page repeats heads of this one. The inner
+    page sorts by the key before its LIMIT, the key it ends at is its largest by the same
+    columns, and the next page starts after that key. A page that serves no head answers
+    that key alone; an empty page answers no key."""
+    end = dict(zip((f"next_{c}" for c in _PAGE_KEY), ("a", "u", "s", "k9"), strict=True))
+    served = {**_record(_head(memory_key="k1")), **end}
+    hidden = {**dict.fromkeys(_record(_head())), **end}
+    after = ("o", "n", "a", "u", "s", "k0")
+    scope = LabelScope(targets=("n",))
+    fake.rows = [served]
+    page, cursor = await pg_memory.served_heads_page("o", "n", scope, after=after, limit=5)
+    assert ([h["memory_key"] for h in page], cursor) == (["k1"], ("o", "n", "a", "u", "s", "k9"))
+    fake.rows = [hidden]
+    assert await pg_memory.served_heads_page("o", "n", scope, after=after, limit=5) == (
+        [],
+        ("o", "n", "a", "u", "s", "k9"),
+    )
+    fake.rows = []
+    assert await pg_memory.served_heads_page("o", "n", scope, after=after, limit=5) == ([], None)
+    fake.calls = fake.calls[-1:]
+    sql, args = fake.only()
+    assert args[:7] == ("o", "n", 5, "a", "u", "s", "k0")
+    flat = " ".join(sql.split())
+    key = ", ".join(f"c.{c}" for c in _PAGE_KEY)
+    assert (
+        f"AND ({key}) > ($4, $5, $6, $7) ORDER BY c.org, c.namespace, {key} LIMIT $3 )" in flat
+    ), flat
+    largest = ", ".join(f"{c} DESC" for c in _PAGE_KEY)
+    assert f"SELECT {', '.join(_PAGE_KEY)} FROM page ORDER BY {largest} LIMIT 1 )" in flat, flat
+    named = ", ".join(f"tail.{c} AS next_{c}" for c in _PAGE_KEY)
+    assert f"SELECT {named}, h.* FROM tail LEFT JOIN LATERAL" in flat, flat
+
+
 @pytest.mark.asyncio
 async def test_a_page_of_swept_heads_walks_the_primary_key_from_its_cursor(fake: _PG) -> None:
     """Fails when a blacklist sweep's page of live heads, of every namespace of an org or of
@@ -448,6 +491,20 @@ async def test_head_by_id_gives_a_version_tie_to_the_namespaces_own_head(fake: _
     assert await pg_memory.head_by_id(mid, scope=OWN_USER, org="o", namespace="n") is None
     sql, _ = fake.only()
     assert " ORDER BY version DESC, namespace LIMIT 1) c " in sql
+
+
+# Fails when the read of a conflict's target and its peers orders the heads of an id under
+# the namespace and its derived shadow by version alone, in the target's pick or in the pick
+# of one head an id: at one version Postgres may answer either, where `head_by_id` answers
+# the namespace's own.
+@pytest.mark.asyncio
+async def test_revision_heads_give_a_version_tie_to_the_namespaces_own_head(fake: _PG) -> None:
+    mid = str(uuid.uuid4())
+    assert await pg_memory.revision_heads("o", "n", mid, peer_id=None, scope=OWN_USER) == []
+    sql, _ = fake.only()
+    flat = " ".join(sql.split())
+    assert " ORDER BY version DESC, namespace LIMIT 1 ), wanted AS (" in flat
+    assert " ORDER BY memory_id, version DESC, namespace ) c ORDER BY c.memory_id = $1 " in flat
 
 
 @pytest.mark.asyncio
@@ -760,7 +817,11 @@ async def test_live_versions_by_ids_reads_the_scoped_live_heads(fake: _PG) -> No
     assert "SELECT DISTINCT ON (memory_id) memory_id, version," in sql
     assert "WHERE memory_id = ANY($1::uuid[]) AND org = $2 AND (namespace = ANY($3::text[]))" in sql
     assert "AND user_id = $4 AND session_id = $5" in sql
-    assert "tombstoned_at' IS NULL" in sql and "ORDER BY memory_id, version DESC" in sql
+    assert "tombstoned_at' IS NULL" in sql
+    # The head `head_by_id` picks: at one version of the namespace's head and its derived
+    # shadow's, the namespace's own. Ordered by version alone, the other's could answer
+    # for a lapsed head.
+    assert sql.endswith(" ORDER BY memory_id, version DESC, namespace")
     assert "JOIN" not in sql  # only the version is read: no counter row
 
 

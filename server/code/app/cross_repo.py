@@ -229,13 +229,20 @@ async def _leg(
     files: Sequence[str],
 ) -> CrossRepoBlock | None:
     started = time.monotonic()
+    pending = _unread_members(org, ns, members)
     block: CrossRepoBlock | None
     try:
         block = await asyncio.wait_for(
-            _answer(repo, org, ns, members, targets, hunks, files), CROSS_REPO_DEADLINE_S
+            _answer(repo, org, ns, members, targets, hunks, files, pending=pending),
+            CROSS_REPO_DEADLINE_S,
         )
     except (TimeoutError, BackendTimeoutError):
-        block = _unanswered(members, "cross_repo_deadline", _PAST_DEADLINE, CAUSE_DEADLINE)
+        note = (
+            f"{_PAST_DEADLINE}; unread members: {', '.join(pending)}" if pending else _PAST_DEADLINE
+        )
+        block = _unanswered(
+            members, "cross_repo_deadline", note, CAUSE_DEADLINE, unread_members=pending
+        )
     except Exception as e:  # the cross-repository leg must not fail the in-repo answer
         # the not-searched check notes nothing in the answer: this is its only trace
         logger.debug("cross-repository leg failed: %s", e, exc_info=True)
@@ -256,6 +263,8 @@ async def _answer(
     targets: list[dict[str, Any]],
     hunks: Mapping[str, Sequence[Hunk]],
     files: Sequence[str],
+    *,
+    pending: list[str] | None = None,
 ) -> CrossRepoBlock | None:
     """The group's block, or without a group the not-searched block, on the IDL
     definitions `hunks` and `files` change and then `targets`: first, so the targets'
@@ -270,7 +279,7 @@ async def _answer(
         defined, cut = await idl_targets(repo, org, ns, changed)
         targets = [*defined, *targets]
     if members:
-        return await callers_leg(repo, org, ns, members, targets, cut=cut)
+        return await callers_leg(repo, org, ns, members, targets, cut=cut, pending=pending)
     return await not_searched(repo, org, ns, targets, searchable)
 
 
@@ -327,8 +336,25 @@ async def idl_targets(
     return placed, len(paths) > MAX_TARGETS
 
 
+def _unread_members(org: str, ns: str, members: Sequence[str]) -> list[str]:
+    """The other members of `members` not read when a grouped leg hit its deadline, in
+    group order: other indexed repositories when configured, else every member other than
+    `ns`."""
+    if not members:
+        return []
+    entries = _repositories(org, members)
+    if entries:
+        return list(_others(ns, members, entries))
+    return [m for m in members if m != ns]
+
+
 def _unanswered(
-    members: Sequence[str], effect: str, note: str, *causes: str, error: object = ""
+    members: Sequence[str],
+    effect: str,
+    note: str,
+    *causes: str,
+    error: object = "",
+    unread_members: Sequence[str] = (),
 ) -> CrossRepoBlock | None:
     """The block of a grouped leg that did not answer, the request noting `effect`; None
     for the not-searched check, which the caller did not ask for."""
@@ -340,6 +366,7 @@ def _unanswered(
         per_member={},
         truncated=False,
         causes=[*causes, CAUSE_DEPLOYMENT_UNKNOWN],
+        unread_members=list(unread_members),
         note=note,
     )
 
@@ -711,10 +738,9 @@ def _others(
     return {m: entries[m][0] for m in members if m != ns and m in entries and entries[m][1] != own}
 
 
-async def _covered(repo: CodeRepo, org: str, members: Sequence[str]) -> set[str]:
+async def _covered(repo: CodeRepo, org: str, have: dict[str, bool | None]) -> set[str]:
     """The members holding any call, reference or import row, each answer cached: a
     member found holding none for `_UNCOVERED_TTL_S` only."""
-    have = {m: _COVERAGE.get((org, m)) for m in members}
     unknown = [m for m, v in have.items() if v is None]
     if unknown:
         with shared_work():
@@ -742,6 +768,41 @@ def _pick(
     return spread[:MAX_ROWS], truncated or len(spread) > MAX_ROWS
 
 
+async def _lookup_and_coverage(
+    repo: CodeRepo,
+    org: str,
+    others: Sequence[str],
+    keys: Sequence[str],
+    pending: list[str] | None,
+) -> tuple[list[dict[str, Any]], set[str]]:
+    """Run the contract match and coverage reads together while narrowing `pending` to the
+    members that still await a result if one read finishes before the deadline."""
+    need_match = set(others)
+    # A concurrent fill or eviction must not change which members the deadline names.
+    have = {m: _COVERAGE.get((org, m)) for m in others}
+    need_cov = {m for m, v in have.items() if v is None}
+
+    def _sync_pending() -> None:
+        if pending is not None:
+            still = need_match | need_cov
+            pending[:] = [m for m in others if m in still]
+
+    async def _match() -> list[dict[str, Any]]:
+        rows = await repo.match_contract_keys(org, list(others), list(keys))
+        need_match.clear()
+        _sync_pending()
+        return rows
+
+    async def _cov() -> set[str]:
+        present = await _covered(repo, org, have)
+        need_cov.clear()
+        _sync_pending()
+        return present
+
+    matched, covered = await asyncio.gather(_match(), _cov())
+    return matched, covered
+
+
 async def callers_leg(
     repo: CodeRepo,
     org: str,
@@ -750,6 +811,7 @@ async def callers_leg(
     targets: list[dict[str, Any]],
     *,
     cut: bool = False,
+    pending: list[str] | None = None,
 ) -> CrossRepoBlock:
     """The sites in the group's other members that call `targets` (in `ns`) through a
     contract, with each site's line, the rows shown per member and the causes of a lookup
@@ -760,6 +822,8 @@ async def callers_leg(
     repository there is no lookup and no cause; with no key, no lookup, and `truncated`
     only when a cap cut the targets."""
     others = _others(ns, members, _repositories(org, members))
+    if pending is not None:
+        pending[:] = list(others)
     if not others:
         return CrossRepoBlock(rows=[], per_member={}, truncated=False, causes=[], note=_NO_OTHER)
     keys, capped = await target_keys(repo, org, ns, targets, registration=True)
@@ -772,10 +836,7 @@ async def callers_leg(
             causes=[CAUSE_TRUNCATED] if cut else [],
             note=_NO_KEYS_CUT if cut else _NO_KEYS,
         )
-    matched, covered = await asyncio.gather(
-        repo.match_contract_keys(org, list(others), sorted(keys)),
-        _covered(repo, org, list(others)),
-    )
+    matched, covered = await _lookup_and_coverage(repo, org, list(others), sorted(keys), pending)
     # a member with a matched row holds consumer rows whatever the cache read before
     hit = {str(r["namespace"]) for r in matched}
     for m in hit - covered:
@@ -785,7 +846,12 @@ async def callers_leg(
     truncated = truncated or cut
     model = served_model_label(settings.embedding_model)
     sites = [(str(r["namespace"]), str(r["path"]), int(r["line"])) for r in picked]
+    if pending is not None:
+        needing_lines = {m for m, _path, _line in sites}
+        pending[:] = [m for m in others if m in needing_lines]
     files = _by_file(await repo.site_lines(org, model, sites) if sites else [], "namespace", "path")
+    if pending is not None:
+        pending.clear()
     rows = [
         CrossRepoRow(
             namespace=m,

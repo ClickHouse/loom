@@ -50,7 +50,6 @@ comparison waits for the next mining."""
 from __future__ import annotations
 
 import contextlib
-import json
 import logging
 import uuid
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
@@ -1241,13 +1240,18 @@ async def _propose(
     time breaking a tie), which turn `superseded` first, so the key never holds two; else
     `superseded` at once. Answers its id; None, with nothing stored, when a pending
     proposal moved since its read (the caller reads the target again). A record the
-    blacklist refuses raises before anything is written, as its current version would.
-    The proposal stores the class its statement declares (`source_class`, '' for none),
-    so an accept stores its version as `write_version` stores one the statement writes."""
+    blacklist refuses raises before anything is written, as its current version would,
+    and so does one that holds a value a field refuses (`svc.check_values`): the proposal
+    stores a record a version can be written from, in a text written as a record's is
+    (`stored_record_json`). It stores the class its statement declares (`source_class`,
+    '' for none), so an accept stores its version as `write_version` stores one the
+    statement writes."""
     from server.memory.app.decision import check_version_blacklist
+    from server.memory.app.records import stored_record_json
 
     org = ctx.org
     await check_version_blacklist(org, target.row.namespace, payload)
+    svc.check_values(payload)
     pending = await _pending(org, target.memory_key)
     now = utc_now()
     later = [
@@ -1259,7 +1263,7 @@ async def _propose(
         key=decision_proposals.stored_key(target.memory_key),
         proposal_id=str(uuid.uuid4()),
         base_record_id=target.record_id,
-        record_json=json.dumps(payload, sort_keys=True, default=str),
+        record_json=stored_record_json(payload),
         source_class=source_class or "",
         said_at=said,
         doc_namespace=ctx.doc_namespace,

@@ -427,6 +427,83 @@ async def test_a_new_owner_after_the_review_read_stops_the_correction(
     assert write.served_sha256(op.head) == sha
 
 
+async def test_a_correction_over_a_stored_value_its_field_refuses_reaches_the_record_write(
+    people: _People, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A decision's record stores values its fields refuse, which the reviewer does not
+    correct. The correction runs through the decision write itself (`rewrite_decision`,
+    its row write stood in for) down to the record write, over a recording client: one
+    row write, then a record with the corrected owner, those fields `absent` and every
+    other value as stored. Fails when the correction is refused for a stored value its
+    caller did not send, or stores one."""
+    from server.memory.app import decision, write
+    from server.memory.app import records as records_app
+    from server.memory.domain.decision_schema import SCHEMA_FIELDS
+    from tests.unit.ch_fake import RecordingCH
+
+    op = people.m.op
+    people.record |= {"confidence": "inf", "scope": "drive/a\ud800b"}
+    op.world.heads[MID] = _decision(
+        agent="alice",
+        source_resource_id="",
+        version=100,
+        value=decision.memory_value(people.record),
+    )
+    people.m.edges.clear()
+    sha = write.served_sha256(op.head)
+    declared = [
+        {
+            "field_name": f["name"],
+            "field_type": f["type"],
+            "required": bool(f.get("required")),
+            "enum_values": list(f.get("enum_values") or []),
+        }
+        for f in SCHEMA_FIELDS
+    ]
+    ch = RecordingCH(strict=False)
+    rows: list[Any] = []
+
+    async def active_schema(org: str, namespace: str, name: str) -> tuple[Any, ...]:
+        return "s1", declared, {str(f["field_name"]): f for f in declared}, ""
+
+    async def save(row: Any) -> Any:
+        rows.append(row)
+        op.world.heads[MID] = op.head.model_copy(update={"value": row.value, "version": 101})
+        return SimpleNamespace(_row=op.world.heads[MID].model_dump())
+
+    async def checked(*args: Any, **kw: Any) -> tuple[str, list[str]]:
+        return "low", []
+
+    async def no(*args: Any, **kw: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(dr, "rewrite_decision", decision.rewrite_decision)
+    monkeypatch.setattr(decision, "live_writer_record", dr.live_writer_record)
+    monkeypatch.setattr(decision, "set_kind_row", save)
+    monkeypatch.setattr(decision, "checked_text", checked)
+    monkeypatch.setattr(decision, "ensure_kind_schema", no)
+    monkeypatch.setattr(decision, "tombstone_kind_records", no)
+    monkeypatch.setattr(decision.decision_gates, "revision_ready", no)
+    monkeypatch.setattr(records_app, "_active_schema", active_schema)
+    monkeypatch.setattr(records_app, "get_client", lambda: ch)
+    await _review(
+        BEN,
+        "correct",
+        if_match_sha256=sha,
+        if_version="100",
+        fields=CorrectFields(owner="Carol"),
+    )
+    assert len(rows) == 1
+    (record,) = ch.inserted("loom.memory_records")
+    stored = json.loads(record["record_json"])
+    assert (stored["confidence"], stored["scope"], stored["owner"]) == (None, None, "Carol")
+    kept = ("category", "scenario", "outcome", "reasoning")
+    assert [stored[k] for k in kept] == [RECORD[k] for k in kept]
+    states = {f["field_name"]: f["value_state"] for f in ch.inserted("loom.memory_record_fields")}
+    assert (states["confidence"], states["scope"]) == ("absent", "absent")
+    assert (states["owner"], states["outcome"]) == ("value", "value")
+
+
 async def test_a_correction_links_a_person_named_verifiably(
     people: _People, monkeypatch: pytest.MonkeyPatch
 ) -> None:

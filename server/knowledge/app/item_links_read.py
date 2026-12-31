@@ -814,7 +814,12 @@ def _places(
 
 async def head_rows(org: str, wanted: Iterable[Address]) -> dict[Address, HeadRow]:
     """The newest head of each of `wanted`, deleted ones too: a read per namespace and per
-    form field's worth of its addresses, `_HEAD_READS_AT_ONCE` at a time."""
+    form field's worth of its addresses, `_HEAD_READS_AT_ONCE` at a time. Each head is
+    read whatever label columns it carries and judged by the caller after the read
+    (`visible`), so in an org that may hold a labelled row a counted read holds the
+    request's store figures back before it (`request_work.withhold_store_parts_in`); one
+    inside an uncounted read (`uncounted`) holds nothing back."""
+    await request_work.withhold_store_parts_in(org)
     reads = [
         (ns, part)
         for ns, uris in link_targets.by_namespace(wanted).items()

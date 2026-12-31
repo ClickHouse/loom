@@ -167,18 +167,39 @@ async def test_the_folded_join_takes_the_writers_rows_of_its_own_memories(
     }
 
 
+@pytest.mark.parametrize("whole_scope", [True, False])
+async def test_totals_have_a_nullable_recall_time(kept: KeptCH, whole_scope: bool) -> None:
+    """Evidence alone records the epoch. A recall carries its actual time."""
+    await kept.execute(
+        "INSERT INTO loom.memory_usage_totals "
+        "(org, namespace, memory_id, evidence_count, last_recalled_at) VALUES "
+        f"('{ORG}', '{NS}', '{UNUSED}', 1, toDateTime(0))"
+    )
+    if whole_scope:
+        rows = await kept.query_all(usage_counters.SCOPE_TOTALS, {"org": ORG, "ns": NS})
+        key = "memory_id"
+    else:
+        rows = await kept.query_all(
+            usage_counters.TOTALS_BY_NAME, {"org": ORG, "nss": [NS], "ids": [USED, SEEDED, UNUSED]}
+        )
+        key = "mid"
+    assert {str(r[key]): r["last_recalled_at"] for r in rows} == {
+        USED: RECALLED,
+        SEEDED: RECALLED,
+        UNUSED: None,
+    }
+
+
 async def test_a_python_read_raises_the_counters_as_the_statement_does(kept: KeptCH) -> None:
     """`memory.get`, `memory.list` and the bulk get serve the counters the statements do."""
     from server.memory.store import reads
+    from server.memory.store.rows import _hydrate
     from server.memory.store.sql import _MEMORY_FINAL_PROJECTION
 
     stored = await kept.query_all(
         f"{_MEMORY_FINAL_PROJECTION} WHERE org = {{org:String}}", {"org": ORG}
     )
-    raised = await reads.overlay_usage_totals_many(
-        [reads._hydrate(r) for r in stored],
-        ch=kept,  # type: ignore[arg-type]
-    )
+    raised = await reads.overlay_usage_totals_many([_hydrate(r) for r in stored], ch=kept)
     assert {
         r.memory_key: (r.evidence_count, r.recall_count, r.last_recalled_at) for r in raised
     } == SERVED
@@ -244,7 +265,6 @@ async def test_a_key_in_two_sessions_orders_by_the_memory_the_fold_wrote_last(
     """The fold's table holds one row per (agent, user_id, memory_key), so of `k` in s1
     and s2, both used, only s2's memory, folded last, takes its score: in s1, `k` ranks at
     its write's count, below `j`."""
-    from server.memory.api.models_crud import MemoryListInput
     from server.memory.api.models_lifecycle import MemoryStackInput
     from server.memory.app import query, stack
     from server.memory.app.reinforcement import build_reinforcement_row
@@ -307,13 +327,7 @@ async def test_a_key_in_two_sessions_orders_by_the_memory_the_fold_wrote_last(
     assert recent == {"s1": [("j", 1), ("k", 2)], "s2": [("k", 3)]}
 
     monkeypatch.setattr(query, "get_client", lambda: kept)
-    out = await query._list_by_score(
-        MemoryListInput(org=ORG, namespace=NS, agent="z", session_id="s1", sort_by="score"),
-        None,
-        {"include_duplicates": False, "include_superseded": False, "include_proposed": False},
-        {"ref_states": None, "id_prefix": ""},
-        None,
-    )
+    out = await _score_list(agent="z", session_id="s1")
     assert [(e.memory_key, e.recall_count) for e in out.entries] == [("j", 1), ("k", 2)]
 
 
@@ -347,15 +361,20 @@ def _under_postgres(
     monkeypatch.setattr(query, "get_client", lambda: kept)
 
 
-async def _score_list() -> MemoryListOutput:
+async def _score_list(*, agent: str = "x", session_id: str = "-") -> MemoryListOutput:
     from server.memory.api.models_crud import MemoryListInput
     from server.memory.app import query
 
+    request = MemoryListInput(
+        org=ORG, namespace=NS, agent=agent, session_id=session_id, sort_by="score"
+    )
+    filters = await query._memory_id_filter(request)
+    assert filters is not None
     return await query._list_by_score(
-        MemoryListInput(org=ORG, namespace=NS, agent="x", sort_by="score"),
+        request,
         None,
         {"include_duplicates": False, "include_superseded": False, "include_proposed": False},
-        {"ref_states": None, "id_prefix": ""},
+        filters,
         None,
     )
 
