@@ -1643,7 +1643,7 @@ def _asks_present(use: ast.Name, parent: dict[ast.AST, ast.AST]) -> bool:
     """Whether this read of the token, or of its `.subject`, asks only whether there is one:
     compared `is None` or `is not None`, negated with `not`, an operand of `and` before its
     last (its value passes on only when it is falsy), or tested for truth, alone or under
-    `and` and `or`. Its value is never read."""
+    `and` and `or`."""
     node: ast.AST = use
     up = parent[node]
     if isinstance(up, ast.Attribute) and up.attr == "subject":
