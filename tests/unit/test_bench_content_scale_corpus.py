@@ -1,9 +1,13 @@
 """bench/content_scale_corpus.py: the generator's documents the same in any batch and nested
-across sizes, its vectors of record as the server makes them, its calibration on real sizes
-below the held-out one, the layout's namespace-wide documents and access groups, the
-proportional layout's group count, and the share draws. Pure: no server."""
+across sizes, its queries with and without anchors, its vectors of record as the server
+makes them, its calibration on real sizes below the held-out one and the specs it drops,
+the layout's namespace-wide documents and access groups, the proportional layout's group
+count, and the share draws. Pure: no server."""
 
 from __future__ import annotations
+
+import hashlib
+import math
 
 import numpy as np
 import pytest
@@ -68,6 +72,67 @@ def test_queries_come_from_a_stream_of_their_own() -> None:
     ]
 
 
+def test_a_spec_without_anchors_draws_the_query_of_a_new_documents_chunk() -> None:
+    # The digest of these five queries as the generator drew them before it had anchors.
+    want = "618631d6eb4c76e0f3ba3c4fa106e7229dcaa5ed0d33d88863a6955010f4c42f"
+
+    for spec in (SMALL, corpus.Spec(seed=7, dims=16, topics=64, words=12, query_spread=0.7)):
+        digest = hashlib.sha256()
+        for q in corpus.queries(spec, 5):
+            assert q.anchors == ()
+            digest.update(q.vector.tobytes())
+            digest.update(q.text.encode())
+            digest.update(str(q.topic).encode())
+        assert digest.hexdigest() == want
+
+
+def _whole_documents(spec: corpus.Spec, rows: int) -> int:
+    held = np.cumsum([len(corpus.document_vectors(spec, d)) for d in range(rows)])
+    return int(np.count_nonzero(held <= rows))
+
+
+def test_an_anchored_query_is_its_anchors_centres_summed_and_moved(monkeypatch) -> None:
+    monkeypatch.setattr(corpus, "ANCHOR_ROWS", 300)
+    still = corpus.Spec(seed=7, dims=512, topics=64, words=12, query_anchors=4)
+    moved = corpus.Spec(seed=7, dims=512, topics=64, words=12, query_anchors=4, query_spread=0.6)
+    pool = _whole_documents(still, 300)
+    cosines = []
+
+    for i in range(20):
+        q = corpus.query(still, i)
+        assert len(set(q.anchors)) == 4
+        assert all(0 <= a < pool for a in q.anchors)
+        centres = [corpus._head(still, a).centre for a in q.anchors]
+        total = corpus.unit(np.sum(centres, axis=0))
+        assert np.allclose(q.vector, total, atol=1e-6)
+        # Its spread moves it as far from that sum as a chunk's moves it from its centre.
+        far = corpus.query(moved, i)
+        assert far.anchors == q.anchors
+        cosines.append(float(far.vector @ total))
+        assert q.vector.dtype == far.vector.dtype == np.float32
+        assert np.linalg.norm(far.vector) == pytest.approx(1.0, abs=1e-5)
+    assert np.mean(cosines) == pytest.approx(1 / math.sqrt(1 + 0.6**2), abs=0.01)
+
+
+def test_an_anchored_querys_text_carries_its_anchors_topic_words(monkeypatch) -> None:
+    monkeypatch.setattr(corpus, "ANCHOR_ROWS", 300)
+    spec = corpus.Spec(seed=2, dims=16, topics=8, words=12, query_anchors=3, query_spread=0.5)
+    # The documents as a loader draws them, in batches of any size.
+    by_index = {d.index: d for batch in corpus.batches(spec, 60, 7) for d in batch}
+
+    for q in corpus.queries(spec, 10):
+        words = q.text.split()
+        named = list(dict.fromkeys(corpus.topic_word(by_index[a].topic) for a in q.anchors))
+        assert words[: len(named)] == named
+        assert len(words) == max(corpus.QUERY_WORDS, len(named))
+        assert q.topic == by_index[q.anchors[0]].topic
+        again = corpus.query(spec, q.index)
+        assert (again.text, again.anchors) == (q.text, q.anchors)
+        assert np.array_equal(again.vector, q.vector)
+    with pytest.raises(ValueError, match="anchors among"):
+        corpus.query(corpus.Spec(dims=16, query_anchors=500), 0)
+
+
 def test_int8_rows_are_the_servers_vectors_of_record() -> None:
     rows = np.random.default_rng(0).standard_normal((50, 33)).astype(np.float32)
     rows[3] = 0.0
@@ -98,6 +163,52 @@ def test_calibration_reads_only_the_real_sizes_below_the_held_out_one() -> None:
         corpus.calibrate(measure, real, grid, held_out=1e3)
     with pytest.raises(ValueError, match="empty grid"):
         corpus.calibrate(measure, real, [], held_out=4e3)
+
+
+# Each spec's error at each size (by its topics), from which its figure is drawn: the loss
+# adds the squares. Specs 2 and 4 are equal (0.27) and spec 5 is the least (0.18).
+ERRORS = {
+    1: (0.9, 0.9, 0.9),
+    2: (0.3, 0.3, 0.3),
+    3: (0.8, 0.0, 0.0),
+    4: (0.3, 0.3, 0.3),
+    5: (0.1, 0.1, 0.4),
+    6: (0.2, 0.6, 0.1),
+    7: (0.6, 0.0, 0.0),
+}
+
+
+# Each order with the sizes each spec is measured at: a spec stops at the first size whose
+# loss so far passes the best whole loss before it, and one that never does is measured
+# whole. Spec 6's loss is 0.40 at its second size, past the 0.18 or the 0.36 before it.
+@pytest.mark.parametrize(
+    ("order", "measured"),
+    [
+        ([1, 2, 3, 4, 5, 6, 7], {1: 3, 2: 3, 3: 1, 4: 3, 5: 3, 6: 2, 7: 1}),
+        ([7, 6, 4, 3, 2, 1], {7: 3, 6: 2, 4: 3, 3: 1, 2: 3, 1: 1}),
+        ([2, 4, 1], {2: 3, 4: 3, 1: 1}),
+    ],
+)
+def test_calibration_drops_a_spec_past_the_best_loss_and_picks_the_unpruned_minimum(
+    order, measured
+) -> None:
+    sizes = (1e3, 2e3, 3e3)
+    real = {n: {"x": 1.0} for n in (*sizes, 4e3)}
+    grid = [corpus.Spec(topics=t) for t in order]
+    asked: list[tuple[int, float]] = []
+
+    def measure(spec: corpus.Spec, n: float) -> dict[str, float]:
+        asked.append((spec.topics, n))
+        return {"x": math.exp(ERRORS[spec.topics][sizes.index(n)])}
+
+    def loss(spec: corpus.Spec) -> float:
+        return sum((math.log(math.exp(e)) - math.log(1.0)) ** 2 for e in ERRORS[spec.topics])
+
+    best, _ = corpus.calibrate(measure, real, grid, held_out=4e3)
+
+    assert best == min(grid, key=loss)  # the first of equal ones
+    # Spec by spec, each one's sizes smallest first up to the one it is dropped at.
+    assert asked == [(t, n) for t in order for n in sizes[: measured[t]]]
 
 
 def test_a_chunks_words_are_the_vocabularys() -> None:

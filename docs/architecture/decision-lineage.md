@@ -1407,14 +1407,18 @@ included; for R documents resting on the keys, the reads number at most
 5 + ⌊(R − 15,000)/10,000⌋. Their rows include documents the caller may not read, so
 these reads, and the checks and withheld-copies reads of what they found, count in no part
 of the request (`item_links_read.uncounted`). A check keeps what it notes only for a
-namespace with a document kept. The heads of the documents kept
-(`link_targets.document_heads`, no title or text, following the Postgres document
-authority) decide the live ones and the count. Then the titles of the ones listed are
-read, at most 20, and, where a field class is hidden from the request, the item values
-those titles are masked by. The heads, titles and masking count as the caller's own work,
-so a document the caller may not read changes no figure of the request. A listed document
-the titles read no longer finds is named by its source_uri, so the list and the count
-agree. A readable document past the first 1,000 is neither listed nor counted.
+namespace with a document kept, and only for the documents read up to the 1,000th kept, or
+every document read when fewer are kept (`link_targets.notes_held`): a read takes a fixed
+number of rows, so documents the caller may not read decide how far past the 1,000th the
+last read reaches. A document the caller may not read leaves no recorded check, audit row
+or audience cut. The heads of the documents kept (`link_targets.document_heads`, no title
+or text, following the Postgres document authority) decide the live ones and the count.
+Then the titles of the ones listed are read, at most 20, and, where a field class is
+hidden from the request, the item values those titles are masked by. The heads, titles and
+masking count as the caller's own work, so a document the caller may not read changes no
+figure of the request. A listed document the titles read no longer finds is named by its
+source_uri, so the list and the count agree. A readable document past the first 1,000 is
+neither listed nor counted.
 `memory.backlinks` answers the same list for a decision key, up to its `limit`.
 
 A call that revises its own key's claims stores them with the record, so the same call

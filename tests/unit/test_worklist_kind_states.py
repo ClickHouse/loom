@@ -1,9 +1,10 @@
 """The kind state of a worklist page: one read of its requirement, hypothesis and experiment
-items' rows (`reads.kind_heads`, bound to the request's scope), none for a page without
-them, and a failed read leaves the field unset and the answer partial. The read takes every
-row that holds its value, as the ranking lists a proposal or an expired row too; the
-default read takes the served rows alone, under both authorities, at most a hundred a key,
-the row of an identity named first among them."""
+items' heads by their whole identity under the name each row is stored in
+(`reads.kind_state_heads`), none for a page without them, and a failed read leaves the field
+unset and the answer partial. The read takes the head whatever its status, as the ranking
+lists a proposal or an expired row too; `reads.kind_heads` reads the served rows alone,
+under both authorities, at most a hundred a key, the row of an identity named first among
+them."""
 
 from __future__ import annotations
 
@@ -16,11 +17,10 @@ import pytest
 from server.core.datetimes import naive_utc_now
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.app import worklist
-from server.memory.domain.temporal_sql import SERVED_STATUSES, VALUE_STATUSES
 from server.memory.store import reads
 from server.observability import degradations
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
-from tests.unit.kinds_rows import head, row
+from tests.unit.kinds_rows import row
 
 HYP = row("hypothesis")  # its id and key
 REFUTED = ["kind-status:refuted", "kind-status-by:exp:ledger-run"]
@@ -29,56 +29,88 @@ USER = ReadFilters(scope="own_user", user_id="u1", session_id=None)
 LAST = ("a100", "-", "-")
 
 
-def _item(memory_type: str, memory_id: str = HYP["memory_id"], key: str = HYP["memory_key"]):
-    return SimpleNamespace(
-        memory_type=memory_type, memory_key=key, memory_id=memory_id, kind_state=None
+def _pair(
+    memory_type: str,
+    memory_id: str = HYP["memory_id"],
+    key: str = HYP["memory_key"],
+    *,
+    namespace: str = "n",
+    agent: str = "a",
+    user_id: str = "-",
+) -> tuple[SimpleNamespace, SimpleNamespace]:
+    """A page item and the ranked row it was made from, which names the row's identity and
+    the namespace it is stored in."""
+    item = SimpleNamespace(memory_type=memory_type, kind_state=None)
+    listed = SimpleNamespace(
+        memory_type=memory_type,
+        memory_id=memory_id,
+        namespace=namespace,
+        agent=agent,
+        user_id=user_id,
+        session_id="-",
+        memory_key=key,
     )
+    return item, listed
+
+
+def _identity(listed: SimpleNamespace) -> tuple[str, ...]:
+    return ("o", listed.namespace, listed.agent, listed.user_id, "-", listed.memory_key)
 
 
 async def test_a_page_without_kind_items_reads_nothing_more(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def kind_heads(*a: Any, **kw: Any) -> list[Any]:
+    async def kind_state_heads(*a: Any, **kw: Any) -> dict[Any, Any]:
         raise AssertionError("a page of no requirement, hypothesis or experiment reads none")
 
-    monkeypatch.setattr(worklist, "kind_heads", kind_heads)
-    items = [_item("semantic"), _item("decision")]
-    await worklist.apply_kind_states("o", "n", items, WHOLE_NAMESPACE)
-    assert [i.kind_state for i in items] == [None, None]
+    monkeypatch.setattr(worklist, "kind_state_heads", kind_state_heads)
+    pairs = [_pair("semantic"), _pair("decision")]
+    await worklist.apply_kind_states("o", pairs)  # type: ignore[arg-type]
+    assert [i.kind_state for i, _r in pairs] == [None, None]
 
 
 async def test_a_failed_read_leaves_kind_state_unset_and_the_answer_partial(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def kind_heads(*a: Any, **kw: Any) -> list[Any]:
+    async def kind_state_heads(*a: Any, **kw: Any) -> dict[Any, Any]:
         raise RuntimeError("the memory table is away")
 
-    monkeypatch.setattr(worklist, "kind_heads", kind_heads)
-    items = [_item("hypothesis")]
+    monkeypatch.setattr(worklist, "kind_state_heads", kind_state_heads)
+    pairs = [_pair("hypothesis")]
     with degradations.scoped():
-        await worklist.apply_kind_states("o", "n", items, WHOLE_NAMESPACE)
+        await worklist.apply_kind_states("o", pairs)  # type: ignore[arg-type]
         noted = degradations.current()
-    assert items[0].kind_state is None
+    assert pairs[0][0].kind_state is None
     assert noted == ["namespace.worklist: kind_state_unread"]
 
 
-async def test_an_item_the_scoped_read_did_not_return_keeps_no_kind_state(
+async def test_an_item_whose_head_is_unread_or_another_rows_keeps_no_kind_state(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    asked: list[dict[str, Any]] = []
-
-    async def kind_heads(org: str, namespace: str, keys: list[str], **kw: Any) -> list[Any]:
-        asked.append({"keys": keys, **kw})
-        return [head("hypothesis", REFUTED)]
-
-    monkeypatch.setattr(worklist, "kind_heads", kind_heads)
+    """Fails when an item takes the state of a head the read did not return for its own
+    identity under its stored name, or of a head that holds another id there now."""
+    asked: list[list[tuple[str, ...]]] = []
     other = "22222222-2222-2222-2222-222222222222"
-    items = [_item("hypothesis"), _item("experiment", other, "exp:ledger-run")]
-    await worklist.apply_kind_states("o", "n", items, USER)
-    first = items[0].kind_state
+    pairs = [
+        _pair("hypothesis"),
+        _pair("experiment", other, "exp:ledger-run"),
+        _pair("requirement", other, "req:latency", namespace="n~derived"),
+    ]
+    found = {
+        _identity(pairs[0][1]): row("hypothesis", REFUTED),
+        _identity(pairs[2][1]): row("requirement", REFUTED, memory_id=HYP["memory_id"]),
+    }
+
+    async def kind_state_heads(keys: list[tuple[str, ...]]) -> dict[Any, Any]:
+        asked.append(keys)
+        return found
+
+    monkeypatch.setattr(worklist, "kind_state_heads", kind_state_heads)
+    await worklist.apply_kind_states("o", pairs)  # type: ignore[arg-type]
+    first = pairs[0][0].kind_state
     assert first is not None and (first.kind, first.status) == ("hypothesis", "refuted")
-    assert items[1].kind_state is None
-    assert asked == [{"keys": ["exp:ledger-run", HYP["memory_key"]], "scope": USER, "held": True}]
+    assert [i.kind_state for i, _r in pairs[1:]] == [None, None]
+    assert asked == [sorted(_identity(r) for _i, r in pairs)]
 
 
 def _id(n: int) -> str:
@@ -104,11 +136,10 @@ def _hypothesis(
     )
 
 
-@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
-async def test_a_proposed_or_expired_hypothesis_item_carries_its_kind_state(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    ch = LocalCH(
+def _hypotheses() -> LocalCH:
+    """A clickhouse-local memory table holding a hypothesis at HYP's key in each status and
+    time a head can have, each under its own agent, one of them another user's."""
+    return LocalCH(
         ddl("memory"),
         _hypothesis("proposed", 1, status="proposed"),
         _hypothesis("expired", 2, expires_at="now() - 86400"),
@@ -120,25 +151,32 @@ async def test_a_proposed_or_expired_hypothesis_item_carries_its_kind_state(
         _hypothesis("demoted", 8, expires_at="now() - 86400", on_expire="demote"),
         _hypothesis("unexpired", 9, expires_at="now() + 86400", valid_to="now() + 86400"),
     )
-    monkeypatch.setattr(reads, "_default_client", lambda: ch)
-    items = [_item("hypothesis", _id(1)), _item("hypothesis", _id(2))]
-    await worklist.apply_kind_states("o", "n", items, USER)
-    assert [i.kind_state and i.kind_state.status for i in items] == ["refuted", "refuted"]
 
-    # Every row in the scope that holds its value; a superseded row and u2's never.
-    key = [HYP["memory_key"]]
-    held = await reads.kind_heads("o", "n", key, scope=USER, held=True)
-    assert [h.agent for h in held] == [
-        "demoted",
-        "duplicate",
-        "ended",
-        "expired",
-        "live",
-        "proposed",
-        "unexpired",
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_proposed_or_expired_hypothesis_item_carries_its_kind_state(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ch = _hypotheses()
+    monkeypatch.setattr(reads, "_default_client", lambda: ch)
+    pairs = [
+        _pair("hypothesis", _id(1), agent="proposed", user_id="u1"),
+        _pair("hypothesis", _id(2), agent="expired", user_id="u1"),
     ]
-    # The served rows alone, as the Postgres statement keeps them too.
-    served = await reads.kind_heads("o", "n", key, scope=USER)
+    await worklist.apply_kind_states("o", pairs)  # type: ignore[arg-type]
+    assert [i.kind_state and i.kind_state.status for i, _r in pairs] == ["refuted", "refuted"]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_kind_heads_read_the_served_rows_alone_in_the_scope(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`kind_heads` reads the served rows in the scope alone, as the Postgres statement
+    keeps them too: no proposal, duplicate, superseded, expired or ended row, and not u2's.
+    A demoted row past its expiry still serves."""
+    ch = _hypotheses()
+    monkeypatch.setattr(reads, "_default_client", lambda: ch)
+    served = await reads.kind_heads("o", "n", [HYP["memory_key"]], scope=USER)
     assert [h.agent for h in served] == ["demoted", "live", "unexpired"]
 
 
@@ -147,9 +185,8 @@ async def test_the_postgres_heads_are_read_with_the_statement_s_filter_and_cut(
 ) -> None:
     """Under Postgres the authority's read keeps what the ClickHouse statement keeps
     (`pg_memory.readable_key_heads`, which `tests/integration/test_past_time_heads_pg.py`
-    runs on a Postgres): the served rows alone by default, every row that holds its value
-    with `held`, at most a hundred a key, the identity named first leading its key. The
-    store serves what it answers, in its order."""
+    runs on a Postgres): the served rows alone, at most a hundred a key, the identity named
+    first leading its key. The store serves what it answers, in its order."""
     now = naive_utc_now()
 
     def pg_row(agent: str) -> dict[str, Any]:
@@ -166,7 +203,7 @@ async def test_the_postgres_heads_are_read_with_the_statement_s_filter_and_cut(
     asked: list[tuple[list[str], dict[str, Any]]] = []
 
     async def readable_key_heads(org: str, keys: list[str], **kw: Any) -> list[Any]:
-        asked.append((keys, {k: kw[k] for k in ("statuses", "current", "first", "per")}))
+        asked.append((keys, {k: kw[k] for k in ("first", "per")}))
         return [pg_row("b"), pg_row("a")]
 
     monkeypatch.setattr(reads.pg, "enabled", lambda: True)
@@ -174,13 +211,11 @@ async def test_the_postgres_heads_are_read_with_the_statement_s_filter_and_cut(
     key = [HYP["memory_key"]]
     served = await reads.kind_heads("o", "n", key, scope=WHOLE_NAMESPACE)
     assert [h.agent for h in served] == ["b", "a"]
-    await reads.kind_heads("o", "n", key, scope=WHOLE_NAMESPACE, held=True)
     await reads.kind_heads("o", "n", ["exp:many"], scope=WHOLE_NAMESPACE, first=LAST)
     per = reads.KIND_HEADS_PER_KEY
     assert asked == [
-        (key, {"statuses": SERVED_STATUSES, "current": True, "first": None, "per": per}),
-        (key, {"statuses": VALUE_STATUSES, "current": False, "first": None, "per": per}),
-        (["exp:many"], {"statuses": SERVED_STATUSES, "current": True, "first": LAST, "per": per}),
+        (key, {"first": None, "per": per}),
+        (["exp:many"], {"first": LAST, "per": per}),
     ]
 
 
