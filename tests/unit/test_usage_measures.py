@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 import json
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -23,16 +23,26 @@ from clickhouse_connect.driver.external import ExternalData
 
 from server.auth import context as auth_context
 from server.core import ch as ch_module
-from server.core import pg, pg_groups, replicas, request_work
+from server.core import pg, pg_groups, pg_registry, replicas, request_work
 from server.core.ch_params import FIELD_BYTES
+from server.core.event_source import STORE_PARTS_WITHHELD
+from server.core.retention_stamps import FOREVER_DAYS
 from server.core.vectors.index import budget, pg_state
 from server.core.vectors.index import build as index_build
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.domain import IndexState
+from server.identity.app import registration
+from server.identity.store import retention as retention_store
 from server.insights.api.models_cost import CostSummaryInput
 from server.insights.app import cost as cost_app
-from server.insights.domain.usage_measures import GIB, Prices, estimated_cost, merge_measures
+from server.insights.domain.usage_measures import (
+    GIB,
+    Prices,
+    estimated_cost,
+    ledger_kept_from,
+    merge_measures,
+)
 from server.insights.store import cost as cost_store
 from server.insights.store import usage_measures
 from server.knowledge.app.vector_index_build import DOCUMENTS
@@ -42,6 +52,7 @@ from server.knowledge.store import sources as sources_store
 from server.memory.app.vector_index_build import MEMORY
 from server.observability.cost_accumulator import _Accumulator
 from server.settings import settings
+from server.storage import retention_state
 from server.transport.http import server_timing_header
 from tests.fixtures.ledger_rows import event_row, insert_sql
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl
@@ -444,7 +455,7 @@ def _compute(
                 params,
                 dims=dims,
                 of_rows=[dict(zip(dims, k, strict=True)) for k in keys],
-                include_marked=False,
+                org_admin=False,
                 groups=groups,
                 ch=client,  # type: ignore[arg-type]
             )
@@ -454,6 +465,446 @@ def _compute(
 
 # req-a, req-b, the turn and req-c, each once.
 ONCE = 2.0 + 0.5 + 4.0 + 1.0
+
+
+def _wrapped_date(value: Any) -> Any:
+    """`value`, or the day a `Date` (a count of days since 1970-01-01 in 16 bits) wraps
+    it to when it lies outside 1970-01-01 to 2149-06-06."""
+    epoch = date(1970, 1, 1)
+    if type(value) is not date or epoch <= value <= date(2149, 6, 6):
+        return value
+    return epoch + timedelta(days=(value - epoch).days % 65536)
+
+
+def _withheld_compute(
+    hidden_us: int,
+    *,
+    org_admin: bool,
+    dims: list[str],
+    window: tuple[date, date] = (TODAY, TODAY),
+) -> tuple[dict[tuple[Any, ...], float], float]:
+    """CPU seconds per `dims` row of team-a and the total, of an ordinary call (2 s), a
+    marked one (0.5 s), and four calls that held their store parts back, whose statements
+    took `hidden_us` microseconds each: what they read depends on rows their caller may
+    not be admitted to. req-m is marked too; req-h, req-t and req-y are team-b's. req-t's
+    row is dated a day after the window and req-y's a day before it, while their
+    statements fall inside it. A call of team-a sent under req-h's id (0.25 s), under
+    req-t's (0.125 s), under req-y's (0.0625 s) or under the marked call's shares that
+    call's tag. team-a's rows under req-h name two agents, so the key has two rows of
+    the scope with different values of `agent`. The summary's window is `window`, today
+    unless given. A date parameter outside `Date`'s range is bound as a server that wraps
+    it, instead of reading it as the nearer end as ClickHouse does, would read it
+    (`_wrapped_date`), so no answer rests on the server's reading."""
+    flag = {STORE_PARTS_WITHHELD: "true"}
+    ordinary = [
+        *_events(
+            {"request_id": "req-a", "subject": ALICE, "agent": "agent-a"},
+            {"request_id": "req-h", "subject": BOB, "namespace": "team-b", "args": flag},
+            # The caller's own id, sent again: its statements carry the held call's tag.
+            {"request_id": "req-h", "subject": ALICE, "agent": "agent-a"},
+            {"request_id": "req-h", "subject": ALICE, "agent": "agent-b"},
+            {"request_id": "req-k", "subject": ALICE, "agent": "agent-a"},
+            {"request_id": "req-t", "subject": ALICE, "agent": "agent-a"},
+            {"request_id": "req-y", "subject": ALICE, "agent": "agent-a"},
+        ),
+        # Filed when the call answered, before midnight; statements it left to run after
+        # the answer ran past it: a day before the window.
+        event_row(
+            ts=NOW - timedelta(days=1),
+            request_id="req-y",
+            subject=BOB,
+            namespace="team-b",
+            args=flag,
+        ),
+        # Filed once the call answered, after midnight: a day after the window.
+        event_row(
+            ts=NOW + timedelta(days=1),
+            request_id="req-t",
+            subject=BOB,
+            namespace="team-b",
+            args=flag,
+        ),
+    ]
+    marked = _events(
+        {"request_id": "req-k", "subject": CAROL, "agent": "agent-a", "mirror_marked": True},
+        {
+            "request_id": "req-m",
+            "subject": CAROL,
+            "agent": "agent-b",
+            "mirror_marked": True,
+            "args": flag,
+        },
+    )
+    log = [
+        ("acme:" + ALICE, "memory.ask req-a", 2_000_000),
+        ("acme:" + BOB, "memory.ask req-h", hidden_us),
+        ("acme:" + ALICE, "memory.ask req-h", 250_000),
+        ("acme:" + CAROL, "memory.ask req-k", 500_000),
+        ("acme:" + CAROL, "memory.ask req-m", hidden_us),
+        ("acme:" + BOB, "memory.ask req-t", hidden_us),
+        ("acme:" + ALICE, "memory.ask req-t", 125_000),
+        ("acme:" + BOB, "memory.ask req-y", hidden_us),
+        ("acme:" + ALICE, "memory.ask req-y", 62_500),
+    ]
+    values = ", ".join(
+        f"(today(), 'QueryFinish', '{q}', '{c}', "
+        f"map('UserTimeMicroseconds', {us}, 'SystemTimeMicroseconds', 0))"
+        for q, c, us in log
+    )
+    client = LocalCH(
+        ddl("agent_events"),
+        ddl("agent_events_private"),
+        insert_sql("loom.agent_events", ordinary),
+        insert_sql("loom.agent_events_private", marked),
+        "CREATE TABLE loom.query_log_copy (event_date Date, type String, quota_key String, "
+        "log_comment String, ProfileEvents Map(String, UInt64)) "
+        "ENGINE = MergeTree ORDER BY event_date",
+        f"INSERT INTO loom.query_log_copy VALUES {values}",
+    )
+    scope_where, scope_params = cost_store.namespace_scope("team-a")
+    where, params = cost_store.summary_where(
+        "acme", *window, scope_where=scope_where, scope_params=scope_params, filters={}
+    )
+
+    async def on_every_replica(
+        ch: Any, sql: str, table: str, bound: dict[str, Any], external_data: Any = None
+    ) -> Any:
+        wrapped = {k: _wrapped_date(v) for k, v in bound.items()}
+        return await client.query_all(sql.replace("{source}", "loom.query_log_copy"), wrapped)
+
+    keys = [("agent-a",), ("agent-b",)] if dims else [()]
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(usage_measures, "on_every_replica", on_every_replica)
+        rows, total = asyncio.run(
+            usage_measures.compute_rows(
+                where,
+                params,
+                dims=dims,
+                of_rows=[dict(zip(dims, k, strict=True)) for k in keys],
+                org_admin=org_admin,
+                groups=None,
+                ch=client,  # type: ignore[arg-type]
+            )
+        )
+    return {tuple(r[d] for d in dims): round(float(r["compute_cpu_s"]), 6) for r in rows}, total
+
+
+@sql_test
+@pytest.mark.parametrize("dims", [[], ["agent"]], ids=["ungrouped", "by-agent"])
+def test_compute_leaves_out_a_call_that_held_its_store_parts_back_except_for_an_org_admin(
+    dims: list[str],
+) -> None:
+    """Unless the read is an org admin's, a call that held its store parts back counts no
+    compute, marked or not, so the answer is the same however much its hidden work cost,
+    and a marked call counts none either. A call sent under such a call's id in another
+    namespace, which shares its statements' tag, counts none, also when the held call's
+    row is dated a day after the window or a day before it, and every row of the scope
+    under such an id is left out, whatever agent it names. An org admin counts every call,
+    req-h in both of its agents' rows and once in the total. A read that judges each
+    ledger row alone, the summary's namespace alone or the window's days alone fails the
+    first."""
+    for hidden_us in (1_000_000, 9_000_000):
+        plain = _withheld_compute(hidden_us, org_admin=False, dims=dims)
+        assert plain == ({("agent-a",): 2.0} if dims else {(): 2.0}, 2.0)
+    hidden = 9.0
+    admin = _withheld_compute(9_000_000, org_admin=True, dims=dims)
+    whole = 2.0 + (hidden + 0.25) + 0.5 + hidden + (hidden + 0.125) + (hidden + 0.0625)
+    assert admin == (
+        {("agent-a",): 2.9375 + 3 * hidden, ("agent-b",): 2 * hidden + 0.25}
+        if dims
+        else {(): whole},
+        whole,
+    )
+
+
+@sql_test
+@pytest.mark.parametrize(
+    "window",
+    [
+        pytest.param((TODAY, date(2149, 6, 6)), id="to-the-last-date"),
+        pytest.param((TODAY, date(9999, 12, 31)), id="to-past-the-last-date"),
+        pytest.param((date(1970, 1, 1), date(2149, 6, 6)), id="first-to-last-date"),
+        pytest.param((date(1970, 1, 1), date(9999, 12, 31)), id="first-to-past-the-last"),
+        pytest.param((date(1960, 1, 1), TODAY), id="from-before-the-first-date"),
+        pytest.param((date(1800, 1, 1), date(1969, 12, 31)), id="before-the-first-date"),
+    ],
+)
+@pytest.mark.parametrize("org_admin", [False, True], ids=["viewer", "org-admin"])
+def test_a_window_at_the_ends_of_the_date_range_leaves_out_what_a_days_window_does(
+    window: tuple[date, date], org_admin: bool
+) -> None:
+    """ClickHouse's `Date` runs from 1970-01-01 to 2149-06-06, reads a parameter outside
+    it as the nearer end, and wraps a day added to the last or taken from the first. A
+    window that reaches past either end answers what the part of it within the range
+    does: today's answer, or nothing for a window that ends before 1970-01-01. A viewer
+    still leaves out the held and marked calls, and an org admin still counts every
+    call. A read that adds a day to the window's end in the statement leaves out nothing
+    at the last day, one that takes a day from the first counted day reads no call from
+    the first day, and one that binds a date outside the range as given rests on the
+    server reading it as the nearer end, which the fixture's wrapping binding does not."""
+    hidden = 9.0
+    got = _withheld_compute(9_000_000, org_admin=org_admin, dims=[], window=window)
+    whole = 2.0 + (hidden + 0.25) + 0.5 + hidden + (hidden + 0.125) + (hidden + 0.0625)
+    if window[1] < date(1970, 1, 1):
+        assert got == ({(): 0.0}, 0.0)
+    else:
+        assert got == (({(): whole}, whole) if org_admin else ({(): 2.0}, 2.0))
+
+
+@pytest.mark.parametrize(
+    ("shortest_days", "settled_at", "kept_from"),
+    [
+        pytest.param(0, None, None, id="kept-forever"),
+        pytest.param(3, None, date(2026, 3, 29), id="three-days"),
+        pytest.param(2, None, date(2026, 3, 30), id="two-days"),
+        pytest.param(1, None, date(2026, 3, 31), id="one-day-counts-none"),
+        pytest.param(0, datetime(2026, 3, 20, 23, 59), date(2026, 3, 22), id="lengthened"),
+        pytest.param(30, datetime(2026, 3, 20, 8), date(2026, 3, 22), id="lengthening-wins"),
+        pytest.param(3, datetime(2026, 3, 20, 8), date(2026, 3, 29), id="retention-wins"),
+    ],
+)
+def test_compute_counts_a_day_only_while_the_ledger_rows_of_it_and_the_day_before_are_kept(
+    shortest_days: int, settled_at: datetime | None, kept_from: date | None
+) -> None:
+    """A row is kept at least its shortest retention after its own time, and a call's row
+    can fall on the day before its statements: the statements of a day count while every
+    row of the day before is kept. A row written before a lengthening settled may have
+    followed a shorter retention no longer recorded, so its day and the next count none.
+    A day after today counts nothing."""
+    today = date(2026, 3, 30)
+    assert ledger_kept_from(today, shortest_days=shortest_days, settled_at=settled_at) == kept_from
+
+
+@sql_test
+@pytest.mark.parametrize("org_admin", [False, True], ids=["viewer", "org-admin"])
+def test_compute_counts_no_call_whose_held_row_retention_dropped(org_admin: bool) -> None:
+    """team-b keeps its ledger rows 3 days. Five days ago it held a call's store parts back,
+    and retention has dropped that row, while the query log still holds the call's
+    statements and team-a's call sent under the same id. A viewer's compute counts no day
+    before the first whose rows and the day before's are all kept, so the held call's
+    hidden work never joins team-a's row; `compute_from` names that day. Nor does a row
+    of team-a's dated more than a day before that day count: a statement today under its
+    id (req-o) is another call's. An org admin's counts every day the log holds. A read
+    that trusts the ledger to hold every held row, or reads the scope's calls from the
+    window's first day, fails the first case."""
+    hidden_us = 9_000_000
+    client = LocalCH(
+        ddl("agent_events"),
+        ddl("agent_events_private"),
+        ddl("namespaces"),
+        ddl("org_retention"),
+        ddl("retention_tables"),
+        insert_sql(
+            "loom.namespaces",
+            [
+                {"org": "acme", "namespace": "team-a", "retention_days": 0},
+                {"org": "acme", "namespace": "team-b", "retention_days": 3},
+            ],
+        ),
+        insert_sql(
+            "loom.agent_events",
+            [
+                event_row(request_id="req-a", subject=ALICE),
+                # team-a's own call under req-h, five days ago. team-b's held row of req-h,
+                # filed the same day, is gone, so no row says req-h held its store parts.
+                event_row(ts=NOW - timedelta(days=5), request_id="req-h", subject=ALICE),
+                event_row(ts=NOW - timedelta(days=4), request_id="req-o", subject=ALICE),
+            ],
+        ),
+        "CREATE TABLE loom.query_log_copy (event_date Date, type String, quota_key String, "
+        "log_comment String, ProfileEvents Map(String, UInt64)) "
+        "ENGINE = MergeTree ORDER BY event_date",
+        "INSERT INTO loom.query_log_copy VALUES "
+        f"(today(), 'QueryFinish', 'acme:{ALICE}', 'memory.ask req-a', "
+        "map('UserTimeMicroseconds', 2000000)), "
+        f"(today() - 5, 'QueryFinish', 'acme:{BOB}', 'memory.ask req-h', "
+        f"map('UserTimeMicroseconds', {hidden_us})), "
+        f"(today() - 5, 'QueryFinish', 'acme:{ALICE}', 'memory.ask req-h', "
+        "map('UserTimeMicroseconds', 250000)), "
+        f"(today(), 'QueryFinish', 'acme:{ALICE}', 'memory.ask req-o', "
+        "map('UserTimeMicroseconds', 500000))",
+    )
+    first = TODAY - timedelta(days=6)
+    inp = CostSummaryInput(
+        org="acme", namespace="team-a", from_date=first, to_date=TODAY, measures=["compute"]
+    )
+    scope_where, scope_params = cost_store.namespace_scope("team-a")
+    where, params = cost_store.summary_where(
+        "acme", first, TODAY, scope_where=scope_where, scope_params=scope_params, filters={}
+    )
+
+    async def on_every_replica(
+        ch: Any, sql: str, table: str, bound: dict[str, Any], external_data: Any = None
+    ) -> Any:
+        rows = await client.query_all(sql.replace("{source}", "loom.query_log_copy"), bound)
+        # clickhouse-local answers a day as its text; the driver reads it as a date.
+        return [
+            {**r, "first": date.fromisoformat(r["first"])} if r.get("first") else r for r in rows
+        ]
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(usage_measures, "on_every_replica", on_every_replica)
+        mp.setattr(cost_app, "_org_admin", lambda org: org_admin)
+        mp.setattr(cost_app, "naive_utc_now", lambda: NOW.replace(tzinfo=None))
+        mp.setattr(settings, "retention_agent_events_days", 0)
+        mp.setattr(pg, "enabled", lambda: False)
+        (rows, total), compute_from = asyncio.run(
+            cost_app._compute(
+                inp,
+                [{}],
+                dims=[],
+                where=where,
+                params=params,
+                groups=None,
+                ch=client,  # type: ignore[arg-type]
+            )
+        )
+    if org_admin:
+        assert (total, compute_from) == (2.0 + 9.0 + 0.25 + 0.5, TODAY - timedelta(days=5))
+    else:
+        assert (total, compute_from) == (2.0, TODAY - timedelta(days=1))
+
+
+# A namespace's and the org default's latest lengthenings, and the delay a row stamped
+# before one can still land in.
+_NS_LENGTHENED = datetime(2026, 3, 12, 9, 30, tzinfo=UTC)
+_ORG_EARLIER = datetime(2026, 3, 10, 8, tzinfo=UTC)
+_ORG_LATER = datetime(2026, 3, 14, 7, tzinfo=UTC)
+_DELAY = timedelta(seconds=600)
+
+
+def _naive(at: datetime) -> datetime:
+    return at.replace(tzinfo=None)
+
+
+@sql_test
+@pytest.mark.parametrize(
+    ("own_days", "org_default", "setting", "recorded", "expected"),
+    [
+        pytest.param(4, (8, _ORG_EARLIER), 30, 30, (4, _NS_LENGTHENED), id="namespace"),
+        pytest.param(12, (5, _ORG_LATER), 30, 30, (5, _ORG_LATER), id="org-default"),
+        pytest.param(12, (8, _ORG_EARLIER), 3, 30, (3, _NS_LENGTHENED), id="setting"),
+        # The TTL leader recorded 2 days: this process, still on 30, counts no day dropped.
+        pytest.param(12, (8, _ORG_EARLIER), 30, 2, (2, _NS_LENGTHENED), id="recorded"),
+        pytest.param(0, None, 0, FOREVER_DAYS, (0, _NS_LENGTHENED), id="forever"),
+    ],
+)
+def test_the_ledger_retention_is_the_shortest_days_and_the_latest_lengthening(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    own_days: int,
+    org_default: tuple[int, datetime] | None,
+    setting: int,
+    recorded: int,
+    expected: tuple[int, datetime],
+) -> None:
+    """The org's ledger keeps every row at least the fewest days of its namespaces' own
+    retention, its default, this process's global window and the one the TTL leader
+    recorded for a ledger table, a forever default counting none; and a row may have
+    followed a shorter retention until the latest lengthening of a namespace or the
+    default, plus the eligibility delay. Another org's rows and a table outside the
+    ledger change neither. A min taken as a max, a dropped source or a lengthening read
+    from one place alone fails a case."""
+    org_rows = [{"org": "globex", "retention_days": 1, "retention_lengthened_at": _ORG_LATER}]
+    if org_default is not None:
+        org_rows.append(
+            {
+                "org": "acme",
+                "retention_days": org_default[0],
+                "retention_lengthened_at": org_default[1],
+            }
+        )
+    epoch = datetime(1970, 1, 1, tzinfo=UTC)
+    ch = KeptCH(
+        tmp_path,
+        ddl("namespaces"),
+        ddl("org_retention"),
+        ddl("retention_tables"),
+        insert_sql(
+            "loom.namespaces",
+            [
+                {
+                    "org": "acme",
+                    "namespace": "team-a",
+                    "retention_days": 0,
+                    "retention_lengthened_at": epoch,
+                },
+                {
+                    "org": "acme",
+                    "namespace": "team-b",
+                    "retention_days": own_days,
+                    "retention_lengthened_at": _NS_LENGTHENED,
+                },
+                # Another org's one-day namespace, lengthened later than any of acme's.
+                {
+                    "org": "globex",
+                    "namespace": "team-z",
+                    "retention_days": 1,
+                    "retention_lengthened_at": _ORG_LATER + timedelta(days=3),
+                },
+            ],
+        ),
+        insert_sql("loom.org_retention", org_rows),
+        insert_sql(
+            "loom.retention_tables",
+            [
+                {"table_name": "loom.agent_events", "default_days": recorded},
+                {"table_name": "loom.agent_events_private", "default_days": FOREVER_DAYS},
+                {"table_name": "loom.memory", "default_days": 1},
+            ],
+        ),
+    )
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(settings, "retention_agent_events_days", setting)
+    monkeypatch.setattr(retention_state, "eligibility_delay_s", lambda: 600)
+    days, settled_at = asyncio.run(registration.ledger_retention("acme", ch=ch))
+    assert (days, settled_at) == (expected[0], _naive(expected[1]) + _DELAY)
+
+
+@sql_test
+def test_an_org_whose_retention_was_never_lengthened_has_no_settling_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ch = KeptCH(
+        tmp_path,
+        ddl("namespaces"),
+        ddl("org_retention"),
+        ddl("retention_tables"),
+        insert_sql(
+            "loom.namespaces", [{"org": "acme", "namespace": "team-a", "retention_days": 6}]
+        ),
+    )
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(settings, "retention_agent_events_days", 0)
+    assert asyncio.run(registration.ledger_retention("acme", ch=ch)) == (6, None)
+    assert asyncio.run(registration.ledger_retention("initech", ch=ch)) == (0, None)
+
+
+def test_under_postgres_the_namespace_bounds_are_one_statement_on_the_head_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under the Postgres authority the shortest own retention and the latest lengthening
+    come from one statement on the org's head rows; asyncpg's aware time reads as naive
+    UTC, and an org with no row reads as none set. An org Postgres cannot store sends
+    nothing. The statement itself runs in tests/integration/test_org_retention_pg.py."""
+    answers = [
+        {"days": 4, "lengthened": _NS_LENGTHENED},
+        {"days": 4, "lengthened": _NS_LENGTHENED},
+        {"days": 0, "lengthened": None},
+    ]
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def fetchrow(sql: str, *args: Any) -> Any:
+        sent.append((sql, args))
+        return answers[len(sent) - 1]
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetchrow", fetchrow)
+    assert asyncio.run(pg_registry.retention_bounds("acme")) == (4, _NS_LENGTHENED)
+    assert asyncio.run(retention_store.namespace_bounds("acme")) == (4, _naive(_NS_LENGTHENED))
+    assert asyncio.run(retention_store.namespace_bounds("initech")) == (0, datetime(1970, 1, 1))
+    assert asyncio.run(retention_store.namespace_bounds("ac\x00me")) == (0, datetime(1970, 1, 1))
+    assert [args for _, args in sent] == [("acme",), ("acme",), ("initech",)]
 
 
 @sql_test
@@ -537,7 +988,7 @@ def test_compute_binds_the_summarys_tuples_in_parameters_that_each_fit_a_form_fi
             {"org": "acme", "from_d": TODAY, "to_d": TODAY},
             dims=dims,
             of_rows=[dict(zip(dims, k, strict=True)) for k in keys],
-            include_marked=False,
+            org_admin=False,
             groups=None,
             ch=None,  # type: ignore[arg-type]
         )
@@ -600,9 +1051,13 @@ def test_a_summary_by_group_with_compute_reads_the_heads_memberships_once(
             sql.replace("{source}", "loom.query_log_copy"), bound, external_data=external_data
         )
 
+    async def kept_forever(org: str, **_: Any) -> tuple[int, None]:
+        return 0, None
+
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_groups, "memberships", memberships)
     monkeypatch.setattr(cost_app, "get_client", lambda: client)
+    monkeypatch.setattr(cost_app.registration, "ledger_retention", kept_forever)
     monkeypatch.setattr(usage_measures, "on_every_replica", on_every_replica)
     inp = CostSummaryInput(
         org="acme",
@@ -672,7 +1127,7 @@ def test_compute_reads_every_replica_with_the_orgs_quota_key(
             {"org": "acme", "from_d": TODAY, "to_d": TODAY},
             dims=[],
             of_rows=[],
-            include_marked=False,
+            org_admin=False,
             groups=None,
             ch=None,  # type: ignore[arg-type]
         )
@@ -844,6 +1299,12 @@ async def _viewer_summary(
         _noted(20 + (5 if others else 0), sent)
         return TODAY
 
+    async def ledger_retention(org: str, *, ch: Any = None) -> Any:
+        """The org's ledger retention, which a viewer's compute is bounded by: a read of
+        every namespace's row of the org, team-b's among them."""
+        _noted(1 + (1 if others else 0), sent)
+        return 0, None
+
     monkeypatch.setattr(pg, "enabled", lambda: postgres)
     monkeypatch.setattr(pg, "fetch", pg_fetch)
     monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", None)
@@ -860,6 +1321,7 @@ async def _viewer_summary(
     monkeypatch.setattr(usage_measures, "storage_by_namespace", storage)
     monkeypatch.setattr(usage_measures, "compute_rows", compute_rows)
     monkeypatch.setattr(usage_measures, "compute_from", compute_from)
+    monkeypatch.setattr(registration, "ledger_retention", ledger_retention)
     grouped = case in ("source", "idp_group")
     inp = CostSummaryInput(
         org="acme",
@@ -887,13 +1349,18 @@ def _same_whatever_team_b_holds(
     """The answer, `Server-Timing` and what each statement sent, after checking that they
     and the counted work are the same with and without team-b's data, and that the work
     is the ledger's read alone; the private statements name the op alone in
-    `log_comment` and send no request id in a `query_id`, the ledger's both."""
+    `log_comment` and send no request id in a `query_id`, the ledger's both. A summary
+    that reads compute holds its store parts back as well, so its `Server-Timing` has no
+    `ch` part."""
     quiet = asyncio.run(_viewer_summary(monkeypatch, case, others=False, postgres=postgres))
     busy = asyncio.run(_viewer_summary(monkeypatch, case, others=True, postgres=postgres))
     assert busy == quiet
     answer, work, timing, sent = busy
     assert work == (1, LEDGER_ROWS, 100 * LEDGER_ROWS, 0, 0.0)
-    assert timing.endswith('ch;dur=1.0;desc="1 statement, 3 kB"'), timing
+    if case == "compute":
+        assert "ch;" not in timing, timing
+    else:
+        assert timing.endswith('ch;dur=1.0;desc="1 statement, 3 kB"'), timing
     assert set(sent) == {("cost.summary req-1", "req-1"), ("cost.summary", None)}
     assert sent.count(("cost.summary req-1", "req-1")) == 1
     return answer, timing, sent
@@ -905,10 +1372,11 @@ def test_a_measure_or_a_source_name_counts_no_work_on_the_request(
 ) -> None:
     """A measure and the source names read past the viewer's scope (other namespaces'
     build units and registrations, the uploads' mining rows, each table's parts, every
-    org's statements in the query log), so they are the request's private work: the
-    viewer's `ch` part of `Server-Timing` and the ledger figures count the ledger's read
-    alone, which its `(org, namespace, ...)` key bounds, the same whether team-b holds
-    anything or not. A private statement carries the op alone in `log_comment` and no
+    org's statements in the query log, for compute the org's ledger retention too), so
+    they are the request's private work: the request's counted work, the viewer's `ch`
+    part of `Server-Timing` (none for compute, whose summary holds its store parts back)
+    and the ledger figures count the ledger's read alone, which its `(org, namespace,
+    ...)` key bounds, the same whether team-b holds anything or not. A private statement carries the op alone in `log_comment` and no
     request id in a `query_id`, so no later summary's compute counts it. The answer holds
     team-a's figures alone."""
     answer, _timing, _sent = _same_whatever_team_b_holds(monkeypatch, case)

@@ -403,6 +403,19 @@ async def test_head_by_id_answers_none_for_an_id_it_cannot_hold(fake: _PG) -> No
     assert args == (uuid.UUID(mid), "o", ["n"], "u")
 
 
+# Fails when the read by id orders the namespace's head and its derived shadow's by version
+# alone: at one version Postgres may answer either. What judges the two apart
+# (`reads.served_heads_by_ids`, the worklist's declined publication requests) gives that tie
+# to the namespace's own head, whose name sorts first: the column compares bytes
+# (`COLLATE "C"` in `loom.memory_current`), as ClickHouse orders a String.
+@pytest.mark.asyncio
+async def test_head_by_id_gives_a_version_tie_to_the_namespaces_own_head(fake: _PG) -> None:
+    mid = str(uuid.uuid4())
+    assert await pg_memory.head_by_id(mid, scope=OWN_USER, org="o", namespace="n") is None
+    sql, _ = fake.only()
+    assert " ORDER BY version DESC, namespace LIMIT 1) c " in sql
+
+
 @pytest.mark.asyncio
 async def test_an_id_read_for_a_key_matches_both_the_key_and_the_callers_scope(fake: _PG) -> None:
     mid = str(uuid.uuid4())

@@ -194,7 +194,14 @@ async def test_a_wave_reads_its_parse_records_once_and_hands_each_plan_its_own(
 ) -> None:
     """Fails when a plan reads its own record or open marks (a statement per document),
     or a wave's read hands a document another one's record."""
-    record = {"source_uri": "doc://d1.md", "sections": [], "fm_links": [], "md_links": []}
+    record = {
+        "source_uri": "doc://d1.md",
+        "doc_version": 1,
+        "tombstoned_at": None,
+        "sections": [],
+        "fm_links": [],
+        "md_links": [],
+    }
     ch = _ch(monkeypatch, [dict(record)])
     seen: dict[str, ParseRow | None] = {}
 
