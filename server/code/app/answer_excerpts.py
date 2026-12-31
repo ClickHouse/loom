@@ -83,6 +83,28 @@ def _suffix_length(parts: tuple[str, ...], symbol: str) -> int:
     return size
 
 
+def _asks_for_callers(question: str, name: str) -> bool:
+    """A definition alone cannot establish where it is used."""
+    if re.search(
+        r"\b(?:who|where|callers?|callees?|call ?(?:sites?|paths?|chains?)|"
+        r"calls|called|calling|invok(?:es?|ed|ing)|usages?|used|using|"
+        r"referenc(?:es?|ed|ing))\b",
+        question,
+        re.IGNORECASE,
+    ):
+        return True
+    # "Which functions call f()" needs the caller. "I call f()" describes an input.
+    return bool(
+        re.search(
+            r"(?<!\bi )(?<!\bwe )\b(?:call|uses?)\s+['`\"]?(?:\w+(?:\.|::|->))*"
+            + re.escape(name)
+            + r"\b",
+            question,
+            re.IGNORECASE,
+        )
+    )
+
+
 def primary_covers_names(
     question: str,
     seeds: list[CodeUnit],
@@ -92,15 +114,6 @@ def primary_covers_names(
     """The question names this complete definition and it names no proposed helper."""
     from server.code.app.search.priors import asks_for_implementation
 
-    # A definition alone cannot establish where it is used.
-    if re.search(
-        r"\b(?:who|where|callers?|callees?|call ?(?:sites?|paths?|chains?)|"
-        r"calls|called|calling|invok(?:es?|ed|ing)|usages?|uses?|used|using|"
-        r"referenc(?:es?|ed|ing))\b",
-        question,
-        re.IGNORECASE,
-    ):
-        return False
     first = seeds[0]
     if (
         first.kind != "function"
@@ -115,12 +128,7 @@ def primary_covers_names(
     name = _leaf(first)
     if not name.isidentifier() or any(_leaf(u) == name for u in seeds[1:]):
         return False
-    # "Which functions call f()" needs the caller. "I call f()" describes an input.
-    if re.search(
-        r"(?<!\bi )(?<!\bwe )\bcall\s+['`\"]?(?:\w+(?:\.|::|->))*" + re.escape(name) + r"\b",
-        question,
-        re.IGNORECASE,
-    ):
+    if _asks_for_callers(question, name) or re.search(r"\buses?\b", question, re.IGNORECASE):
         return False
     # A short first chunk can omit calls from the rest of the function.
     # Only an unambiguous declaration with the same extent can rule that out.
@@ -170,6 +178,9 @@ def primary_covers_names(
     return candidates.isdisjoint(words)
 
 
+_RECEIVERLESS_CALL = re.compile(r"(?<!\S)\.([A-Za-z_]\w*)\s*\(")
+
+
 def _targets(question: str, seeds: list[CodeUnit]) -> dict[str, set[str]]:
     """Prefer the longest written scope on this page. An empty set allows re-exports."""
     parts, pasted = spelled_names(question, _MAX_CONTEXT_UNITS)
@@ -185,7 +196,7 @@ def _targets(question: str, seeds: list[CodeUnit]) -> dict[str, set[str]]:
         if best > 1:
             names.update(name for name, size in sizes.items() if size == best)
     # A leading dot in a method example has no written receiver.
-    for name in re.findall(r"(?<!\S)\.([A-Za-z_]\w*)\s*\(", question):
+    for name in _RECEIVERLESS_CALL.findall(question):
         targets.setdefault(name, set())
     return targets
 
@@ -205,23 +216,27 @@ def source_for_pointers(
 
     if not asks_for_implementation(question) or is_orientation_query(question):
         return None
-    if re.search(
-        r"\b(?:list|enumerate|compare|callers?|files|locations)\b", question, re.IGNORECASE
-    ):
+    leaf = _leaf(unit)
+    if not leaf.isidentifier() or _asks_for_callers(question, leaf):
+        return None
+    if re.search(r"\b(?:list|enumerate|compare|files|locations)\b", question, re.IGNORECASE):
         return None
     parts, pasted = spelled_names(question, _MAX_CONTEXT_UNITS + 1)
     if pasted or len(parts) > _MAX_CONTEXT_UNITS:
         return None
-    leaf = _leaf(unit)
-    if any(p[-1] == leaf and _suffix_length(p, unit.symbol) < len(p) for p in parts):
+    if any(len(p) > 1 and _suffix_length(p, unit.symbol) < len(p) for p in parts):
+        return None
+    if _RECEIVERLESS_CALL.search(question):
         return None
     names = {p[-1] for p in parts}
+    if names and leaf not in names:
+        return None
     words = set(re.findall(r"\w+", unit.body))
     if not names <= words:
         return None
     # Pay more than the pointer list for source only when the definition
     # contains both its requested name and another identifier from the question.
-    if text_cost(unit.body, unit.path) > pointer_cost and (leaf not in names or len(names) < 2):
+    if text_cost(unit.body, unit.path) > pointer_cost and len(names) < 2:
         return None
     return unit
 

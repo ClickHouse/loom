@@ -524,6 +524,10 @@ async def test_a_page_of_pointers_can_show_the_first_short_function(
         "Which tests cover them?",
         "How does Table.load() work?",
         "What happens when save() fails?",
+        "What happens when .save() fails?",
+        "Who calls load()?",
+        "Which functions call load()?",
+        "Which functions use load()?",
     ):
         _, prompt = await _run(monkeypatch, cards, budget=80, pool=pool, question=question)
         assert prompt.endswith("\n\n".join(map(_text, cards)))
@@ -569,3 +573,16 @@ async def test_a_pointer_page_stays_intact_when_it_has_other_evidence_or_a_diffe
     cards, _ = budget_units([first, tagged], 0, bodies="none")
     _, prompt = await _run(monkeypatch, cards, budget=80, pool=[first, tagged])
     assert first.body not in prompt
+
+
+async def test_a_wrapper_cannot_hide_a_method_on_a_different_owner(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    wrapper = _unit("dispatch", "return File.load()")
+    other = _unit("Table::load", "return table")
+    pool = [wrapper, other]
+    cards, _ = budget_units(pool, 0, bodies="none")
+    _, prompt = await _run(
+        monkeypatch, cards, budget=80, pool=pool, question="How does Table.load() work?"
+    )
+    assert prompt.endswith("\n\n".join(map(_text, cards)))
