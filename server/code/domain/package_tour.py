@@ -57,6 +57,32 @@ def _setup_text(text: str) -> str:
     return "\n".join(lines)
 
 
+def _cfg_script_lines(text: str) -> set[int]:
+    """Only continuations of the two script options can declare commands.
+
+    The shared parser also accepts bare groups and plugin entries. In setup.cfg
+    another option at the same indentation ends the script group.
+    """
+    active = False
+    indent: int | None = None
+    lines: set[int] = set()
+    for number, line in enumerate(text.splitlines(), 1):
+        option = line.lstrip()
+        if not option or option.startswith(("#", ";")):
+            continue
+        if option.startswith("["):
+            active = option.partition("]")[0].strip("[ ") == "options.entry_points"
+            indent = None
+        elif active:
+            column = len(line) - len(option)
+            if indent is not None and column > indent:
+                lines.add(number)
+            else:
+                name = option.partition("=")[0].strip()
+                indent = column if name in ("console_scripts", "gui_scripts") else None
+    return lines
+
+
 def python_scripts(manifests: dict[str, str]) -> list[Command]:
     """Keep import order per command. One line may declare several commands."""
     projects: dict[str, dict[str, str]] = {}
@@ -66,14 +92,16 @@ def python_scripts(manifests: dict[str, str]) -> list[Command]:
     commands = []
     for base, files in sorted(projects.items(), key=lambda item: (item[0].count("/"), item[0])):
         layout = py_layouts.layout_from_texts(files, ())
+        cfg_lines = {p: _cfg_script_lines(t) for p, t in files.items() if p.endswith("setup.cfg")}
         for ep in layout.entry_points[:24]:
+            if ep.manifest in cfg_lines and ep.line not in cfg_lines[ep.manifest]:
+                continue
             if not ep.attr or ep.group not in ("console_scripts", "gui_scripts"):
                 continue
             # Only the package itself, its src layout and its explicit roots
             # can supply the entry. A sibling root may be outside this directory.
-            roots = dict.fromkeys(
-                (base, f"{base}/src" if base else "src", *layout.roots_for(ep.manifest))
-            )
+            declared = ("" if r == "." else r for r in layout.roots_for(ep.manifest) if r != base)
+            roots = dict.fromkeys((*declared, base, f"{base}/src" if base else "src"))
             stem = ep.module.replace(".", "/")
             paths = [
                 path
@@ -214,8 +242,8 @@ def _lines(
     usage = _quote(source, test["path"], use["line"])
     # The symbol store also holds overload declarations. A missing or
     # ellipsis-only ending cannot establish an implementation.
-    end = source.get(target["path"], {}).get(target["end_line"], "")
-    if not end.strip() or end.lstrip().startswith("#") or re.search(r"\.\.\.[ \t;]*(?:#.*)?$", end):
+    end = source.get(target["path"], {}).get(target["end_line"], "").strip()
+    if not end or end.startswith("#") or re.search(r"\.\.\.[ \t;]*(?:#.*)?$", end):
         return None
     definition = _quote(source, target["path"], target["start_line"])
     if (

@@ -311,3 +311,51 @@ def test_nested_manifest_can_declare_a_sibling_root() -> None:
     assert package.resolved_scripts(commands, {"parcel/cli.py", "lib/parcel/cli.py"}) == {
         "lib/parcel/cli.py": {"lib.parcel.cli::send": "packaging/pyproject.toml:2"}
     }
+
+
+def test_cfg_commands_stay_in_the_declaring_group() -> None:
+    scripts = package.python_scripts(
+        {
+            "setup.cfg": "[options.entry_points]\nconsole_scripts =\n    parcel = parcel.cli:run\n"
+            "my.plugins =\n    fmt = parcel.formatters:render\n"
+            "gui_scripts =\n    viewer = parcel.cli:view"
+        }
+    )
+    assert package.resolved_scripts(scripts, {"parcel/cli.py", "parcel/formatters.py"}) == {
+        "parcel/cli.py": {"parcel.cli::run": "setup.cfg:3", "parcel.cli::view": "setup.cfg:7"}
+    }
+
+
+def test_declared_root_precedes_conventional_paths() -> None:
+    scripts = package.python_scripts(
+        {
+            "setup.cfg": "[options]\npackage_dir =\n    =lib\n"
+            "[options.entry_points]\nconsole_scripts =\n    parcel = parcel.cli:send"
+        }
+    )
+    assert package.resolved_scripts(
+        scripts, {"parcel/cli.py", "src/parcel/cli.py", "lib/parcel/cli.py"}
+    ) == {"lib/parcel/cli.py": {"lib.parcel.cli::send": "setup.cfg:6"}}
+
+
+@pytest.mark.parametrize("compact", [True, False])
+def test_crlf_ellipsis_is_not_an_implementation(compact: bool) -> None:
+    repo = _Package()
+    entry, target, test = repo.symbols
+    entry["manifest"] = None
+    route = package.Route(entry, repo.sites[0], target, test, repo.sites[1])
+    source = {path: dict(enumerate(text.split("\n"), 1)) for path, text in repo.files.items()}
+    source[repo.impl] = {1: "def encode(x):\r", 2: "    ...\r"}
+    assert not package.render([route], source, compact=compact, token_budget=4000)
+
+
+def test_parent_package_root_matches_repo_relative_paths() -> None:
+    commands = package.python_scripts(
+        {
+            "packaging/pyproject.toml": '[project.scripts]\nparcel = "parcel.cli:send"\n'
+            '[tool.setuptools]\npackage-dir = {"" = ".."}'
+        }
+    )
+    assert package.resolved_scripts(commands, {"parcel/cli.py"}) == {
+        "parcel/cli.py": {"parcel.cli::send": "packaging/pyproject.toml:2"}
+    }
