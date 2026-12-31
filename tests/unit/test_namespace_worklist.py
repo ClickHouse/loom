@@ -2878,9 +2878,10 @@ def test_every_kind_names_a_registered_settling_op_a_listing_role_and_a_rule_ver
     # the kinds of the change requests and of the replaced decisions for its label scope,
     # the publication kinds list the requests naming the caller, or the caller's own,
     # whatever its role, the kind of people who left with kept memories answers a bot's
-    # token nothing, and the decision kinds count the private decisions whose item's list
-    # admits the caller. The kind of owners who left counts none of the namespace's own
-    # decisions below writer, so its stored count is shown from writer up.
+    # token nothing, the decision kinds count the private decisions whose item's list
+    # admits the caller, and the changed skill evidence is judged under the caller's
+    # label scope of each cited namespace. The kind of owners who left counts none of the
+    # namespace's own decisions below writer, so its stored count is shown from writer up.
     by_reach = {
         "upstream_changed",
         LINK_SUGGESTION,
@@ -2893,6 +2894,7 @@ def test_every_kind_names_a_registered_settling_op_a_listing_role_and_a_rule_ver
         "publication_requested",
         "publication_declined",
         "kept_person_inactive",
+        "skill_evidence_changed",
     }
     assert by_reach.isdisjoint(worklist_app.ANY_CALLER)
     assert worklist_app.LISTERS["misleading_memory"] is clean_up.misleading_memories
@@ -3352,6 +3354,92 @@ def test_calls_under_two_label_scopes_share_no_read(
     assert [_read_number(out) for out in asyncio.run(scenario())] == [1, 2, 3]
 
 
+# The caller each call of the skill evidence case is made by, set before its task starts.
+_CITING_CALLER: contextvars.ContextVar[str] = contextvars.ContextVar("citing_caller")
+# A memory a published skill of `n` cites in `x`, stored in `x`'s derived shadow under
+# label set 7: available to a caller whose labels read the set.
+_CITED = {
+    "org": "o",
+    "namespace": "x~derived",
+    "memory_id": "00000000-0000-0000-0000-0000000000c1",
+    "memory_key": "cited",
+    "label_set_id": 7,
+    "input_namespaces": ["r#0:default_label"],
+    "reach_removed": [],
+}
+
+
+class _CitedRead(_Numbered):
+    """The skill evidence kind's read of the one skill that cites `_CITED`: the skill is
+    listed unless the caller's label scope of `x` reads the memory, and a read that reads
+    it notes it for its request's audit rows."""
+
+    async def __call__(
+        self, org: str, namespace: str, limit: int, caller: Caller
+    ) -> tuple[int, bool, list[Entry]]:
+        from server.core import audit_label, label_scope
+
+        await super().__call__(org, namespace, limit, caller)
+        if label_scope.admits(_CITED, await label_scope.scope(org, ["x"])):
+            audit_label.note(_CITED)
+            return 0, False, []
+        return 1, False, []
+
+
+@pytest.mark.parametrize("holder_first", [True, False], ids=["holder-first", "other-first"])
+def test_two_callers_of_the_skill_evidence_kind_share_no_read(
+    monkeypatch: pytest.MonkeyPatch, holder_first: bool
+) -> None:
+    """Fails when `skill_evidence_changed` is in `ANY_CALLER`. Its lister judges each cited
+    memory under the caller's label scope of the namespace it is cited in, which the scope
+    of the worklist's namespace does not hold, so two callers with one scope of `n` would
+    share a read: one whose labels do not read the cited memory would be told whether it
+    lives, by the answer made for one whose labels do, and the other way round, and the
+    memory read would be noted on one request alone."""
+    from server.core import label_scope, request_work
+
+    _ch([]).install(monkeypatch)
+
+    async def caller(org: str, namespace: str) -> Caller:
+        return Caller("writer", _CITING_CALLER.get())
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        # One scope of `n` for both callers; of `x`, only ann's reads set 7.
+        reads = targets == ("x",) and _CITING_CALLER.get() == "ann"
+        return LabelScope(targets=targets, shadows={"x~derived": (7,)} if reads else {})
+
+    monkeypatch.setattr(namespace_worklist, "caller_on", caller)
+    monkeypatch.setattr(label_scope, "_loader", loader)
+    kind = worklist_rules.SKILL_EVIDENCE_CHANGED
+    first_by, other = ("ann", "bob") if holder_first else ("bob", "ann")
+
+    def started(who: str) -> tuple[asyncio.Task[NamespaceWorklistOutput], Any]:
+        work = request_work.RequestWork()
+        token = _CITING_CALLER.set(who)
+        try:
+            with request_work.bind(work):
+                return asyncio.create_task(_call()), work
+        finally:
+            _CITING_CALLER.reset(token)
+
+    async def scenario() -> list[tuple[str, NamespaceWorklistOutput, Any]]:
+        (lister,) = _table(monkeypatch, _kind(kind), **{kind: _CitedRead(kind)}).values()
+        calls = [(first_by, *started(first_by))]
+        await lister.reading.wait()
+        # The first caller asks again, then the other caller, while the first read runs.
+        calls += [(first_by, *started(first_by)), (other, *started(other))]
+        await _asked()
+        lister.gate.set()
+        return [(who, await task, work) for who, task, work in calls]
+
+    for who, out, work in asyncio.run(scenario()):
+        # A skill is listed exactly to the caller whose labels do not read the memory.
+        assert _read_number(out, kind) == (0 if who == "ann" else 1), who
+        # The memory read is noted on each request that read it, and on no other.
+        assert work.labelled_noted is (who == "ann"), who
+        assert bool(work.row_labels) is (who == "ann"), who
+
+
 class _Unread:
     """A caller whose role and subject no lister may read."""
 
@@ -3430,7 +3518,6 @@ def test_a_lister_whose_read_every_caller_shares_never_reads_its_caller(
         "report": 1,
         "review": 1,
         "skill_draft": 1,
-        "skill_evidence_changed": 0,
         "stale_section": 0,
         "stale_term": 1,
         "suite_draft": 1,

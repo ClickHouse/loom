@@ -154,14 +154,14 @@ _KIND_ROW_HELD_MOVE: Final = (
     "whatever the call reads, so move it to another key, one that holds no such row."
 )
 # A held restatement of a row stored apart (`_judge_kind_again`): every write of the key
-# that is served that row joins its label (`_label_over`), so no call stores the
+# that is served that row takes its label (`_label_over`), so no call stores the
 # restatement at that key.
 _KIND_ROW_HELD_APART: Final = (
     labels.KIND_ROW_STORED + " This write restates a protected row of the key, so it keeps "
     "that row's type whatever type it sends, and its row would be stored under a label, its "
     "own or that of the version of the key it replaces, that {what}. Nothing was written. "
-    "That row is stored apart under a label every write of the key that is served it "
-    "joins, so save the content with memory.set under a type of no kind and without the "
+    "That row is stored apart, and every write of this key that is served it takes its "
+    "label, so save the content with memory.set under a type of no kind and without the "
     "`decision` tag at another key, one that holds no such row."
 )
 # memory.move's row over such a row of the new key when the row it renames is stored apart
@@ -1887,12 +1887,14 @@ def _judge_kind_again(input: MemorySetInput, stored_label: Any, held: Any) -> No
     (false here) or sets none, and refused when its label stores it apart, in a text that
     offers no other type at the key: `_KIND_ROW_HELD_MOVE` for memory.move's new row when
     the row it renames is stored apart (`MemorySetInput._renamed_apart`), whose label no
-    call's reads clear; `_KIND_ROW_HELD_APART` when the `held` head is stored apart, whose
-    label every write of the key served it joins (`_label_over`), so only another key
-    stores the content; else `_KIND_ROW_HELD`. A writer that set the flag true,
-    memory.move's kept redirect among them, was judged there whatever its own type and
-    tags. A write whose own type and tags already make a kind's row and whose writer sets
-    no flag (an in-process copy of a stored row) is stored where its label puts it."""
+    call's reads clear; `_KIND_ROW_HELD_APART` when the `held` head is stored apart, since
+    every write of the key that is served it takes its label (`_label_over`) and only
+    another key stores the content; `_KIND_ROW_HELD` otherwise, a kept write's restatement
+    of a held row of the namespace (a write that is not kept is refused over such a row by
+    `_refuse_kind_row_apart` first). A writer that set the flag true, memory.move's kept
+    redirect among them, was judged there whatever its own type and tags. A write whose
+    own type and tags already make a kind's row and whose writer sets no flag (an
+    in-process copy of a stored row) is stored where its label puts it."""
     input._kind_row = labels.is_kind_row(input.memory_type, input.tags)
     if input._kind_row and stored_label is not None and stored_label.stored_apart:
         if input._renamed_apart:

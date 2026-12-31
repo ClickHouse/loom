@@ -2896,6 +2896,48 @@ async def test_a_kept_write_beside_a_kind_row_is_not_refused(
     assert live[SHADOW]["label_set_id"] == KEPT.label_set_id
 
 
+# What the refusal of a kept restatement of a held kind row of the namespace says to do.
+HELD_REMEDY = (
+    "Nothing was written. Write the key from a call that reads none of the label and is "
+    "served no labelled version of the key."
+)
+
+
+async def test_a_kept_restatement_of_a_held_kind_row_is_told_to_write_from_a_call_that_reads_none(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A person stands behind a decision of the namespace. x's kept write of its own text
+    supersedes no shared version, so the key's check passes it (`Pair.others`), but it
+    keeps the held head's type (`write._as_held`) and is judged again
+    (`write._judge_kind_again`): refused 422 `label_too_wide`, cause `record`, with
+    nothing stored, in the text that says to write from a call that reads none of the
+    label (`write._KIND_ROW_HELD`). Such a call reinforces the decision in the namespace.
+    Fails when the kept restatement is stored in the shadow under the kind's type, or the
+    text gives a remedy that is refused again."""
+    from server.memory.store import protection_gate
+
+    value = "we chose the queue"
+    monkeypatch.setattr(labels, "_reader", lambda: (X, Rows.ADMITTED))
+    await _set(value, key=OLD, label=None, user_id=X, memory_type="decision")
+    (held,) = _live(store, OLD).values()
+    monkeypatch.setattr(protection_gate, "holds", lambda head: head.memory_key == OLD)
+    before = list(store.versions)
+    with pytest.raises(LabelTooWideError) as refused:
+        await _set(value, key=OLD, label=KEPT, user_id=X)
+    detail = refused.value.to_detail()
+    assert (detail["cause"], detail["limit"]) == ("record", 0)
+    assert detail["namespaces"] == ["r1", label_scope.kept_entry(X)]
+    assert detail["message"].endswith(HELD_REMEDY)
+    assert store.versions == before
+    # The way out the text gives: a call that reads none of the label.
+    await _set(value, key=OLD, label=LabelSet((), (), "person", "person"), user_id=X)
+    (head,) = _live(store, OLD).values()
+    assert (head["namespace"], head["memory_id"]) == (NS, held["memory_id"])
+    assert head["memory_type"] == "decision"
+    assert head["reinforcement_count"] == 2
+    assert _changed(held, head) == RESTATED_CHANGES
+
+
 async def test_under_postgres_a_moves_value_for_one_person_is_refused_before_its_commit(
     store: MemoryStore, monkeypatch: pytest.MonkeyPatch, pg_heads: PgHeads, recorded: Recorded
 ) -> None:

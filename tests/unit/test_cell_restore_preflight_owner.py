@@ -16,6 +16,7 @@ import pytest
 from server.cli import cell_control, cell_restore
 from server.core import cell, ch, pg, pg_profile, provider_process, retirement
 from server.settings import settings
+from tests._inner_run import INNER_TIMEOUT_S
 from tests.unit.clock_fake import ManualClock, idle_time
 from tests.unit.test_cell_restore_cli import NOT_RESTORED, UNKNOWN
 
@@ -233,7 +234,7 @@ async def test_public_preflight_transports_identical_fatal_after_acknowledged_cl
         stderr=asyncio.subprocess.PIPE,
     )
     try:
-        stdout, stderr = await asyncio.wait_for(process.communicate(), 60)
+        stdout, stderr = await asyncio.wait_for(process.communicate(), INNER_TIMEOUT_S)
         assert process.returncode == 0, stderr.decode()
         assert stdout.splitlines() == [b"IDENTICAL_FATAL_AFTER_CLOSE"]
         assert b"never retrieved" not in stderr
