@@ -9,10 +9,10 @@ as it measures them, kept services dropped with their hours in the spend, the gr
 over every file's points with the generator section rung H3 reads, refused over generator
 points of another spec than the rig's, the judge's exit codes on merged results files and
 sections read whole, and rung L's share grants, truth chunks, result rows from stubbed
-searches, its scheduled writer, its timed writes of one document beside the batches, each
-timed write and step and the write-chain section from them, the rate it reached and the
-process it runs in, and its readers' warm gets. The results saver makes its file's directory
-when it is made. No server and no spend."""
+searches, its scheduled writer, its timed writes of one document beside the batches, the
+documents of both drawn off the loop, each timed write and step and the write-chain section
+from them, the rate it reached and the process it runs in, and its readers' warm gets. The
+results saver makes its file's directory when it is made. No server and no spend."""
 
 from __future__ import annotations
 
@@ -21,6 +21,7 @@ import contextlib
 import inspect
 import json
 import pickle
+import threading
 from collections.abc import Iterator
 from dataclasses import asdict
 from types import SimpleNamespace
@@ -1077,6 +1078,35 @@ async def test_a_timed_pair_adds_one_document_then_writes_it_again_both_timed(
     assert writes[0][0][0].texts == corpus.document(spec, first).texts
     assert writes[1][0][0].texts == corpus.document(spec, first + 1).texts
     assert not run._TIMED.get()
+
+
+async def test_the_writer_draws_its_documents_off_the_loop(monkeypatch) -> None:
+    drawn_on: list[int] = []
+    documents = corpus.documents
+
+    def recorded(spec: corpus.Spec, start: int, count: int) -> Iterator[corpus.Document]:
+        for d in documents(spec, start, count):
+            drawn_on.append(threading.get_ident())
+            yield d
+
+    async def write_batch(entry, docs, layout, group_index=None, *, upserts=False) -> load.Loaded:
+        if len(docs) > 1:
+            raise RuntimeError("one batch is enough")
+        return load.Loaded(documents=len(docs))
+
+    monkeypatch.setattr(corpus, "documents", recorded)
+    monkeypatch.setattr(load, "write_batch", write_batch)
+    spec = corpus.Spec(seed=1, dims=8, topics=4, words=2)
+    job = run.Ingest(spec, corpus.Layout(100), 100, 2.0, 10, 1)
+
+    await run.timed_pair(SimpleNamespace(), job, 0)
+    with pytest.raises(RuntimeError, match="one batch is enough"):
+        await run.ingest(SimpleNamespace(), job, lambda _: None)
+
+    # The writer's loop times its writes (`timed_chain`): a pair's two documents and a
+    # batch's ten are drawn in threads.
+    assert len(drawn_on) == 12
+    assert threading.get_ident() not in drawn_on
 
 
 async def test_the_timed_pairs_keep_their_schedule(monkeypatch) -> None:

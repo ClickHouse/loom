@@ -1,16 +1,17 @@
 """bench/content_scale_load.py: a document's write and its vectors as the writers' batch
-takes them, each by its writer bucket, a new version written over the live head read before
-it, namespace-wide documents in the namespace's group, the load's writes of one namespace
-each and no more of them in flight than it is given, a resumed load writing only what did
-not land, the loader's leases and pool wait, the wait for each slice's training and the path
-it leaves, the refusal of a shared directory and of a stack whose tables are not on an
-object store behind a cache, a chunk's key, the cache drops of each state, a search's reads
-summed from the query log under its own tag and tried again on a busy server, and the
-generator's query vectors served in place of an embed. No server: the writers' batch, the
-shards and Postgres are fakes."""
+takes them, built off the loop, each by its writer bucket, a new version written over the
+live head read before it, namespace-wide documents in the namespace's group, the load's
+writes of one namespace each and no more of them in flight than it is given, a resumed load
+writing only what did not land, the loader's leases and pool wait, the wait for each slice's
+training and the path it leaves, the refusal of a shared directory and of a stack whose
+tables are not on an object store behind a cache, a chunk's key, the cache drops of each
+state, a search's reads summed from the query log under its own tag and tried again on a
+busy server, and the generator's query vectors served in place of an embed. No server: the
+writers' batch, the shards and Postgres are fakes."""
 
 from __future__ import annotations
 
+import threading
 from types import SimpleNamespace
 from typing import Any
 
@@ -210,6 +211,26 @@ async def test_a_namespace_wide_document_is_written_in_the_namespaces_group(writ
     [(_, entries)] = writers.writes
     assert {e.group for e in entries} == {namespace_group(11, DIRECT)}
     assert load.access_group(_entry(), None) == namespace_group(11, DIRECT)
+
+
+async def test_a_batch_builds_its_writes_and_vectors_off_the_loop(writers, monkeypatch) -> None:
+    built: list[tuple[str, int]] = []
+
+    def on_thread(name: str, build: Any) -> Any:
+        def recorded(*args: Any, **kwargs: Any) -> Any:
+            built.append((name, threading.get_ident()))
+            return build(*args, **kwargs)
+
+        return recorded
+
+    monkeypatch.setattr(load, "entry_of", on_thread("write", load.entry_of))
+    monkeypatch.setattr(load, "embedded", on_thread("vectors", load.embedded))
+
+    await load.write_batch(_entry(), list(corpus.documents(SPEC, 0, 3)), corpus.Layout(3))
+
+    # Rung L's writer times its writes on the loop (`content_scale_run.timed_chain`).
+    assert sorted(name for name, _ in built) == ["vectors"] * 3 + ["write"] * 3
+    assert threading.get_ident() not in {thread for _, thread in built}
 
 
 def test_the_first_namespace_takes_three_documents_in_ten() -> None:

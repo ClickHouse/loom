@@ -27,7 +27,10 @@ holds its bucket's lock (`content_writer.run`), so its wait behind the batches i
 counted, and the writer's steps (1) to (6) within it, each around the writer's function that
 makes its store call. The write_chain section holds each step's p50 and p99 in the order the
 steps ran, the chain's p50, p99 and count, and the p99 and count of adds and of upserts
-apart. Without `--ingest-rate` no writer runs and the run writes no write_chain section.
+apart. The writer draws its documents and builds their writes and vectors in threads, off
+the loop that times the writes, so a timed write that resumes during that work waits a few
+milliseconds for the interpreter's lock, not for the whole of the work. Without
+`--ingest-rate` no writer runs and the run writes no write_chain section.
 
 Each (class, share, cache) cell searches every query for its early page in one pass, then
 for its complete answer in another. A warm cell first runs every complete search once,
@@ -392,6 +395,12 @@ def chain_section(timed: Sequence[ChainTimed]) -> Results | None:
     }
 
 
+async def draw(spec: corpus.Spec, start: int, count: int) -> list[corpus.Document]:
+    """Documents `start` on of the corpus, drawn in a thread: the writer's loop times the
+    writes (`timed_chain`)."""
+    return await asyncio.to_thread(lambda: list(corpus.documents(spec, start, count)))
+
+
 async def ingest(
     entry: content_directory.Entry, job: Ingest, landed: Callable[[BatchLanded], None]
 ) -> None:
@@ -406,7 +415,7 @@ async def ingest(
         due = k * job.batch / job.rate
         started = max(due, time.monotonic() - began)
         await asyncio.sleep(max(0.0, began + due - time.monotonic()))
-        docs = list(corpus.documents(job.spec, job.start + k * job.batch, job.batch))
+        docs = await draw(job.spec, job.start + k * job.batch, job.batch)
         got = await load.write_batch(entry, docs, job.layout, group_index=hidden)
         landed(BatchLanded(k, started, got.documents))
 
@@ -424,7 +433,7 @@ async def timed_pair(entry: content_directory.Entry, job: Ingest, j: int) -> Non
     `job.start + TIMED_PAST + 2j` added alone, then written alone again as a new version,
     with the content of the document after it."""
     hidden = job.layout.groups
-    added, again = corpus.documents(job.spec, job.start + TIMED_PAST + 2 * j, 2)
+    added, again = await draw(job.spec, job.start + TIMED_PAST + 2 * j, 2)
     token = _TIMED.set(True)
     try:
         await load.write_batch(entry, [added], job.layout, group_index=hidden)

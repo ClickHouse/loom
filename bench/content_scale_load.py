@@ -371,7 +371,10 @@ async def write_batch(
     """One batch of `docs` of `entry`'s namespace written, its writer buckets at once, then
     their vectors with `again`, vectors of documents written before; each document in its
     layout's group (namespace-wide where it has none), or all in `group_index`. With
-    `upserts`, each one is a new version over the live head at its address, read first."""
+    `upserts`, each one is a new version over the live head at its address, read first.
+
+    The documents' writes and vectors are built in threads, off the loop: rung L's writer
+    times its writes on it (`content_scale_run.timed_chain`)."""
     by_bucket: dict[int, list[corpus.Document]] = {}
     for d in docs:
         bucket = content_directory.doc_bucket(doc_address(d.uri), entry.writer_buckets)
@@ -383,10 +386,12 @@ async def write_batch(
         shard = await content_directory.writer_client(entry.shard_of_bucket(bucket))
         live = await _live_heads(shard, entry, part) if upserts else {}
         groups = [layout.group_of(d.index) if group_index is None else group_index for d in part]
-        entries = [
-            entry_of(d, access_group(entry, g), live.get(doc_address(d.uri)))
-            for d, g in zip(part, groups, strict=True)
-        ]
+        entries = await asyncio.to_thread(
+            lambda: [
+                entry_of(d, access_group(entry, g), live.get(doc_address(d.uri)))
+                for d, g in zip(part, groups, strict=True)
+            ]
+        )
         refused = await _write(entry, bucket, entries)
         landed = [d for d, r in zip(part, refused, strict=True) if r is None]
         heads = await _live_heads(shard, entry, landed)
@@ -395,10 +400,15 @@ async def write_batch(
     found = await asyncio.gather(*(written(b, part) for b, part in sorted(by_bucket.items())))
     version = {k: v for _, versions in found for k, v in versions.items()}
     landed = [d for part, _ in found for d in part]
-    vectors = list(again)
-    for d in landed:
-        key = doc_address(d.uri)
-        vectors += embedded(entry, key, version[key], d.vectors)
+
+    def rows() -> list[Embedded]:
+        out = list(again)
+        for d in landed:
+            key = doc_address(d.uri)
+            out += embedded(entry, key, version[key], d.vectors)
+        return out
+
+    vectors = await asyncio.to_thread(rows)
     landed_vectors = await cw.submit_vectors(entry, vectors) if vectors else []
     return Loaded(
         documents=len(landed),
