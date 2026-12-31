@@ -264,11 +264,14 @@ class _Seam(RecordingCH):
 
     def _drafts(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         """The open drafts of documents (`document_drafts.open_of_documents`), drafts by
-        id (`full_rows`), or the drafts of `ns`'s `uris` (`of_documents`) kept open or
-        changed since `since`."""
+        id (`full_rows`, or `get` of one document's `id`), or the drafts of `ns`'s `uris`
+        (`of_documents`) or of its `uri` (`of_document`) kept open or changed since
+        `since`."""
         docs = {tuple(d) for d in params.get("docs", ())}
-        docs |= {(params.get("ns"), u) for u in params.get("uris", ())}
+        docs |= {(params.get("ns"), u) for u in params.get("uris", [params.get("uri")])}
         keys = {(ns, uri, str(i)) for ns, uri, i in params.get("keys", ())}
+        if "id" in params:
+            keys, docs = {(params["ns"], params["uri"], str(params["id"]))}, set()
 
         def keep(r: dict[str, Any]) -> bool:
             at = (r["namespace"], r["source_uri"])

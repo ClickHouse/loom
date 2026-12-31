@@ -1277,6 +1277,40 @@ def test_a_stored_provenance_this_build_does_not_know_reads_empty(env) -> None:
     assert row.answered_via == ""
 
 
+@pytest.mark.parametrize(
+    ("stored", "read"),
+    [
+        pytest.param(10**400, None, id="integer-past-a-float"),
+        pytest.param(float("nan"), None, id="nan"),
+        pytest.param(float("inf"), None, id="infinity"),
+        pytest.param(float("-inf"), None, id="negative-infinity"),
+        pytest.param("0.4", None, id="text"),
+        pytest.param(True, None, id="boolean"),
+        pytest.param(0.4, 0.4, id="number"),
+        pytest.param(1, 1.0, id="integer"),
+    ],
+)
+def test_a_stored_confidence_that_is_no_finite_number_reads_as_none(env, stored, read) -> None:
+    """Fails when a read of a decision whose record stores a confidence that is no
+    finite number does not answer, or serves it (JSON has no token for a NaN or an
+    infinity, and the field takes no boolean): the decision is read with no confidence,
+    in the row and in the JSON answer, and a number a float holds is read as stored."""
+    from server.memory.api.models_decision import DecisionPrecedentsInput
+    from server.transport.arg_check import served
+
+    ch, calls, h = env
+    out = asyncio.run(h.handle_decision_record(record_input()))
+    ch.records[out.memory_key]["confidence"] = stored
+    result = asyncio.run(
+        h.handle_decision_precedents(DecisionPrecedentsInput(org="o", namespace="n", query="q"))
+    )
+    (row,) = result.precedents
+    assert row.confidence == read
+    _result, body = served(result)
+    assert body["precedents"][0]["confidence"] == read
+    json.dumps(body, allow_nan=False)
+
+
 def test_ops_registered_and_search_accepts_decision_type() -> None:
     from server.memory.api.models_search import MemorySearchInput
     from server.operations.base import Role
