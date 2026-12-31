@@ -220,9 +220,10 @@ async def device_sign_in(request: Request) -> Response:
             connection=connection,
             user_code=user_code,  # the cookie is sealed whole
         )
-    if refusal := sent_name_refusal("org", f.get("org", "")):
+    sent = f.get("org", "")
+    if refusal := sent_name_refusal("org", sent):
         return await _code_form(typed, refusal, 400)  # before any account is read
-    org = password_org(f.get("org", ""))
+    org = password_org(sent)
     if refusal := await sso_only_refusal(org):
         return await _code_form(typed, refusal, 404)
     try:

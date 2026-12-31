@@ -13,6 +13,7 @@ import json
 import logging
 import sys
 import time
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock
@@ -999,11 +1000,9 @@ async def test_a_jit_read_that_fails_is_a_retryable_sign_in_failure(
     assert str(failed.value) == f"{step} failed (RuntimeError)"
 
 
-async def test_a_jit_sign_up_held_on_another_server_says_so(monkeypatch) -> None:
+async def test_a_jit_sign_up_held_elsewhere_says_so(monkeypatch) -> None:
     """Fails when a sign-up that finds the address's claim held elsewhere raises with no
     message, which leaves the callback's warning ending in ': '."""
-    from contextlib import asynccontextmanager
-
     provisioned = _jit_on(monkeypatch)
 
     @asynccontextmanager
@@ -1013,7 +1012,7 @@ async def test_a_jit_sign_up_held_on_another_server_says_so(monkeypatch) -> None
     monkeypatch.setattr(jit.leases, "holding", held_elsewhere)
     with pytest.raises(login.SignInUnavailable) as failed:
         await jit.jit_provision_for_email("bob@acme.com")
-    assert str(failed.value) == "the sign-up of this address is still running on another server"
+    assert str(failed.value) == "the sign-up of this address is still running elsewhere"
     assert provisioned == {}
 
 

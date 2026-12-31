@@ -608,16 +608,18 @@ async def authorize_submit(request: Request) -> Response:
     )
     from server.auth.login import (
         LoginThrottled,
+        SignInUnavailable,
         password_org,
         refuse_unadmitted_org,
         resolve_user_credentials,
         sso_only_refusal,
     )
 
+    sent = f.get("org", "")
     # Measured as /v1/auth/login measures it, before any account is read.
-    if refusal := sent_name_refusal("org", f.get("org", "")):
+    if refusal := sent_name_refusal("org", sent):
         raise OAuthError("invalid_request", 400, description=refusal)
-    org = password_org(f.get("org", ""))
+    org = password_org(sent)
     if refusal := await sso_only_refusal(org):
         # The GET sends people to the IdP; a password posted here would skip it.
         raise OAuthError("password_sign_in_disabled", 404, description=refusal)
@@ -652,14 +654,21 @@ async def authorize_submit(request: Request) -> Response:
             "mcp_state": state,
         }
         return await _connect_consent(pending, resolved, "")
-    return await _redirect_with_code(
-        {"client_id": client_id, "redirect_uri": redirect_uri, "code_challenge": code_challenge},
-        resolved,
-        upstream_refresh="",
-        state=state,
-        since=issued_at,
-        iss=issuer(request),
-    )
+    try:
+        return await _redirect_with_code(
+            {
+                "client_id": client_id,
+                "redirect_uri": redirect_uri,
+                "code_challenge": code_challenge,
+            },
+            resolved,
+            upstream_refresh="",
+            state=state,
+            since=issued_at,
+            iss=issuer(request),
+        )
+    except SignInUnavailable as e:  # the provisioning read failed: a retry may pass it
+        raise _unavailable() from e
 
 
 async def _redirect_with_code(

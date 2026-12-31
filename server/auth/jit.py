@@ -238,7 +238,7 @@ async def jit_provision_for_email(
             if not held:
                 log.warning("oidc jit: sign-up of %r in %s still running elsewhere", ident, org)
                 raise login.SignInUnavailable(
-                    "the sign-up of this address is still running on another server"
+                    "the sign-up of this address is still running elsewhere"
                 )
             return await _provision_jit(
                 org,
