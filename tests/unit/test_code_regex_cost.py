@@ -364,9 +364,10 @@ def test_every_bounded_walk_is_a_walk() -> None:
 # says which step a shape is judged on. `KNOWN_SLOW` holds the shapes still over linear,
 # each a follow-up fix.
 _REGISTRY_CHILD = f"""
-import faulthandler, json, resource, sys
+import faulthandler, json, sys
 faulthandler.dump_traceback_later({_WALK_DEADLINE_S * 3}, exit=True)
-resource.setrlimit(resource.RLIMIT_AS, (3 << 30, 3 << 30))
+from tests.unit.code_fixtures import set_parse_memory_guard
+set_parse_memory_guard(3 << 30)
 from tests.unit.lane_walks import registry_cost
 diagnostics = {{}}
 timed = registry_cost(sys.argv[1], diagnostics=diagnostics)
