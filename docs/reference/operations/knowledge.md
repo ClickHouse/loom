@@ -128,7 +128,7 @@ The options each MCP listing of this op leaves out; a call that sends one is ser
 
 ## `knowledge.bulk_delete`
 
-Soft-delete multiple documents by source_uri, in one commit.
+Soft-delete multiple documents by source_uri, one commit per namespace they are stored in.
 
 `POST /v1/knowledge.bulk_delete` · MCP `loom_knowledge_bulk_delete` · role `writer` · idempotent · audited · not listed under the MCP `all` toolset · experimental
 
@@ -2701,7 +2701,7 @@ Add items to a registered document source or remove them, change a gdrive source
 | `config` | `dict[str, Any]` | The config in the form that names ids per kind, or {} when an item has no place in it. |
 | `added` | `list[dict[str, Any]]` | The items this call added, a Slack source's channel items as its channels are shown. |
 | `removed` | `list[dict[str, Any]]` | The items this call removed, as the source held them, a Slack source's channel items as its channels are shown. |
-| `confirmed` | `list[str]` | Slack only: the channels confirm_channels confirmed, each waiting for its notice read from the next sync pass, and each the propose item offered once a person adds the app; [] otherwise. |
+| `confirmed` | `list[str]` | Slack only, [] otherwise: the channels confirm_channels confirmed, on a request narrowed to an audience those of them its view shows. |
 | `proposed_channels` | `list[str]` | Slack only: the channels of `confirmed` the propose item offered; [] otherwise. |
 | `repo` | `str` | The repository id the source's documents are tagged `repo:<id>` with; '' none. |
 | `kind_options` | `KnowledgeSourceKindOptions \| None` | A shared source of a native kind's options, each as stored, null where the kind's default applies; None for a source that takes none (connected, crawl, a worker source) and for a caller not shown the items. |

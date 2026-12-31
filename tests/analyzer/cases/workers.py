@@ -339,20 +339,23 @@ async def _usage_credit(ch: RecordingCH, c: dict[str, Any]) -> None:
     a window's, every principal's (an admin on a run) or the caller's own; and
     run.complete's reads of the memories it names, in the whole namespace and in one
     user's scope, and of what the run reported before, and the labels `run.list` answers of
-    a page's runs; and an import's read of the rows its agent already reinforced."""
+    a page's runs; an import's read of the rows its agent already reinforced; and the
+    totals of rows of the namespace and its shadow, and what a run reported before for
+    them, a kept version among them."""
+    from server.core.naming import shadow_of
     from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
     from server.memory.store import usage, usage_credit
 
+    mid = "00000000-0000-0000-0000-000000000001"
+    rows = [(NS, mid, False), (shadow_of(NS), mid, True)]
     for scope in (WHOLE_NAMESPACE, ReadFilters("own_user", user_id="u", session_id=None)):
         await usage.live_memories_by_key(ch, ORG, NS, ["k1"], scope=scope)
-    await usage.evidence_recorded_by(
-        ORG, NS, ["00000000-0000-0000-0000-000000000001"], "okf-import", ch=ch
-    )
+    pairs = [(ns, m) for ns, m, _k in rows]
+    await usage.evidence_recorded_by(ORG, pairs, "okf-import", ch=ch)
+    await usage.usage_totals_of(ORG, pairs, ch=ch)
     await usage_credit.mutation_running(ch)
     await usage_credit.run_has_labels(ORG, NS, "r1", ch=ch)
-    await usage_credit.reported_kinds(
-        ORG, NS, "r1", ["00000000-0000-0000-0000-000000000001"], ch=ch
-    )
+    await usage_credit.reported_kinds(ORG, "r1", rows, ch=ch)
     await usage_credit.run_labels(ORG, NS, ["r1", "r2"], ch=ch)
     at = datetime(2026, 1, 1)
     by_run = c["form"] == "run"
@@ -686,8 +689,7 @@ async def _retired_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
     the documents of a namespace whose versions may go, whether it holds a posting, the
     deletes of chunks, their vector copies, postings and retirement rows, the read of
     unfinished mutations, and the read and delete of the turn maps of revisions no longer
-    served; in a namespace with an active legal hold, the documents read without the held
-    ones. The old-tombstone page, without and with the namespaces whose held documents
+    served. The old-tombstone page, without and with the namespaces whose held documents
     stay."""
     from datetime import datetime
 
@@ -703,10 +705,6 @@ async def _retired_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.purgeable_documents(
         ch, ORG, NS, ["doc://a"], deleted_before=before, written_before=written
     )
-    held = held_params(ORG, [NS], owners={})
-    await store.purgeable_documents(
-        ch, ORG, NS, ["doc://a"], deleted_before=before, written_before=written, holds=held
-    )
     await store.holds_postings(ch, ORG, NS)
     await store.delete_chunks(ch, ORG, NS, versions)
     await store.delete_copies(ch, ORG, NS, versions)
@@ -717,6 +715,7 @@ async def _retired_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
     await discussion_turns.revisions_of(ch, ORG, NS, ["doc://a"])
     await discussion_turns.delete_revisions(ch, ORG, NS, [("doc://a", 2)])
     await document_purge.purge_page(ORG, "loom.document_parses", None, ch=ch)
+    held = held_params(ORG, [NS], owners={})
     await document_purge.purge_page(ORG, "loom.document_parses", None, holds=held, ch=ch)
 
 

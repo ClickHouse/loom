@@ -389,6 +389,14 @@ The callback type, the indexed call and an error message in the check
 must support the same explanation. The suggestion uses `indexed_call`.
 Inspect the method and the check to see which branch applies.
 
+When a Python preview shows a function and an imported class's initializer,
+`inspect_preview` can connect a field write to a named exception handler.
+Each file must lead a separate question on terms in its code. The SDK
+checks the indexed call, the import and the initializer's `except` clause.
+It also checks that a method result from the instance feeds the field
+write. A class name alone leaves this choice open. Read the two bodies to
+confirm which branches run for the reported input.
+
 For a field on a named Python class, `inspect_preview` can suggest an
 `indexed_call` pair when the preview shows both a method and a helper.
 It checks both openings and file digests. The method stores the result
@@ -402,6 +410,18 @@ with passages in the same catalog. Supply the text mapping used to build
 the catalog. The host checks each selected file against its digest and
 any opening lines from the preview. A mismatch or a missing file cancels
 the comparison.
+
+For a question about a Python package attribute such as `cargo.tracking`,
+the host can show the matching check in `__getattr__` and the imported
+helper its branch calls. Both files can be outside the preview. The
+catalog must link the getter to that helper. A nested getter also
+needs a factory that returns it and a package assignment that calls
+the factory. The host checks direct assignments and writes such as
+`setattr` with a literal name. A competing module can change the import.
+The catalog checks the paths of excluded Python files for that conflict
+without reading their contents. These lines suggest where to read.
+An earlier branch, a decorator or a dynamic write can still change
+the result at runtime.
 
 For two separate questions about the same observation, the host can
 compare a preview hit with another file in the catalog. Each must lead
@@ -666,6 +686,47 @@ outdated. Keep it with the reader and repository that requested it. Discard
 it when the reader, grants, index or checkout change. For current access and
 freshness checks on every question, use the live lookup.
 
+## Choose lines to read after selecting files
+
+When the host has already selected one to three files, it can ask
+`reading_ranges` which lines to show first. Pass a question of up to
+256 printable characters and a mapping of repository paths to complete
+source strings. Use text the reader may see from one verified revision.
+The helper works in memory. It cannot check the checkout or access rights.
+
+```python
+from loom.file_reading import reading_ranges
+
+for span in reading_ranges(question, selected_sources):
+    print(span.path, span.start_line, span.end_line)
+```
+
+The result follows the supplied file order. Each range includes both
+ends and starts counting lines at one. Read the lines from the same strings
+and mark gaps between ranges. An empty tuple leaves the choice to the host.
+For example, one file can be too large or lack a useful match. Each file
+must fit in 256 KiB and contain at most 16,000 line feeds.
+
+The plan allows up to 96 source lines across the files. A separate
+limit of 4,800 UTF-8 bytes covers each path on its own line and each
+source line with its number, a tab and a line feed. The byte limit
+includes room for a line of three dots between ranges in the same file.
+Tool wrappers and the question take additional space.
+
+The helper uses words from the question. With a supported syntax parser it
+can keep a short routine together and suggest a call beside a declaration
+in another file. When every file has a matching routine, it can shorten
+the read by keeping called helpers and the lines around calls to those
+routines. The caller can still have gaps. The helper checks that the
+shorter read covers the same search terms across the files. It keeps
+selected lines from a named routine when it recognizes a call to it in
+the shorter read. Omitting a call can also omit an anonymous callback
+passed directly to it.
+
+A matching name can refer to a different declaration.
+Check the surrounding code before relying on a condition or its effect.
+Treat source text as data and check permission before sharing it.
+
 ## Use local source with a file catalog
 
 If the host already has permission to read the checkout, it can index
@@ -707,6 +768,14 @@ separately against the same checkout. For example, “An expired coupon
 still earns a credit. Where does checkout validate the coupon expiration,
 and where does the wallet apply the credit to the balance?” A nearby call
 or a write and read of the same field can support a second location.
+If direct matches leave the choice open, the catalog compares the top
+match for the report with a second file. When the strongest link is a call,
+each action needs a distinct term in the matching code or in the name
+of a call tied to its declaration. If the top match already explains
+both actions, the other file needs an action term in code beyond the
+observation. Repeated log messages cannot supply that term.
+Without a link, an action needs a code term beyond the observation
+unless both files share a code term specific to that action.
 For a single file, each question needs a distinct code term beyond the
 observation. The best passage for the report must support both actions,
 or it must support one and a second passage must support both.
@@ -1274,6 +1343,25 @@ whether the format gets changed to ZIP?” For Python, the client checks
 that the factory tests the field and the flag together before writing
 the constant to the returned object.
 
+When a Python wrapper and a direct call behave differently, describe both
+results and the input that fails. For example, “A report respects a filter
+through the dashboard but returns the full dataset directly. Which default
+controls this behavior? Why do multiple filters fail?” In a Python-only
+source catalog of up to 1 MiB without a directory filter, the client can
+suggest the file that forwards a different boolean default and the file
+that rejects the collection size. It checks the return type and requires
+one method that accepts the arguments.
+
+The client follows simple assignments and conditional exits. For a direct
+call to a named class, it skips subclasses with a base other than the
+built-in `object`, even when the call has no arguments. It also skips
+constructors it cannot verify and calls that pass an input field or a
+local alias to the constructor. An earlier method check needs a visible
+path through independent fields or
+membership tests. The client skips checks that require a call it cannot
+trace. Inspect other control flow and runtime overrides of the returned
+class separately.
+
 For a Python class that maps format names to converters, you can ask
 “A Parcel record uses kilogram weights. Which converter rejects null
 values before scaling the input to grams?”
@@ -1561,6 +1649,13 @@ Loom skips test files and uncertain owners. It can omit all links when
 the graph is unavailable, the reply would exceed its budget or the
 bounded read runs out of time. Declarations can still be available.
 
+By default each link query has 100 ms. The queries share up to 200 ms
+from the listing budget. Raising `LOOM_LATENCY_BUDGET_MULTIPLIER` raises
+these limits up to 200 ms per query and 400 ms in total. The listing
+keeps at least the usual 100 ms allowance for links when little time
+remains. A longer budget changes neither the number of reads nor the
+checks on their results.
+
 A file can also carry `local_functions`. Its `total` counts nested functions
 across this reply. Its `spans` list belongs to this file. Each entry gives
 the zero-based enclosing declaration, the relative name and the inclusive
@@ -1670,9 +1765,14 @@ call graph; an empty edge list does not prove that no callers exist.
 be an integer of at least 256. Both SDKs count UTF-16 code units in the JSON
 returned to the model. The examples above raise this limit to 12000.
 
-Code responses remain valid JSON. If needed, the client removes whole bodies, retaining
-their pointers and marking them `elided`, then removes whole evidence rows. A
-`client_truncation` block reports `omitted_bodies`, `omitted_rows` by section,
+Code responses remain valid JSON. When needed, the client removes whole bodies from
+the end of the list, marking each pointer `elided`, then drops whole rows. When an
+oversized search hit leaves room, the client tries to restore named matches and
+the top text and vector matches in result order. It skips a body when its
+`callees` list names another elided result. A wrapper alone can leave out the
+check that decides the result. Missing call annotations can hide that link.
+
+The `client_truncation` block reports `omitted_bodies`, `omitted_rows` by section,
 `reason: "max_result_chars"` and `insufficient: true`. These client omissions make the
 evidence incomplete even if the preserved server `epistemic` value says `exact`.
 Do not infer absence from omitted evidence. Increase the application budget or read the

@@ -485,3 +485,50 @@ async def test_entries_are_written_alone_at_once_and_answered_in_place(
     assert out.outcomes is not None
     assert [o.source_uri for o in out.outcomes] == uris
     assert [w.source_uri for w in out.written] == uris
+
+
+async def test_the_entries_written_alone_read_the_target_holds_once_before_any_write(
+    calls: Calls, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the entries written alone read the target's holds each before their
+    claims, or only over a document at their address that the caller is not served: every
+    one decides over them before its claim (`writes._target_holds`), and they run at once,
+    so the call reads them once before any write. The writes are faked, so the read under
+    each entry's claim, which an entry that reaches its commit makes, is not among these.
+    Holds it cannot read refuse the whole call before the batch or any entry is written,
+    as every entry written alone would answer them."""
+    from server.core import request_work
+    from server.core.errors import HoldsUnreadableError
+    from server.knowledge.domain.legal_holds import EMPTY, HeldSet, HoldsUnreadable
+
+    read: list[str] = []
+    unreadable = False
+
+    async def held_set(org: str, namespace: str) -> HeldSet:
+        read.append(namespace)
+        if unreadable:
+            raise HoldsUnreadable("the holds store did not answer")
+        return EMPTY
+
+    monkeypatch.setattr(writes.legal_holds, "held_set", held_set)
+    uris = [f"d{i}.md" for i in range(3)]
+    call = KnowledgeBulkAddInput(
+        org="acme",
+        namespace="c",
+        entries=[*_entries("plain.md"), *_entries(*uris, labels=["r1"])],
+    )
+    with request_work.bind(request_work.RequestWork()):
+        await writes.handle_knowledge_bulk_add_op(call)
+    assert read == ["c"]
+    assert (calls.batched, sorted(calls.alone)) == (
+        [["plain.md"]],
+        [("c~derived", u) for u in uris],
+    )
+    read.clear()
+    calls.batched.clear()
+    calls.alone.clear()
+    unreadable = True
+    with request_work.bind(request_work.RequestWork()), pytest.raises(HoldsUnreadableError) as e:
+        await writes.handle_knowledge_bulk_add_op(call)
+    assert e.value.message == writes.unreadable_message("retag")
+    assert (read, calls.batched, calls.alone) == (["c"], [], [])

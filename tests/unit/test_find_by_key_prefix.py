@@ -41,6 +41,8 @@ def test_rows_are_shared_out_per_prefix() -> None:
             limit=48,
             per_prefix=6,
             ch=_CH(),
+            session_id=None,
+            session_ids=[],
         )
     )
     assert (

@@ -13,7 +13,7 @@ from loom.file_passage_pairs import Evidence, select
 from loom.file_passage_terms import Document, Routine
 from loom.file_passages import Layout, Match, _score
 
-from tests.unit.test_sdk_file_handoffs import _REV, _catalog
+from tests.unit.test_sdk_file_handoffs import _REV, _catalog, _check
 
 _A, _B, _C = "a.py", "b.py", "c.py"
 _SAVE = sha256(b"save").digest()
@@ -226,11 +226,124 @@ def test_a_close_competitor_can_prevent_an_unsupported_single() -> None:
     assert not select(whole, _rank(9, 8, 1), _rank(10, 2, 1), whole, _TERMS, {})
 
 
+@pytest.mark.parametrize("caller", [_A, _B])
+@pytest.mark.parametrize("wins", [False, True])
+def test_a_link_repeating_only_the_report_and_subject_cannot_add_a_file(
+    caller: str, wins: bool
+) -> None:
+    retry = sha256(b"retry").digest()
+    terms = _TERMS[0] | {retry}, _TERMS[1]
+    whole = _rank(10, 6, 1)
+    whole[0] = replace(whole[0], code_terms=frozenset({_SAVE, _SEND, _SHARED}))
+    left, right = _action_rank(_SAVE, (10, 9, 1)), _action_rank(_SEND, (10, 9, 1))
+    left[1] = replace(left[1], code_terms=frozenset({_SHARED, retry}))
+    right[1] = replace(right[1], local=1, code_terms=frozenset({_SHARED}))
+    if wins:
+        right[1] = replace(right[1], score=11, windows={0: 11})
+        right.sort(key=lambda m: -m.score)
+    call = _call(caller, _B if caller == _A else _A, _SHARED)
+    links = _links(call)
+    layout = Layout((2, 2, 3), b"\x01\x01\x02", frozenset())
+    other = Document(_B, layout, {_SHARED: (0,), retry: (1,), _SEND: (2,)}, b"", bytes(3))
+    evidence = Evidence((other,), terms[0] | terms[1], {retry})
+    assert not select(whole, left, right, whole, terms, links, evidence=evidence)
+    assert not select(whole, right, left, whole, terms[::-1], links, evidence=evidence)
+    state = _links(replace(call, kind="state"))
+    assert select(whole, left, right, whole, terms, state, evidence=evidence) == (
+        (_A, _B) if wins else ()
+    )
+
+    # A weaker passage can mention the action in code instead of a string.
+    sender = replace(other, layout=replace(layout, code=b"\x01" * 3))
+    evidence = replace(evidence, docs=(sender,))
+    assert select(whole, left, right, whole, terms, links, evidence=evidence) == (_A, _B)
+
+
 def test_without_a_link_each_file_needs_support_from_the_observation() -> None:
     whole = _rank(10, 8, 2)
     left, right = _rank(5, 3, 0), _rank(1, 6, 1)
     for observation in (_rank(8, 0, 1), _rank(0, 8, 1)):
         assert not select(whole, left, right, observation, _TERMS, {})
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_a_generic_link_needs_code_evidence_for_each_action(reverse: bool) -> None:
+    whole = _rank(10, 6, 1)
+    left = _action_rank(_SAVE, (10, 9, 1))
+    right = _action_rank(_SEND, (10, 9, 1))
+    shared = frozenset({_SHARED})
+    left[:2] = [replace(m, local=1, code_terms=shared) for m in left[:2]]
+    evidence = Evidence((), _TERMS[0] | _TERMS[1])
+
+    def choose(link: Link) -> tuple[str, ...]:
+        links = _links(link)
+        if reverse:
+            return select(whole, right, left, whole, _TERMS[::-1], links, evidence=evidence)
+        return select(whole, left, right, whole, _TERMS, links, evidence=evidence)
+
+    generic = _call(_A, _B, sha256(b"process").digest())
+    assert not choose(generic)
+    assert choose(replace(generic, kind="state")) == (_A, _B)
+    assert choose(_call(_A, _B, _SAVE)) == (_A, _B)
+    assert not choose(replace(_call(_A, _B, _SAVE), kind="named"))
+    assert not choose(_call(_A, _B, _SHARED))
+    assert not choose(_call(_A, _B, _SEND))
+    left[1] = replace(left[1], code_terms=frozenset({_SAVE}))
+    assert choose(generic) == (_A, _B)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_a_report_word_alone_cannot_explain_an_action_in_an_unlinked_pair(reverse: bool) -> None:
+    whole = _rank(10, 8, 1)
+    left = _action_rank(_SAVE, (10, 7, 0))
+    right = _action_rank(_SEND, (2, 10, 0))
+    receipt = sha256(b"receipt").digest()
+    buyer = sha256(b"buyer").digest()
+    terms = _TERMS[0], _TERMS[1] | {receipt, buyer}
+    evidence = Evidence((), terms[0] | terms[1], {receipt, buyer})
+    left[1] = replace(left[1], local=1, code_terms=frozenset({_SHARED}))
+    right[1] = replace(right[1], local=1, code_terms=frozenset({_SHARED}))
+
+    def choose(word: bytes) -> tuple[str, ...]:
+        right[0] = replace(right[0], code_terms=frozenset({word}))
+        if reverse:
+            return select(whole, right, left, whole, terms[::-1], {}, evidence=evidence)
+        return select(whole, left, right, whole, terms, {}, evidence=evidence)
+
+    assert not choose(receipt)
+    assert choose(_SEND) == (_A, _B)
+
+    # Both files can corroborate an action named in the report.
+    left[1] = replace(left[1], code_terms=frozenset({_SAVE}))
+    right[1] = replace(right[1], code_terms=frozenset({receipt}))
+    assert choose(receipt) == (_A, _B)
+    assert not choose(buyer)
+    assert choose(_SEND) == (_A, _B)
+
+
+def test_unlinked_files_must_share_the_same_report_word_for_an_action() -> None:
+    files = {
+        "lib/store.py": (
+            "def process(pending_order_batch, buyer):\n"
+            "    if pending_order_batch:\n"
+            "        save(pending_order_batch)\n"
+            "        return stalled(buyer)\n"
+        ),
+        "lib/content.py": (
+            "def present(receipt, pending_order_batch):\n"
+            "    if receipt:\n"
+            "        save(pending_order_batch)\n"
+            "        return render(receipt)\n"
+        ),
+        **{f"lib/other{n}.py": f"def routine{n}(): return {n}\n" for n in range(4)},
+    }
+    ask = (
+        "Our pending order batch has a stalled buyer receipt. "
+        "Where does it save the pending order batch? How does it send the buyer receipt?"
+    )
+    _check(files, ask, (), links=())
+    files["lib/store.py"] = files["lib/store.py"].replace("buyer", "receipt")
+    _check(files, ask, ("lib/store.py", "lib/content.py"), links=())
 
 
 @pytest.mark.parametrize("caller", [_A, _B])
@@ -473,6 +586,63 @@ def test_a_repeated_subject_at_the_call_does_not_explain_either_action() -> None
         "Where does it archive the parcel and how does it publish the parcel?"
     )
     assert sources.shortlist(ask, expected_commit=_REV) == ("lib/send.py",)
+
+
+_LOG_BATCH = '        log("send pending order batch")\n'
+
+
+def _batch_files(worker: str, step: str, result: str) -> dict[str, str]:
+    return {
+        "lib/front.py": (
+            f"from .work import {worker}\n\n"
+            "def retry(pending_order_batch):\n"
+            "    if pending_order_batch:\n"
+            f"{step}"
+            f"        return {worker}(pending_order_batch)\n"
+        ),
+        "lib/work.py": (
+            f"def {worker}(pending_order_batch):\n"
+            "    if pending_order_batch:\n"
+            "        save(pending_order_batch)\n"
+            f"{result}"
+        ),
+        **{f"lib/other{n}.py": f"def routine{n}(): return {n}\n" for n in range(3)},
+    }
+
+
+@pytest.mark.parametrize(
+    ("step", "expected"),
+    [
+        ("", ("lib/work.py",)),
+        (_LOG_BATCH, ()),
+        (_LOG_BATCH * 2, ()),
+        ("        send(pending_order_batch)\n", ("lib/work.py", "lib/front.py")),
+    ],
+)
+def test_logging_an_action_cannot_add_a_forwarder_to_the_shortlist(
+    step: str, expected: tuple[str, ...]
+) -> None:
+    files = _batch_files("process", step, "        return send(pending_order_batch)\n")
+    ask = (
+        "Our pending order batch arrives twice. "
+        "Where does it save the pending order batch? How does it send the pending order batch?"
+    )
+    _check(files, ask, expected)
+
+
+@pytest.mark.parametrize("worker", ["process", "process_batch", "save_batch"])
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("logs", [1, 2])
+def test_a_call_naming_the_subject_or_the_other_action_cannot_explain_a_log(
+    worker: str, reverse: bool, logs: int
+) -> None:
+    files = _batch_files(
+        worker, _LOG_BATCH * logs, _LOG_BATCH + "        return pending_order_batch\n"
+    )
+    save = "Where does it save the pending order batch?"
+    send = "How does it send the pending order batch?"
+    questions = (send, save) if reverse else (save, send)
+    _check(files, "Our pending order batch arrives twice. " + " ".join(questions), ())
 
 
 def test_one_term_per_question_cannot_settle_a_choice_against_an_incoming_call() -> None:

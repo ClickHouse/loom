@@ -3,9 +3,13 @@
 A facet field a source's profile declares with a class is classed in the namespace the
 source is registered in. To a caller whose access there does not include the class
 (`field_access.held`), its cells read `masked`, and so does every spelling of a value the
-item holds under it (as stored, with every run of whitespace one space, and in the form
-quotes are compared in), at any revision, in every content field of the answer
-(`server.operations.content`). A model nested in an answer that names another item (a
+item holds under it (as stored, with every run of whitespace one space, in that form as a
+heading is cleaned, and in the form quotes are compared in), at any revision, in every
+content field of the answer (`server.operations.content`). A whole word is read in the
+text served, except in a text that spells cleaned headings (`_CLEANED`), where a spelling
+is found wherever its characters stand and each word it stands in reads `masked` with it;
+the passage around a quote is also read in the stored words it was cut from
+(`ItemMasking.as_cut`). A model nested in an answer that names another item (a
 link's node, a replacing document) is masked by that item's values, a link's edge by the
 values of the items it records, its two ends, every other item the link found at the
 address of either end and every item that asserts the link, taken together, and a derived
@@ -25,6 +29,7 @@ import asyncio
 import dataclasses
 import logging
 import math
+import re
 from collections import Counter
 from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
@@ -61,7 +66,7 @@ from server.core.field_classes import (
 from server.core.listed_names import quoted_name
 from server.core.naming import is_mirror_name, target_of
 from server.core.ttl_cache import TtlCache
-from server.knowledge.api.models_anchors import DraftOut
+from server.knowledge.api.models_anchors import AutomaticOut, DraftOut, OpenDraftOut
 from server.knowledge.api.models_discussion import (
     DiscussionDocument,
     DiscussionHit,
@@ -80,16 +85,23 @@ from server.knowledge.api.models_knowledge import (
     KnowledgeOutlineOutput,
     _CitedChunk,
     _KnowledgeListEntry,
+    _OutlineEntry,
     _SearchHit,
 )
 from server.knowledge.api.models_links import GraphEdge
 from server.knowledge.domain import doc_lines
 from server.knowledge.domain.catalogue_declaration import CatalogueColumns
-from server.knowledge.domain.citations import compared_text
+from server.knowledge.domain.citations import CutFrom, compared_text
 from server.knowledge.domain.docset import FacetPredicate
 from server.knowledge.domain.entity_catalog import catalogue_of
 from server.knowledge.domain.facets import INPUT_TEXT, INPUT_TITLE
 from server.knowledge.domain.grep_match import CUT, LINE_CHARS_MAX
+from server.knowledge.domain.section_split import (
+    _HTML_H,
+    _atx_line,
+    _clean_title,
+    without_closing_hashes,
+)
 from server.knowledge.store import field_classes as store
 from server.knowledge.store import mirrors
 from server.knowledge.store import sources as sources_store
@@ -124,11 +136,40 @@ _ITEM_TEXT: Final[Mapping[type[BaseModel], frozenset[str]]] = {
     DiscussionParticipant: frozenset({"email"}),
     _SearchHit: frozenset({"glossary_name"}),
 }
+# What a heading is cleaned of holds one of these (`section_split._clean_title`, with the
+# closing `#` run and the heading id): a spelling without any is its own cleaned form.
+_HEADING_MARKUP: Final = frozenset("<>`*#\x00")
+# Left out of a cleaned form, which still holds them where the spelling holds one end of a
+# pair: the emphasis and code marks, and those with the brackets of a tag or an autolink.
+_PAIR_MARKS_OUT: Final = str.maketrans("", "", "*`")
+_MARKS_OUT: Final = str.maketrans("", "", "*`<>")
+# Stand before the first `>` of a spelling that begins inside the attributes of a tag
+# (`_after_attributes`).
+_ATTRIBUTE_MARKS: Final = frozenset("=\"'")
+# The one `<hN>` tag a spelling that is no whole heading line begins or ends with.
+_HEADING_TAG: Final = re.compile(r"^\s*<h[1-6][^>]*>|</h[1-6]>\s*$", re.IGNORECASE)
+# Stands where a bracket is put beside a spelling (`_closed`): no blank, and a character
+# no pattern of the heading cleaner reads, so the text around it is cleaned as it is
+# around a bracket the cleaner leaves.
+_UNREAD: Final = "\x01"
 # Texts cut out of a longer one, which may begin or end inside a value (`Terms.mask`).
 _WINDOWS: Final[Mapping[type[BaseModel], frozenset[str]]] = {
     DocumentPassage: frozenset({"content"}),
     KnowledgeFacetExplain: frozenset({"excerpt"}),
     _KnowledgeListEntry: frozenset({"content_preview"}),
+}
+# Content fields that spell headings as they are cleaned, where a letter can stand beside
+# a value (`Terms.mask`, `cleaned`): a section's address, its path and the line that
+# locates it, under these names in every model, and the fields of `_CLEANED` in theirs.
+_CLEANED_NAMES: Final = frozenset({"section", "section_path", "location"})
+# The lines of the file hook are no entry: each is composed around a location read as
+# such a text, past the words that name a copied repository's file by its field, and is
+# then read by whole words, as the words Loom adds to it and the markers of a fence spell
+# no heading (`covering._named`).
+_CLEANED: Final[Mapping[type[BaseModel], frozenset[str]]] = {
+    _OutlineEntry: frozenset({"path", "title", "address"}),
+    AutomaticOut: frozenset({"off_sections"}),
+    OpenDraftOut: frozenset({"clears_marks"}),
 }
 
 Item = tuple[str, str]  # (storage namespace, address)
@@ -280,17 +321,51 @@ class ItemMasking:
     counts: Counter[str]
     unverified: bool = False
 
-    def masked(self, text: str, *, cut: Cut = Cut.NONE, counted: bool = True) -> MaskedText:
+    def masked(
+        self, text: str, *, cut: Cut = Cut.NONE, counted: bool = True, cleaned: bool = False
+    ) -> MaskedText:
         """`text` masked, `cut` naming the sides it was cut out of a longer text on;
         `counted` False for a text whose cuts another served field already counts (a span
-        of the content)."""
-        m = self.terms.mask(text, cut=cut)
+        of the content); `cleaned` for a text that spells headings as they are cleaned
+        (`Terms.mask`)."""
+        m = self.terms.mask(text, cut=cut, cleaned=cleaned)
         if counted:
             self.counts.update(m.classes)
         return m
 
-    def text(self, text: str, *, cut: Cut = Cut.NONE) -> str:
-        return self.masked(text, cut=cut).text
+    def as_cut(self, text: str, cut_from: Sequence[CutFrom]) -> MaskedText:
+        """`text`, compared text cut on both sides, masked and counted once, with the
+        word edges of each passage of `cut_from` read in the stored words it was cut
+        from: the compared form can put a word character beside a value where the
+        stored text has none. A passage that is its own stored words is masked in the
+        text alone. Any other is served only where its part of the masked text stands
+        in its stored words masked, compared and masked again; where it does not, or its
+        stored words are not known, the whole text reads MASKED, under the classes the
+        three masks found, else the classes of the item's values. A text that names no
+        passage, and a passage that is empty or does not lie in the text, is read as one
+        whose stored words are not known. An empty text, and the text of an item with no
+        spelling, is masked as `masked` does."""
+        served = self.terms.mask(text, cut=Cut.BOTH)
+        unknown: Sequence[CutFrom] = [(0, len(text), None)]
+        for start, end, source in (cut_from or unknown) if text and self.terms.spellings else ():
+            if not 0 <= start < end <= len(text):
+                source = None
+            if source == text[start:end]:
+                continue
+            classes = self.value_classes
+            if source is not None:
+                stored = self.terms.mask(source, cut=Cut.BOTH)
+                again = self.terms.mask(compared_text(stored.text), cut=Cut.BOTH)
+                if served.text[served.at(start) : served.at(end, end=True)] in again.text:
+                    continue
+                classes = (served.classes | stored.classes | again.classes) or classes
+            served = MaskedText(MASKED, ((0, len(text)),), frozenset(classes))
+            break
+        self.counts.update(served.classes)
+        return served
+
+    def text(self, text: str, *, cut: Cut = Cut.NONE, cleaned: bool = False) -> str:
+        return self.masked(text, cut=cut, cleaned=cleaned).text
 
     def opt(self, text: str | None, *, cut: Cut = Cut.NONE) -> str | None:
         return None if text is None else self.text(text, cut=cut)
@@ -331,12 +406,14 @@ class _Walk:
     ) -> dict[str, Any]:
         """Each field of `m` masking changes, with its masked value: a content field (and
         `_ITEM_TEXT`) under `item`, a model nested in it under the items it records or the
-        item it names (`item_of`), or else `item`. A nested model that changes is copied,
-        never changed in place, as a cache may share it. The fields of `skip` are the
-        caller's."""
+        item it names (`item_of`), or else `item`. A field that spells cleaned headings
+        (`_CLEANED_NAMES`, `_CLEANED`) is read as one. A nested model that changes is
+        copied, never changed in place, as a cache may share it. The fields of `skip` are
+        the caller's."""
         kind = type(m)
         text = content_names(kind) | _ITEM_TEXT.get(kind, frozenset())
         windows = _WINDOWS.get(kind, frozenset())
+        headings = _CLEANED_NAMES | _CLEANED.get(kind, frozenset())
         out: dict[str, Any] = {}
         for name in kind.model_fields:
             if name in skip:
@@ -346,7 +423,9 @@ class _Walk:
                 masked = self.values_of(value, m._projected_from)
             else:
                 cut = Cut.BOTH if name in windows else Cut.NONE
-                masked = self.value(value, item, text=name in text, cut=cut)
+                masked = self.value(
+                    value, item, text=name in text, cut=cut, cleaned=name in headings
+                )
             if masked is not value:
                 out[name] = masked
         return out
@@ -358,14 +437,17 @@ class _Walk:
         *,
         text: bool,
         cut: Cut = Cut.NONE,
+        cleaned: bool = False,
         depth: int = 0,
     ) -> Any:
         """`v` masked, `v` itself when nothing in it changes. Under `text`, a string is
-        masked and a mapping's value under a hidden key reads MASKED, a list of values
-        [MASKED] (`_masked_cell`); anything else only has the models in it walked."""
+        masked, as a text that spells cleaned headings under `cleaned`, and a mapping's
+        value under a hidden key reads MASKED, a list of values [MASKED]
+        (`_masked_cell`); anything else only has the models in it walked, each field of
+        a model read as its own model names it."""
         masker = item if text else None
         if isinstance(v, str):
-            return masker.text(v, cut=cut) if masker is not None else v
+            return masker.text(v, cut=cut, cleaned=cleaned) if masker is not None else v
         if isinstance(v, BaseModel):
             changes = self.changes(v, self.item_of(v, item))
             return v.model_copy(update=changes) if changes else v
@@ -377,11 +459,13 @@ class _Walk:
             out = {
                 k: _masked_cell(x)
                 if masker is not None and masker.cell(str(k))
-                else self.value(x, item, text=text, cut=cut, depth=depth + 1)
+                else self.value(x, item, text=text, cut=cut, cleaned=cleaned, depth=depth + 1)
                 for k, x in v.items()
             }
             return v if all(out[k] is x for k, x in v.items()) else out
-        items = [self.value(x, item, text=text, cut=cut, depth=depth + 1) for x in v]
+        items = [
+            self.value(x, item, text=text, cut=cut, cleaned=cleaned, depth=depth + 1) for x in v
+        ]
         return v if all(a is b for a, b in zip(items, v, strict=True)) else type(v)(items)
 
     def values_of(self, v: dict[str, list[str]] | None, at: Item | None) -> Any:
@@ -497,14 +581,62 @@ def _ref(v: Any, out: set[Item], placed: set[Item]) -> None:
 
 def _forms(spellings: Iterable[str]) -> Iterator[str]:
     """Each stored spelling of a value (`text_terms`) as two kinds of served text spell
-    it, where that differs: with every run of whitespace one space, as a heading is
-    cleaned (`section_split`), and in the form quotes are compared in (`compared_text`),
+    it, where that differs, each distinct form once: with every run of whitespace one
+    space; for a spelling that holds markup, as a heading is cleaned (`section_split`),
+    which is the spelling, also the heading text of one that is an ATX or `<hN>` heading
+    line and, of any other, the spelling without the one `<hN>` tag it begins or ends
+    with, also the text after the first `>` of a spelling that begins inside the
+    attributes of a tag (`_after_attributes`), each without the inline markup, the
+    closing `#` run and the heading id, each also as a heading is cleaned that closes a
+    bracket the spelling leaves open at its start, at its end or at both (`_closed`),
+    and each cleaned form without any `*` or backtick, and without any `*`, backtick,
+    `<` or `>`, which one end of an emphasis pair, of a code span, of a tag or of an
+    autolink leaves in it; and in the form quotes are compared in (`compared_text`),
     which the passage around a quote is cut from. A form shorter than MIN_TERM_CHARS is
     left out, as a stored spelling that short is."""
     for s in spellings:
-        for form in (" ".join(s.split()), compared_text(s)):
+        forms = [" ".join(s.split()), compared_text(s)]
+        if not _HEADING_MARKUP.isdisjoint(s):
+            atx, tagged = _atx_line(s), _HTML_H.match(s)
+            texts = [without_closing_hashes(s)]
+            if atx:
+                texts.append(atx[1])
+            elif tagged:
+                texts.append(tagged.group(2))
+            else:
+                texts.append(_HEADING_TAG.sub("", s))
+            texts += _after_attributes(texts[0])
+            for text in dict.fromkeys(texts):
+                # A text that holds no bracket leaves none open.
+                closed = _closed(text) if "<" in text or ">" in text else ()
+                for cleaned in (_clean_title(text), *closed):
+                    unmarked = (cleaned.translate(m) for m in (_PAIR_MARKS_OUT, _MARKS_OUT))
+                    forms += [cleaned, *(" ".join(u.split()) for u in unmarked)]
+        for form in dict.fromkeys(forms):
             if form != s and len(form) >= MIN_TERM_CHARS:
                 yield form
+
+
+def _after_attributes(text: str) -> Iterator[str]:
+    """The text after the first `>` of a spelling that begins inside the attributes of a
+    tag: where the text before that `>` holds `=` or a quote and no `<`."""
+    before, closes, after = text.partition(">")
+    if closes and "<" not in before and not _ATTRIBUTE_MARKS.isdisjoint(before):
+        yield after
+
+
+def _closed(text: str) -> Iterator[str]:
+    """`text` as a heading is cleaned with a `<` before it, a `>` after it and both: the
+    forms of a spelling that holds one bracket of a tag or of an autolink, or one of each
+    tag of a pair, whose heading holds the other. Each only where the cleaner reads every
+    bracket put there, whatever other markup it cleans the text of: a bracket it leaves
+    stands where `_UNREAD` does in the text cleaned with that character in its place."""
+    for before, after in (("<", ""), ("", ">"), ("<", ">")):
+        cleaned = _clean_title(f"{before}{text}{after}")
+        kept_before = before and "<" + _clean_title(f"{_UNREAD}{text}{after}")[1:]
+        kept_after = after and _clean_title(f"{before}{text}{_UNREAD}")[:-1] + ">"
+        if cleaned not in (kept_before, kept_after):
+            yield cleaned
 
 
 async def _items(org: str, keys: Iterable[Item], counts: Counter[str]) -> dict[Item, ItemMasking]:
@@ -986,10 +1118,11 @@ class PageMasking:
         its fields in `skip`."""
         self._walk.apply(m, self._walk.at(key), skip=skip)
 
-    def text(self, key: Item, text: str) -> str:
-        """`text` masked under the item stored at `key`."""
+    def text(self, key: Item, text: str, *, cleaned: bool = False) -> str:
+        """`text` masked under the item stored at `key`; `cleaned` for a text that spells
+        headings as they are cleaned (`Terms.mask`)."""
         item = self._walk.at(key)
-        return text if item is None else item.text(text)
+        return text if item is None else item.text(text, cleaned=cleaned)
 
     def counts(self) -> Counter[str]:
         """What the masking replaced so far, by class (a copy): for an answer that counts
@@ -1140,13 +1273,19 @@ def original_refused(item: ItemMasking) -> LoomServerError:
 
 
 async def mask_texts(
-    org: str, rows: Sequence[tuple[Item, Sequence[str]]], surface: str, *, cut: Cut = Cut.NONE
+    org: str,
+    rows: Sequence[tuple[Item, Sequence[str]]],
+    surface: str,
+    *,
+    cut: Cut = Cut.NONE,
+    cleaned: bool = False,
 ) -> list[list[str]]:
     """Each row's texts masked under the item it names, as new lists, `cut` naming the
-    sides each was cut out of a longer text on: for an answer a process keeps unmasked
-    and masks on every serve, and for the text a model reads."""
+    sides each was cut out of a longer text on and `cleaned` that each spells headings
+    as they are cleaned (`Terms.mask`): for an answer a process keeps unmasked and masks
+    on every serve, and for the text a model reads."""
     flat = [(key, t) for key, texts in rows for t in texts]
-    masked = iter(await masked_texts(org, flat, surface, cut=cut))
+    masked = iter(await masked_texts(org, flat, surface, cut=cut, cleaned=cleaned))
     return [[next(masked).text for _ in texts] for _, texts in rows]
 
 
@@ -1156,12 +1295,17 @@ async def masked_texts(
     surface: str,
     *,
     cut: Cut = Cut.NONE,
+    cleaned: bool = False,
     written: bool = False,
+    cut_from: Sequence[Sequence[CutFrom]] | None = None,
 ) -> list[MaskedText]:
     """Each text masked under the item it names, with the ranges the masking replaced, so
-    an offset into a text moves into its masked one (`MaskedText.at`); `cut` as
-    `mask_texts` takes it. `written` for texts a write that is stored answers with: a
-    masking that cannot be read masks each whole (`mask_written`)."""
+    an offset into a text moves into its masked one (`MaskedText.at`); `cut` and
+    `cleaned` as `mask_texts` takes them. `written` for texts a write that is stored
+    answers with: a masking that cannot be read masks each whole (`mask_written`).
+    `cut_from` for passages of compared text, one entry per text: each text is cut on
+    both sides, and its word edges are also read in the stored words its entry names
+    (`ItemMasking.as_cut`), whatever `cut` and `cleaned` say."""
     if not texts:
         return []
     counts: Counter[str] = Counter()
@@ -1173,7 +1317,15 @@ async def masked_texts(
         if not written:
             raise
         walk = _unread(e)
-    out = [item.masked(t, cut=cut) if (item := walk.at(key)) else MaskedText(t) for key, t in texts]
+    out = []
+    for n, (key, t) in enumerate(texts):
+        item = walk.at(key)
+        if item is None:
+            out.append(MaskedText(t))
+        elif cut_from is None:
+            out.append(item.masked(t, cut=cut, cleaned=cleaned))
+        else:
+            out.append(item.as_cut(t, cut_from[n]))
     _record(walk.counts, surface)
     return out
 

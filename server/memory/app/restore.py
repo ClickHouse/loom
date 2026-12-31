@@ -12,7 +12,7 @@ from contextlib import AbstractAsyncContextManager
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
-from server.core import audit_label, label_scope, pg
+from server.core import audit_label, label_scope, naming, pg
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
 from server.core.error_summary import error_summary
@@ -30,9 +30,13 @@ from server.memory.api.models_crud import (
 )
 from server.memory.app import blacklist_guard, graph_write_marks, pin_guard, webhooks
 from server.memory.app.provenance import writer_actor
+from server.memory.domain import labels as label_rules
+from server.memory.domain import review_policy
 from server.memory.domain.excerpt import build_excerpt, readable_excerpt
-from server.memory.store import key_write_lock, pg_memory
+from server.memory.domain.temporal_sql import PROPOSED_STATUS
+from server.memory.store import key_write_lock, pg_memory, protection_gate
 from server.memory.store.rows import (
+    Identity,
     build_memory_version_row,
     identity_key,
     next_version,
@@ -49,21 +53,26 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 
-async def _read_restorable(input: MemoryRestoreInput) -> MemoryRow | None:
-    """The key's head, deleted or not, every persisted column of it (the restore copies
-    them all), read strong: it follows the delete or retirement it undoes, so it must not
-    miss it."""
-    import server.memory.store as memory_repo
-
-    identity = memory_repo.Identity(
+def _identity(input: MemoryRestoreInput) -> Identity:
+    return Identity(
         org=input.org,
         namespace=input.namespace,
         agent=input.agent,
         user_id=input.user_id,
         session_id=input.session_id,
     )
+
+
+async def _read_restorable(input: MemoryRestoreInput) -> MemoryRow | None:
+    """The key's head, deleted or not, every persisted column of it (the restore copies
+    them all), read strong: it follows the delete or retirement it undoes, so it must not
+    miss it. Read under the target and its shadow as the request's label scope serves the
+    key (`get_by_key`), so a key stored in the shadow is restored there, and a head the
+    caller is not served is restored as none."""
+    import server.memory.store as memory_repo
+
     return await memory_repo.get_by_key(
-        identity,
+        _identity(input),
         input.memory_key,
         include_tombstoned=True,
         fresh=True,
@@ -179,49 +188,6 @@ async def _insert_restore(
             await mirrored()
 
 
-async def _key_head(input: MemoryRestoreInput, ch: Any) -> dict[str, Any] | None:
-    """The key's head, deleted or not, that routes a restore, from the authority: under
-    Postgres a delete not yet delivered to ClickHouse is restored."""
-    if pg.enabled():
-        head = await _read_restorable(input)
-        return None if head is None else head.model_dump()
-    row: dict[str, Any] | None = await ch.query_one(
-        """
-        SELECT memory_key, memory_type, value, confidence, source_trace,
-               memory_id, entities, tags, valid_at, char_limit, pinned,
-               tombstoned_at, version, status, superseded_by,
-               org, namespace, input_namespaces, label_set_id, reach_removed
-        FROM loom.memory FINAL
-        WHERE org = {org:String}
-          AND namespace = {ns:String}
-          AND agent = {agent:String}
-          AND user_id = {uid:String}
-          AND session_id = {sid:String}
-          AND memory_key = {k:String}
-        LIMIT 1
-        """,
-        params={
-            "org": input.org,
-            "ns": input.namespace,
-            "agent": input.agent,
-            "uid": input.user_id,
-            "sid": input.session_id,
-            "k": input.memory_key,
-        },
-    )
-    return row
-
-
-async def _routing_head(input: MemoryRestoreInput, ch: Any) -> dict[str, Any] | None:
-    """`_key_head`, noted for the call's audit rows when the request's label scope admits
-    it (`audit_label.note_admitted`): the read leaves no head out, so one the caller may
-    not read is noted for none."""
-    row = await _key_head(input, ch)
-    if row is not None:
-        await audit_label.note_admitted(input.org, input.namespace, row)
-    return row
-
-
 def _key_lock(input: MemoryRestoreInput, what: str) -> AbstractAsyncContextManager[None]:
     """The key's write lock for a restore (`key_write_lock.key_lock_for`); `what` names it
     in the answer when the lock is busy."""
@@ -252,8 +218,9 @@ async def _restore_superseded(input: MemoryRestoreInput, ch: Any) -> MemoryResto
                 await _mirror_landed(
                     "the Undo",
                     input.memory_key,
-                    functools.partial(_unsupersede, input, status, ch=ch),
+                    functools.partial(_unsupersede, input, existing.namespace, status, ch=ch),
                 )
+            await _supersede_other_name(input, existing, version, status)
         elif (
             existing.tombstoned_at is not None
             or str(existing.status) != "superseded"
@@ -317,15 +284,20 @@ async def _plain_restore_finishes_an_undo(
 
 
 async def _restore_live(
-    input: MemoryRestoreInput, row: dict[str, Any], *, ch: Any
+    input: MemoryRestoreInput, row: MemoryRow, *, ch: Any
 ) -> MemoryRestoreOutput:
     """A restore of a live row with no Undo to finish: a no-op, unless an undelete whose
     answer and re-read were both lost left its search row deleted, which comes back now
     as the undelete would have brought it (the mirror is idempotent). Under Postgres the
     commit of an embedded row's undelete owes its search document, so the delivery worker
-    brings it back instead."""
-    memory_id, version = str(row.get("memory_id") or ""), int(row.get("version") or 0)
-    if not pg.enabled() and await _undelete_left_unmirrored(input, ch=ch):
+    brings it back instead. Such a plain restore, which finds the key live with no Undo to
+    finish, supersedes nothing under the other name: it cannot tell a restore's row whose
+    answer was lost from a live head no restore wrote, such as one a `namespace.rollback`
+    reinstated beside a version under the other name, and a call that stores no row
+    deletes none. The retry of an Undo whose restore landed (`_landed_late`) stores no row
+    either, but supersedes: the Undo's record names that row."""
+    memory_id, version = str(row.memory_id), int(row.version)
+    if not pg.enabled() and await _undelete_left_unmirrored(input, row.namespace, ch=ch):
         existing = await _read_restorable(input)
         # A high or redacted row has no search row to bring back.
         if (
@@ -339,7 +311,7 @@ async def _restore_live(
                 ch,
                 input,
                 existing,
-                row["memory_type"],
+                row.memory_type,
                 version=existing.version,
                 status=str(existing.status or "active"),
             )
@@ -352,12 +324,13 @@ async def _restore_live(
     return MemoryRestoreOutput(restored=False, memory_id=memory_id, version=version)
 
 
-async def _undelete_left_unmirrored(input: MemoryRestoreInput, *, ch: Any) -> bool:
-    """Whether the key's newest version is an undelete (the one before it deleted) while
-    its newest search row is still deleted."""
+async def _undelete_left_unmirrored(input: MemoryRestoreInput, namespace: str, *, ch: Any) -> bool:
+    """Whether the key's newest version under `namespace`, the name its head is stored
+    under, is an undelete (the one before it deleted) while its newest search row there is
+    still deleted."""
     params = {
         "org": input.org,
-        "ns": input.namespace,
+        "ns": namespace,
         "a": input.agent,
         "u": input.user_id,
         "s": input.session_id,
@@ -402,6 +375,7 @@ async def _write_restore(
         superseded_by="",
         invalid_at=None,
     )
+    _refuse_kind_row_in_shadow(restore_row)
     await pin_guard.refuse_beside_pin(restore_row, ch=ch)
     policy = await blacklist_guard.enforce_rows([restore_row])
     # The conflict resolver honours the Undo by this record, so it is written first,
@@ -430,20 +404,78 @@ async def _write_restore(
             "the Undo could not be recorded; nothing was restored, retry the Undo",
             operation="memory.restore",
         ) from e
-    mirror = functools.partial(_unsupersede, input, status, ch=ch)
+    mirror = functools.partial(_unsupersede, input, existing.namespace, status, ch=ch)
     await _insert_restore(
         input, restore_row, existing, ch=ch, what="the Undo", mirror=mirror, policy=policy
     )
+    await _supersede_other_name(input, existing, new_version, status)
     return new_version, status
 
 
-async def _unsupersede(input: MemoryRestoreInput, status: str, *, ch: Any) -> None:
-    """Serve the key's search rows again, as `status`."""
+def _refuse_kind_row_in_shadow(row: Mapping[str, Any]) -> None:
+    """A restore of a kind's or a decision's row stored in a derived shadow, refused 422
+    `label_too_wide`, cause `record`, before anything is written. A previous build stored
+    such a row there, and a correction plan's item, a disclosure's copy of a kept row and
+    namespace.restore still do."""
+    from server.memory.app import labels
+
+    tags = [str(t) for t in row.get("tags") or ()]
+    labels.refuse_kind_row_in_shadow(
+        "memory.restore", str(row["namespace"]), str(row["memory_type"]), tags
+    )
+
+
+async def _supersede_other_name(
+    input: MemoryRestoreInput, restored: MemoryRow, version: int, status: str
+) -> None:
+    """Once the restore's row is in at `version` with `status`, under the name `restored` is
+    stored under: the key's live versions under the other name below `version`, tombstoned
+    with their vectors and chunks as a keyed write's are (`labels.supersede_other_name`), so
+    the key has one current version across both names, the restored one. They are read
+    whatever the caller may read, as a keyed write reads them. A plain `memory.set` takes
+    no key lock, so one under the other name may land after the restore's row: a version
+    above `version` is newer than the restore and stays. A kept version stays, as does a
+    version only a person may change when the call is not a person's
+    (`protection_gate.left_to`), which a delete leaves too. A kept restored row supersedes
+    none, as it sits beside the shared one; nor does a row restored `superseded` (a retired
+    row a by-id tombstone removed), which serves nothing, so the key keeps its current
+    version; and a restored proposal retires no accepted fact, as a proposal's write
+    retires none. A failure is logged and leaves the restored row: reads resolve the two
+    names by the served version. Idempotent: a retry finds nothing left to supersede."""
+    import server.memory.store as memory_repo
+    from server.memory.app import labels
+
+    if label_rules.holds_kept(restored) or status == "superseded":
+        return
+    try:
+        heads = await memory_repo.live_heads_of_key(
+            _identity(input), input.memory_key, scope=WHOLE_NAMESPACE, strong=True
+        )
+        others = [
+            h
+            for h in heads
+            if h.namespace != restored.namespace
+            and h.version < version
+            and not label_rules.holds_kept(h)
+            and not (status == PROPOSED_STATUS and review_policy.holds_fact(h))
+        ]
+        others = await protection_gate.left_to(others, "delete") if others else []
+    except Exception as e:  # noqa: BLE001 — the restored row stands; reads resolve the pair
+        log.warning(
+            "memory.restore: the version under the other name was left: %s", error_summary(e)
+        )
+        return
+    await labels.supersede_other_name(others, "memory.restore")
+
+
+async def _unsupersede(input: MemoryRestoreInput, namespace: str, status: str, *, ch: Any) -> None:
+    """Serve the key's search rows again, as `status`, under `namespace`, the name its
+    restored row is stored under."""
     import server.memory.store as memory_repo
 
     await memory_repo.unsupersede_embeddings(
         input.org,
-        input.namespace,
+        namespace,
         input.agent,
         input.user_id,
         input.session_id,
@@ -533,8 +565,13 @@ async def _status_before_delete(row: MemoryRow, *, ch: Any) -> str:
 async def _standing(row: MemoryRow, was: str, *, ch: Any) -> str:
     """`was`, a status `row` held before it was deleted or retired, as reads can serve it
     now: a duplicate whose original is no longer served, and a conflicted row no peer
-    still in conflict lists back, come back `active`."""
+    still in conflict lists back, come back `active`. The original and the peers are read
+    as the request reads them, under the row's target and its shadow through the label
+    scope: a row its caller is not served decides nothing, and a row of the other name
+    counts as one of its own."""
     import server.memory.store as memory_repo
+
+    target = naming.target_of(row.namespace)
 
     if was == "duplicate":
         if not row.duplicate_of:
@@ -543,7 +580,7 @@ async def _standing(row: MemoryRow, was: str, *, ch: Any) -> str:
         original = await memory_repo.get_by_id(
             row.duplicate_of,
             org=row.org,
-            namespace=row.namespace,
+            namespace=target,
             ch=ch,
             scope=WHOLE_NAMESPACE,
             fresh=True,
@@ -558,7 +595,7 @@ async def _standing(row: MemoryRow, was: str, *, ch: Any) -> str:
         peer = await memory_repo.get_by_id(
             peer_id,
             org=row.org,
-            namespace=row.namespace,
+            namespace=target,
             ch=ch,
             scope=WHOLE_NAMESPACE,
             fresh=True,
@@ -592,9 +629,10 @@ async def _restore_embedding_mirror(
     ch: Any, input: Any, existing: MemoryRow, memory_type: str, *, version: int, status: str
 ) -> None:
     """Propagate a restore to memory_embeddings, for every memory type (delete's mirror),
-    at the restore's `version`, which is above the delete's search tombstone, as `status`.
-    A 'high' row gets none: its key's last rows are a retired vector or a fence, and
-    reviving either would serve it."""
+    at the restore's `version`, which is above the delete's search tombstone, as `status`,
+    under the name `existing` is stored under: a key stored in the shadow keeps its search
+    row there. A 'high' row gets none: its key's last rows are a retired vector or a fence,
+    and reviving either would serve it."""
     import server.memory.store as memory_repo
 
     if existing.sensitivity == "high":
@@ -630,7 +668,7 @@ async def _restore_embedding_mirror(
         """,
         params={
             "org": input.org,
-            "ns": input.namespace,
+            "ns": existing.namespace,
             "agent": input.agent,
             "uid": input.user_id,
             "sid": input.session_id,
@@ -655,7 +693,7 @@ async def _restore_embedding_mirror(
         # column or the schema default shadows the prior value.
         restore_emb_row = memory_repo.build_embedding_row(
             org=input.org,
-            namespace=input.namespace,
+            namespace=existing.namespace,
             agent=input.agent,
             user_id=input.user_id,
             session_id=input.session_id,
@@ -708,6 +746,56 @@ def _deleted(tombstoned_at: Any, status: Any) -> bool:
     return tombstoned_at is not None or str(status or "") == "tombstoned"
 
 
+async def _record_erasure_reversal(
+    input: MemoryRestoreInput, memory_id: str, tombstoned_at: datetime, ch: Any
+) -> None:
+    """The audit rows of a restore that reverses an erasure: one per erasure request of the
+    namespace or the user, requested before the row was tombstoned and not completed an hour
+    before it. A failed insert leaves the restore standing."""
+    try:
+        scope_match = (
+            "(scope_type = 'namespace' AND scope_value = {ns:String})"
+            " OR (scope_type = 'user_id' AND scope_value = {uid:String})"
+        )
+        matching = await ch.query_all(
+            f"""
+            SELECT id AS erasure_id, scope_type, scope_value
+            FROM loom.erasure_requests FINAL
+            WHERE org = {{org:String}}
+              AND ({scope_match})
+              AND requested_at <= {{tombstoned_at:DateTime}}
+              AND (completed_at IS NULL
+                   OR completed_at >= {{tombstoned_at:DateTime}} - INTERVAL 1 HOUR)
+            ORDER BY requested_at DESC
+            LIMIT 5
+            """,
+            params={
+                "org": input.org,
+                "ns": input.namespace,
+                "uid": input.user_id,
+                "tombstoned_at": tombstoned_at.replace(tzinfo=None),
+            },
+        )
+        if matching:
+            await ch.insert(
+                "loom.erasure_reversals",
+                [
+                    {
+                        "erasure_id": str(m["erasure_id"]),
+                        "org": input.org,
+                        "scope_type": str(m["scope_type"]),
+                        "scope_value": str(m["scope_value"]),
+                        "memory_id": memory_id,
+                        "memory_key": input.memory_key,
+                        "restored_by": writer_actor(),
+                    }
+                    for m in matching
+                ],
+            )
+    except Exception as e:  # noqa: BLE001 — audit insert failure must not undo the restore
+        log.warning("erasure-reversal audit insert failed (non-fatal): %s", error_summary(e))
+
+
 async def handle_memory_restore(input: MemoryRestoreInput) -> MemoryRestoreOutput:
     """Reverse an automatic tombstone, a withdrawal or a supersession when consent permits
     it.
@@ -736,13 +824,15 @@ async def handle_memory_restore(input: MemoryRestoreInput) -> MemoryRestoreOutpu
     if input.agent == "*":
         raise ValidationError("memory.restore needs a concrete agent, not '*'")
     ch = get_client()
-    row = await _routing_head(input, ch)
+    # The head that routes the restore, from the authority, so under Postgres a delete not
+    # yet delivered to ClickHouse is restored.
+    row = await _read_restorable(input)
     if row is None:
         return MemoryRestoreOutput(restored=False)
-    live = not _deleted(row.get("tombstoned_at"), row.get("status"))
-    memory_id, version = str(row.get("memory_id") or ""), int(row.get("version") or 0)
+    live = not _deleted(row.tombstoned_at, row.status)
+    memory_id, version = str(row.memory_id), int(row.version)
     guarded = input.if_superseded_by or input.only_if_superseded
-    retired = live and str(row.get("status") or "") == "superseded"
+    retired = live and str(row.status or "") == "superseded"
     if (
         guarded
         or retired
@@ -756,7 +846,7 @@ async def handle_memory_restore(input: MemoryRestoreInput) -> MemoryRestoreOutpu
 
     # Past the retention TTL the data is gone — report expired explicitly
     # so the UI shows "outside the grace window" not a generic 404.
-    tombstoned_at = row["tombstoned_at"]
+    tombstoned_at = row.tombstoned_at
     if tombstoned_at is not None and tombstoned_at.tzinfo is None:
         tombstoned_at = tombstoned_at.replace(tzinfo=UTC)
     if tombstoned_at is not None:
@@ -773,11 +863,7 @@ async def handle_memory_restore(input: MemoryRestoreInput) -> MemoryRestoreOutpu
         existing = await _read_restorable(input)
         if existing is None or not _deleted(existing.tombstoned_at, existing.status):
             # Race: tombstone vanished between the SELECT above and here.
-            return MemoryRestoreOutput(
-                restored=False,
-                memory_id=str(row.get("memory_id") or ""),
-                version=int(row.get("version") or 0),
-            )
+            return MemoryRestoreOutput(restored=False, memory_id=memory_id, version=version)
         if existing.redacted_at is not None:
             # Deleted, then redacted: a restore would bring back only the placeholder.
             return MemoryRestoreOutput(
@@ -808,43 +894,12 @@ async def handle_memory_restore(input: MemoryRestoreInput) -> MemoryRestoreOutpu
                 else ""
             ),
         )
+        _refuse_kind_row_in_shadow(restore_row)
         await pin_guard.refuse_beside_pin(restore_row, ch=ch)
-        # Its search document mirrors the delete's logic, for every memory type.
-        mirror = functools.partial(
-            _restore_embedding_mirror,
-            ch,
-            input,
-            existing,
-            row["memory_type"],
-            version=new_version,
-            status=status,
+        await _write_undeleted(
+            input, restore_row, existing, row.memory_type, version=new_version, status=status, ch=ch
         )
-
-        # Announced once the row is live, before anything else can fail: a retry finds
-        # the key live and restores (and announces) nothing.
-        async def _announce() -> None:
-            if await webhooks.announce([("memory.restored", restore_row)]):
-                note_budget_shape("webhook")
-
-        from server.memory.app.high_fence import fence_high, fenced_once_committed
-
-        # The key is high again: a plain write still embedding lands below the fence.
-        fence = [(identity_key(existing), new_version)] if existing.sensitivity == "high" else []
-        async with fenced_once_committed(lambda: fence, op="memory.restore", ch=ch) as answer:
-            try:
-                await _insert_restore(
-                    input,
-                    restore_row,
-                    existing,
-                    ch=ch,
-                    what="the restore",
-                    mirror=mirror,
-                    landed=_announce,
-                    on_commit=answer.mark_committed,
-                )
-            finally:
-                if fence and not pg.enabled() and answer.committed:
-                    await fence_high(fence, ch=ch)
+        await _supersede_other_name(input, existing, new_version, status)
 
     # A fact the row states may have closed while it was deleted.
     await _reopen_facts(input, existing, new_version, ch=ch)
@@ -855,52 +910,61 @@ async def handle_memory_restore(input: MemoryRestoreInput) -> MemoryRestoreOutpu
     # than to silently lie in the audit trail. A head with no delete time had its
     # delete undone, and recorded, by the restore that left it `tombstoned`.
     if tombstoned_at is not None:
-        try:
-            scope_match = (
-                "(scope_type = 'namespace' AND scope_value = {ns:String})"
-                " OR (scope_type = 'user_id' AND scope_value = {uid:String})"
-            )
-            matching = await ch.query_all(
-                f"""
-                SELECT id AS erasure_id, scope_type, scope_value
-                FROM loom.erasure_requests FINAL
-                WHERE org = {{org:String}}
-                  AND ({scope_match})
-                  AND requested_at <= {{tombstoned_at:DateTime}}
-                  AND (completed_at IS NULL
-                       OR completed_at >= {{tombstoned_at:DateTime}} - INTERVAL 1 HOUR)
-                ORDER BY requested_at DESC
-                LIMIT 5
-                """,
-                params={
-                    "org": input.org,
-                    "ns": input.namespace,
-                    "uid": input.user_id,
-                    "tombstoned_at": tombstoned_at.replace(tzinfo=None),
-                },
-            )
-            if matching:
-                await ch.insert(
-                    "loom.erasure_reversals",
-                    [
-                        {
-                            "erasure_id": str(m["erasure_id"]),
-                            "org": input.org,
-                            "scope_type": str(m["scope_type"]),
-                            "scope_value": str(m["scope_value"]),
-                            "memory_id": str(row.get("memory_id") or ""),
-                            "memory_key": input.memory_key,
-                            "restored_by": writer_actor(),
-                        }
-                        for m in matching
-                    ],
-                )
-        except Exception as e:  # noqa: BLE001 — audit insert failure must not undo the restore
-            log.warning("erasure-reversal audit insert failed (non-fatal): %s", error_summary(e))
+        await _record_erasure_reversal(input, memory_id, tombstoned_at, ch)
 
     return MemoryRestoreOutput(
         restored=True,
         from_status="tombstoned",
-        memory_id=str(row.get("memory_id") or ""),
+        memory_id=memory_id,
         version=new_version,
     )
+
+
+async def _write_undeleted(
+    input: MemoryRestoreInput,
+    restore_row: dict[str, Any],
+    existing: MemoryRow,
+    memory_type: str,
+    *,
+    version: int,
+    status: str,
+    ch: Any,
+) -> None:
+    """Insert the undelete's row `restore_row` at `version` with its search document and its
+    `memory.restored` announcement, under the key's high fence when `existing` is high."""
+    # Its search document mirrors the delete's logic, for every memory type.
+    mirror = functools.partial(
+        _restore_embedding_mirror,
+        ch,
+        input,
+        existing,
+        memory_type,
+        version=version,
+        status=status,
+    )
+
+    # Announced once the row is live, before anything else can fail: a retry finds
+    # the key live and restores (and announces) nothing.
+    async def _announce() -> None:
+        if await webhooks.announce([("memory.restored", restore_row)]):
+            note_budget_shape("webhook")
+
+    from server.memory.app.high_fence import fence_high, fenced_once_committed
+
+    # The key is high again: a plain write still embedding lands below the fence.
+    fence = [(identity_key(existing), version)] if existing.sensitivity == "high" else []
+    async with fenced_once_committed(lambda: fence, op="memory.restore", ch=ch) as answer:
+        try:
+            await _insert_restore(
+                input,
+                restore_row,
+                existing,
+                ch=ch,
+                what="the restore",
+                mirror=mirror,
+                landed=_announce,
+                on_commit=answer.mark_committed,
+            )
+        finally:
+            if fence and not pg.enabled() and answer.committed:
+                await fence_high(fence, ch=ch)

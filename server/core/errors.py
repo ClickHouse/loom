@@ -10,6 +10,7 @@ import difflib
 import itertools
 import json
 import logging
+import math
 import time
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Final, Literal, get_args
@@ -637,7 +638,9 @@ class LabelTooWideError(ValidationError):
     reads, the declared labels or the cited items (`limit` 1); `source_copy`, a source
     worker's copy, which is stored in its namespace, names one (`limit` 0); `record`, a
     typed record, which is stored in its namespace too, names a namespace or a person, or
-    removes a namespace its writer's memory row does not (`limit` 0). Not retryable."""
+    removes a namespace its writer's memory row does not, or a decision's or another kind's
+    row, stored beside its record, would be stored apart from its namespace (`limit` 0).
+    Not retryable."""
 
     def __init__(self, message: str, *, namespaces: Sequence[str], limit: int, cause: str) -> None:
         super().__init__(
@@ -1446,9 +1449,10 @@ class MemoryMovedError(LoomServerError):
 
 
 class IdempotentConflictError(LoomServerError):
-    """409 — the idempotency key was sent before with another body: the write it keyed is
-    already recorded. Send a new key for a new write; the first body sent again with this
-    key replays that write's answer."""
+    """409 — the idempotency key was sent before with another body, or with the same body
+    for a person audience that resolves to another person or narrows the read otherwise:
+    the write it keyed is recorded. Send a new key for a new write; the first call sent
+    again for the audience it was answered for replays that write's answer."""
 
     code = "IDEMPOTENT_CONFLICT"
     status_code = 409
@@ -2566,19 +2570,19 @@ class OverloadedError(LoomServerError):
     documents, a repository documents option with a collection, link rules, path facets
     or `{doc_path}` (`code.repo.set_documents`), a `namespace.register` or
     `collection.settings_set` that sets an archive field (`archived_on`,
-    `preferred_namespaces`, `archived_down_rank_factor`), `decision_categories` or
-    `mine_uploads`, turns `memory_protection` on, changes the attribution opt-out list
-    (its dry run too), changes `facet_person_grouping` or changes the default answer set, a
-    `namespace.register_ontology` that sends a relation field, a derived rule or an entity
-    kind's spec, a `memory_schema.register` or `.propose` that declares a `link`,
-    an archive import (`knowledge.source.import_archive`), a source's assignment to a
-    worker subject, its preview and a pause, a resume or a `discover_org_wide` change of
-    an assigned source (`knowledge.source.worker_assign`, `.worker_assign_preview`,
-    `.update`), an assignment or its preview with `access: mirrored`, a
-    `knowledge.source.add` with `access: observed` (not its dry run), a push source's
-    assignment or its preview, a table source's that sets `owner_webhook` or `derived`, a
-    `webhook.register` with `source.erasure_notice`, a `webhook.register` naming
-    `source.state_changed` while a live replica lacks the outbox's source columns, a
+    `preferred_namespaces`, `archived_down_rank_factor`), `decision_categories`,
+    `mine_uploads` or `embedding_route_host`, turns `memory_protection` on, changes the
+    attribution opt-out list (its dry run too), changes `facet_person_grouping` or changes
+    the default answer set, a `namespace.register_ontology` that sends a relation field, a
+    derived rule or an entity kind's spec, a `memory_schema.register` or `.propose` that
+    declares a `link`, an archive import (`knowledge.source.import_archive`), a source's
+    assignment to a worker subject, its preview and a pause, a resume or a
+    `discover_org_wide` change of an assigned source (`knowledge.source.worker_assign`,
+    `.worker_assign_preview`, `.update`), an assignment or its preview with
+    `access: mirrored`, a `knowledge.source.add` with `access: observed` (not its dry run),
+    a push source's assignment or its preview, a table source's that sets `owner_webhook` or
+    `derived`, a `webhook.register` with `source.erasure_notice`, a `webhook.register`
+    naming `source.state_changed` while a live replica lacks the outbox's source columns, a
     `knowledge.source.push_configure` with `scheme: standard_webhooks`, a source's
     environment tier (a `knowledge.source.add` that stores a `tier`, and every
     `knowledge.source.update` with `tier` or `tier_override_reason`), a live source's
@@ -2649,7 +2653,10 @@ class OverloadedError(LoomServerError):
     confirmed); a `knowledge.source.worker_assign`, its preview or a
     `knowledge.source.update` that sends mail fields while a store of people's addresses
     the personal-mailbox guard reads cannot be read (`reason: "person_stores_unread"`,
-    `retry_after_s` 5; nothing was written); and a `memory.set_from_messages` sent to the
+    `retry_after_s` 5; nothing was written); an `org.set_embedding_endpoint` whose
+    verification the endpoint asked to wait for, or which the process had no room to send
+    (`reason: "embedding_route_busy"`, `retry_after_s` the endpoint's wait or 1; nothing
+    was saved); and a `memory.set_from_messages` sent to the
     queue that per-item reads attribute, and so is extracted in the request, while an
     earlier window its caller queued for the session still waits in the queue
     (`reason: "windows_queued"`, `retry_after_s` the queue's cadence; nothing was
@@ -2752,6 +2759,21 @@ class ModelCallDeferred(ModelCallRefused):
 
     code = "MODEL_CALL_DEFERRED"
     status_code = 503
+
+
+class EmbeddingRouteHeld(ModelCallDeferred):
+    """503 — an org's embedding route did not serve a call that carries its stored text,
+    and the route's fallback to the deployment's embedding provider is off, so nothing was
+    sent: the route is held by a platform admin, not verified for the deployment's
+    embedding model, failing or not answering, or the call also carries text of a
+    namespace outside the route's scope. Retry after `retry_after_s`. A background job
+    leaves that work for as long, no attempt spent; a search's query is never held."""
+
+    code = "EMBEDDING_ROUTE_HELD"
+    status_code = 503
+
+    def __init__(self, message: str, *, hold_s: float) -> None:
+        super().__init__(message, retry_after_s=max(1, math.ceil(hold_s)), hold_s=hold_s)
 
 
 class ModelEndpointInsecure(ModelCallRefused):
@@ -2964,6 +2986,12 @@ class BackendUnavailableError(LoomServerError):
     org's namespace label settings could not be read, or hold more rows than one read takes
     (docs/architecture/labels.md): nothing was decided, so resend the call.
 
+    A write filed under a person's login handle (docs/architecture/labels.md) answers it
+    when the directory's read of that handle ended at its bound with no handle that is
+    the person's name: nothing was stored, since the handle may be stored past the
+    bound. A person's own mail upload raises it in its job, which is tried again, then
+    fails `retries_exhausted`.
+
     A content call answers it with `reason: "run_label_unavailable"`, a `cause` and a 5 s
     wait when the run's record of the namespaces the reply serves from cannot be stored
     (`RunLabelUnavailableError`): before the handler runs, for a bot that can write while
@@ -3031,7 +3059,7 @@ class BackendUnavailableError(LoomServerError):
 
     code = "BACKEND_UNAVAILABLE"
     status_code = 503
-    failure_dependency = "store"  # a background pass holds on it, charging no item
+    failure_dependency: str | None = "store"  # a background pass holds on it, charging no item
 
     def __init__(
         self,
@@ -3126,6 +3154,25 @@ class DerivationPendingError(BackendUnavailableError):
         self.extra["category"] = "configuration"
         # No resend passes, so the row's retry step does not apply.
         self.extra["next_step"] = RUN_INCOMPLETE_NEXT_STEP
+
+
+class ErasureUnfinished(BackendUnavailableError):
+    """503 `BACKEND_UNAVAILABLE`, retryable: an unfinished erasure may reach the rows a
+    write would store, so nothing was stored. Memory intake waits so
+    (`server.memory.store.refusals`), and so does a document, a working-memory block, a
+    context offload, and a conversation turn, its vector or its save, stored under a
+    namespace that an unfinished erasure of its target, of a list that names it, or of the
+    turn's own session may reach (`server.erasure.domain.stored_hold`). Raised before
+    anything is sent: the write was not tried and no store is down (no
+    `failure_dependency`), so a background writer holds back only that scope.
+    `whole_namespace` is false only when session erasures refuse it, which reach their own
+    sessions' rows: a send of the namespace's other sessions may land."""
+
+    failure_dependency = None  # the store answered: a background pass holds only that scope
+
+    def __init__(self, message: str = "", *, whole_namespace: bool = False) -> None:
+        super().__init__(message)
+        self.whole_namespace = whole_namespace
 
 
 class GovernanceOutboxUnavailable(BackendUnavailableError):
@@ -3509,6 +3556,7 @@ CLASS_BY_CODE: dict[str, tuple[ErrorCategory, bool]] = {
     "ERASURE_RUNNING": ("capacity", True),
     "IDEMPOTENT_IN_PROGRESS": ("capacity", True),
     "MODEL_CALL_DEFERRED": ("capacity", True),
+    "EMBEDDING_ROUTE_HELD": ("capacity", True),
     "MODEL_CHANGE_IN_PROGRESS": ("capacity", True),
     "CONFIG_DRIFT": ("capacity", True),
     "IDEMPOTENT_TAKEN_OVER": ("capacity", True),

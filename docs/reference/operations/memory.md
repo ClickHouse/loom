@@ -260,7 +260,7 @@ Ask a question and get a grounded answer synthesized from the caller's recalled 
 | `recount` | `bool \| None` | `None` | Server-side recount of a COUNT answer. |
 | `token_budget` | `int \| None` | `None` | Input budget for the synthesis window, in estimated tokens (at the prose rate). |
 | `personalize` | `bool \| None` | `None` | A recommendation-shaped question ("can you suggest…", "what should I…") is answered from the user's recorded preferences, tools and constraints first, then tailored. |
-| `window_rel_floor` | `float \| None` | `None` | LLM-free window cut: keep synthesis rows whose cosine is >= this fraction of the best row's (e.g. 0.75), never fewer than LOOM_MEMORY_ASK_RELEVANCE_GATE_MIN_KEEP rows. |
+| `window_rel_floor` | `float \| None` | `None` | LLM-free window cut: keep the rows whose cosine is >= this fraction of the best one's (e.g. 0.75), never fewer than LOOM_MEMORY_ASK_RELEVANCE_GATE_MIN_KEEP; a governed definition and a row of the bound code index are not measured and stay. |
 | `decompose` | `Literal['', 'off', 'auto', 'always']` | `''` | Question decomposition: "" or "off" = none; "always" splits this question into 2-4 sub-questions (the cheap tier) and retrieves each; "auto" does so only on multi-hop or date-of-event cues. |
 | `world_knowledge` | `Literal['', 'forbid', 'allow']` | `''` | General-knowledge bridging: "" = the server setting (LOOM_MEMORY_ASK_WORLD_KNOWLEDGE, default forbid); "allow" lets the synthesizer combine a memory fact with public knowledge, marking the sentences that did (output `grounding` = "mixed")… |
 | `consistency` | `Literal['', 'inline', 'deferred']` | `''` | When the answer-vs-citation judge runs. "" = the server setting (LOOM_MEMORY_ASK_CONSISTENCY_MODE, default inline); "inline" awaits it and rides the verdict on the wire; "deferred" answers first — the wire fields stay empty and the verdict… |
@@ -303,8 +303,8 @@ Ask a question and get a grounded answer synthesized from the caller's recalled 
 | `temporal_consistency` | `float \| None` | What the answer cited, scored without a model call (`cited_sessions` above is the list these are computed on). temporal_consistency: mean window score of the cited rows' dates against the question's bounded window (None = no window / no… |
 | `citation_concentration` | `float \| None` | 1 / distinct cited sessions; None when nothing was cited. |
 | `escalated` | `bool` | True when the cheap-tier answer failed its check and was redone on a stronger tier. |
-| `gate_mode` | `str` | Similarity-knee telemetry (`window_rel_floor`). gate_mode is "" when the cut was off or skipped, else knee \| floor \| kept_all; the counts say how many window rows the synthesizer actually read vs. dropped. |
-| `gate_kept` | `int` | Window rows the synthesizer read after the similarity-knee cut. |
+| `gate_mode` | `str` | Similarity-knee telemetry (`window_rel_floor`). gate_mode is "" when the cut was off or skipped, else knee \| floor \| kept_all; the counts are of the rows the cut measured: those it kept and those it removed. |
+| `gate_kept` | `int` | Rows the similarity-knee cut measured and kept. |
 | `gate_dropped` | `int` | Window rows the similarity-knee cut removed. |
 | `pending_extraction` | `int` | Deferred batches not yet extracted in scope; see MemorySearchOutput.pending_extraction. |
 | `pending_evidence` | `int` | Raw turns of those pending batches that were read into the synthesis window because they spoke to the question. > 0 says the answer used evidence no memory row carries yet. |
@@ -839,7 +839,7 @@ Preview a copy rule memory by memory, or with `dry_run: false` propose each new 
 | `dry_run` | `bool` | False when the call wrote proposals; true for a preview. |
 | `applied` | `int` | Proposals this call wrote. |
 | `failed` | `int` | Memories whose write failed; the next run tries them again. |
-| `pending` | `int` | The rule's undecided proposals the destination held when the call read it; a run's `applied` are not among them. |
+| `pending` | `int` | The rule's undecided proposals in the destination when the call read it: those the caller reads, or, where `source_counts` is `withheld`, those every reader reads; a run's `applied` are not among them. |
 | `outcome` | `str \| None` | What a service account's run was recorded as: `ran`, `waiting` (the rule held its bound of undecided proposals and nothing was proposed), `refused` or `failed`. |
 | `reason` | `str \| None` | Why the run ended as `outcome`: blank for `ran`, `deferred` for `waiting`, a code for `refused` or `failed`. |
 
@@ -973,6 +973,7 @@ Resolve one duplicate pair.
 | `duplicate_id` | `str` | required | A `duplicates[].memory_id` of that cluster, marked duplicate of `canonical_id` (else 404). |
 | `decision` | `Literal['keep_canonical', 'keep_duplicate', 'keep_both']` | required | Which side stays live; see the class docstring for each value. |
 | `confirm_canonical_key` | `str` | required | Must equal the canonical row's key, else 400 CONFIRM_CANONICAL_KEY_MISMATCH. |
+| `if_match_pair` | `str` | `''` | Send the copy's pair_revision from memory.dedup_list to refuse a changed pair. |
 | `canonical_key` | `str` | `''` | Removed, as a key does not name one row: accepted, unused and named in `ignored_args`. |
 | `duplicate_key` | `str` | `''` | Removed, as a key does not name one row: accepted, unused and named in `ignored_args`. |
 
@@ -1622,6 +1623,7 @@ Fetch a memory by its UUID (not memory_key).
 | `coverage` | `Coverage \| None` | What the answer covers: the past-time block with a time field, else the memory read and what the request's audience withheld. |
 | `status` | `str \| None` | The lifecycle status of the version served; only with a time field. |
 | `review_text` | `DecisionReviewText \| None` | With include_review_text, the active record's text when the row still states it and the caller may correct it. |
+| `review_record_version` | `str \| None` | With include_review_text, a digest of the active record's ID and version or "absent". |
 | `memory_id` | `str` | The id asked for; '' when not found. |
 | `namespace` | `str` | The namespace the op reads or writes. |
 | `access` | `str` | `per_item` on a decision mined from a per-item source: only the people the list of the item it governs from admits read it, and `namespace` names its collection. |
@@ -2189,7 +2191,7 @@ Rename `from_key` to `to_key`, leaving the old key answering.
 | `entities` | `list[str] \| None` | `None` | Default: the source's. |
 | `valid_at` | `datetime \| None` | `None` | Default: the source's. |
 | `source_resource_id` | `str` | `''` | Default: the source's. |
-| `keep_redirect` | `bool` | `True` | true: the old key stays readable (`memory.get(from_key)` returns the old row with `canonical_key = to_key`; `follow: true` serves the new row). false: the old key is tombstoned instead. |
+| `keep_redirect` | `bool` | `True` | true: the old key redirects to the new row for the new row's readers (`memory.get(from_key)` returns the old row with `canonical_key = to_key`; `follow: true` serves the new row); false: the old key is tombstoned instead. |
 | `if_match_sha256` | `str` | `''` | Precondition on the SOURCE row's content hash (409 PRECONDITION_FAILED on mismatch), the memory.set semantics. |
 | `dry_run` | `bool` | `False` | Report what would happen — destination key, type, value preview, redirect or tombstone — without writing. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
@@ -2199,7 +2201,7 @@ Rename `from_key` to `to_key`, leaving the old key answering.
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `from_key` | `str` | Echo of the source key. |
 | `to_key` | `str` | Echo of the destination key. |
-| `redirected` | `bool` | True when the source row now redirects to the destination; False when it was tombstoned (`keep_redirect: false`) or nothing was written (dry run). |
+| `redirected` | `bool` | True when the old key now redirects to the destination, only for the destination's readers where its label is narrower; False when the source was tombstoned (`keep_redirect: false`, or where a narrower redirect would replace a person's… |
 | `memory_id` | `str` | The destination row (empty / 0 on a dry run). |
 | `version` | `int` | The destination write's version, as `memory.set` returned it. |
 | `content_sha256` | `str` | SHA-256 of the destination value, as `memory.set` returned it. |
@@ -2589,7 +2591,7 @@ Ask the people who could publish your kept memory to publish it to a namespace y
 | `org` | `str` | required | The org. |
 | `memory_id` | `str` | required | The kept row. |
 | `target` | `str \| None` | `None` | The namespace to publish it to; only a dry run may leave it out, to read the row's last request. |
-| `dry_run` | `bool` | `False` | Store nothing: answer who could publish the row to `target` and the row's request, refusing as the call would. |
+| `dry_run` | `bool` | `False` | Set true to read the request and eligible publishers without writing, even if an existing request has no eligible publisher left (default false). |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -2786,12 +2788,12 @@ Scrub the value of a historical memory row, preserving its audit entry.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `redacted` | `bool` | False when memory_id or that version is not found, or the caller is not admin of its namespace. |
+| `redacted` | `bool` | False when memory_id or that version is not found, or the caller is not admin of its namespace; also for a version whose label the caller does not read, which is scrubbed all the same and answered as one that is not found. |
 | `refused_head` | `bool` | True when the target was the live head |
 | `redacted_at` | `datetime \| None` | UTC time of the scrub; None when nothing was redacted. |
 | `cache_rows_deleted` | `int` | The cached answers of the memory's own namespace (the model response cache's and code.ask's) that listed the redacted key, a profile key the redact reached or a shared copy's key, deleted with it. |
 | `precedent_rows_deleted` | `int` | The stored `memory.ask` precedents of the memory's own namespace that listed the redacted key, a profile key the redact reached or a shared copy's key, deleted with it. |
-| `records_deleted` | `int` | The typed records of a decision, requirement, hypothesis or experiment deleted with the redacted versions they were written with: records, not rows. 0 for any other memory and on a repeat. |
+| `records_deleted` | `int` | The typed records of a decision, requirement, hypothesis or experiment deleted with the redacted versions they were written with, counting those the caller's labels admit: records, not rows. |
 
 ## `memory.reindex`
 

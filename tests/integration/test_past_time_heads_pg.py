@@ -1,21 +1,21 @@
-"""Under the Postgres authority, the head a past-time read by key, `memory.history` and the
+"""Under the Postgres authority, the heads a past-time read by key, `memory.history` and the
 check of a `memory.changes` page judge a key by (`past_time._authority_heads`, what
-`bounds_and_heads` returns) is the one a read by key serves: of the key's heads in the
-namespace and in the shadow the reader reads, inside its read scope, a served head before
-a newer one. A key whose only head is in the shadow has that head, as the ClickHouse
-change statement reads it (`past_time._HEAD_BY_KEY`), and the condition names no table, as
-that statement's does, so neither the reader's own row of a set read on its own rows alone
-nor a requested version is a head. Today's row of a key (`past_time.rows_today`) and the
-rows at a kind's keys (`reads.kind_heads`) are read from the same heads under the same
-condition: today's row is the live head a read by key picks, and a kind's rows are every
-live head, a person's kept version and the shared one both. The heads are written to a
-Postgres database of the test's own, each as a commit stores it."""
+`bounds_and_heads` returns) are the key's heads in the namespace and in the shadow the
+reader reads, inside its read scope, one under each name; the one a read by key serves
+(`served_head`) is a live head before a deleted or expired one, and a served head before a
+newer one. A key whose only head is in the shadow has that head, as the ClickHouse change
+statement reads each name's head (`past_time._changes`). Today's rows of a key
+(`past_time.rows_today`, one under each name, of which a read by key serves the one
+`served_head` picks) and the rows at a kind's keys (`reads.kind_heads`) are read from the
+same heads under the reader's condition: a kind's rows are every live head, a person's
+kept version and the shared one both. The heads are written to a Postgres database of the
+test's own, each as a commit stores it."""
 
 from __future__ import annotations
 
 import uuid
 from collections.abc import AsyncIterator
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -23,6 +23,7 @@ import pytest
 from server.core import label_scope, naming, pg
 from server.core.label_scope import LabelScope, RequestedRow
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
+from server.memory.app.past_time import served_head
 from server.memory.store import past_time, pg_memory, reads
 from tests.integration._pg_database import own_database
 from tests.integration._resources import unique_org
@@ -40,6 +41,8 @@ REMOVED = "e1#4:everyone"
 # The memory a shared head and a person's kept version of it hold.
 KEPT_ID = "00000000-0000-4000-8000-000000000011"
 _DELETED = datetime(2026, 1, 2)
+# After `_DELETED`: a head that expired then is past its expiry.
+_NOW = datetime(2026, 1, 3, tzinfo=UTC)
 
 
 @pytest.fixture
@@ -177,8 +180,13 @@ async def test_the_authoritys_head_of_a_key_is_the_one_a_read_by_key_serves(head
     await _write(heads, org, _HEADS)
     ids = _IDS
 
-    def judged(found: dict[Any, past_time.Head]) -> dict[str, tuple[int, bool]]:
-        return {k[3]: (h.version, h.tombstoned_at is not None) for k, h in found.items()}
+    def judged(found: dict[Any, past_time.ByName[past_time.Head]]) -> dict[str, tuple[int, bool]]:
+        out: dict[str, tuple[int, bool]] = {}
+        for k, held in found.items():
+            picked = served_head(held, _NOW)
+            if picked is not None:
+                out[k[3]] = (picked[1].version, picked[1].tombstoned_at is not None)
+        return out
 
     found = await past_time._authority_heads(org, NS, ids, WHOLE_NAMESPACE)
     assert judged(found) == {
@@ -198,28 +206,43 @@ async def _three_reads(
     org: str, scope: ReadFilters
 ) -> tuple[dict[str, tuple[str, int]], list[tuple[str, str, int]], dict[str, int]]:
     """Today's row of each key, the rows at the keys and the version of the head the
-    past-time head check holds of each key, as the authority answers them inside
-    `scope`."""
+    past-time head check judges each key by, as the authority answers them inside `scope`:
+    of a key's rows and heads under each name, the one a read by key serves
+    (`served_head`)."""
     today = await past_time.rows_today(org, NS, _IDS, scope=scope)
     kinds = await reads.kind_heads(org, NS, _KEYS, scope=scope)
     checked = await past_time._authority_heads(org, NS, _IDS, scope)
     return (
-        {k[3]: (r.namespace, int(r.version)) for k, r in today.items()},
+        {k[3]: _served({n: _head_of(r) for n, r in rows.items()}) for k, rows in today.items()},
         sorted((h.memory_key, h.namespace, h.version) for h in kinds),
-        {k[3]: h.version for k, h in checked.items()},
+        {k[3]: _served(held)[1] for k, held in checked.items()},
     )
+
+
+def _head_of(row: Any) -> past_time.Head:
+    return past_time.Head(
+        row.version, row.tombstoned_at, row.expires_at, row.created_at, row.status
+    )
+
+
+def _served(held: past_time.ByName[past_time.Head]) -> tuple[str, int]:
+    """The name and version of the head a read by key serves of `held`."""
+    picked = served_head(held, _NOW)
+    assert picked is not None
+    return picked[0], picked[1].version
 
 
 async def test_today_s_rows_and_a_kind_s_rows_are_read_in_the_shadow_the_reader_reads(
     heads: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Today's row of a key (`past_time.rows_today`) is the newest live head of the key in
-    the namespace and the shadow under the reader's condition, a person's kept version
-    over the older shared head among them, and the rows at a kind's keys
-    (`reads.kind_heads`) are every live head there, both of those, as the ClickHouse
-    statements read them. Fails when either reads the namespace alone (no shadow head), or
-    serves a deleted head, one of a label set the reader may not read, or one outside its
-    read scope."""
+    """Today's row of a key (`past_time.rows_today`, the one a read by key serves of its
+    rows under each name) is the newest live head of the key in the namespace and the
+    shadow under the reader's condition, a person's kept version over the older shared
+    head among them, and the rows at a kind's keys (`reads.kind_heads`) are every live head
+    there, both of those, as the ClickHouse statements read them. Fails when the rows at a
+    kind's keys are read from the namespace alone (no shadow head), or either read serves a
+    deleted head, one of a label set the reader may not read, or one outside its read
+    scope."""
     org = unique_org("today-kind-heads-pg")
     await _write(heads, org, _HEADS)
     monkeypatch.setattr(pg, "enabled", lambda: True)
@@ -300,17 +323,18 @@ _LIVE_ONLY: list[dict[str, Any]] = [
 ]
 
 
-async def test_the_head_check_reads_no_own_only_row_and_no_requested_version(
+async def test_the_head_check_reads_the_rows_today_s_read_reads(
     heads: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The reader reads a shadow set on its own rows alone and one version an open
     publication request lets in. A read of the live heads on `loom.memory`'s rules
-    (`served_key_heads`) keeps both, so they are stored as such rows.
-    Today's row of each key (`rows_today`) and the head the past-time check judges it by
-    (`_authority_heads`) keep neither, as their ClickHouse statements, which name no table,
-    do not: both are the shared head, and a key holding no other head has neither. Fails
-    when the head check renders its condition on `loom.memory`, so `run.reliance` reports
-    a version whose text today's read does not serve."""
+    (`served_key_heads`) keeps both, so they are stored as such rows. Today's row of each
+    key (`rows_today`) and the head the past-time check judges it by (`_authority_heads`)
+    read the reader's own rows and no requested version, as their ClickHouse statements
+    do: both are the reader's newer own row where it holds one, and the shared head where
+    the newer row is a requested version, and a key holding only a requested version has
+    neither. Fails when the two reads keep different rows, so `run.reliance` reports a
+    version whose text today's read does not serve."""
 
     async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
         asked = tuple(RequestedRow(m, REQUESTED_SET, ASKED_SHA, NS) for m in ASKED_IDS)
@@ -337,9 +361,11 @@ async def test_the_head_check_reads_no_own_only_row_and_no_requested_version(
     }
     today = await past_time.rows_today(org, NS, ids, scope=WHOLE_NAMESPACE)
     checked = await past_time._authority_heads(org, NS, ids, WHOLE_NAMESPACE)
-    shared = {"own_only": (NS, 20), "requested": (NS, 23)}
-    assert {k[3]: (r.namespace, int(r.version)) for k, r in today.items()} == shared
-    assert {k[3]: h.version for k, h in checked.items()} == {k: v for k, (_, v) in shared.items()}
+    served = {"own_only": (SHADOW, 21), "own_only_alone": (SHADOW, 22), "requested": (NS, 23)}
+    assert {
+        k[3]: _served({n: _head_of(r) for n, r in rows.items()}) for k, rows in today.items()
+    } == served
+    assert {k[3]: _served(held) for k, held in checked.items()} == served
 
 
 @pytest.mark.parametrize("deleted_shadow", [False, True])
@@ -367,7 +393,14 @@ async def test_a_newer_deletion_does_not_hide_a_published_duplicate_from_review(
     )
     key = ("a", "-", "-", "limit")
     history = await past_time._authority_heads(org, NS, [key], WHOLE_NAMESPACE)
-    assert history[key].version == 9 and history[key].tombstoned_at is not None
+    # The history holds the deletion beside the live duplicate, one head under each name;
+    # a read by key serves the duplicate, as the live read leaves the deletion out.
+    assert {n: (h.version, h.tombstoned_at is not None) for n, h in history[key].items()} == {
+        live["namespace"]: (8, False),
+        deleted["namespace"]: (9, True),
+    }
+    picked = served_head(history[key], _NOW)
+    assert picked is not None and picked[1].version == 8
 
     # The projection has published both writes. Its live read omits the deletion.
     def published(_sql: str, _params: Any) -> list[dict[str, Any]]:
@@ -426,7 +459,14 @@ async def test_review_skips_expired_heads_without_waiting_for_a_newer_revision(
     )
     key = ("a", "-", "-", "limit")
     history = await past_time._authority_heads(org, NS, [key], WHOLE_NAMESPACE)
-    assert history[key].version == 9
+    # The history holds the expired head beside the live one, one under each name; a read
+    # by key serves the live one, as the live read leaves the expired one out.
+    assert {n: h.version for n, h in history[key].items()} == {
+        live["namespace"]: 8,
+        expired["namespace"]: 9,
+    }
+    picked = served_head(history[key], _NOW)
+    assert picked is not None and picked[1].version == 8
     waited: list[str] = []
 
     async def publish(_org: str, namespaces: list[str]) -> bool:

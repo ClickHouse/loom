@@ -14,8 +14,16 @@ import type { CorrectionRow } from "../../../api/corrections";
 import { ApiError } from "../../../lib/errors";
 import { resetNamespaceRoleCache } from "../../../lib/namespaceRole";
 import { useStore } from "../../../lib/state";
+import {
+  countIncludes,
+  newestNotShown,
+  OPEN_SUGGESTIONS,
+  showingFirst,
+  SUGGESTIONS_NOT_SHOWN,
+} from "../../../lib/worklistWords";
 import { axeViolations } from "../../../test/axe";
 import { InsightsHarness, resetInsights } from "../../../test/insights";
+import { repositoryText } from "../../../test/opNames";
 import { useChat, type Turn } from "../chatStore";
 import { cardLine, readCard } from "./cardStore";
 import { storedCard, type TurnCard } from "./types";
@@ -379,6 +387,11 @@ const rowsOf = (card: HTMLElement, heading: string) => within(section(card, head
 const cutLine = (card: HTMLElement, heading: string) =>
   section(card, heading).querySelector<HTMLElement>("[data-cut] [role=status]");
 
+/** A kind's List all or Retry button, wherever its section draws one, by the start of its
+ * name: a query by role computes the role of every node of up to a hundred rows. */
+const readButton = (card: HTMLElement, heading: string) =>
+  section(card, heading).querySelector<HTMLElement>('button[aria-label^="List all"], button[aria-label^="Retry"]');
+
 /** The card's block of notes, by its lead-in; null for an answer that carries none. */
 const MISSING = "Part of this answer is missing:";
 const notesOf = (root: HTMLElement) => within(root).queryByText(MISSING)?.closest<HTMLElement>("[role=status]") ?? null;
@@ -426,6 +439,42 @@ const keysOf = (card: HTMLElement, heading: string) =>
 
 const listAll = (card: HTMLElement, name = "List all: Conflicts") =>
   within(section(card, "Conflicts")).getByRole("button", { name });
+
+// The suggestions' kind, and `n` of its rows under one memory, each with its own id.
+const SUGGESTED = "Kinds and links Loom suggested";
+const suggestions = (total: number, over: Partial<WorklistKind> = {}) =>
+  kind("link_suggestion", total, { settle_op: "memory.suggestion_decide", settle_role: "writer", ...over });
+const suggested = (n: number): WorklistEntry[] =>
+  Array.from({ length: n }, (_, i) =>
+    entry({
+      kind: "link_suggestion",
+      target_kind: "memory",
+      target_key: "exp/cache-warm",
+      ref: `s-${i + 1}`,
+      state: "pending",
+    }),
+  );
+const COUNT_INCLUDES = "The count includes suggestions that name memories you cannot read or that changed since.";
+/** The cut line of `total` suggestions of which List all lists `n`. */
+const restExcept = (n: number, total: number) =>
+  `Showing the first ${n} of ${total}. Settle these to list the rest, ` +
+  "except suggestions that name memories you cannot read or that changed since.";
+
+/** The line where a read lists none of a count above the suggestions a list read examines. */
+const NEWEST_NOT_SHOWN =
+  "The newest 500 suggestions name memories you cannot read or that changed since. " +
+  "The Review queue's Suggestions tab reads the older ones.";
+
+/** The line under a kind's rows on what its count holds that no list shows; null for none. */
+const unlistedLine = (card: HTMLElement, heading = SUGGESTED) =>
+  section(card, heading).querySelector<HTMLElement>("[data-unlisted]");
+
+/** The link under the suggestions to their tab, by its place; null where the section draws none. */
+const tabLink = (card: HTMLElement) => section(card, SUGGESTED).querySelector<HTMLElement>("[data-past-scan] button");
+
+/** A kind's rows, by their attribute: a query by role computes every node's. */
+const drawn = (card: HTMLElement, heading = SUGGESTED) =>
+  section(card, heading).querySelectorAll<HTMLElement>("li[data-row]");
 
 /** A stored conversation whose one turn is a worklist card read with `data`. */
 function restore(data: NamespaceWorklist) {
@@ -1806,7 +1855,7 @@ describe("Assistant: the worklist card", () => {
   it("opens a link suggestion and a change request on the Suggestions tab", async () => {
     const navigate = vi.fn();
     useStore.setState({ navigate });
-    const suggested = (ref: string, label: string) =>
+    const suggestion = (ref: string, label: string) =>
       entry({
         kind: "link_suggestion",
         target_kind: "memory",
@@ -1825,8 +1874,8 @@ describe("Assistant: the worklist card", () => {
         kind("change_request", 1, { settle_op: "memory.change_request_decide", settle_role: "writer" }),
       ],
       entries: [
-        suggested("s-1", "supports hyp/cache"),
-        suggested("s-2", "experiment (done)"),
+        suggestion("s-1", "supports hyp/cache"),
+        suggestion("s-2", "experiment (done)"),
         entry({
           kind: "change_request",
           target_kind: "memory",
@@ -1868,41 +1917,211 @@ describe("Assistant: the worklist card", () => {
   // other words than the Suggestions tab's for those it does not show, when a kind whose
   // rows were cut by the limit says it, or when another kind's count is read as suggestions.
   it("says that the suggestions it counts hold some it cannot list", async () => {
-    const suggested = (ref: string) =>
-      entry({ kind: "link_suggestion", target_kind: "memory", target_key: "exp/cache-warm", ref, state: "pending" });
-    const suggestions = (total: number, over: Partial<WorklistKind> = {}) =>
-      kind("link_suggestion", total, { settle_op: "memory.suggestion_decide", settle_role: "writer", ...over });
-    const HEADING = "Kinds and links Loom suggested";
-    const LINE = /^The count includes suggestions that name memories you cannot read or that changed since\.$/;
-    const hidden = (card: HTMLElement) => section(card, HEADING).querySelector("[data-unlisted]");
     // Three counted and two listed, the kind read whole: one names a memory the caller
     // cannot read. An unknown kind that counts more than it lists says nothing.
     const card = await openWorklist({
       ...WORKLIST,
       kinds: [...WORKLIST.kinds, suggestions(3), kind("audit_note", 2)],
-      entries: [suggested("s-1"), suggested("s-2"), entry()],
+      entries: [...suggested(2), entry()],
     });
-    expect(hidden(card)).toHaveTextContent(LINE);
-    expect(section(card, "Audit note").querySelector("[data-unlisted]")).toBeNull();
+    expect(unlistedLine(card)?.textContent).toBe(COUNT_INCLUDES);
+    expect(unlistedLine(card, "Audit note")).toBeNull();
     expect(await axeViolations(card)).toEqual([]);
 
     // None listed: the same line.
     cleanup();
     resetInsights();
     const none = await openWorklist({ ...WORKLIST, kinds: [...WORKLIST.kinds, suggestions(2)] });
-    expect(hidden(none)).toHaveTextContent(LINE);
+    expect(unlistedLine(none)?.textContent).toBe(COUNT_INCLUDES);
 
     // Every counted one listed, or the rows cut at the limit: no such line.
     for (const k of [suggestions(2), suggestions(40, { truncated: true })]) {
       cleanup();
       resetInsights();
-      const whole = await openWorklist({
-        ...WORKLIST,
-        kinds: [...WORKLIST.kinds, k],
-        entries: [suggested("s-1"), suggested("s-2")],
-      });
-      expect(hidden(whole)).toBeNull();
+      const whole = await openWorklist({ ...WORKLIST, kinds: [...WORKLIST.kinds, k], entries: suggested(2) });
+      expect(unlistedLine(whole)).toBeNull();
     }
+  });
+
+  // Fails when a kind the card knows, whose count holds nothing its list does not show, is
+  // read as the suggestions are.
+  it("says nothing of a count above the rows of a change agents ask for", async () => {
+    const asked = (ref: string) =>
+      entry({ kind: "change_request", target_kind: "memory", target_key: `deploy/${ref}`, ref, state: "open" });
+    const card = await openWorklist({
+      ...WORKLIST,
+      kinds: [
+        ...WORKLIST.kinds,
+        kind("change_request", 3, { settle_op: "memory.change_request_decide", settle_role: "writer" }),
+      ],
+      entries: [asked("m-1"), asked("m-2")],
+    });
+    expect(drawn(card, "Changes agents ask for")).toHaveLength(2);
+    expect(unlistedLine(card, "Changes agents ask for")).toBeNull();
+    expect(card).not.toHaveTextContent("The count includes");
+  });
+
+  // Fails when the line is read off a first answer that lists rows, not the List all answer,
+  // when an answer that ends before the limit it was asked with reads as cut there, when
+  // one that fills the limit says that settling its rows lists every other one counted, or
+  // when one that ends before the limit under a count above the 500 suggestions a list read
+  // examines reads as every row a read shows: one the caller may be shown can wait past them.
+  // Under such a count, fails too when an answer of no row reads as cut, whose line would
+  // name rows to settle where the card lists none, or says only what the count includes:
+  // the card knows which suggestions the read examined and that the tab reads the others.
+  // The link to the tab stands under that line and under no other.
+  it.each<[string, number, number, string | null, string | null]>([
+    ["lists fewer than it counts", 40, 30, COUNT_INCLUDES, null],
+    ["lists every one it counts", 40, 40, null, null],
+    ["ends before the limit, under a count above it", 240, 37, COUNT_INCLUDES, null],
+    ["ends before the limit, under a count of all a list read examines", 500, 37, COUNT_INCLUDES, null],
+    ["ends before the limit, under a count above all a list read examines", 501, 37, null, restExcept(37, 501)],
+    ["lists no row, under a count of all a list read examines", 500, 0, COUNT_INCLUDES, null],
+    ["lists no row, under a count above all a list read examines", 501, 0, NEWEST_NOT_SHOWN, null],
+    ["fills the limit", 240, 100, null, restExcept(100, 240)],
+  ])(
+    "after List all, a suggestions answer that %s",
+    async (_what, total, listed, unlisted, cutAt) => {
+      const card = await openWorklist({
+        ...WORKLIST,
+        kinds: [...WORKLIST.kinds, suggestions(total, { truncated: true })],
+        entries: suggested(10),
+      });
+      // The first answer names no limit: its rows are never read as all the caller may be shown.
+      expect(unlistedLine(card)).toBeNull();
+      expect(cutLine(card, SUGGESTED)?.textContent).toBe(`Showing 5 of ${total}`);
+      vi.mocked(namespaceWorklist).mockResolvedValueOnce({
+        ...WORKLIST,
+        kinds: [suggestions(total, { truncated: total > 100 })],
+        items: [],
+        entries: suggested(listed),
+      });
+      await userEvent.click(within(section(card, SUGGESTED)).getByRole("button", { name: `List all: ${SUGGESTED}` }));
+      await waitFor(() => expect(drawn(card)).toHaveLength(listed));
+      // The limit the card compares the rows with is the one it asked for.
+      expect(vi.mocked(namespaceWorklist).mock.calls[1][1]).toEqual({
+        kinds: ["link_suggestion"],
+        limit: 100,
+        signal: expect.any(AbortSignal),
+      });
+      expect(unlistedLine(card)?.textContent ?? null).toBe(unlisted);
+      expect(cutLine(card, SUGGESTED)?.textContent ?? null).toBe(cutAt);
+      expect(readButton(card, SUGGESTED)).toBeNull();
+      expect(tabLink(card)?.textContent ?? null).toBe(unlisted === NEWEST_NOT_SHOWN ? OPEN_SUGGESTIONS : null);
+      // The heading, which takes the focus where the answer lists no row, is read with the line.
+      expect(within(card).getByRole("heading", { name: SUGGESTED })).toHaveAccessibleDescription(unlisted ?? "");
+      // A hundred rows take jsdom longer to draw than the default allows on a busy runner.
+    },
+    20_000,
+  );
+
+  // Fails when a first answer that lists none of the suggestions it counts is read as cut,
+  // over a List all that would examine the same suggestions and list none again: a read
+  // that lists no row examined every suggestion of its scan, whatever its limit. Fails too
+  // when the line is not the one the count picks, when the heading is read without it, or
+  // when another kind that lists no row is read so: no scan bounds its read.
+  it.each<[string, number, string]>([
+    ["a list read examines whole", 37, COUNT_INCLUDES],
+    ["of all a list read examines", 500, COUNT_INCLUDES],
+    ["above all a list read examines", 501, NEWEST_NOT_SHOWN],
+  ])(
+    "says what the suggestions' count holds where the card's own read lists no row of a count %s",
+    async (_what, total, line) => {
+      const card = await openWorklist({
+        ...WORKLIST,
+        kinds: [
+          ...WORKLIST.kinds,
+          suggestions(total, { truncated: true }),
+          kind("audit_note", 40, { truncated: true }),
+        ],
+      });
+      expect(drawn(card)).toHaveLength(0);
+      expect(unlistedLine(card)?.textContent).toBe(line);
+      expect(cutLine(card, SUGGESTED)).toBeNull();
+      expect(readButton(card, SUGGESTED)).toBeNull();
+      expect(tabLink(card)?.textContent ?? null).toBe(line === NEWEST_NOT_SHOWN ? OPEN_SUGGESTIONS : null);
+      expect(within(card).getByRole("heading", { name: SUGGESTED })).toHaveAccessibleDescription(line);
+      expect(cutLine(card, "Audit note")?.textContent).toBe("Showing 0 of 40");
+      expect(readButton(card, "Audit note")).not.toBeNull();
+      expect(unlistedLine(card, "Audit note")).toBeNull();
+      expect(vi.mocked(namespaceWorklist)).toHaveBeenCalledTimes(1);
+      expect(await axeViolations(card)).toEqual([]);
+    },
+  );
+
+  // Fails when a kind with no words for what its count holds beyond its rows is read as the
+  // suggestions are: listed short of the limit, it would show a count above its rows and no
+  // line.
+  it("keeps the cut line of another kind that List all lists short of the limit", async () => {
+    const card = await openWorklist(cut(250));
+    vi.mocked(namespaceWorklist).mockResolvedValueOnce(whole(conflicts(37), { total: 250, truncated: true }));
+    await userEvent.click(listAll(card));
+    await waitFor(() => expect(drawn(card, "Conflicts")).toHaveLength(37));
+    expect(cutLine(card, "Conflicts")?.textContent).toBe("Showing the first 37 of 250. Settle these to list the rest.");
+    expect(unlistedLine(card, "Conflicts")).toBeNull();
+  });
+
+  // Fails when the link under the newest suggestions opens another tab or page, when it
+  // stays a link while the card's links are off, or when the line leaves with it: the
+  // sentence names the tab for a reader who has no link. Fails too when the focus the List
+  // all button held is dropped, when the heading that takes it, no row being there, is read
+  // without the line, or when another stop stands between the heading and the link.
+  it("opens the Suggestions tab where List all lists none of the newest suggestions", async () => {
+    const navigate = vi.fn();
+    useStore.setState({ navigate });
+    const card = await openWorklist({
+      ...WORKLIST,
+      kinds: [...WORKLIST.kinds, suggestions(501, { truncated: true })],
+      entries: suggested(10),
+    });
+    expect(tabLink(card)).toBeNull();
+    vi.mocked(namespaceWorklist).mockResolvedValueOnce({
+      ...WORKLIST,
+      kinds: [suggestions(501, { truncated: true })],
+      items: [],
+      entries: [],
+    });
+    await userEvent.click(within(section(card, SUGGESTED)).getByRole("button", { name: `List all: ${SUGGESTED}` }));
+    await waitFor(() => expect(drawn(card)).toHaveLength(0));
+    expect(unlistedLine(card)?.textContent).toBe(NEWEST_NOT_SHOWN);
+    // The region that said how many rows show left with the button: the heading is read
+    // with the line.
+    const heading = within(card).getByRole("heading", { name: SUGGESTED });
+    expect(heading).toHaveFocus();
+    expect(heading).toHaveAccessibleDescription(NEWEST_NOT_SHOWN);
+    expect(await axeViolations(card)).toEqual([]);
+    // The link is the next stop after the heading.
+    await userEvent.tab();
+    expect(tabLink(card)).toHaveFocus();
+    await userEvent.click(within(section(card, SUGGESTED)).getByRole("button", { name: OPEN_SUGGESTIONS }));
+    expect(navigate).toHaveBeenLastCalledWith("admin:review_queue", { query: { tab: "suggestions" } });
+
+    // The header moved to another namespace: the tab it would open is not this card's.
+    act(() => useStore.setState({ identity: { org: "dev", namespace: "other", agent: "loom-ui" } }));
+    expect(tabLink(card)).toBeNull();
+    expect(unlistedLine(card)?.textContent).toBe(NEWEST_NOT_SHOWN);
+  });
+
+  // Fails when the line prints the scan raw ("1500"): the card groups every count it
+  // prints, and the pages are held to the grouped number.
+  it("prints the scan of the newest suggestions grouped, as the card's counts", () => {
+    expect(newestNotShown(1500)).toBe(NEWEST_NOT_SHOWN.replace("500", "1,500"));
+  });
+
+  // Fails when the dashboard page quotes the line on what the suggestions' count includes,
+  // the cut line or its ending under the suggestions, the line on the newest suggestions
+  // or the link under it in other words than the card's.
+  it("is quoted on the dashboard page in the card's words", async () => {
+    const page = await repositoryText("docs", "features/dashboard.md");
+    // A checkout without the docs tree has no page to hold.
+    if (page === null) return;
+    const said = page.replace(/\s+/g, " ");
+    expect(said).toContain(`"${countIncludes(SUGGESTIONS_NOT_SHOWN)}"`);
+    expect(said).toContain(`"${showingFirst(100, "240")}"`);
+    const cut = showingFirst(100, "240", SUGGESTIONS_NOT_SHOWN);
+    expect(said).toContain(`the sentence ends "${cut.slice(cut.indexOf("to list the rest"))}"`);
+    expect(said).toContain(`"${newestNotShown(500)}"`);
+    expect(said).toContain(`**${OPEN_SUGGESTIONS}**`);
   });
 
   // Fails when a suite's row opens another page, another suite or an address that keeps
@@ -2924,7 +3143,7 @@ describe("Assistant: the worklist card", () => {
       expect(cutLine(card, "Conflicts")?.textContent).toBe(
         `Showing the first 100 of ${total}. Settle these to list the rest.`,
       );
-      expect(section(card, "Conflicts").querySelector("[data-cut] button")).toBeNull();
+      expect(readButton(card, "Conflicts")).toBeNull();
       if (capped) expect(section(card, "Conflicts")).toHaveTextContent("at least 250");
       else expect(section(card, "Conflicts")).toHaveTextContent("250 conflicts");
       // The button left with the focus on it: the first row the read added takes it.

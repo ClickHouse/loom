@@ -2154,6 +2154,82 @@ def test_over_mcp_a_card_whose_description_holds_a_marker_is_measured_with_the_n
     assert len(text) + PAGE_MARGIN_CHARS <= marked
 
 
+@pytest.mark.parametrize("explain", [False, True], ids=["lean", "whole"])
+def test_over_mcp_a_pushed_set_s_tag_is_fenced_as_data(
+    world: _World, monkeypatch: pytest.MonkeyPatch, explain: bool
+) -> None:
+    """The pushed sets count a namespace's documents by a tag their writers chose, over
+    documents of every class and with no class of them. Over MCP each tag is fenced as
+    data, in the text block and in `structuredContent`, a tag shaped like a fence marker
+    inside its block and a tag that spells a memory type Loom ships too; the namespace
+    and every count are the handler's. The handler's answer, which HTTP sends, holds
+    every tag as written. Fails when a tag is served as written over MCP, or when a
+    count changes."""
+    from tests.unit.test_untrusted_fence import (
+        _MARKED_NAME,
+        _OWN_TYPE,
+        _WRITER_S_TAG,
+        _count_name,
+        _mcp_reply,
+    )
+
+    tags = [(_WRITER_S_TAG, 9), (_OWN_TYPE, 5), (_MARKED_NAME, 2)]
+    world.sets = SetsRead(
+        rows={NS: [_set_row("pushed", tag, n, NOW) for tag, n in tags]}, newest=WRITTEN
+    )
+    out = _ask()
+    assert [(s.namespace, s.tag, s.documents) for s in out.pushed_sets] == [
+        (NS, tag, n) for tag, n in tags
+    ]
+
+    shown, noted = _mcp_reply(monkeypatch, "knowledge.catalog", out, explain=explain)
+    for sent in shown:
+        assert [(s["namespace"], s["tag"], s["documents"]) for s in sent["pushed_sets"]] == [
+            (NS, _count_name("tag", tag, tag=True), n) for tag, n in tags
+        ]
+    assert noted
+
+
+def test_over_mcp_a_pushed_set_is_measured_with_its_tag_fenced(world: _World) -> None:
+    """MCP fences each pushed set's tag and writes the line that says what the markers
+    mean before the JSON (`lean_results.tool_text`). Fails when a pushed set's entry is
+    measured as dumped: a page that keeps twenty sets is then longer as MCP writes it
+    than as measured by twenty fences and that line, past the room a page keeps. Under
+    each budget every page fits it as MCP writes it, with that room, and following
+    `next` serves every set once."""
+    from server.core.read_envelope import PAGE_MARGIN_CHARS
+    from server.memory.domain import prompt_fence
+    from server.transport.lean_results import tool_text
+
+    world.sources = {}
+    tags = [f"archive:{n:02}" for n in range(40)]
+    world.sets = SetsRead(
+        rows={NS: [_set_row("pushed", tag, 90 - n, NOW) for n, tag in enumerate(tags)]},
+        newest=WRITTEN,
+    )
+    with pytest.raises(ReplyBudgetTooSmallError) as caught:
+        _ask_over_mcp(1000)
+    least = int(caught.value.to_detail()["min_reply_chars"])
+    most = 0  # the most sets a page that names a next page kept
+    for chars in range(least, least + 6000, 500):
+        served: list[str] = []
+        paging: dict[str, Any] = {}
+        for _ in range(len(tags)):
+            budget = _over_mcp(chars, **paging)
+            with bind_budget(budget):
+                page = _ask(reply_chars=chars, **paging)
+            text = tool_text(KnowledgeCatalogOutput, budget.as_sent(page.model_dump(mode="json")))
+            assert text.startswith(prompt_fence.UNTRUSTED_NOTE)
+            assert len(text) + PAGE_MARGIN_CHARS <= chars, (chars, len(page.pushed_sets))
+            served += [s.tag for s in page.pushed_sets]
+            if page.next is None:
+                break
+            most = max(most, len(page.pushed_sets))
+            paging = {"cursor": page.next.arguments["cursor"]}
+        assert served == tags, chars
+    assert most >= 20
+
+
 def test_over_mcp_a_page_sent_whole_keeps_every_card_the_transport_sends(
     world: _World,
 ) -> None:

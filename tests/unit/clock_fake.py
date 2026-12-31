@@ -19,6 +19,9 @@ import contextlib
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 
+import pytest
+import pytest_asyncio
+
 
 @dataclass
 class ManualClock:
@@ -70,3 +73,19 @@ def idle_time(loop: asyncio.AbstractEventLoop, clock: ManualClock) -> Iterator[M
     finally:
         del loop.time
         del selector.select
+
+
+def needs_function_loop(request: pytest.FixtureRequest) -> None:
+    """Fails the case unless it is a coroutine function under
+    `pytest.mark.asyncio(loop_scope="function")`, in the name of the fixture `request` is for:
+    the first line of a fixture that runs the case's own loop on a manual clock (`idle_time`).
+    On the session loop, or in a plain function under that mark, the fixture's loop is not
+    the one the case waits on: the clock never moves there, and a wait for a timer or for a
+    deadline read from it never ends."""
+    marker = request.node.get_closest_marker("asyncio")
+    if marker is None or marker.kwargs.get("loop_scope") != "function":
+        pytest.fail(f"{request.fixturename} needs pytest.mark.asyncio(loop_scope='function')")
+    if not pytest_asyncio.is_async_test(request.node):
+        pytest.fail(
+            f"{request.fixturename} needs an async test function, not a plain one under the mark"
+        )

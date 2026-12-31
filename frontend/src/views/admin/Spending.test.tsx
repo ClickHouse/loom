@@ -761,6 +761,32 @@ describe("Spending storage, index memory and compute", () => {
     );
   });
 
+  it("says from which day compute counts, and when no day of the window does", async () => {
+    const { from_date, to_date } = api.lastDays(7);
+    const later = (day: string, days: number) =>
+      new Date(Date.parse(day) + days * 86_400_000).toISOString().slice(0, 10);
+    vi.mocked(api.listCostRollup).mockResolvedValueOnce(read([cost("memory.ask", 0.3)]));
+    render(<Spending />);
+    await screen.findByText("memory.ask");
+    vi.mocked(api.listCostRollup).mockResolvedValueOnce({ ...measured(false), compute_from: from_date });
+    fireEvent.click(screen.getByRole("button", { name: "Measure" }));
+    await screen.findByRole("table", { name: "Storage, index memory and compute by namespace" });
+    expect(screen.queryByText(/compute counts from/i)).toBeNull();
+
+    const midWindow = later(from_date, 2);
+    vi.mocked(api.listCostRollup).mockResolvedValueOnce({ ...measured(false), compute_from: midWindow });
+    fireEvent.click(screen.getByRole("button", { name: "Measure again" }));
+    expect(await screen.findByText(`Compute counts from ${midWindow}; earlier days count none.`)).toBeInTheDocument();
+
+    const pastWindow = later(to_date, 1);
+    vi.mocked(api.listCostRollup).mockResolvedValueOnce({ ...measured(false), compute_from: pastWindow });
+    fireEvent.click(screen.getByRole("button", { name: "Measure again" }));
+    expect(
+      await screen.findByText(`No day of the last 7 counts compute: compute counts from ${pastWindow}.`),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/earlier days count none/)).toBeNull();
+  });
+
   it("says a server a release behind does not support the measures, and shows no figures", async () => {
     vi.mocked(api.listCostRollup).mockResolvedValueOnce(read([cost("memory.ask", 0.3)]));
     render(<Spending />);

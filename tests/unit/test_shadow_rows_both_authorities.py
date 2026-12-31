@@ -1,27 +1,28 @@
-"""Today's row of a key (`past_time.rows_today`), the rows at a kind's keys
-(`reads.kind_heads`) and the head the past-time check judges a key by
-(`past_time.bounds_and_heads`) are read in every name the request's label scope reads, a
-target's derived shadow among them, and each row is judged by that scope: the same rows
-under the ClickHouse statements and under the Postgres memory authority's reads of its
-heads (`pg_memory.first_live_heads`, `pg_memory.readable_key_heads`,
-`pg_memory.first_heads`).
+"""Today's row of a key (`past_time.rows_today`, of its rows under each name the one a read
+by key serves), the rows at a kind's keys (`reads.kind_heads`) and the head the past-time
+check judges a key by (`past_time.bounds_and_heads`) are read in every name the request's
+label scope reads, a target's derived shadow among them, and each row is judged by that
+scope: the same rows under the ClickHouse statements and under the Postgres memory
+authority's reads of its heads (`pg_memory.heads_by_keys`, which the store judges after,
+`pg_memory.readable_key_heads`, `pg_memory.key_heads_by_name`).
 
 A labelled row is stored in its target's derived shadow (`naming.shadow_of`), and a
 person's kept version there shares the identity and memory id of the shared row in the
 target. Each case runs one set of rows through both authorities and expects one answer of
 both: the ClickHouse statements on clickhouse-local (skipped without the binary), and under
 Postgres the store's reads over a fake of the authority's reads (`_Authority`), which
-answers the rows each read's condition keeps on the table it renders for. The Postgres
-half tests the store's choice of read and its use of the answer, not the SQL: the last test
-here pins each statement's text and the table it renders its condition for, and
-`tests/integration/test_past_time_heads_pg.py` runs them on a Postgres.
+answers the heads at the keys asked, or the rows each read's condition keeps on
+`loom.memory`. The Postgres half tests the store's choice of read and its use of the
+answer, not the SQL: the last test here pins each statement's text and the table it renders
+its condition for, and `tests/integration/test_past_time_heads_pg.py` runs them on a
+Postgres.
 """
 
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -31,6 +32,7 @@ from server.core import label_scope, pg
 from server.core.label_scope import LabelScope, RequestedRow
 from server.core.naming import shadow_of
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, row_in_read_scope
+from server.memory.app.past_time import served_head
 from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.store import past_time, pg_memory, reads
 from server.memory.store.rows import key_in_namespace
@@ -45,6 +47,8 @@ KEPT, OWN, OTHER = 5, 7, 9
 # A removal entry a target row carries.
 REMOVED = "e1#4:everyone"
 CREATED = datetime(2030, 1, 1)
+# The time a read by key picks a key's row at: no row here expires.
+NOW = datetime(2030, 1, 2, tzinfo=UTC)
 SHARED_ID = "00000000-0000-4000-8000-000000000001"
 
 
@@ -119,9 +123,10 @@ CASES = {
     ),
 }
 
-# The rows a read of the live heads lets in and a read that names no table does not: the
-# reader's own row of a set it reads on its own rows alone (`LabelScope.own_only`), and a
-# version an open publication request lets it read (`LabelScope.requested`).
+# The rows only some reads let in: the reader's own row of a set it reads on its own rows
+# alone (`LabelScope.own_only`), which a read on `loom.memory` lets in, and a version an open
+# publication request lets it read (`LabelScope.requested`), which a read of the heads with
+# no requested version leaves out.
 OWN_ONLY_SET, REQUESTED_SET = 11, 13
 READER = "human:ana"
 ASKED_SHA = "c" * 64
@@ -200,12 +205,13 @@ def _head(r: _Row) -> dict[str, Any]:
 
 
 class _Authority:
-    """A fake of the Postgres authority's reads of its heads of `loom.memory` under a
-    label scope: `first_live_heads`, `first_heads` and `readable_key_heads`, whose
-    statements render the condition with no table, and `served_key_heads`, whose statement
-    renders it on `loom.memory` (`label_scope.pg_namespaces_with_key`, as
-    `test_each_postgres_read_binds_the_condition_for_its_table_in_one_statement` pins). Each
-    keeps a row as `label_scope.admits` keeps a fetched one on that table."""
+    """A fake of the Postgres authority's reads of its heads of `loom.memory`: the heads
+    at exact identity keys, whatever their label (`heads_by_keys`, which the store judges
+    after), and the heads a label scope's condition keeps on `loom.memory`, every live one
+    at some keys (`readable_key_heads`) or the first under each name at exact keys
+    (`key_heads_by_name`), as `label_scope.admits` keeps a fetched one on that table
+    (`test_each_postgres_read_binds_the_condition_for_its_table_in_one_statement` pins
+    their statements)."""
 
     def __init__(self, rows: tuple[_Row, ...]) -> None:
         self.heads = [_head(r) for r in rows]
@@ -219,45 +225,25 @@ class _Authority:
             and row_in_read_scope(scope, h["user_id"], h["session_id"])
         ]
 
-    async def first_live_heads(
+    async def heads_by_keys(
+        self, keys: Any, *, include_tombstoned: bool = False, **_: Any
+    ) -> dict[Any, dict[str, Any]]:
+        wanted = set(keys)
+        return {
+            k: h
+            for h in self.heads
+            if (k := (h["org"], h["namespace"], *key_in_namespace(h))) in wanted
+            and (include_tombstoned or h["tombstoned_at"] is None)
+        }
+
+    async def key_heads_by_name(
         self, org: str, ids: Any, *, label: LabelScope, scope: ReadFilters
     ) -> dict[Any, dict[str, Any]]:
-        return self._first(org, ids, label, scope, table="", deleted=False)
-
-    async def first_heads(
-        self, org: str, ids: Any, *, label: LabelScope, scope: ReadFilters
-    ) -> dict[Any, dict[str, Any]]:
-        return self._first(org, ids, label, scope, table="", deleted=True)
-
-    async def served_key_heads(
-        self,
-        org: str,
-        ids: Any,
-        *,
-        label: LabelScope,
-        scope: ReadFilters,
-        include_expired: bool = True,
-    ) -> dict[Any, dict[str, Any]]:
-        assert include_expired  # no head here expires
-        return self._first(org, ids, label, scope, table="loom.memory", deleted=False)
-
-    def _first(
-        self,
-        org: str,
-        ids: Any,
-        label: LabelScope,
-        scope: ReadFilters,
-        *,
-        table: str,
-        deleted: bool,
-    ) -> dict[Any, dict[str, Any]]:
-        """The first head of each key of `ids` in `WILDCARD_KEY_ORDER`, of those the
-        condition rendered for `table` keeps."""
         wanted = set(ids)
         held = [
             h
-            for h in self._live(org, scope, deleted)
-            if key_in_namespace(h) in wanted and label_scope.admits(h, label, table=table)
+            for h in self._live(org, scope, deleted=True)
+            if key_in_namespace(h) in wanted and label_scope.admits(h, label, table="loom.memory")
         ]
         # `WILDCARD_KEY_ORDER`: a served head first, then the newest
         held.sort(
@@ -269,7 +255,7 @@ class _Authority:
         )
         out: dict[Any, dict[str, Any]] = {}
         for h in held:
-            out.setdefault(key_in_namespace(h), h)
+            out.setdefault((h["namespace"], key_in_namespace(h)), h)
         return out
 
     async def readable_key_heads(
@@ -278,15 +264,29 @@ class _Authority:
         return [
             h
             for h in self._live(org, scope)
-            if h["memory_key"] in keys and label_scope.admits(h, label)
+            if h["memory_key"] in keys and label_scope.admits(h, label, table="loom.memory")
         ]
 
 
 def _fakes(monkeypatch: pytest.MonkeyPatch, rows: tuple[_Row, ...]) -> None:
     """The authority's reads of its heads answer over `rows` (`_Authority`)."""
     heads = _Authority(rows)
-    for read in ("first_live_heads", "first_heads", "served_key_heads", "readable_key_heads"):
+    for read in ("heads_by_keys", "key_heads_by_name", "readable_key_heads"):
         monkeypatch.setattr(pg_memory, read, getattr(heads, read))
+
+
+def _served(by_name: past_time.ByName[Any]) -> Any:
+    """Of a key's rows or heads under each name, the one a read by key serves
+    (`served_head`, as `app.past_time.rows_today` picks today's row)."""
+    heads = {
+        name: past_time.Head(
+            int(r.version), r.tombstoned_at, r.expires_at, r.created_at, str(r.status)
+        )
+        for name, r in by_name.items()
+    }
+    picked = served_head(heads, NOW)
+    assert picked is not None
+    return by_name[picked[0]]
 
 
 async def _answers(
@@ -314,8 +314,9 @@ async def _answers(
         sent = [(sql, params) for sql, params, _ in ch.answers]
     else:
         sent = [(c.sql, c.params) for c in ch.calls]
+    picked = {k: _served(by_name) for k, by_name in today.items()}
     return (
-        {(k[1], k[3]): (r.namespace, int(r.version), r.value) for k, r in today.items()},
+        {(k[1], k[3]): (r.namespace, int(r.version), r.value) for k, r in picked.items()},
         sorted((h.memory_key, h.user_id, h.namespace, h.version, h.text) for h in kinds),
         sent,
     )
@@ -409,9 +410,10 @@ async def _today_and_heads(
         monkeypatch.setattr(past_time, "_bounds", no_history)
     today = await past_time.rows_today(ORG, NS, ids, scope=WHOLE_NAMESPACE, ch=ch)
     _, judged, _ = await past_time.bounds_and_heads(ORG, NS, ids, 100, scope=WHOLE_NAMESPACE, ch=ch)
+    picked = {k: _served(by_name) for k, by_name in today.items()}
     return (
-        {(k[1], k[3]): (r.namespace, int(r.version), r.value) for k, r in today.items()},
-        {(k[1], k[3]): h.version for k, h in judged.items()},
+        {(k[1], k[3]): (r.namespace, int(r.version), r.value) for k, r in picked.items()},
+        {(k[1], k[3]): _served(by_name).version for k, by_name in judged.items()},
     )
 
 
@@ -421,36 +423,40 @@ async def test_the_past_time_head_check_judges_a_key_by_the_row_today_s_read_ser
 ) -> None:
     """The reader holds its own row of a set it reads on its own rows alone, and a version
     an open publication request lets it read, each newer than a shared row at its identity
-    and alone at another key. Neither today's row of a key nor the head the past-time check
-    judges a key by reads either, as their ClickHouse statements, which name no table, do
-    not: today's row and the head are the shared one, and a key holding no other row has
-    neither. `run.reliance` reports a version from the head and serves its text from
-    today's row, so a head today's row lacks leaves the reply a version with no text. A
-    Postgres head read on `loom.memory`'s rules (`served_key_heads`) judges by the newer
-    row and fails here."""
+    and alone at another key. Today's row of a key and the head the past-time check judges
+    a key by both read the reader's own rows and no requested version, as their ClickHouse
+    statements do: each is the reader's newer own row where it holds one and the shared row
+    where the newer one is a requested version, and a key holding only a requested version
+    has neither. `run.reliance` reports a version from the head and serves its text from
+    today's row, so a head today's row lacks leaves the reply a version with no text."""
     _loads(monkeypatch, LIVE_ONLY)
-    shared = {("u-5", "k"): (NS, 6, "shared"), ("u-6", "k"): (NS, 7, "shared")}
+    today = {
+        ("u-5", "k"): (SHADOW, 15, "own only"),
+        ("u-5", "k4"): (SHADOW, 16, "own only"),
+        ("u-6", "k"): (NS, 7, "shared"),
+    }
     assert await _today_and_heads(authority, LIVE_ONLY_ROWS, monkeypatch) == (
-        shared,
-        {key: version for key, (_, version, _) in shared.items()},
+        today,
+        {key: version for key, (_, version, _) in today.items()},
     )
 
 
 async def test_each_postgres_read_binds_the_condition_for_its_table_in_one_statement(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Each Postgres read of the heads sends one statement holding the scope's condition as
-    `pg_namespaces_with_key` renders it for the read's table: with no table for today's
-    rows, the past-time head check and a kind's rows, as their ClickHouse statements name
-    none, and on `loom.memory` for a read by key (`served_key_heads`). The condition ANDs
-    the names alone (`pg_key`), the target's and the readable shadow's, at the top level
-    beside the label condition (`pg_namespaces`), so each key is an index lookup per name.
-    Every value is bound, and no namespace term of the read's own leaves out the shadow
-    rows the condition reads. The scope reads a set on the reader's own rows alone and a
-    requested version, so the render differs by table: only the read on `loom.memory`
-    tests the writer (`row->>'actor'`), and a read that swaps its table fails here. The
-    head check's read keeps a deleted head, as the ClickHouse heads leg does, and the
-    others leave one out. A read of the namespace alone fails on the first assertion."""
+    """Each Postgres read of the heads under a label scope sends one statement holding the
+    scope's condition as `pg_namespaces_with_key` renders it on `loom.memory`, as the
+    ClickHouse statements of the head check and of a kind's rows render theirs: the head
+    check's heads under each name (`key_heads_by_name`), the first live head of each key
+    (`served_key_heads`) and the rows at a kind's keys (`readable_key_heads`). The
+    condition ANDs the names alone (`pg_key`), the target's and the readable shadow's, at
+    the top level beside the label condition (`pg_namespaces`), so each key is an index
+    lookup per name. Every value is bound, and no namespace term of the read's own leaves
+    out the shadow rows the condition reads. The scope reads a set on the reader's own rows
+    alone, so the render differs by table: each statement tests the writer
+    (`row->>'actor'`), and a read that renders with no table fails here. The head check's
+    read keeps a deleted head, as the ClickHouse heads leg does, and the others leave one
+    out. A read of the namespace alone fails on the first assertion."""
     sent: list[tuple[str, list[Any]]] = []
 
     async def fetch(sql: str, *args: Any) -> list[Any]:
@@ -458,35 +464,28 @@ async def test_each_postgres_read_binds_the_condition_for_its_table_in_one_state
         return []
 
     monkeypatch.setattr(pg, "fetch", fetch)
+    label = label_scope.without_requested(LIVE_ONLY)
     own = ReadFilters(scope="own_user", user_id="u-5", session_id=None)
     key = ("a", "u-5", "-", "k")
     by_key: list[Any] = [ORG, *([p] for p in key)]
-    await pg_memory.first_live_heads(ORG, [key], label=LIVE_ONLY, scope=own)
-    await pg_memory.first_heads(ORG, [key], label=LIVE_ONLY, scope=own)
-    await pg_memory.readable_key_heads(ORG, ["k"], label=LIVE_ONLY, scope=own)
-    await pg_memory.served_key_heads(ORG, [key], label=LIVE_ONLY, scope=own)
-    # the values bound ahead of the condition, the table, and whether a deleted head is read
-    expected = (
-        (by_key, "", False),
-        (by_key, "", True),
-        ([ORG, ["k"]], "", False),
-        (by_key, "loom.memory", False),
-    )
-    for (sql, args), (start, table, deleted) in zip(sent, expected, strict=True):
+    await pg_memory.key_heads_by_name(ORG, [key], label=label, scope=own)
+    await pg_memory.served_key_heads(ORG, [key], label=label, scope=own)
+    await pg_memory.readable_key_heads(ORG, ["k"], label=label, scope=own)
+    # the values bound ahead of the condition, and whether a deleted head is read
+    expected = ((by_key, True), (by_key, False), ([ORG, ["k"]], False))
+    for (sql, args), (start, deleted) in zip(sent, expected, strict=True):
         assert ("AND row->>'tombstoned_at' IS NULL" not in sql) == deleted
         bound, again, swapped = list(start), list(start), list(start)
         bind = label_scope.binder(bound)
-        condition = label_scope.pg_namespaces_with_key(LIVE_ONLY, bind, table=table)
+        condition = label_scope.pg_namespaces_with_key(label, bind, table="loom.memory")
         assert f"org = $1 AND {condition}" in sql and [NS, SHADOW] in args
-        assert ("row->>'actor'" in sql) == (table == "loom.memory")
-        other = "" if table else "loom.memory"
-        bind = label_scope.binder(swapped)
-        assert label_scope.pg_namespaces_with_key(LIVE_ONLY, bind, table=other) != condition
-        where = label_scope.pg_namespaces(LIVE_ONLY, label_scope.binder(again), table=table)
-        names = label_scope.pg_key(LIVE_ONLY, label_scope.binder(again), table=table)
+        assert "row->>'actor'" in sql
+        assert label_scope.pg_namespaces_with_key(label, label_scope.binder(swapped)) != condition
+        where = label_scope.pg_namespaces(label, label_scope.binder(again), table="loom.memory")
+        names = label_scope.pg_key(label, label_scope.binder(again), table="loom.memory")
         assert condition == f"({names} AND {where})" and again == bound
         rest = sql.replace(condition, "")
         assert not re.search(r"\bnamespace\s*=\s*(?:\$|ANY)", rest)
         assert args == [*bound, "u-5"]
         assert {int(n) for n in re.findall(r"\$(\d+)", sql)} == set(range(1, len(args) + 1))
-    assert len(sent) == 4
+    assert len(sent) == 3

@@ -72,6 +72,7 @@ class Document:
     topic: int
     vectors: np.ndarray  # float32, one unit row a chunk
     texts: tuple[str, ...]
+    contexts: tuple[str, ...] = ()  # each chunk's context; none for the generator's
 
     @property
     def uri(self) -> str:

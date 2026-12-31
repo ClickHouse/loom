@@ -16,7 +16,10 @@ statement puts them. A read under a scope an open publication
 request widens renders the requested version's term (`label.requested`), and the counts of
 what an audience withheld for their label read those rows alone (`label.withheld_count`,
 `label.record_audience`). A list's change watermark reads the newest version among a
-shadow's rows under the scope (`label.list_watermark`).
+shadow's rows under the scope (`label.list_watermark`). The reads of memory at a past time
+run again under a scope that reads one of a shadow's two kept sets ("kept"), so their
+version, bounds and reduction statements leave out the other's rows
+(`label.kept.memory_repo.past_time`).
 """
 
 from __future__ import annotations
@@ -118,6 +121,7 @@ _BASES = (
     "undecided_pr_decisions",
     "deep_evidence",
     "source_bodies",
+    "evidence_support",
 )
 
 
@@ -142,7 +146,8 @@ def _narrowed(form: str) -> Iterator[None]:
 
 async def _search_side_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The reads of the found rows beside the legs: their tags, the entities the mention
-    boost weighs, and their usage counters."""
+    boost weighs, and their usage counters, the last two for a read of every user and
+    session and for one bounded to a user, a session and a session set."""
     from types import SimpleNamespace
 
     from server.memory.api.models_search import MemorySearchInput
@@ -150,11 +155,15 @@ async def _search_side_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.app.search_tag_filter import read_row_tags
 
     await read_row_tags(ORG, [NS], ["k"])
-    input = MemorySearchInput(org=ORG, namespace=NS, query="deploy window", mention_boost=0.5)
-    hit = SimpleNamespace(memory_key="k", entities=None)
-    ctx = SimpleNamespace(input=input, all_hits=[hit], namespaces=[NS], actual_work={})
-    await ranking._apply_mention_boost(ctx)  # type: ignore[arg-type]
-    await payload._usage_rows(ch, ORG, [NS], ["k"], {})  # type: ignore[arg-type]
+    bounded = {"user_id": "alice", "session_id": "s1", "session_ids": ["s1", "s2"]}
+    for bound in ({}, bounded):
+        input = MemorySearchInput(
+            org=ORG, namespace=NS, query="deploy window", mention_boost=0.5, **bound
+        )
+        hit = SimpleNamespace(memory_key="k", entities=None)
+        ctx = SimpleNamespace(input=input, all_hits=[hit], namespaces=[NS], actual_work={})
+        await ranking._apply_mention_boost(ctx)  # type: ignore[arg-type]
+        await payload._usage_rows(ch, ORG, [NS], ["k"], **payload._usage_scope(input))  # type: ignore[arg-type]
 
 
 async def _parent_classes(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -165,9 +174,10 @@ async def _parent_classes(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.store import lookups
 
     chunk = {"memory_key": "chunk:s1:0", "parent_memory_key": "k1", "agent": "a", "user_id": "-"}
-    await lookups.with_parent_classes([chunk], org=ORG, namespace=NS, ch=ch)
+    every: dict[str, Any] = {"session_id": None, "session_ids": []}
+    await lookups.with_parent_classes([chunk], org=ORG, namespace=NS, ch=ch, **every)
     with probation.holding_out(True):
-        await lookups.with_parent_classes([chunk], org=ORG, namespace=NS, ch=ch)
+        await lookups.with_parent_classes([chunk], org=ORG, namespace=NS, ch=ch, **every)
 
 
 async def _duplicate_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -322,10 +332,6 @@ _REQUEST_ROWS = rows_by_substring(
     {
         # The org's open requests by holder, so the holder's count is above 0.
         "ARRAY JOIN holders": [{"holder": "h@acme.example", "ids": ["r1"]}],
-        # A read by id's first phase: the row's key, which the second reads under FINAL.
-        "SELECT created_at, memory_key": [
-            {"created_at": datetime(2026, 1, 1, tzinfo=UTC), "memory_key": "k1"}
-        ],
     }
 )
 
@@ -492,4 +498,14 @@ def cases() -> list[Case]:
         )
     )
     out.append(Case("label.record_audience", "server.memory.app.records", _record_audience, {}))
+    past = by_name["memory_repo.past_time"]
+    out.append(
+        Case(
+            "label.kept.memory_repo.past_time",
+            past.module,
+            _under_forms(past.drive),
+            {**past.axes, "label": ("kept",)},
+            past.rows,
+        )
+    )
     return out

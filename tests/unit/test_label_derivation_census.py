@@ -264,6 +264,7 @@ NOT_STORING: dict[str, str] = {
     "memory.apply": "deletes, expires, locks, labels or demotes rows it read, columns kept",
     "memory.copy_rule.set": "stores a copy rule in loom.memory_copy_rules, no labelled table",
     "memory.dedup_collapse": _TOMBSTONES,
+    "memory.dedup_resolve": _REWRITES,
     "memory.definitions.list": _READS,
     "memory.delete_version": _TOMBSTONES,
     "memory.demote": "retires a memory's shared copy; its own row keeps its columns",
@@ -319,6 +320,7 @@ NOT_STORING: dict[str, str] = {
     "org.domain.add": _ORG,
     "org.domain.remove": _ORG,
     "org.domain.verify": _ORG,
+    "org.embedding_endpoint": _READS,
     "org.export_ontology": _READS,
     "org.issuers.delete": _ORG,
     "org.issuers.set": _ORG,
@@ -329,6 +331,10 @@ NOT_STORING: dict[str, str] = {
     "org.plan_ontology": _READS,
     "org.public_grants": _READS,
     "org.register_ontology": "stores an org layer's term in loom.namespace_ontology",
+    "org.set_embedding_endpoint": (
+        "stores an org's embedding route in loom.org_embedding_endpoints, which holds no "
+        "memory content"
+    ),
     "org.set_inherited_ontology": (
         "stores the org layer's choices over seed terms in loom.namespace_ontology"
     ),
@@ -394,7 +400,8 @@ TURNS: dict[str, str] = {
 # Ops that store content in a labelled table with no label computed from the writer's
 # reads yet: each row is stored in the namespace itself. Shrinks as each one is labelled.
 # A fork and the move store a row they read, with what their content fields override in
-# it, and an override takes no label from the writer's reads.
+# it, and a fork's override, or a move's `tags` or `entities` without a `value`, takes no
+# label from the writer's reads.
 UNLABELLED: dict[str, str] = {
     "decision.outcome": (
         "rewrites a decision with the outcome it sends, under its row's label; an outcome "
@@ -429,10 +436,10 @@ UNLABELLED: dict[str, str] = {
         "memory.update_by_id revises it in the namespace"
     ),
     "memory.import_curated": "stores a curated file's memories in the namespace",
-    "memory.import_evidence": "stores raw evidence and digests in the namespace",
     "memory.move": (
-        "moves a memory to a new key in the namespace under its row's label; a value, tags "
-        "or entities override is stored under that label with none from the mover's reads"
+        "moves a memory to a new key in the namespace under its row's label, with the "
+        "mover's joined for a value; a tags or entities override without a value is stored "
+        "under the row's label with none from the mover's reads"
     ),
     "memory.proposal_decide": (
         "writes each decided proposal again with every column of its row; a reject stores "
@@ -484,6 +491,17 @@ IN_NAMESPACE: dict[str, str] = {
     "memory.record.write": (
         "stores a record with its label's removals; refuses a label that names a namespace "
         "or a person, and record text per-item reads attribute"
+    ),
+}
+
+# Ops that store content a client carries in from outside the request (an evidence bundle)
+# and take no `labels`: each row is labelled from what the caller's runs read, as an ingest
+# write's implicit `labels: []` is, and stored in the derived shadow when the label names a
+# namespace or a person; text per-item reads attribute is refused.
+CALLER_READS: dict[str, str] = {
+    "memory.import_evidence": (
+        "stores raw chunks under the label of its runs' reads, in the derived shadow when it "
+        "names a namespace or a person; digests take none, being served only with their rows"
     ),
 }
 
@@ -609,19 +627,22 @@ def test_each_listed_op_site_names_a_marked_or_unlabelled_op() -> None:
         kind, _, name = why.partition(":")
         if kind == "op":
             assert name in OPERATIONS_BY_NAME, where
-            assert _marked(name) or name in {**UNLABELLED, **IN_NAMESPACE, **TURNS}, (
-                f"{where}: {name}"
-            )
+            assert _marked(name) or name in {
+                **UNLABELLED,
+                **IN_NAMESPACE,
+                **CALLER_READS,
+                **TURNS,
+            }, f"{where}: {name}"
         elif kind == "worker":
             assert DERIVATION_CENSUS[name][0] != "no_content", where
 
 
 def test_every_op_that_takes_content_is_marked_or_listed() -> None:
-    listed = {**NOT_STORING, **UNLABELLED, **IN_NAMESPACE, **DERIVES, **TURNS}
+    listed = {**NOT_STORING, **UNLABELLED, **IN_NAMESPACE, **CALLER_READS, **DERIVES, **TURNS}
     missing = _unaccounted(ALL_OPERATIONS, listed)
     assert missing == [], "mark stores_content or ingest, or list the op with its reason"
     assert all(why for why in listed.values())
-    registries = (NOT_STORING, UNLABELLED, IN_NAMESPACE, DERIVES, TURNS)
+    registries = (NOT_STORING, UNLABELLED, IN_NAMESPACE, CALLER_READS, DERIVES, TURNS)
     assert len(listed) == sum(map(len, registries)), "listed twice"
     assert not [n for n in listed if n not in OPERATIONS_BY_NAME or _marked(n)]
     assert set(TURNS) == {op.name for op in ALL_OPERATIONS if op.stores_turns}
