@@ -81,6 +81,9 @@ into one place.
 
 ## What happens when code moves
 
+For the full lifecycle, including review, expiry and deletion, see
+[Memory lifecycle](./docs/features/memory/lifecycle.md).
+
 A memory is linked to a definition only when a name matches one. On a later
 indexed commit the link follows that definition when one successor is clearly
 it: the same name after a file move, or a rename whose text is the same or
@@ -111,10 +114,11 @@ An uncommitted or unpushed edit is not on that commit, so it changes no link.
 
 A fact that names no indexed definition is not rechecked when the repository
 does not change. A price that was true on Monday is still served on Friday. A
-default read drops a row past `valid_to`, and past `expires_at` when a writer
-or the namespace set an expiry; with neither, the row stays served. Extraction
-sets `valid_to` only when the text states an end. A read can ask `as_of` for
-what held on a date. On main, not yet in a release, the same reads also take
+search drops a row past `valid_to`, and past `expires_at` when a writer or
+the namespace set an expiry. `memory.get` still returns a row past `valid_to`,
+and answers `found: false` past `expires_at`. With neither end set, the row
+stays served. Extraction sets `valid_to` only when the text states an end. A
+read can ask `as_of` for what held on a date. On main, not yet in a release, the same reads also take
 `known_as_of` for what was recorded by then, and `memory.amend` records a
 correction for a closed past period without changing the current text.
 [Validity](./docs/features/memory/writing.md#validity-time-valid_at-and-valid_to) ·

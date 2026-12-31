@@ -17,6 +17,14 @@ markers of what it erases (storage-authority.md, "Confirmed publication").
 On one server there is no listing: an insert is visible at its acknowledgement, and no
 marker is written. Boot refuses a replicated `loom.memory` with no cluster listing its
 replicas (`require_listing`): a confirm through it would ask too few.
+
+Under the ClickHouse authority the listing tells a failed knowledge write's settle how
+to read whether its document row landed (`server.knowledge.app.writes._live_versions`):
+on SharedMergeTree one read with sequential consistency, and on a self-hosted
+replicated ClickHouse each replica the cluster lists (`server.core.replica_versions`).
+On either engine its wait for the write's unanswered sends asks every replica the
+cluster lists (`rmt_carry.unanswered_over`), so with no such cluster it keeps the
+write's chunks.
 """
 
 from __future__ import annotations
@@ -101,9 +109,10 @@ def marker(table: str, row: Mapping[str, Any]) -> Marker | None:
 
 @dataclass(frozen=True)
 class Listing:
-    """A replicated ClickHouse: `cluster` lists the replicas a confirm asks. `shared`:
-    SharedMergeTree, where a sequential read sees every acknowledged insert. `partitions`:
-    each marked table's partition, from its live partition key."""
+    """A replicated ClickHouse: `cluster` lists the replicas a confirm, or a failed
+    knowledge write's settle, asks. `shared`: SharedMergeTree, where a sequential read
+    sees every acknowledged insert. `partitions`: each marked table's partition, from its
+    live partition key."""
 
     cluster: str
     shared: bool
@@ -111,7 +120,9 @@ class Listing:
 
 
 class ListingMissing(RuntimeError):
-    """A replicated `loom.memory` with no cluster listing its replicas: boot refuses."""
+    """A replicated or Shared `loom.memory` with no cluster listing its replicas: boot
+    refuses under the Postgres authority, and a failed knowledge write's settle, which
+    cannot ask every replica, keeps its chunks."""
 
 
 class _Unread:
@@ -126,9 +137,9 @@ _listing: Listing | None | _Unread = _UNREAD
 async def read_listing(ch: Any) -> Listing | None | _Unread:
     """The listing, from the live tables and `LOOM_CH_CLUSTER`: None on one server (a
     `loom.memory` that is not Replicated or Shared), `_UNREAD` while there is no
-    loom.memory. ListingMissing for a replicated one whose cluster is unset, lists no
-    host, holds more than one shard (a replica of one shard never shows another's rows),
-    or lists fewer hosts than a Replicated loom.memory has replicas."""
+    loom.memory. ListingMissing for a replicated or Shared one whose cluster is unset,
+    lists no host, holds more than one shard (a replica of one shard never shows another's
+    rows), or lists fewer hosts than a Replicated loom.memory has replicas."""
     tables = await ch.query_all(
         "SELECT name, engine, partition_key FROM system.tables "
         "WHERE database = currentDatabase() AND name IN {tables:Array(String)}",
@@ -166,8 +177,10 @@ async def read_listing(ch: Any) -> Listing | None | _Unread:
         return Listing(cluster, engine.startswith("Shared"), partitions)
     raise ListingMissing(
         f"loom.memory is {engine}, and LOOM_CH_CLUSTER ({cluster or 'unset'}) {why}: under "
-        "the Postgres authority a write is published once every replica shows it, so set "
-        f"LOOM_CH_CLUSTER to a cluster of one shard listing each of them{await _hint(ch)}"
+        "the Postgres authority a write is published once every replica shows it, and "
+        "under the ClickHouse authority a failed knowledge write keeps its chunks unless "
+        "it can ask every replica, so set LOOM_CH_CLUSTER to a cluster of one shard "
+        f"listing each of them{await _hint(ch)}"
     )
 
 

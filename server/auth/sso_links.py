@@ -31,6 +31,7 @@ from typing import Any, NamedTuple
 from server.auth import aliases, pg_sso_links
 from server.core import boot_copies, governance_journal, grant_cache, mode_steps, pg, pg_registry
 from server.core.ch import get_client, uncounted_in_request
+from server.core.grant_sql import org_links_sql
 from server.core.versions import next_version
 
 TABLE = "loom.sso_links"
@@ -109,8 +110,11 @@ async def unlinked_accounts(
     if pg.enabled():
         return await pg_sso_links.unlinked(email, await reach(org, platform_org=platform_org))
     seen = scope(org, platform_org=platform_org)
+    # The email's links alone, read on the table's key: those of another email match no
+    # account naming this one.
+    links = " AND email = {email:String}" + seen.links
     return await get_client().query_all(
-        _UNLINKED.format(where="contact_email = {email:String}", rows=seen.rows, links=seen.links),
+        _UNLINKED.format(where="contact_email = {email:String}", rows=seen.rows, links=links),
         params={"email": email, **seen.params},
     )
 
@@ -289,10 +293,11 @@ async def linked(email: str) -> list[tuple[str, str]]:
 
 async def forget_account(org: str, namespace: str, by: str, *, ch: Any = None) -> None:
     """Drop every link to (org, namespace): it was released, and a next holder
-    of the name is not the person who linked it. Under ClickHouse-only the read of the
-    namespace's links scans every org's links, the table sorting by `email` first, so
-    inside a request it is private work and the request counts none of it; each write it
-    drives is keyed by its email and stays counted. A failure still raises."""
+    of the name is not the person who linked it. Under ClickHouse-only the namespace's
+    links are read from the org's (`grant_sql.org_links_sql`) with the rest of their
+    granules, other orgs' links, so inside a request it is private work and the request
+    counts none of it; each write it drives is keyed by its email and stays counted. A
+    failure still raises."""
     if pg.enabled():
         from server.auth.authz import identity_write
 
@@ -305,8 +310,7 @@ async def forget_account(org: str, namespace: str, by: str, *, ch: Any = None) -
     ch = ch or get_client()
     with uncounted_in_request():
         rows = await ch.query_all(
-            f"SELECT email FROM {TABLE} FINAL WHERE org = {{org:String}} "
-            "AND namespace = {ns:String} AND linked = 1",
+            org_links_sql(where=" AND namespace = {ns:String}"),
             params={"org": org, "ns": namespace},
         )
     for r in rows:

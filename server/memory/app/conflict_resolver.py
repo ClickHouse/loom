@@ -469,7 +469,7 @@ async def _remove_flags(org: str, namespace: str, links: dict[str, tuple[Any, se
             judged=True,
         )
     )
-    # The write mirrors only a hiding status. Search also needs the return to active.
+    # The write mirrors this too; a row its mirror failed on is tried once more.
     active = [r for r in written if r.get("status") == "active"]
     if active:
         await memory_repo.mirror_status_to_embeddings(active, judged=True)

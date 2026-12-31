@@ -934,8 +934,8 @@ run on the name that stores the row, mirrors the row's status onto them. The mir
 take every live document at the keys, those under a set the caller does not read included,
 so they run as private work (`diagnostics.private_work`, with `ch.op_named`). The request
 counts none of their statements, rows, bytes or ClickHouse time, in `Server-Timing` or in
-its ledger row. They carry no request id, so `cost.summary` joins none of their compute to
-that row. Their `log_comment` names the op alone, so they still group under it in
+its ledger row. They carry no request id or call tag, so `cost.summary` joins none of their
+compute to that row. Their `log_comment` names the op alone, so they still group under it in
 `system.query_log`. A pass answers and counts the same whether or not such a document lies
 at a key.
 
@@ -1206,12 +1206,14 @@ that `decision.pr_block` and a knowledge read's decision parts read (`records.ke
 and `decision_rows_in_scope`, through `records._in_scope`, `active_decision_records`, and
 `records._run_records`, which `run_decision_keys` and `decision.decisions_for_runs` read, so
 a block not yet sent reads the same with and without hidden decisions), a render of
-working-memory blocks (`working_memory._render_rows`), and the decision heads and the other
+working-memory blocks (`working_memory._render_rows`), the decision heads and the other
 documents a removal or a restore of documents counts by (`decision_lineage._admitted_heads`,
 `document_state.admitted_head_facts`; **Removal counts** under
-[mined decisions](#mined-decisions)). A write that passes one of them the plain filter of
-the names it decides on has the figures held back where labels may be, as a read does. The
-namespaces a decision part's bare key is hinted in are found by an org-wide lookup
+[mined decisions](#mined-decisions)), and the decision rows the cascade's counts and a
+source's live decisions judge their edges by, read over the namespace
+(`decision_lineage._counted_scope`; **Cascade counts** there). A write that passes one of
+them the plain filter of the names it decides on has the figures held back where labels
+may be, as a read does. The namespaces a decision part's bare key is hinted in are found by an org-wide lookup
 (`records.namespaces_holding`) that holds nothing back: its statement counts, and the rows
 and bytes it reads grow with the active decision records at the key that the caller's labels
 admit in namespaces the caller does not read. By the same sort as above, a read under the
@@ -1424,15 +1426,48 @@ correction's or a tracker item's document), `served_heads` (`knowledge.search` a
 `search.query` at a past time, `run.reliance`) with `served_document_heads`
 (`knowledge.citations.check`, a proposal's document source and the citation checks of
 `memory.proposals`, `memory.proposal_decide`, `curator.status`, the corrections and a
-`memory.set` that cites a document) and `served_documents` (`knowledge.bulk_add`, a
-decision's evidence windows). Each decides by the rule of the reads at keys
-(`request_work.withhold_store_parts_under`), before the read, whatever it finds: a scope
+`memory.set` that cites a document), `served_documents` (`knowledge.bulk_add`, a
+decision's evidence windows) and `knowledge.dataset_approve`, which reads the target's
+whole document (`documents.get_one`), first and again under the source's claim. Each
+decides by the rule of the reads at keys (`request_work.withhold_store_parts_under`),
+before the read, whatever it finds: a scope
 whose condition reads a label column, one that leaves out a target's row carrying a removal
 its caller does not hold among them, holds the request's store figures back, and so does
 the plain filter where the org may hold a labelled row. `loom.documents` sorts by namespace
 name, so a granule at the edge of the target's rows can hold rows of a derived shadow
 sorted beside it, which the target's read takes too. The shadow's own read runs uncounted
 ([one current version per key](#one-current-version-per-key)).
+
+The reads that take a target's documents or their heads by address, counted, and judge
+their labels after the read decide the same way, each by the request's scope of the target
+before its first statement (`documents.judged_scope`). That first statement can be a
+withhold's address check (`copy_freshness.served`), which under a native withhold reads the
+tags of every row at the addresses. The readers: `documents.label_split` (the
+document targets of `stewardship.assign` and `stewardship.review`, through
+`document_reads.document_heads_split`, which reads every head first through
+`document_reads.served_heads`, and `note_documents`), `documents.label_hidden` (the drafts
+`knowledge.get` and `knowledge.list` serve, the live versions `knowledge.query` reads, the
+documents `knowledge.source.inspect` names, the items `knowledge.source.consolidate` names,
+the matches `knowledge.source.locate` answers, the purpose lines of a `code.draft_doc`
+index page, and through `document_reads.document_heads` the documents a schema check and a
+suite pin read), `documents.admitted_heads` (`knowledge.source.held`, citation credits, and
+`document_state.stored_at`, which holds before its scan of the namespace's addresses),
+`documents.known_uris`, `documents.revision_heads` and `knowledge.dataset_get`, which reads
+the whole document. `knowledge.get` holds before it starts its reads of the address
+(`document_reads._current_answer`): its marks read takes the parse record and open marks
+there, and its own read and its drafts' read check the withhold first. A withheld address
+answers before the document read and the drafts' label check that would hold, so without
+the hold a hidden document there that carries a withheld source's tag would leave the
+request's figures in where an address that holds nothing holds them back. Each holds for a list of no
+address too, and `label_hidden` whether or not the condition leaves a row of the namespace
+out: its caller reads the target's rows at those addresses, counted, and may pass what that
+read found. A write's read of the documents it cites
+(`document_reads.readable_heads`) judges them by a scope built from what it found, the
+live versions a dictionary facet reads (`facet_dictionaries.served_catalogs`) leave out a
+document that carries a removal entry after the merge, and a links read's head read
+(`item_links_read.head_rows`) is judged by its caller: each holds the figures back in an
+org that may hold a labelled row (`request_work.withhold_store_parts_in`), and one inside
+a links read run uncounted holds nothing back.
 
 An evidence export (`memory.export_evidence`) reads the whole namespace, and refuses a
 request bound below it, as `memory.backlinks` does. It serves a typed link or a chunk only
@@ -2901,6 +2936,31 @@ person. Who reads such a decision is the current list of the item it governs fro
   row, so a count can say a removal retires a decision that such a document keeps live.
   That happens only while the decision's row lacks a removal entry of that document
   (**Revisions** above); otherwise the caller is not served the decision either.
+- **Cascade counts.** The cascade's counts of a namespace's edges by state
+  (`knowledge.inspect`'s `cascade`, `knowledge.source.inspect`'s and
+  `knowledge.source.list`'s `cascade`, through `decision_sources.cascade_counts` and
+  `cascade_by_sources`) count an edge only while the caller's scope of the namespace,
+  with no requested version, admits its decision's row by key and id:
+  `loom.decision_sources` is served only with that row, so a count of its edges serves
+  them. A scope that leaves no row of the namespace out (`LabelScope.leaves_out`) counts
+  every edge from the edges alone, those of a decision with no row included. A scope that
+  leaves rows out keeps an edge only while its decision's row is one it admits, in a
+  statement that also reads the namespace's decision rows under the condition, applied
+  after the merge: an edge whose decision has no row (a purged decision's `deleted` edge,
+  an earlier incarnation's, one whose row the memory retention window removed) cannot be
+  judged, so no such caller counts it, and `deleted` reads 0. The scope alone decides the
+  form, so the statements, and what each asks, are the same with and without a hidden
+  decision. A source's live decisions (`knowledge.source.inspect`'s and a
+  consolidation's `decisions`, `decision_sources.source_decisions`) have one form for
+  every caller: a live edge counts only while its decision's live, decidable row is one
+  the scope admits, so no edge without such a row counts. A read of the decision rows
+  takes a row before it is judged, so the scope and the org decide before each of these
+  counts whether the request holds its store figures back
+  (`decision_lineage._counted_scope`, `request_work.withhold_store_parts_under`). Under
+  the Postgres memory authority the rows judged are ClickHouse's, which carry the label
+  each version was published with: the namespace report reads them inside its projection
+  wait, and a source's counts read what ClickHouse holds, where a revision or a delete
+  not yet published reads as before it for a hidden row and a missing one alike.
 
 ## Derived rows
 
@@ -4056,9 +4116,9 @@ and `memory.instructions_sync`, which read the instruction-file refs of memories
 is not served. Its `Server-Timing` has no `ch` or `pg` part, and its row, payload-free or
 not, keeps none of its statements' figures and holds `store_parts_withheld = "true"`
 (`event_args.request_work_columns`). `cost.summary` reads that entry: the CPU of the
-request's statements, and of every call of its operation under its request id, counts
-only for an org admin of the org (`usage_measures.compute_sql`), since a viewer could
-otherwise read what the hidden rows cost
+request's statements, which carry its call tag alone, counts only for an org admin of the
+org (`usage_measures.compute_sql`), since a viewer could otherwise read what the hidden
+rows cost
 ([held rows](../guides/debugging.md#1-capture-the-requests-ids)).
 
 A request touched a labelled row when it noted one (`audit_label.note`, the same rows an
@@ -5649,8 +5709,10 @@ tombstoned one included.
   shadow head. A row the caller's labels hide there adds nothing to those counts, and
   neither does a row it is served; only the request's time grows with the statements a
   hidden head takes. The target's read counts, and takes its head at an address whatever
-  label columns it carries, so `served_document`, `served_heads` and `served_documents`
-  hold the request's store figures back by the scope and the org
+  label columns it carries, so `served_document`, `served_heads`, `served_documents`,
+  `label_split`, `readable_heads`, `head_rows` and the other reads that judge a target's
+  heads after the read hold the request's store figures back by the scope and the org, or
+  by the org alone where no scope is taken before the read
   ([reading labelled rows](#reading-labelled-rows)). Under the Postgres authority it
   counts its read of heads and its first statement alone: every statement past them,
   which confirms a head owed, unbacked or headless, runs uncounted in a request whatever
@@ -5709,6 +5771,16 @@ tombstoned one included.
   answers a document the caller is not served, before the claim or under it, as missing; an
   edit of one stored in the shadow that names a document in `replaces` is refused 422, as a
   labelled write is, and an empty `replaces` there changes nothing.
+  `knowledge.dataset_approve` reads the target's document and judges it by the request's
+  scope of the target, before the claim and under it. A document the caller is not served
+  at the first read answers as missing (`found: false`): the approval reads nothing
+  further, judges no rule, refuses no stale snapshot or unknown column and writes
+  nothing. One hidden only under the claim answers as a document deleted there does: no
+  catalog row is written, and a retype's rows, written before the claim, are deleted.
+  The first read takes the document whatever label columns it carries, so the request
+  holds its store figures back by the scope and the org before its first statement
+  ([reading labelled rows](#reading-labelled-rows)). The approval notes the document it is
+  served at each read, so its audit row carries that document's label.
   `knowledge.dedup_resolve` retires the served document under the name it is stored under,
   leaves a live document the caller is not served as it is, and judges a deleted one the
   caller is not served as none. `knowledge.restore` reads the newest row at the address
@@ -5894,12 +5966,16 @@ tombstoned one included.
   end refuses the write. A write that then stores nothing, its end failed or its store
   known not to have landed with its head unmoved, writes those `derived_from` edges back
   live, as private work too, holding the claim until they are back
-  (`EndedLineage.take_back`), so a restore of that document observes them again. A store
-  that may have landed leaves them ended: under the ClickHouse authority a document insert
-  that was sent and answered by a failure, under the Postgres authority a commit whose
-  answer was lost, and a row in that is still to publish or whose older chunks were not
-  retired. So does a store a moved head refused, since another version then holds the
-  address. The write places none of that document's held rows again: a placeholder of its
+  (`EndedLineage.take_back`), so a restore of that document observes them again. Under
+  the ClickHouse authority a document insert that may have landed, one a cancel cut
+  included, counts as not landed once the read that settles it finds no row at its version
+  on any server it asks ([concurrent edits](../features/knowledge.md#concurrent-edits)). A
+  store that may have landed leaves them ended: under the ClickHouse authority one that
+  read finds, one the read failed for, and one whose verdict could not come within the
+  claim; under the Postgres authority a commit whose answer was lost; and a row in that is
+  still to publish or whose older chunks were not retired. So does a store a moved head
+  refused, since another version then holds the address. The write places none of that
+  document's held rows again: a placeholder of its
   text that the new text keeps is read as at an address that holds none, and stays with no
   row (`screening.held_rows`' `carried`). Once the row is in, that document's held rows
   are retired as private work but those of the values the write's own screen held, whose

@@ -474,15 +474,29 @@ def _tally(counts: Mapping[str, int]) -> CascadeTally:
     )
 
 
+async def _counted_scope(org: str, namespace: str) -> label_scope.LabelScope:
+    """The request's label scope of `namespace`, which a count of its decisions judges
+    each decision's row by, with no requested version: a count reports on the namespace's
+    rows (`label_scope.without_requested`). The count reads a row before the condition
+    leaves it out, so the scope and the org decide here, before it, whether the request
+    holds its store figures back (`request_work.withhold_store_parts_under`)."""
+    scope = label_scope.without_requested(await label_scope.scope(org, [namespace]))
+    await request_work.withhold_store_parts_under(org, scope)
+    return scope
+
+
 async def cascade_counts(org: str, namespace: str) -> CascadeTally:
     """Extractor decisions of `namespace` retired, deleted or kept, from their edges (one
-    per edge)."""
-    return _tally(await store.cascade_counts(org, namespace))
+    per edge), counting only the edges of a decision whose row the caller is served
+    (`store.cascade_counts`)."""
+    scope = await _counted_scope(org, namespace)
+    return _tally(await store.cascade_counts(org, namespace, scope=scope))
 
 
 async def cascade_by_source(org: str, namespace: str, source_name: str) -> CascadeTally:
     """The same, for edges to that source's documents in `namespace`."""
-    return _tally(await store.cascade_counts(org, namespace, source_name=source_name))
+    scope = await _counted_scope(org, namespace)
+    return _tally(await store.cascade_counts(org, namespace, scope=scope, source_name=source_name))
 
 
 async def cascade_by_sources(
@@ -490,14 +504,16 @@ async def cascade_by_sources(
 ) -> dict[str, CascadeTally]:
     """`cascade_by_source` for several sources at once; a name with no edge answers
     CascadeTally()."""
-    found = await store.cascade_by_sources(org, namespace, names)
+    scope = await _counted_scope(org, namespace)
+    found = await store.cascade_by_sources(org, namespace, names, scope=scope)
     return {name: _tally(found.get(name, {})) for name in names}
 
 
 async def source_decisions(org: str, namespace: str, source_name: str) -> SourceTally:
-    """Decisions with a live edge to the source's documents (approximate: an edit by a
-    person is not read)."""
-    unfrozen, frozen = await store.source_decisions(org, namespace, source_name)
+    """Decisions whose row the caller is served with a live edge to the source's
+    documents (approximate: an edit by a person is not read)."""
+    scope = await _counted_scope(org, namespace)
+    unfrozen, frozen = await store.source_decisions(org, namespace, source_name, scope=scope)
     return SourceTally(unfrozen=unfrozen, frozen=frozen)
 
 

@@ -1295,24 +1295,25 @@ path, and of whose an address is, do too:
   a person names, among others. Under ClickHouse-only a read of the accounts or aliases at
   an address reads every account of the org, or every alias, and a read of one person's
   aliases the rest of their granules. A read that checks a verified email
-  (`VERIFIED_EMAIL_SQL`) also reads every org's SSO links: `loom.sso_links` sorts by
-  `email` first, so its `org` filter prunes nothing;
+  (`VERIFIED_EMAIL_SQL`) also reads the org's SSO links, with the rest of their granules:
+  `loom.sso_links` sorts by `email` first, so these reads take the org's links from its
+  `by_org` projection, sorted by `(org, namespace, email)` (`grant_sql.org_links_sql`);
 - the statement that folds each spelling granted on a namespace, or asked about, onto its
   person (`_PERSON_OF` in `server.identity.store.grants`): the page of `grants.list`, a
   namespace's member count and the read of `grants.resolve`. Under ClickHouse-only it
-  reads every account of the org and every org's SSO links beside the namespace's grants,
+  reads every account of the org and the org's SSO links beside the namespace's grants,
   so the request counts none of it, the grant rows included; under the Postgres authority
   the read of the spellings' accounts (`grants._person_of`) is private and the grant rows
   stay counted;
 - a reader's contact rows (`reader_identity.resolve_reader` and `resolve_readers`), for a
   connected account, a consent, a source registration, an access explanation, an item
   check and a mirrored read, among others. Under ClickHouse-only they read every account
-  of the org and every org's SSO links;
+  of the org and the org's SSO links;
 - the mail guard's person stores (`mail_guard.facts_for`), which a mail source's
   assignment, its preview and a `knowledge.source.update` with mail fields read: each
   holds other people's addresses;
 - three other reads that check a verified email. Under ClickHouse-only each reads every
-  account of the org and every org's SSO links, so the request counts none of it, the
+  account of the org and the org's SSO links, so the request counts none of it, the
   org's own rows included. They are the addresses an admin mail goes to
   (`namespaces.login_emails`): the admins a `namespace.join` request mails (none of them
   the caller), the admins a source's removal mails, or the caller's own address for an org
@@ -1325,7 +1326,7 @@ path, and of whose an address is, do too:
   reads the org's whole ledger on a false answer; its head reads stay counted under the
   Postgres authority;
 - under ClickHouse-only, `person.remove`'s read of the links of the account it releases
-  (`sso_links.forget_account`), which reads every org's SSO links, and the reads before a
+  (`sso_links.forget_account`), from the org's SSO links, and the reads before a
   link write (`sso_links._write`): the email's newest version and, with a journal store,
   the written links' stored rows, read by key, each of which takes in the rest of the
   email's granule, other orgs' links. The writes stay counted, and so does the release
@@ -1347,6 +1348,22 @@ private work. An org-wide scope's restricted verdicts take the caller's grant ma
 once, and when the map is read, read no namespace's grants. A worker pass or a CLI
 run counts what it reads and waits for; a grant-cache read-ahead runs with no work bag
 bound, so nothing counts it.
+
+So the wait of a read of an org's SSO links grows with that org's links alone. Under
+ClickHouse-only `loom.sso_links` sorts by `(email, org, namespace)`, and a FINAL read takes
+no projection, so the org-scoped reads read the `by_org` projection (migration
+`545_sso_links_by_org.sql`) and keep each account's newest link themselves: the row of the
+highest version, and on a version tie an unlink while the two rows are in separate parts; a
+merge keeps the row written last, as FINAL answers. A sign-in's read of an email's unlinked
+accounts reads the email's links on the table's own key. Under the Postgres authority the
+links' primary key is `(org, namespace, email)`, so a read within an org already stays in
+it. Measured on clickhouse-local over 4,000,000 links of 36,010 orgs, merged to one part
+(p50 of 3):
+
+| The org's links read | Org of 100 links: rows read | p50   | Org of 40,000 links: rows read | p50   |
+| -------------------- | --------------------------- | ----- | ------------------------------ | ----- |
+| FINAL, by the table  | 4,000,000                   | 32 ms | 4,000,000                      | 62 ms |
+| `by_org`, folded     | 8,192                       | 6 ms  | 49,152                         | 46 ms |
 
 ## Erasure
 
