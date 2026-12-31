@@ -248,6 +248,13 @@ DERIVATION_PENDING_TEXT: Final = (
 LABEL_STATE_TEXT: Final = (
     "The label state this write needs could not be read or stored, so nothing was stored. Retry."
 )
+# A write for a person whose login handle the directory's read did not answer
+# (`aliases.TooManySpellings`). It names no retry: the same write is refused until
+# accounts leave the directory.
+HANDLE_UNREAD_TEXT: Final = (
+    "The login handle of the person this write is stored for could not be read from the "
+    "directory, so nothing was stored."
+)
 # A person's write held by the namespace reads its run's chain lost, which the MCP session's
 # run beside the chain never holds (`run_reads.label_reads`): its advice names no session.
 RUN_INCOMPLETE_TEXT: Final = (
@@ -1909,7 +1916,9 @@ async def person_user(ctx: WriteContext, label: LabelSet, requested: str) -> str
     handle as the directory spells it, so a user erasure under that handle reaches the row;
     '' when it holds none. Raises 422 `person_entry_user` when the request named another
     concrete user, compared in any case; an address is read as the handle the directory
-    ties it to."""
+    ties it to. Raises 503 when the directory cannot be read, or its read of the person's
+    handle ended at its bound with none (`_stored_handle`): the row is stored under no
+    other spelling."""
     person = label.person
     if not person:
         return ""
@@ -1928,12 +1937,18 @@ async def _stored_handle(ctx: WriteContext, person: str) -> str:
     entry names it): the write's audience's when it names the person, which the request's
     reach resolved already; else the account whose handle it is in any case, verified or
     not, or for an address no handle is, the person it is tied to, read once per call
-    (`one_call`). `person` as named when no account is it."""
+    (`one_call`). `person` as named when no account is it. Raises 503
+    `BACKEND_UNAVAILABLE` where the read of that handle ended at its bound with none that
+    is the name (`aliases.TooManySpellings`): the account's handle may be stored past the
+    bound, so the write is filed under no other spelling."""
     if rules.is_person_entry(ctx.audience) and rules.person_of(ctx.audience) == person:
         return ctx.audience.removeprefix(PERSON_ENTRY_PREFIX)
 
     async def directory() -> str:
-        handle = await aliases.account_handle(ctx.org, person)
+        try:
+            handle = await aliases.account_handle(ctx.org, person)
+        except aliases.TooManySpellings as e:
+            raise BackendUnavailableError(HANDLE_UNREAD_TEXT) from e
         if handle is None and "@" in person:
             handle = await aliases.canonical_subject(ctx.org, person)
         return handle or person

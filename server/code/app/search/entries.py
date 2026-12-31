@@ -9,7 +9,7 @@ from collections.abc import Sequence
 from typing import NamedTuple
 
 from server.code.app import stable_head
-from server.code.app.search.priors import asks_for_implementation, is_orientation_query
+from server.code.app.search.priors import is_orientation_query, package_lookup_allowed
 from server.code.app.search.state import _SearchState
 from server.code.domain.extract.lang_typescript import IMPORT_EXTS
 from server.code.domain.extract.lang_typescript_imports import (
@@ -81,7 +81,7 @@ async def entry_prior(
     """Read ranking hints once. Only a repository tour can add units to the pool. A read
     the deadline cut is left in `st.entries_cut`: the search names it once it has ranked,
     since a partial answer turns off steps that need nothing of this read."""
-    if not asks_for_implementation(query) or st.result.partial or not st.model:
+    if not package_lookup_allowed(query) or st.result.partial or not st.model:
         return EntryPrior()
     tour = is_orientation_query(query)
     if not tour and not any(unit.path.endswith(IMPORT_EXTS) for unit in ranked):
