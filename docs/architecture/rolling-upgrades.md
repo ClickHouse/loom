@@ -31888,7 +31888,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_event_refs_store.py` and `tests/unit/test_event_ref_reads.py`
       check N's side; the mixed-version gate does not check this rule.
 
-1211. **The pages built from a document and the documents resting on a decision are read
+1214. **The pages built from a document and the documents resting on a decision are read
       on until their bound holds rows the reader may read** (no migration, no setting, no
       wire field; no stored row changes shape; `links_read.derived_into`,
       `resting_documents._known_resting`, `document_links.reverse_keys`,
