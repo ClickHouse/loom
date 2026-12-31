@@ -31784,7 +31784,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_decision_revision.py` and `tests/unit/test_decision_narrowing.py`
       check N's side; the mixed-version gate does not check this rule.
 
-1209. **An org's extractor serving index is read in a context of its own, charged to the
+1210. **An org's extractor serving index is read in a context of its own, charged to the
       org** (no migration, no setting, no wire field; no stored row changes shape;
       `link_audits._shared_read`). N reads an org's serving index in a context of its own
       whichever caller starts the read: a links read, `knowledge.source.list` or the
