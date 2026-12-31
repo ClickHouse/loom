@@ -22,8 +22,10 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from clickhouse_connect.driver.exceptions import DatabaseError
 
 from server.core import ch, label_scope, pg, request_work
+from server.core.errors import ScopeTooLargeError
 from server.core.label_scope import LabelScope
 from server.knowledge.api.models_held import HELD_LIST_MAX, KnowledgeSourceHeldInput
 from server.knowledge.app import copy_freshness, source_access, source_documents, sources
@@ -33,7 +35,9 @@ from server.knowledge.domain.sources import MIRRORED_ACCESS
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import held_items as store
 from server.knowledge.store import pg_documents
+from server.observability import degradations
 from server.observability.event_args import request_work_columns
+from server.settings import settings
 from server.transport.http import server_timing_header
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, rows_read, run
 from tests.unit.held_items_world import MIRROR, World, source
@@ -123,6 +127,14 @@ NEWEST_READ = "kb://acme/b.md"
 DELETED_HIDDEN = "kb://acme/c.md"
 DELETED_READ = "kb://acme/d.md"
 NO_DOCUMENT = "kb://acme/e.md"
+# The source of each document's own held value.
+OWN_SOURCE = {
+    NEWEST_HIDDEN: "newest-hidden",
+    NEWEST_READ: "newest-read",
+    DELETED_HIDDEN: "deleted-hidden",
+    DELETED_READ: "deleted-read",
+    NO_DOCUMENT: "no-document",
+}
 LATER = "2026-12-02 10:00:00"
 
 
@@ -140,9 +152,8 @@ def versions(tmp_path_factory: pytest.TempPathFactory) -> Path | None:
         _document("docs", DELETED_READ, [REMOVED]),
         _document("docs", DELETED_READ, [], version=60, stored=LATER, deleted=True),
     ]
-    uris = (NEWEST_HIDDEN, NEWEST_READ, DELETED_HIDDEN, DELETED_READ, NO_DOCUMENT)
-    for n, uri in enumerate(uris):
-        rows += [_held("docs", uri, 1, 10 * n, name=uri[-4]), _held("docs", uri, 1, 10 * n + 5)]
+    for n, (uri, name) in enumerate(OWN_SOURCE.items()):
+        rows += [_held("docs", uri, 1, 10 * n, name=name), _held("docs", uri, 1, 10 * n + 5)]
     return _built(tmp_path_factory.mktemp("versions"), *rows)
 
 
@@ -171,17 +182,23 @@ def paged(tmp_path_factory: pytest.TempPathFactory) -> dict[bool, Path]:
 
 
 class _Local:
-    """The store's client over a world's database: each statement's rows, its rows read
-    noted on the bound work with 100 bytes a row, as the server's client notes a
-    statement's summary, and the statement kept."""
+    """The store's client over a world's database: each statement's rows, under the
+    settings it is sent with, its rows read noted on the bound work with 100 bytes a row,
+    as the server's client notes a statement's summary, and the statement kept. A
+    statement ClickHouse refuses raises the driver's error with ClickHouse's text."""
 
     def __init__(self, path: Path) -> None:
         self.path = path
         self.sent: list[str] = []
 
-    async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
+    async def query_all(
+        self, sql: str, params: Any = None, settings: Any = None, **_: Any
+    ) -> list[dict[str, Any]]:
         self.sent.append(sql)
-        rows, read = rows_read(sql, params, path=self.path)
+        try:
+            rows, read = rows_read(sql, params, path=self.path, settings=settings)
+        except AssertionError as e:
+            raise DatabaseError(str(e)) from None
         request_work.note_ch_summary(
             {"read_rows": read, "read_bytes": 100 * read, "elapsed_ns": 1_000_000}
         )
@@ -378,16 +395,15 @@ async def test_a_document_is_judged_by_its_newest_row_a_deleted_one_included(
     newest row is readable, and none of the others."""
     client = _Local(versions)
     hiding = _scopes("docs")[scope]
-    names = [u[-4] for u in (NEWEST_HIDDEN, NEWEST_READ, DELETED_HIDDEN, DELETED_READ)]
     counts = await store.held_counts(
         "acme",
         "docs",
-        [*names, NO_DOCUMENT[-4]],
+        list(OWN_SOURCE.values()),
         cap=201,
         scope=hiding,
         ch=client,  # type: ignore[arg-type]
     )
-    assert counts == {NEWEST_READ[-4]: 1, DELETED_READ[-4]: 1}
+    assert counts == {OWN_SOURCE[NEWEST_READ]: 1, OWN_SOURCE[DELETED_READ]: 1}
     rows = await store.listed(
         "acme",
         "docs",
@@ -433,12 +449,56 @@ async def test_held_now_counts_no_value_of_a_document_the_callers_labels_hide(
     assert (timing, ledger, withheld) == ("app;dur=5", {}, True)
 
 
+@needs_clickhouse
+@pytest.mark.parametrize("scope", ["leaves a removal out", "removals unread"])
+async def test_a_read_past_its_rows_budget_refuses_the_list_and_leaves_held_now_null(
+    worlds: dict[tuple[str, bool], Path], monkeypatch: pytest.MonkeyPatch, scope: str
+) -> None:
+    """Fails when a statement that judges the held rows' documents runs past its rows
+    budget or answers from part of its rows: ClickHouse refuses it past
+    `knowledge_source_held_max_rows_to_read`, the list answers 422 `held_list_too_large`
+    and lists nothing, and `held_now` is null and noted."""
+    monkeypatch.setattr(settings, "knowledge_source_held_max_rows_to_read", 1)
+    held = _Held(monkeypatch, home="docs", scope=_scopes("docs")[scope], postgres=False)
+    with pytest.raises(ScopeTooLargeError) as refused:
+        await _listed(held, worlds[("docs", False)], _documents(False))
+    assert refused.value.extra == {"reason": "held_list_too_large"}
+    held.at(worlds[("docs", False)], _documents(False))
+    entries = [_Entry()]
+    degradations.begin()
+    await sources._count_held("acme", "docs", [source()], entries)  # type: ignore[arg-type]
+    assert entries[0].sync.held_now is None
+    assert degradations.current() == [
+        "knowledge.source.list: held_counts_unread (HeldScanTooLarge)"
+    ]
+
+
+@needs_clickhouse
+async def test_a_scope_that_leaves_nothing_out_reads_under_no_rows_budget(
+    worlds: dict[tuple[str, bool], Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The budget bounds the statements that judge the documents' labels alone: under a
+    scope that leaves no row of the namespace out, the list and the count answer past it."""
+    monkeypatch.setattr(settings, "knowledge_source_held_max_rows_to_read", 1)
+    held = _Held(monkeypatch, home="docs", scope=LabelScope(targets=("docs",)), postgres=False)
+    items, at, *_ = await _listed(held, worlds[("docs", False)], _documents(False))
+    assert [i["source_uri"] for i in items] == [OPEN] and at == ""
+    held.at(worlds[("docs", False)], _documents(False))
+    entries = [_Entry()]
+    await sources._count_held("acme", "docs", [source()], entries)  # type: ignore[arg-type]
+    assert entries[0].sync.held_now == 1
+
+
 class _Sent:
     def __init__(self) -> None:
         self.sent: list[str] = []
+        self.settings: list[Any] = []
 
-    async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
+    async def query_all(
+        self, sql: str, params: Any = None, settings: Any = None, **_: Any
+    ) -> list[dict[str, Any]]:
         self.sent.append(sql)
+        self.settings.append(settings)
         return []
 
 
@@ -455,8 +515,10 @@ async def test_a_scope_that_hides_no_row_of_the_namespace_reads_no_document(
     scope: LabelScope,
 ) -> None:
     """A scope that leaves no row of the namespace out admits every document there: the
-    list's page and the count read the held rows alone, as they did before."""
+    list's page and the count read the held rows alone, as they did before, with no rows
+    budget."""
     client = _Sent()
     await store.listed("acme", "docs", "wiki", ("", ""), limit=201, scope=scope, ch=client)  # type: ignore[arg-type]
     await store.held_counts("acme", "docs", ["wiki"], cap=201, scope=scope, ch=client)  # type: ignore[arg-type]
     assert len(client.sent) == 2 and not any("loom.documents" in s for s in client.sent)
+    assert client.settings == [None, None]

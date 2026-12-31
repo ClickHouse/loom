@@ -1331,22 +1331,29 @@ addresses of the source's held rows past the page's position. So a hidden docume
 fill no page, end no run of the list's five pages and place no cursor: the items,
 `next_cursor` and the statements a list sends are those of a source that holds no such
 row. `held_now` on `knowledge.source.list` counts the same way (`held_items.held_counts`),
-so it counts no value of a hidden document. Under the Postgres authority those statements
-judge the row ClickHouse holds. A document whose committed head newly hides it while that
-row still admits it fills pages, until the list's head check leaves its values out after
-the read, and counts in `held_now`, until the head is published to ClickHouse. A document
-whose head is not yet published at all lists and counts none of its values until it is.
-A scope that leaves no row of the namespace out sends the statements it would send with
-no label, which read no document.
+so it counts no value of a hidden document. Under the Postgres authority a document is
+judged by its row in ClickHouse until its newer head is published: one the newer head
+hides still fills the list's pages, though none of its values is listed, and counts in
+`held_now`; one the newer head makes readable lists and counts none of its values. A
+scope that leaves no row of the namespace out sends the statements it would send with no
+label, which read no document.
+
+Each of those two statements reads at most `knowledge_source_held_max_rows_to_read` rows.
+`loom.documents` is partitioned by month, so each held address costs a granule of it in
+every partition, up to the namespace's documents. Past the budget the list is refused
+(422 `SCOPE_TOO_LARGE`, `reason` `held_list_too_large`) and `held_now` is null, rather
+than either answer from part of the rows.
 
 Each of these reads takes that scope, and holds the store figures back by it and the org
 (`documents.judged_scope`), before its first read of the held rows: a release or a purge
 reads a hidden document's held row by its id and then judges it, and the list's page and
 the count read past a hidden document's held rows and its row to leave them out. So neither
 `Server-Timing` nor the ledger row carries a statement count, rows or bytes read that tell
-such a row from none. Two channels still grow with the reads a hidden row adds: the
-request's time (`app` and `handler` in `Server-Timing`, `latency_ms` on the ledger row)
-and the ledger row's `out_ch_share_wait_ms` and `out_ch_share_peak`.
+such a row from none. Three channels still depend on the reads a hidden row adds: the
+request's time (`app` and `handler` in `Server-Timing`, `latency_ms` on the ledger row),
+the ledger row's `out_ch_share_wait_ms` and `out_ch_share_peak`, and whether the list's
+page or the count passes its rows budget, which counts the namespace's document rows,
+hidden ones included.
 
 An evidence export (`memory.export_evidence`) reads the whole namespace, and refuses a
 request bound below it, as `memory.backlinks` does. It serves a typed link or a chunk only

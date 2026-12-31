@@ -15,8 +15,11 @@ from datetime import datetime
 from itertools import accumulate
 from typing import Any, Final
 
+from clickhouse_connect.driver.exceptions import DatabaseError
+
 from server.core import ch_params, label_scope
 from server.core.ch import decision_settings, query_tag, sequential_reads
+from server.core.ch_errors import TOO_MANY_ROWS_CODE, error_code
 from server.core.ch_writes import encodable_row
 from server.core.invisible_chars import escape_invisible
 from server.core.label_scope import LabelScope
@@ -25,6 +28,7 @@ from server.core.versions import next_version
 from server.knowledge.domain.chunking import Chunk
 from server.knowledge.domain.screen import Decision, SecretSpan
 from server.memory.domain.sensitivity import mask_high
+from server.settings import settings
 
 TABLE: Final = "loom.knowledge_held_items"
 PREVIEW_CHARS: Final = 300  # not a setting: the characters a preview keeps around a placeholder
@@ -382,6 +386,36 @@ async def retire_absent(
             )
 
 
+class HeldScanTooLarge(Exception):
+    """A read of held rows that judges their documents' labels passed
+    `knowledge_source_held_max_rows_to_read`."""
+
+
+async def _read(
+    client: _CHClient, sql: str, params: dict[str, Any], *, budgeted: bool
+) -> list[dict[str, Any]]:
+    """The rows of `sql`. A `budgeted` statement, one that carries a label term, reads at
+    most `knowledge_source_held_max_rows_to_read` rows and raises `HeldScanTooLarge`
+    past them, so it never answers from part of its rows. The term reads a granule of
+    `loom.documents` for each held address in every month partition, up to the
+    namespace's documents, and the count runs on every source list."""
+    if not budgeted:
+        return await client.query_all(sql, params=params)
+    try:
+        return await client.query_all(
+            sql,
+            params=params,
+            settings={
+                "max_rows_to_read": settings.knowledge_source_held_max_rows_to_read,
+                "read_overflow_mode": "throw",
+            },
+        )
+    except DatabaseError as e:
+        if error_code(e) == TOO_MANY_ROWS_CODE:
+            raise HeldScanTooLarge from e
+        raise
+
+
 async def listed(
     org: str,
     namespace: str,
@@ -395,7 +429,8 @@ async def listed(
     """Up to `limit` held rows of the source's documents in key order after `after`, a
     (source_uri, match_hmac) position, less the rows of a document the request's `scope`
     of the namespace hides (`_label_admitted_term`): what the held list shows of each,
-    never the sealed value."""
+    never the sealed value. Raises `HeldScanTooLarge` where that term's statement would
+    read more than `knowledge_source_held_max_rows_to_read` rows."""
     client = ch or _default_client()
     params: dict[str, Any] = {
         "org": org,
@@ -412,14 +447,16 @@ async def listed(
         "source_name = {name:String} AND source_uri >= {after_uri:String}",
     )
     with query_tag("knowledge.held.list"):
-        rows = await client.query_all(
+        rows = await _read(
+            client,
             "SELECT item_id, source_uri, match_hmac, kind, revision, chunk_idx, preview, held_at "
             f"FROM {TABLE} FINAL "
             "WHERE org = {org:String} AND namespace = {ns:String} AND source_name = {name:String} "
             "AND state = 'held' AND removed = 0 "
             "AND (source_uri, match_hmac) > ({after_uri:String}, {after_key:String})"
             f"{admitted} ORDER BY source_uri, match_hmac LIMIT {{limit:UInt32}}",
-            params=params,
+            params,
+            budgeted=bool(admitted),
         )
     return [dict(r) for r in rows]
 
@@ -543,7 +580,8 @@ async def held_counts(
     """{source_name: held rows, at most `cap`} of the sources whose documents hold a held
     value, less the rows of a document the request's `scope` of the namespace hides
     (`_label_admitted_term`); one grouped statement for each list of names a parameter
-    carries."""
+    carries. Raises `HeldScanTooLarge` where that term's statement would read more than
+    `knowledge_source_held_max_rows_to_read` rows."""
     client = ch or _default_client()
     out: dict[str, int] = {}
     for part in ch_params.chunks(sorted(set(source_names))):
@@ -558,12 +596,14 @@ async def held_counts(
             scope, namespace, params, "source_name IN {names:Array(String)}"
         )
         with query_tag("knowledge.held.count"):
-            rows = await client.query_all(
+            rows = await _read(
+                client,
                 f"SELECT source_name, least(count(), {{cap:UInt32}}) AS n FROM {TABLE} FINAL "
                 "WHERE org = {org:String} AND namespace = {ns:String} "
                 "AND source_name IN {names:Array(String)} AND state = 'held' AND removed = 0"
                 f"{admitted} GROUP BY source_name LIMIT {{limit:UInt32}}",
-                params=params,
+                params,
+                budgeted=bool(admitted),
             )
         out |= {str(r["source_name"]): int(r["n"]) for r in rows}
     return out

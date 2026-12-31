@@ -407,14 +407,14 @@ async def _list_watermark(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _held_rows(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """A page of a source's held list, at its start and after a position, and the held
-    values' count, each keeping a held row by its document's newest row under a scope
-    that leaves rows of the namespace out (`held_items._label_admitted_term`)."""
+    """A page of a source's held list and the held values' count, each keeping a held row
+    by its document's newest row under a scope that leaves rows of the namespace out
+    (`held_items._label_admitted_term`). A page's position is a parameter, so a page after
+    one renders the same statement."""
     from server.knowledge.store import held_items
 
     scope = label_for((NS,))
-    for after in (("", ""), ("kb://handbook/a.md", "k")):
-        await held_items.listed(ORG, NS, "handbook", after, limit=201, scope=scope, ch=ch)
+    await held_items.listed(ORG, NS, "handbook", ("", ""), limit=201, scope=scope, ch=ch)
     await held_items.held_counts(ORG, NS, ["handbook", "wiki"], cap=201, scope=scope, ch=ch)
 
 

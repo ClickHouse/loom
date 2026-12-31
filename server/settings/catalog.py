@@ -5136,6 +5136,12 @@ class KnowledgeSettings(BaseModel):
     knowledge_source_reads_as_count_max_rows_to_read: Annotated[int, LIVE] = Field(
         default=5_000_000, ge=1
     )
+    # Rows one statement of a source's held list, or of the held values' count of
+    # knowledge.source.list, may read where the caller's labels hide documents of the
+    # namespace; past it the list is refused (422 held_list_too_large), held_now is null.
+    knowledge_source_held_max_rows_to_read: Annotated[int, LIVE] = Field(
+        default=5_000_000, ge=100_000
+    )
 
     # Phrases a source or item description on a source card may not contain,
     # comma-separated and matched case-insensitively; `<op>` and `<tool>` stand for an

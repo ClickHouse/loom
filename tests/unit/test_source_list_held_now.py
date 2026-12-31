@@ -1,7 +1,7 @@
 """`knowledge.source.list` answers each namespace source's held values in `held_now`, from
 one grouped count for the list, capped one past a held list's page; a mirrored source gets
-null, since its held list leaves out what a reader may not read, and a failed count leaves
-every one null without failing the list."""
+null, since its held list leaves out what a reader may not read, and a failed count, or a
+caller's label scope that fails to load, leaves every one null without failing the list."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ import pytest
 
 from server.core.label_scope import LabelScope
 from server.knowledge.app import sources
+from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import held_items
 from server.observability import degradations
 from tests.unit.held_items_world import mirrored, source
@@ -83,6 +84,26 @@ async def test_a_failed_count_leaves_held_now_null_and_is_noted(
     await sources._count_held("acme", "docs", [source(), mirrored()], entries)  # type: ignore[arg-type]
     assert [e.sync.held_now for e in entries] == [None, None]
     assert any("held_counts_unread" in n for n in degradations.current())
+
+
+async def test_a_scope_that_fails_to_load_leaves_held_now_null_and_sends_no_count(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the count falls back to another scope on a load error, which would count
+    the values of documents the caller's labels hide: no count statement is sent."""
+
+    async def judged_scope(*_: Any, **__: Any) -> LabelScope:
+        raise ConnectionError("labels unread")
+
+    client = Client([{"source_name": "wiki", "n": 3}])
+    monkeypatch.setattr(documents_repo, "judged_scope", judged_scope)
+    monkeypatch.setattr(held_items, "_default_client", lambda: client)
+    entries = [_Entry()]
+    degradations.begin()
+    await sources._count_held("acme", "docs", [source()], entries)  # type: ignore[arg-type]
+    assert entries[0].sync.held_now is None
+    assert degradations.current() == ["knowledge.source.list: held_counts_unread (ConnectionError)"]
+    assert client.statements == []
 
 
 class _Sync:
