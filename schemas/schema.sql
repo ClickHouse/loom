@@ -134,6 +134,7 @@ CREATE TABLE IF NOT EXISTS loom.agent_events
     `tool_call_id` String DEFAULT '',
     `operation` LowCardinality(String),
     `request_id` String,
+    `call_tag` UUID,
     `trace_id` String DEFAULT '',
     `latency_ms` UInt32,
     `input_tokens` UInt32 DEFAULT 0,
@@ -205,6 +206,7 @@ CREATE TABLE IF NOT EXISTS loom.agent_events_private
     `tool_call_id` String DEFAULT '',
     `operation` LowCardinality(String),
     `request_id` String,
+    `call_tag` UUID,
     `trace_id` String DEFAULT '',
     `latency_ms` UInt32,
     `input_tokens` UInt32 DEFAULT 0,
@@ -2261,6 +2263,7 @@ CREATE TABLE IF NOT EXISTS loom.content_batch_logs
 (
     `org_id` UInt64,
     `ns_id` UInt64,
+    `org` LowCardinality(String) DEFAULT '',
     `writer_bucket` UInt16,
     `head_version` UInt64,
     `kind` Enum8('batch' = 1, 'closing' = 2),
@@ -3033,7 +3036,8 @@ CREATE TABLE IF NOT EXISTS loom.derived_facts
     `occurred_at` Nullable(DateTime) DEFAULT NULL,
     `session_id` String DEFAULT '',
     `confidence` Float32 DEFAULT 1.,
-    `created_at` DateTime DEFAULT now()
+    `created_at` DateTime DEFAULT now(),
+    `content_sha256` String DEFAULT ''
 )
 ENGINE = MergeTree
 PARTITION BY toYYYYMM(created_at)
@@ -5867,7 +5871,8 @@ CREATE TABLE IF NOT EXISTS loom.memory
     INDEX label_set_bloom label_set_id TYPE bloom_filter(0.01) GRANULARITY 4,
     INDEX actor_subject_bloom lowerUTF8(replaceRegexpOne(actor, '^(human:(user:)?|process:)', '')) TYPE bloom_filter(0.01) GRANULARITY 4,
     INDEX updated_at_minmax updated_at TYPE minmax GRANULARITY 1,
-    INDEX reserved_namespace_minmax match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived|_org)$') TYPE minmax GRANULARITY 1
+    INDEX reserved_namespace_minmax match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived|_org)$') TYPE minmax GRANULARITY 1,
+    INDEX memory_key_bloom memory_key TYPE bloom_filter(0.001) GRANULARITY 4
 )
 ENGINE = ReplacingMergeTree(version)
 PARTITION BY toYYYYMM(created_at)
@@ -9157,6 +9162,21 @@ CREATE TABLE IF NOT EXISTS loom.sso_links
             org,
             namespace,
             email
+    ),
+    PROJECTION by_org
+    (
+        SELECT
+            org,
+            namespace,
+            email,
+            linked,
+            version,
+            hosted_domain,
+            issuer
+        ORDER BY
+            org,
+            namespace,
+            email
     )
 )
 ENGINE = ReplacingMergeTree(version)
@@ -9561,7 +9581,8 @@ CREATE TABLE IF NOT EXISTS loom.worker_status
     `resume_cursor` String DEFAULT '',
     `partial_failures` UInt32 DEFAULT 0,
     `detail` String DEFAULT '',
-    `version` UInt64
+    `version` UInt64,
+    `next_wait_s` Float32 DEFAULT if((status = 'cancelled') AND (trigger != 'rerun'), 0, interval_s)
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (worker, instance_label, pass_started)

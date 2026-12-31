@@ -4207,6 +4207,12 @@ def test_activity_sections_are_required_and_history_is_independent(
     assert bundle.rows("review_tasks") == 0
 
 
+def test_activity_exports_only_tasks_without_item_or_reader_restrictions() -> None:
+    from server.cli import instance_activity as activity
+
+    assert "AND item_set_id = 0 AND empty(kept_person) AND empty(readers)" in activity._TODOS
+
+
 def test_saved_activity_requires_a_mapped_user() -> None:
     from server.cli import instance_activity as activity
 

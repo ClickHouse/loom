@@ -10,6 +10,7 @@ import sys
 import pytest
 
 from server.core import deployment_config as dc
+from server.core import readiness
 from server.core.ch import CHClient
 from server.insights.app import provider_runtime
 from server.observability.problems import HealthState, collect_problems
@@ -32,6 +33,8 @@ async def test_publishing_an_embedding_change_restores_readiness_and_the_workers
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     name = f"itest_embedding_{secrets.token_hex(8)}"
+    # Earlier in-process servers leave the process draining at lifespan exit.
+    monkeypatch.setattr(readiness, "_draining", False)
     monkeypatch.setattr(dc, "ROW_NAME", name)
     monkeypatch.setattr(dc, "STATE", dc.STATE.copy())
     monkeypatch.setattr(provider_runtime, "_environment_settings", None)

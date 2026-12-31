@@ -18,6 +18,9 @@ from server.memory.store.rows import identity_key
 from server.memory.store.write_fence import lease_name
 from tests.unit.test_memory_verify import _row
 
+# The input of a memory.set that revises no row (`MemorySetInput._revises`).
+_UNREVISED = SimpleNamespace(_revises=None)
+
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
@@ -58,14 +61,20 @@ async def test_contended_value_write_publishes_no_embedding(
         if operation == "set":
             await set_commit._insert_row_and_vector(
                 SimpleNamespace(
-                    memory_row=memory, head=None, existing=None, embedder=SimpleNamespace(dim=4)
+                    input=_UNREVISED,
+                    memory_row=memory,
+                    head=None,
+                    existing=None,
+                    embedder=SimpleNamespace(dim=4),
                 ),
                 ch,
                 embedding,
             )
         elif operation == "set_high":
             await set_commit._land_plain_row(
-                SimpleNamespace(memory_row=memory, head=None, existing=None, inserted=False),
+                SimpleNamespace(
+                    input=_UNREVISED, memory_row=memory, head=None, existing=None, inserted=False
+                ),
                 ch,
                 high=True,
             )
@@ -208,7 +217,9 @@ async def test_high_write_cancelled_during_holder_release_still_fences_search(
     ch = CH()
     call = (
         set_commit._land_plain_row(
-            SimpleNamespace(memory_row=memory, head=source, existing=source), ch, high=True
+            SimpleNamespace(input=_UNREVISED, memory_row=memory, head=source, existing=source),
+            ch,
+            high=True,
         )
         if operation == "set"
         else bulk_set._land_batch(
@@ -257,7 +268,9 @@ async def test_cancelled_high_send_fences_and_preserves_the_cancellation(monkeyp
     with pytest.raises(asyncio.CancelledError) as caught:
         if operation == "set":
             await set_commit._land_plain_row(
-                SimpleNamespace(memory_row=memory, head=None, existing=None, inserted=False),
+                SimpleNamespace(
+                    input=_UNREVISED, memory_row=memory, head=None, existing=None, inserted=False
+                ),
                 ch,
                 high=True,
             )

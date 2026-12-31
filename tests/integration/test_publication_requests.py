@@ -484,7 +484,8 @@ async def test_a_holders_review_of_a_requested_decision_answers_as_missing(
     confirm and l's correction with a wrong hash answer as for an id nobody holds, with no
     hash of the decision, and record no review."""
     d = requesting
-    memory_id = await _kept_at_home(d, "home-decision", memory_type="decision")
+    memory_id = await _kept_at_home(d, "home-decision")
+    await d.writes.seed_labelled_decision("home-decision", HOME)
     opened = await d.request(memory_id, ENG, who="xh")
     assert opened.status_code == 200 and opened.json()["requested"] is True, opened.text
     got = await d.read("ld", memory_id)

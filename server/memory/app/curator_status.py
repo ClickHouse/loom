@@ -30,12 +30,12 @@ opinion. The `budget`
 section gives the namespace's daily cost cap and the curator's share of it. The
 `stewardship` section counts the items under stewardship by state, as
 `stewardship.list` does, and names the inbox of the weekly reminder with the newest
-reminder posted there. The `drafts` section lists the drafted answers that wait
-for review, each with the question it answers and the passage it quotes
-(`curator_draft_status`). Under the Postgres memory authority the reads start once
-ClickHouse holds every revision the namespace committed
-(`pg_validation.published_reads`); past that wait, or with Postgres down, the call
-answers that 503. No model is called and nothing is written. A process
+reminder posted there. The `drafts` section counts the drafted answers that wait for
+review and lists those whose cited document the request's label condition keeps, each
+with the question it answers and the passage it quotes (`curator_draft_status`). Under
+the Postgres memory authority the reads start once ClickHouse holds every revision the
+namespace committed (`pg_validation.published_reads`); past that wait, or with Postgres
+down, the call answers that 503. No model is called and nothing is written. A process
 computes `CALLS_AT_ONCE` calls at once, one of an org under a tenant reserve, so the
 calls together hold a part of its ClickHouse pool and a call past them waits its turn.
 The transport admits a namespace admin with a whole-namespace read scope before any read

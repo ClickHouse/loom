@@ -1777,6 +1777,38 @@ describe("Assistant: the worklist card", () => {
     expect(await axeViolations(card)).toEqual([]);
   });
 
+  // Fails if a stale-evidence entry omits the namespace prefix or the published revision,
+  // which would fail to open the skill or open a newer draft in its place.
+  it("opens a stale published skill at its published revision", async () => {
+    const navigate = vi.fn();
+    useStore.setState({ navigate });
+    const card = await openWorklist({
+      ...WORKLIST,
+      kinds: [
+        ...WORKLIST.kinds,
+        kind("skill_evidence_changed", 1, { settle_op: "skill.save", listing_role: "writer" }),
+      ],
+      entries: [
+        entry({
+          kind: "skill_evidence_changed",
+          target_kind: "skill",
+          target_key: "deploy-notes",
+          agent: "-",
+          ref: "",
+          revision: 2,
+          state: "published",
+          label: "deploy-notes",
+        }),
+      ],
+    });
+    const [row] = rowsOf(card, "Stale skill evidence");
+    await userEvent.click(within(row).getByRole("button", { name: "Open deploy-notes to review changed evidence" }));
+    expect(navigate).toHaveBeenLastCalledWith("skills", {
+      query: { skill: "team-alerts/deploy-notes", revision: "2" },
+    });
+    expect(await axeViolations(card)).toEqual([]);
+  });
+
   // Fails if a document draft opens anywhere but its review over its document in the Library.
   it("opens a document draft in the Library's review", async () => {
     const navigate = vi.fn();
@@ -2170,7 +2202,7 @@ describe("Assistant: the worklist card", () => {
         ref,
         revision: 2,
         state,
-        label: "tickets: error_codes v2: 73 more correct labels to promote",
+        label: "tickets: error_codes v2: undecided; label samples to decide it",
       });
     const card = await openWorklist({
       ...WORKLIST,
@@ -2178,11 +2210,11 @@ describe("Assistant: the worklist card", () => {
         ...WORKLIST.kinds,
         kind("extractor_audit_due", 2, { settle_op: "knowledge.links.audit", listing_role: "admin" }),
       ],
-      entries: [due("tickets/error_codes@2", "too_few_labels"), due("tickets", "below_floor")],
+      entries: [due("tickets/error_codes@2", "undecided"), due("tickets", "below_floor")],
     });
     const [first, odd] = rowsOf(card, "Extractor audits");
-    expect(first).toHaveTextContent("tickets: error_codes v2: 73 more correct labels to promote");
-    expect(first).toHaveTextContent("Too few labels · waiting since");
+    expect(first).toHaveTextContent("tickets: error_codes v2: undecided; label samples to decide it");
+    expect(first).toHaveTextContent("Undecided · waiting since");
     await userEvent.click(
       within(first).getByRole("button", { name: "Audit error_codes of tickets in the Review queue" }),
     );

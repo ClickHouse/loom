@@ -84,6 +84,8 @@ _PROFILE_TABLES = (
     *SHARED,
     # the memory index state a purge request writes
     ddl("memory_vector_state"),
+    # the facts a redaction counts at the key
+    ddl("derived_facts"),
 )
 
 

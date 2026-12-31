@@ -14,7 +14,7 @@ gets only what is left of that budget, so queueing never stretches the reply pas
 (`fanout_timeout_ms`, `budget_left`). Every namespace is authorized before anything
 runs, because the transport bound only `namespace`: one unreadable namespace refuses
 the whole request; nothing is silently dropped. A repository group's members arrive
-authorized (`groups.scope_of`, on the caller's own grants), up to 16 of them. Each
+authorized (`groups.scope_of`, on the caller's own grants), up to 64 of them. Each
 namespace authorized here counts as one the reply serves from (`request_work.note_served`),
 whatever its search finds: the run's record of its reads names every namespace the answer
 speaks of.

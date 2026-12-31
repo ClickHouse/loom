@@ -1263,7 +1263,12 @@ class ClickHouseSettings(BaseModel):
     # A ClickHouse of more than one replica sets it to the cluster that holds
     # `loom.chunk_vectors`: under a name the server does not know the gate checks only the
     # server each read reaches, and a cluster with a replica that does not answer leaves
-    # every graph cold.
+    # every graph cold. A failed knowledge write waits for its unanswered sends on every
+    # replica of this cluster, and on self-hosted ReplicatedMergeTree reads whether its
+    # document landed on each of them. On a replicated or Shared ClickHouse the write keeps
+    # its chunks, with a warning, when this is '' or a name the server does not know, a
+    # cluster of more than one shard, or on ReplicatedMergeTree one that lists fewer
+    # replicas than Loom's tables have (`default` on ClickHouse Cloud lists every replica).
     ch_cluster: Annotated[str, Field(pattern=r"^[A-Za-z0-9_.-]*$")] = "default"
     # Connect over HTTPS. Unset infers TLS from the port (8443 on, anything else off).
     ch_secure: bool | None = None
@@ -1271,7 +1276,7 @@ class ClickHouseSettings(BaseModel):
     # When unset, follow the `_migrations` engine or use the original DDL on a fresh install.
     ch_replicated_mergetree: bool | None = None
     # Append `sql:<shape12> <first 200 chars>` of each statement to its
-    # `log_comment` ("<op> <request_id>"), so query_log rows group by shape.
+    # `log_comment` ("<op> <request_id> <call tag>"), so query_log rows group by shape.
     # A statement that carries a secret, or one run as the analyst, gets its
     # shape alone. Off by default: readers that split log_comment on spaces
     # gain tokens.
@@ -2452,7 +2457,7 @@ class CodeSettings(BaseModel):
     code_reconcile_interval_seconds: int = 3600
     # Missing and stale paths ingested per run, the missing ones first; also the rows a
     # retirement scan reads a page and the refused paths a pass retires, with reconciliation
-    # on or off.
+    # on or off, and the orphan and oversize paths a scan retires.
     code_reconcile_heal_per_pass: int = 200
     # Max distinct chunk commits a run compares; past it the stale set is a floor
     # (`truncated`).
@@ -3494,9 +3499,9 @@ DERIVED_PATH_CEILING: Final = 4
 @dataclass(frozen=True)
 class ProbeTable:
     """`content_probe_table` as read: the lists a lone slice probes by its list count, the
-    slope its probes grow at past those counts, the factor on them by the caller's readable
-    share and by the slices in scope, and the coarse lists each slice probes
-    (docs/architecture/content-shards.md#the-vector-leg)."""
+    slope its probes grow at past the last of those counts, the factor on them by the
+    caller's readable share and by the slices in scope, and the coarse lists each slice
+    probes (docs/architecture/content-shards.md#the-vector-leg)."""
 
     lists: tuple[tuple[float, float], ...]
     slope: float
@@ -4046,8 +4051,10 @@ class KnowledgeSettings(BaseModel):
     # Chunks a content shard holds: an org whose chunks pass a tenth of them while it has
     # chunks on pooled shards is reported for dedicated shards by `loom content status`,
     # and by `loom doctor` while it has none
-    # (docs/architecture/content-directory.md#dedicated-shards). The default is an
-    # estimate, not yet measured on a shard.
+    # (docs/architecture/content-directory.md#dedicated-shards), and a namespace that holds
+    # more of them on one shard is reported by both to spread over shards
+    # (docs/architecture/content-shards.md#a-namespace-larger-than-a-shard). The default is
+    # an estimate, not yet measured on a shard.
     content_shard_chunks: Annotated[int, LIVE] = Field(default=1_000_000_000, ge=10)
     # Content namespaces of the cell that change embedding model at once
     # (docs/architecture/content-shards.md#a-change-of-model): each holds both models'
@@ -4192,6 +4199,11 @@ class KnowledgeSettings(BaseModel):
     # copy holds the hash of each target row of its range in memory, about 16 bytes a row.
     # Read at each range; the default is an estimate.
     content_move_postings_rows: Annotated[int, LIVE] = Field(default=20_000_000, ge=1)
+    # The `term_df` rows, one a (term, level), a split reads at once from its target at the
+    # flip and inserts negated on its source, so the source's counts leave out the buckets
+    # it moved (docs/architecture/content-shards.md#a-namespace-larger-than-a-shard). Read
+    # at each page; the default is an estimate.
+    content_move_term_df_rows: Annotated[int, LIVE] = Field(default=100_000, ge=1)
     # The deadline of each statement of a content namespace's move: a range's copy or check,
     # the read of where a postings range ends, a whole table's copy. Read at each statement;
     # the default is an estimate.
@@ -4233,10 +4245,11 @@ class KnowledgeSettings(BaseModel):
     content_cutover_page_members: Annotated[int, LIVE] = Field(default=10_000, ge=1, le=100_000)
     # JSON: the IVF lists a search probes in a slice
     # (docs/architecture/content-shards.md#the-vector-leg). `lists`: [lists, probes] for a
-    # lone slice read whole, interpolated in log space and grown at `slope` past its ends;
-    # `shares` and `slices`: [x, factor] on them by the caller's readable share and by the
-    # slices in scope, held at their ends; `coarse`: the coarse lists probed. Measured at
-    # shares down to 0.1; the factors below it are estimates.
+    # lone slice read whole, interpolated in log space, held at the first point's probes
+    # below it and grown at `slope` past the last; `shares` and `slices`: [x, factor] on
+    # them by the caller's readable share and by the slices in scope, held at their ends;
+    # `coarse`: the coarse lists probed. Measured at shares down to 0.1; the factors below
+    # it are estimates.
     content_probe_table: Annotated[str, ProbeTableMap, LIVE] = (
         '{"lists": [[64, 21], [128, 31], [256, 53], [512, 85], [1023, 123]], "slope": 0.75, '
         '"shares": [[1, 1.0], [0.3, 1.08], [0.1, 1.26], [0.01, 1.7], [0.001, 4.0]], '
@@ -4896,8 +4909,11 @@ class KnowledgeSettings(BaseModel):
     )
     # A page of a mirrored Drive source's permission feed in a content namespace gives each
     # corpus the source reads (each shared drive item's, and the account's own for its other
-    # items) an even share of this many changes, at least 1, and reads it up to the request
-    # that passes the share: at most the share and one request's 1,000 from each corpus.
+    # items) an even share of this many changes, at least 1. Each request asks for one more
+    # than the share, at most 1,000, so a corpus gives at most twice its share and one more.
+    # A drain whose first page's own list reads do not fit its time halves the feed's page
+    # size, down to one change for each corpus, and one that applies pages with none cut
+    # doubles it back toward this.
     knowledge_source_feed_changes_per_page: Annotated[int, LIVE] = Field(default=1000, ge=10)
     # Most seconds a source assigned to a worker with mirrored access may trust a copy's
     # access list after the worker read it. A larger permission_lag_bound_s is refused,
@@ -7251,8 +7267,8 @@ class MemorySearchSettings(BaseModel):
     # Smallest window share verbatim chunks keep when the pool has them.
     # 0.0 = off.
     memory_search_chunk_min_share: Annotated[float, LIVE] = 0.0
-    # Which cosine the abstain gate reads: "first" = the fused rank-1 row,
-    # "window" = the best cosine among returned rows.
+    # The abstain gate reads the first cosine in fused order ("first") or the highest
+    # cosine ("window"). With no cosine, both use the first row's score.
     memory_search_abstain_top_sim_scope: Annotated[str, LIVE] = "first"
     # Vector rows a namespace holds past which a bm25_hybrid search that reads it whole
     # takes its fact rows codes first, where that table's fact reads are codes first; 0 = off.
@@ -7505,6 +7521,8 @@ class ModelSettings(BaseModel):
     # reason is in memory_ask_synth_mid_routes go mid; an empty, uncited or hedging
     # mid answer escalates to strong once.
     memory_ask_mid_model: str = ""
+    # Model for extracting facts from messages. "" uses llm_model.
+    memory_extract_model: str = ""
     # The durability check on a coding capture: one batched call per capture per
     # listed model (CSV) judges each fact durable or not, folds same-claim
     # paraphrases and replaced states, and names the facts a stored memory already
@@ -12986,8 +13004,8 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # "period": the two blocks and the counts pass of memory.changes over the whole
     # window, held to that op's budget.
     "namespace.history_coverage": {"period": 1500},
-    # "mail": the request read its admins' mail limits and sent any email they allowed, a
-    # mail server's round trip. grants.invite's figure, not a measured p99.
+    # "mail": the request read its admins' addresses and mail limits and sent any email they
+    # allowed, a mail server's round trip. grants.invite's figure, not a measured p99.
     "namespace.join": {"mail": 3000},
     # "mail": the call mailed the owner claim to `owner_email`, a mail server's round trip.
     # grants.invite's figure, not a measured p99.

@@ -1,21 +1,25 @@
 """A copy rule's run with nobody signed in.
 
 A rule's owner consents to a schedule for one revision. `run_unattended` makes one run
-of such a rule on that consent: it reads the source as a member with the owner's grants
-reads it and writes each new match as a proposal under the owner's name, for another
-administrator of the destination to decide. What asked for the run, a service account
-or the schedule, is named on the audit rows and is no authority for it: the run copies
-what the rule selects at the consented revision and nothing a caller names.
+of such a rule on that consent: it reads the source as the owner reads it now, in the
+owner's label scope (`copy_rule_standing.owner_scope`), and writes each new match as a
+proposal under the owner's name, for another administrator of the destination to decide.
+What asked for the run, a service account or the schedule, is named on the audit rows
+and is no authority for it: the run copies what the rule selects at the consented
+revision and nothing a caller names.
 
-The function reads no token. A requested run reads the request's label scope, of the
-source for its candidates and of the destination for the copies it answers, and names and
-counts every proposal it wrote whatever the requester reads; a scheduled run has no
-request and reads the plain filter. Whoever asks, the bound counts every undecided copy
-of the rule, and the run record counts the undecided copies and the proposals written that
-every reader reads, a proposal written over one of those once. What is left of the
-owner's authority is checked at every run (`copy_rule_standing.standing`), and a run that
-is not allowed is recorded and proposes nothing. Each run that was made leaves one row in
-`loom.memory_copy_rule_runs`, written under the rule's run claim when the run ends.
+The function reads no token. A requested run also reads the request's label scope, of
+the source for its candidates and of the destination for the copies it answers. It names
+and counts every proposal it wrote to a requester who reads the source, whatever that
+requester reads, and to any other requester only those every reader of the destination
+reads; a scheduled run has no request and reads the owner's label scope alone. Whoever
+asks, the bound counts every undecided copy of the rule, and the run record counts the
+undecided copies and the proposals written that every reader reads, a proposal written
+over one of those once. What is left of the owner's authority is checked at every run
+(`copy_rule_standing.standing`), and a run that is not allowed, or whose owner's reads
+of the source cannot be checked, is recorded and proposes nothing. Each run that was
+made leaves one row in `loom.memory_copy_rule_runs`, written under the rule's run claim
+when the run ends.
 
 The transport writes a requested run's `memory.copy_rule.run` audit row when the
 request ends, with what the request was told of the destination. No request ends a
@@ -30,6 +34,7 @@ import time
 from datetime import datetime
 from typing import Any, Literal, NamedTuple
 
+from server.auth.namespace_labels import LabelStateUnavailable
 from server.core import leases
 from server.core.ch import get_client
 from server.core.errors import ValidationError
@@ -37,7 +42,7 @@ from server.core.principals import actor_for
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_copy_rules import MemoryCopyRuleRunOutput
 from server.memory.app import copy_rules
-from server.memory.app.copy_rule_standing import standing
+from server.memory.app.copy_rule_standing import owner_scope, owner_standing
 from server.memory.domain.copy_rules import (
     RUN_EVENT,
     UNATTENDED_TRIGGERS,
@@ -151,30 +156,34 @@ async def run_unattended(
 async def _made(
     stored: dict[str, Any], *, trigger: str, requester: str, now: datetime
 ) -> tuple[copy_rules.Evaluated, str, str]:
-    """One run of `stored`, a rule whose schedule is live: its answer (`Evaluated`), and
-    the outcome and reason to record (`RUN_REASONS`). Conditions this build cannot evaluate
-    and an owner whose standing is not `ok` end the run before a memory is read. A rule
-    that selects more than one evaluation judges is refused, and so is one that holds
-    `served_to` while read receipts are off. Any other failure of the evaluation is the
-    run's, recorded `failed` for the next run to try again: `usage_unavailable` for a
-    rule that holds `served_to`, whose candidates are read through the receipts, so the
-    run never falls back to the conditions that remain."""
+    """One run of `stored`, a rule whose schedule is live: its answer (`Evaluated`), and the
+    outcome and reason to record (`RUN_REASONS`). Conditions this build cannot evaluate and
+    an owner whose standing is not `ok` end the run before a memory is read, and so does an
+    owner's label scope of the source that cannot be checked: the run would read fewer rows
+    and record `ran`, so it fails as an unverified standing does. A run whose requester's
+    label scope of the source or whose destination's label state is unverified
+    (`LabelStateUnavailable`) fails the same way. A rule that selects more than one
+    evaluation judges is refused, and so is one that holds `served_to` while read receipts
+    are off. Any other failure of the evaluation is the run's, recorded `failed` for the
+    next run to try again: `usage_unavailable` for a rule that holds `served_to`, whose
+    candidates are read through the receipts, so the run never falls back to the conditions
+    that remain."""
     body, readable = stored_conditions(str(stored["conditions"]))
     if not readable:
         # Never the conditions this build does know: they would select more.
         return _nothing(stored), "refused", "conditions_unreadable"
-    owner = str(stored["owner"])
-    verdict = await standing(
-        str(stored["org"]),
-        owner,
-        str(stored["from_namespace"]),
-        str(stored["namespace"]),
-        stored["schedule_consented_at"],
+    org, owner, source = str(stored["org"]), str(stored["owner"]), str(stored["from_namespace"])
+    verdict, claims = await owner_standing(
+        org, owner, source, str(stored["namespace"]), stored["schedule_consented_at"]
     )
     if verdict == "unverified":
         return _nothing(stored), "failed", "standing_unverified"
     if verdict != "ok":
         return _nothing(stored), "refused", verdict
+    # What the owner reads of the source now; one that cannot be checked fails the run.
+    owner_label = await owner_scope(org, source, claims)
+    if owner_label is None or owner_label.removals_unverified:
+        return _nothing(stored), "failed", "standing_unverified"
     conditions = CopyRuleConditions.model_validate(body)
     try:
         made = await copy_rules.evaluated(
@@ -182,6 +191,7 @@ async def _made(
             conditions,
             dry_run=False,
             scope=WHOLE_NAMESPACE,
+            owner_label=owner_label,
             # The proposal names who authorized the copy, so the review that decides it
             # is never the owner's own.
             actor=actor_for(owner, is_service_account=False),
@@ -190,6 +200,16 @@ async def _made(
             now=now,
             ch=get_client(),
         )
+    except LabelStateUnavailable as e:
+        # A label scope or label state the run reads, of the source or the destination, is
+        # unverified: what the run reads could not be checked, as for an unverified standing.
+        log.warning(
+            "copy rule %s: the unattended run's label state went unread or a gate check"
+            " was unverified (%s)",
+            stored["rule_id"],
+            type(e).__name__,
+        )
+        return _nothing(stored), "failed", "standing_unverified"
     except Exception as e:  # a run that fails is recorded, so the rule is due again in an hour
         refusal = e.extra.get("reason") if isinstance(e, ValidationError) else None
         if refusal == "rule_too_wide":
