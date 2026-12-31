@@ -176,7 +176,7 @@ def _pool() -> list[CodeUnit]:
         ),
     )
     for i, unit in enumerate(pool):
-        unit.score = 1 / (i + 1)
+        unit.score = 1 / (i + 2)
     return pool
 
 
@@ -233,6 +233,8 @@ def test_only_an_unambiguous_direct_call_can_move_or_explain_a_helper(
         "Which functions call into Queue.Writer()?",
         "What are the direct calls to Queue.Writer() after a reset?",
         "What methods have a call to Queue.Writer()?",
+        "I am looking at Queue.Writer(). Which methods call it?",
+        "I call Queue.Writer(). Which code calls this method?",
         "What does Queue.Writer() return after (*Queue).Reset(q)?",
         "Where is Queue.Writer defined?",
     ],
@@ -259,10 +261,24 @@ def test_do_not_trade_a_dependency_for_the_method_that_uses_it(callback: bool) -
     assert place_forwarded(_state(), pool, _QUERY) is pool
 
 
-def test_a_first_person_call_still_sets_up_a_question() -> None:
+def test_an_unqualified_method_in_the_question_stays_on_the_page() -> None:
     pool = _pool()
-    question = "What do I get if I call the Queue.Writer() method?"
+    question = "What does Queue.Writer() return after I call Reset?"
+    assert place_forwarded(_state(), pool, question) is pool
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "What do I get if I call the Queue.Writer() method?",
+        "When does Queue.Writer() use the writer set on the child?",
+        _QUERY,
+    ],
+)
+def test_behavior_questions_keep_the_wrapper_and_its_helper(question: str) -> None:
+    pool = _pool()
     assert place_forwarded(_state(), pool, question)[2].unit_id == "lookup"
+    assert "called by" in _places(pool, query=question)[-1]["reason"]
 
 
 @pytest.mark.parametrize(

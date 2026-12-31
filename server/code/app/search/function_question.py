@@ -26,6 +26,12 @@ _TEST_REQUEST = re.compile(
 )
 
 
+def _asks_for_its_callers(text: str) -> bool:
+    # The setup can name the method while a later request uses a pronoun.
+    intent = re.sub(r"\b(?:this|that|the)\s+(?:method|function|call)\b", "it", text, flags=re.I)
+    return asks_for_named_callers(intent, "it")
+
+
 def _test_scenario(query: str) -> tuple[str, str] | None:
     """A test can supply the inputs to a later question about a method."""
     parts = re.split(r"(?<=[.?!])\s+", query.strip())
@@ -55,12 +61,7 @@ def _test_scenario(query: str) -> tuple[str, str] | None:
         or _LOOKUP.search(request)
     ):
         return None
-    # The setup names the method. A later request for its callers may
-    # refer to it by a pronoun or simply ask to list call sites.
-    intent = re.sub(
-        r"\b(?:this|that|the)\s+(?:method|function|call)\b", "it", f"{rest} {request}", flags=re.I
-    )
-    if asks_for_named_callers(intent, "it"):
+    if _asks_for_its_callers(f"{rest} {request}"):
         return None
     return request, call[1]
 
@@ -98,6 +99,8 @@ def named_function(symbols: list[str], query: str) -> int | None:
         for s in re.split(r"(?<=[.?!])\s+", question.strip())
         if s.endswith("?") or _LOOKUP.search(s)
     ]
-    if any(asks_for_named_callers(s, name) for s in requests or [query]):
+    if any(
+        asks_for_named_callers(s, name) or _asks_for_its_callers(s) for s in requests or [query]
+    ):
         return None
     return matches[0]

@@ -104,9 +104,9 @@ def place_forwarded(st: _SearchState, ranked: list[CodeUnit], query: str) -> lis
     ):
         return ranked
     owner = first.symbol.rpartition("::")[0]
-    # A method passed as a callback or used by the helper can supply the
-    # value the question asks about. Keep it on the page.
-    mentioned = set(re.findall(r"\w+", f"{wrapper}\n{body}"))
+    # Keep methods named in the question, passed as callbacks or used by
+    # the helper. A bare Go method name can also look like an English word.
+    mentioned = set(re.findall(r"\w+", f"{query}\n{wrapper}\n{body}"))
     for i in range(_FIRST_PAGE - 1, 0, -1):
         other = ranked[i]
         if (
