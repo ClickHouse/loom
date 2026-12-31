@@ -32584,7 +32584,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       both. A rollback needs no step. `tests/unit/test_worklist_scan_store_figures.py`
       checks N's side; the mixed-version gate does not check this rule.
 
-1196. **A native withhold is judged by the document its caller is served** (no migration, no
+1239. **A native withhold is judged by the document its caller is served** (no migration, no
       setting, no stored form, no wire field; `copy_freshness.kept` with a scope,
       `documents.served_tags`, `documents.judged_scope`). On N, `knowledge.get` today and at
       a past time, the passages a run at a past time was served, `knowledge.outline`, the
