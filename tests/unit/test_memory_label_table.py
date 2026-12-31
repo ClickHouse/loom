@@ -99,26 +99,30 @@ NO_TABLE: frozenset[str] = frozenset(
         "server.memory.app.conflicts:check_against_shared",
         "server.memory.store.past_time_search:shared_stored_vectors",
         "server.memory.store.past_time_search:shared_vector_leg",
-        # One condition for the memory rows and a table that names no writer, which would
-        # fail on the own-row term's column, so it is rendered for neither: the review
-        # queue's decision rows and their records (`loom.memory_records`), and the heads of
-        # the items a labelled output cites, memories and documents (`declassify.heads`).
+        # One condition for the decision rows and their records (`loom.memory_records`),
+        # which name no writer and would fail on the own-row term's column, so it is
+        # rendered for neither. No own row is left out: a set read on the reader's own rows
+        # alone carries items, and a decision's row and record carry none. A record is
+        # stored in its namespace, with no label set or the label of its writer's row there
+        # (`pg_records._WRITER_LABEL`), and a row there carries no items. A kind's or a
+        # decision's row stored apart is refused: memory.set's and memory.move's, which
+        # marks the row it writes a kind's (`move._renamed`), by `write.KIND_ROW_ITEMS_TEXT`
+        # or `KIND_ROW_LABEL_TEXT`; a revision's or a restore's of one in the shadow
+        # (`labels.refuse_kind_row_in_shadow`); and a copy's (`labels._copied_kind_row`,
+        # `KIND_COPY_APART_TEXT`). So is a decision's or a record's text drawn from items
+        # (`labels.refuse_drawn_from_items`).
         "server.memory.store.review_queue:queue_keys",
-        "server.memory.app.labelled_list:_derived",
         # The consolidation candidates are read under per-item `none` (`Rows.NONE`), which
-        # reads no set on the reader's own rows, so no table renders an own-row term.
+        # reads no row whose label carries items, the reader's own included: a summary's
+        # label carries no items (`consolidate._merged_label`), so their text would reach
+        # readers an item's list refuses.
         "server.memory.app.consolidate:candidates",
     }
 )
 
 # The entries of NO_TABLE whose statement `label_reads` does not resolve (built with a
 # call, or of a table picked by kind): each is checked by its own calls alone (`_own_calls`).
-UNRESOLVED = frozenset(
-    {
-        "server.memory.app.labelled_list:_derived",
-        "server.memory.app.consolidate:candidates",
-    }
-)
+UNRESOLVED = frozenset({"server.memory.app.consolidate:candidates"})
 
 # Helpers that render the condition for another table than their caller's read, each with
 # the reads that call it: the search legs' condition over the table their caller hands them
@@ -177,14 +181,16 @@ LISTED = NO_TABLE | {
 # another read fetched, with the table those rows are of: `memory.instructions` reads its
 # refs by the names the locate reads and judges each located head and cited memory, a
 # finding's evidence keeps the samples whose head the Postgres authority holds, a read of
-# the past judges the version that decides a key and today's Postgres heads, and the
-# upstream ladder judges each version it lists and each Postgres head beside it.
+# the past judges the version that decides a key and today's Postgres heads, the upstream
+# ladder judges each version it lists and each Postgres head beside it, and a labelled
+# output's cited memories are read by heads a store read runs (`declassify.heads`).
 HANDED: dict[str, str] = {
     "server.memory.app.finding_evidence:keys_held": "loom.memory",
     "server.memory.app.instructions_plan:read_refs": "loom.memory",
     "server.memory.app.instructions_plan:forget_unreadable": "loom.memory",
     "server.memory.app.instructions_plan:read_heads": "loom.memory",
     "server.memory.app.instructions_plan:read_moved": "loom.memory",
+    "server.memory.app.labelled_list:_memory_heads": "loom.memory",
     "server.memory.app.past_time:judge": "loom.memory_versions",
     "server.memory.store.past_time:rows_today": "loom.memory",
     "server.memory.store.upstream_reads:_ladder": "loom.memory_versions",

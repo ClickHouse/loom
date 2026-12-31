@@ -1438,9 +1438,9 @@ async def _list_by_score(
         _score_filters(where, bound, input, tag_filter, served, ids, decision_filter, label)
         return where
 
-    # `ns` stays bound for the usage fold's join, whose table holds no label column. The
-    # caller's own per-item rows, under own or of a set a collection limit refuses, are
-    # listed, as by recency.
+    # `ns` stays bound for the usage fold's join, whose table holds no label column and
+    # joins each listed row by its name, identity and memory id. The caller's own per-item
+    # rows, under own or of a set a collection limit refuses, are listed, as by recency.
     names = label_scope.namespaces_sql(label, params, table="loom.memory")
     where = where_under(label, names, params)
     # Wider pool so per-type quota trimming has rows to choose from.
@@ -1514,8 +1514,8 @@ def _score_identity(
     (`memory_repo.list_by_namespace`) applies; comparing `agent = '*'` literally would return
     0 rows for every namespace-wide caller. The fold's table has no session column, so its
     join is narrowed by the writer's predicates alone. The kept rows sit in the derived
-    shadow, whose rows the join gives no folded score (`usage_counters.folded_join`): they
-    are ordered by their own rows' counts."""
+    shadow, and each is ordered by its own memory's folded score there
+    (`usage_counters.folded_join`), never by the shared row's."""
     scope = request_scope()
     writer = user_where(scope, params)
     statement = list(writer)
