@@ -1383,7 +1383,8 @@ ends (each refreshed before the cutoff), and `tokens` the tokens they made,
 directly or through their tokens, that it ends. A subject name is an org's, so
 the revocation holds in `org` alone: the same name's account in another org keeps
 working, and a person with accounts in several orgs is revoked by one request per
-org. A token of no one org (`*`) is refused by its subject's revocation in any
+org. The account in the other org keeps its connected accounts and the tokens it made.
+A token of no one org (`*`) is refused by its subject's revocation in any
 org; an `sa:` subject's revocation and one written before revocations named their
 org hold in every org ([tokens](../architecture/security.md#tokens)). An `org`
 that is blank or holds `*` answers 422 and nothing is revoked, since it names no

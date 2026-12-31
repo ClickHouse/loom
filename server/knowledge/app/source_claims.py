@@ -21,6 +21,8 @@ from dataclasses import dataclass
 from typing import Any
 
 from server.core import audit_label, label_scope, leases, naming, request_work
+from server.core.ch import op_named
+from server.core.diagnostics import private_work
 from server.core.errors import OverloadedError
 from server.erasure.domain.scopes import ERASED, PERSON_COLUMNS
 from server.knowledge.app import copy_freshness
@@ -192,7 +194,11 @@ def _names_person(row: DocumentRow | None) -> bool:
 
 
 async def heads_under_claim(
-    org: str, namespace: str, read: Mapping[str, DocumentRow | None]
+    org: str,
+    namespace: str,
+    read: Mapping[str, DocumentRow | None],
+    *,
+    unserved: Collection[str] = (),
 ) -> Heads:
     """Each source's head, read under its claim as an own write (`own_write` of
     `documents.get_many_by_uris`), for a write that read `read` before the claim
@@ -200,7 +206,15 @@ async def heads_under_claim(
     version, without its text, and the whole row read again only for the sources whose
     version differs and for those whose row as read names a person (`_names_person`),
     so the write stores the names the source holds now. Any other source answers the row
-    the caller read. A source read whole is moved when its version is not the one read."""
+    the caller read. A source read whole is moved when its version is not the one read.
+    `unserved`: the sources whose row as read the caller's label scope does not admit,
+    each read whole as private work, under the op's name (`ch.op_named`), so the request's
+    counted statements show nothing of a row its caller cannot read: a write at an
+    address that held nothing when it read sends no such read unless a write landed there
+    since. It is decided from the row read before the claim, so two races shift one
+    counted statement: the caller's own write that replaced a hidden head since is read
+    as private work, and a hidden write landed since an empty read is read as counted
+    work."""
     # not served: a write's prior row; the write serves no text
     uris = list(read)
     versions = await documents_repo.document_heads(
@@ -212,9 +226,19 @@ async def heads_under_claim(
         if (versions[u].version if u in versions else 0) != documents_repo.version_of(read[u])
         or _names_person(read[u])
     ]
+    hidden = [u for u in whole if u in unserved]
     fresh = await documents_repo.get_many_by_uris(
-        org, namespace, whole, include_superseded=True, own_write=True
+        org,
+        namespace,
+        [u for u in whole if u not in hidden],
+        include_superseded=True,
+        own_write=True,
     )
+    if hidden:
+        with private_work(logs_after=True), op_named():
+            fresh += await documents_repo.get_many_by_uris(
+                org, namespace, hidden, include_superseded=True, own_write=True
+            )
     again = {d.source_uri: d for d in fresh}
     rows = {u: again.get(u) if u in whole else read[u] for u in uris}
     version_of = documents_repo.version_of

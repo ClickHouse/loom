@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import json
-from collections.abc import Collection, Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import nullcontext, suppress
 from dataclasses import dataclass, field, replace
 from datetime import datetime
@@ -370,6 +370,18 @@ async def note_documents(org: str, namespace: str, source_uris: list[str]) -> No
 
     kept, _ = await documents_repo.label_split(org, namespace, source_uris, own_write=True)
     _note_kept(org, kept)
+
+
+async def hidden_by_label(org: str, namespace: str, addresses: Iterable[str]) -> set[str]:
+    """The `addresses` of `namespace`, a target, whose document the request's label
+    condition leaves out, each judged as `document_heads_split` judges it: by its newest
+    row, a deleted one included, under the namespace and under its derived shadow
+    (`documents.label_split`). For text a worker drafted from a document, which stores no
+    label column: a read serves it only for an address that is not among them. An address
+    that holds no row is not among them."""
+    from server.knowledge.store import documents as documents_repo
+
+    return (await documents_repo.label_split(org, namespace, sorted(set(addresses))))[1]
 
 
 def _note_kept(org: str, kept: Mapping[str, Sequence[dict[str, Any]]]) -> None:
@@ -798,23 +810,25 @@ async def _ordinary_rows(
             input.org, addresses, include_superseded=input.include_superseded
         )
         return list_living.in_order(at, addresses), cursor
-    rows = await documents_repo.list_with_chunk_counts(
-        input.org,
-        namespaces,
-        include_superseded=input.include_superseded,
-        tag_filter=list_tag_filter(input.tags, every=input.tags_every),
-        tags_none=input.tags_none,
-        dated=date_range(input.since, input.until),
-        uri_prefixes=list(input.uri_prefix) if input.uri_prefix else None,
-        uri_contains=input.uri_contains,
-        order=input.order,
-        cursor=request.cursor,
-        limit=input.limit + 1,
-        exclude_replaced=input.exclude_replaced,
-        exclude=await selection.exclude(input.org, namespaces, withheld.sql),
-        property_equals=input.property_equals,
-        hidden=list_living.hidden_filters(input),
-    )
+    exclude = await selection.exclude(input.org, namespaces, withheld.sql)
+    with list_living.stale_shaped() if selection.stale else nullcontext():
+        rows = await documents_repo.list_with_chunk_counts(
+            input.org,
+            namespaces,
+            include_superseded=input.include_superseded,
+            tag_filter=list_tag_filter(input.tags, every=input.tags_every),
+            tags_none=input.tags_none,
+            dated=date_range(input.since, input.until),
+            uri_prefixes=list(input.uri_prefix) if input.uri_prefix else None,
+            uri_contains=input.uri_contains,
+            order=input.order,
+            cursor=request.cursor,
+            limit=input.limit + 1,
+            exclude_replaced=input.exclude_replaced,
+            exclude=exclude,
+            property_equals=input.property_equals,
+            hidden=list_living.hidden_filters(input),
+        )
     return rows, None
 
 
@@ -2197,6 +2211,31 @@ async def ordinary_row(input: KnowledgeGetInput) -> DocumentRow | None:
     """The row `ordinary_read` serves, without building its answer: for a caller that
     compares the row with an earlier read."""
     return await _ordinary_get_row(input)
+
+
+async def stored_apart(input: KnowledgeGetInput) -> bool:
+    """Whether the address holds a live document in the derived shadow of its namespace's
+    target: one stored under a label that names a namespace or a person, or carries items.
+    A run with no caller is served the target's document alone (`ordinary_read`), so it
+    reads such a document as none; it asks this to say why it mines nothing there. The
+    head is read without its text, and no answer serves it. An address the bound leaves
+    out (`copy_freshness.hidden`) is none here either, as `ordinary_read` reads it, and
+    its shadow is not read. False under a caller, whose read served what its labels admit
+    there and may not learn of a row they hide."""
+    from server.auth import context
+    from server.knowledge.store import documents as documents_repo
+
+    if context.current_auth() is not None:
+        return False
+    target = naming.target_of(input.namespace)
+    if naming.is_reserved_name(target):
+        return False  # a mirror or a code store has no derived shadow
+    if await copy_freshness.hidden(input.org, target, input.source_uri):
+        return False
+    found = await documents_repo.head_columns(
+        input.org, naming.shadow_of(target), [input.source_uri], (), deleted=False, own_write=True
+    )
+    return bool(found)
 
 
 async def _ordinary_get_row(input: KnowledgeGetInput) -> DocumentRow | None:

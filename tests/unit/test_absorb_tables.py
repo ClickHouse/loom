@@ -23,7 +23,7 @@ from server.core import absorbs_here, moved_away, org_registry
 from server.core.datetimes import as_aware_utc, iso_utc_ms
 from server.core.sealed_columns import STORED
 from server.identity.store.deployment_moves import MOVE_COLUMNS
-from tests.unit._absorb_client import FakeClient, opening
+from tests.unit._absorb_client import FakeClient, absorb_runner, opening
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl, migration_client
 
 
@@ -2690,12 +2690,14 @@ def test_a_first_pass_another_deployment_s_claim_refuses_leaves_no_claim(
     written, deletes its own and refuses: no absorb of d's whole source reads as begun, so
     a run of some of its orgs is not sent to it. Once d2's absorb landed it names nothing
     here, and the pass claims and records its orgs, deleting the directory row a start gave
-    each: until it lands no write here finds their row (`consolidate_ch.STARTED`)."""
+    each under its lease once it read their directory and admin rows again: until it lands
+    no write here finds their row (`consolidate_ch.STARTED`)."""
     kept = KeptCH(
         tmp_path,
         ddl("move_partitions"),
         ddl("deployment_moves"),
         ddl("org_directory"),
+        ddl("org_admins"),
         "INSERT INTO loom.org_directory (org, origin, version) VALUES "
         "('acme', 'config', 1), ('sandbox', 'config', 1), ('hooli', 'config', 1)",
         "INSERT INTO loom.move_partitions (move_id, table_name, partition_id, source_parts) "
@@ -2725,8 +2727,12 @@ def test_a_first_pass_another_deployment_s_claim_refuses_leaves_no_claim(
             )
         ]
 
-    with pytest.raises(instance_absorb.AbsorbRefused, match="names sandbox from deployment d2"):
+    with (
+        absorb_runner(monkeypatch, []) as runner,
+        pytest.raises(instance_absorb.AbsorbRefused, match="names sandbox from deployment d2"),
+    ):
         landing._track_orgs({}, False, lambda line: None)
+    assert runner.steps == []  # refused before the orgs' leases
     assert cc.recorded(client, "loom", "absorb:d:*") == {}
     assert cc.begun_absorbs(client, "loom", "absorb:d:") == {}
     # Refused before its checks passed: nothing deleted.
@@ -2741,7 +2747,9 @@ def test_a_first_pass_another_deployment_s_claim_refuses_leaves_no_claim(
     )
     assert absorbs_here.unlanded_in(client, "loom") == []
     lines: list[str] = []
-    landing._track_orgs({}, False, lines.append)
+    with absorb_runner(monkeypatch, []) as runner:
+        landing._track_orgs({}, False, lines.append)
+    assert runner.steps[:2] == ["take org-directory:acme", "take org-directory:sandbox"]
     assert cc.recorded_orgs(cc.recorded(client, "loom", "absorb:d:*")) == ["acme", "sandbox"]
     # The start's rows of the two orgs, and no other org's, named by the pass.
     assert directory() == [("hooli", 1)]

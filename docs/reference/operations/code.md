@@ -2350,7 +2350,7 @@ The repository groups the caller can see: those with a member the caller reads.
 
 ## `code.repo_group.set`
 
-A maintainer (admin) of every member, old and new, creates or replaces a repository group: a named set of 2 to 16 code namespaces of one org.
+A maintainer (admin) of every member, old and new, creates or replaces a repository group: a named set of 2 to 64 code namespaces of one org.
 
 `POST /v1/code.repo_group.set` · not served over MCP · role `viewer` · idempotent · audited · experimental
 

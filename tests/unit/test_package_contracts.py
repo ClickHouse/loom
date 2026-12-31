@@ -23,9 +23,10 @@ from __future__ import annotations
 
 import ast
 import os
-import subprocess
 import sys
 from pathlib import Path
+
+from tests._inner_run import run_inner
 
 ROOT = Path(__file__).resolve().parents[2]
 SERVER = ROOT / "server"
@@ -338,14 +339,10 @@ def test_the_memory_read_paths_import_first_in_a_fresh_process() -> None:
     # `attribution_settings` imports `attribution_optout` where it calls it: imported at
     # module load, it closed a cycle through the memory read paths and the namespace
     # registry, and `consolidate` imported first failed on a partially initialized module.
-    done = subprocess.run(
+    done = run_inner(
         [sys.executable, "-c", "import server.memory.app.consolidate"],
         cwd=ROOT,
         env={**os.environ, "LOOM_ENV_FILE": ""},
-        capture_output=True,
-        text=True,
-        timeout=120,
-        check=False,
     )
     assert done.returncode == 0, done.stderr[-2000:]
 
@@ -356,13 +353,9 @@ def test_the_source_profile_modules_import_first_in_a_fresh_process() -> None:
     # `source_profile` as it loads, and either module imported first would fail on a
     # partially initialized module.
     for module in ("server.knowledge.app.source_profile", "server.knowledge.app.boilerplate"):
-        done = subprocess.run(
+        done = run_inner(
             [sys.executable, "-c", f"import {module}"],
             cwd=ROOT,
             env={**os.environ, "LOOM_ENV_FILE": ""},
-            capture_output=True,
-            text=True,
-            timeout=120,
-            check=False,
         )
         assert done.returncode == 0, (module, done.stderr[-2000:])

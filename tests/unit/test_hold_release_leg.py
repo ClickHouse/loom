@@ -13,7 +13,6 @@ import itertools
 import json
 import logging
 import random
-import subprocess
 import sys
 import time
 from collections.abc import Iterator, Mapping, Sequence
@@ -45,6 +44,7 @@ from server.workers import pass_context
 from server.workers.registry import worker_spec
 from server.workers.status import public_counts_of
 from server.workers.supervisor import next_interval_seconds
+from tests._inner_run import run_inner
 from tests.unit.test_privacy_remove_heads import Unread, _head_read, _unread_heads
 
 ORG, NS = "acme", "eng"
@@ -305,7 +305,8 @@ def run_ns(
     "first", ["server.knowledge.app.legal_holds", "server.knowledge.app.hold_release"]
 )
 def test_either_module_of_the_cycle_imports_first(first: str) -> None:
-    subprocess.run([sys.executable, "-c", f"import {first}"], check=True, timeout=120)
+    done = run_inner([sys.executable, "-c", f"import {first}"])
+    assert done.returncode == 0, done.stdout + done.stderr
 
 
 def test_the_three_causes_are_registered_after_importing_the_leg_alone() -> None:
@@ -316,7 +317,8 @@ def test_the_three_causes_are_registered_after_importing_the_leg_alone() -> None
         "assert h.evaluator_for(None, 'optout') is None\n"
         "assert not hasattr(h, 'EVALUATORS')\n"
     )
-    subprocess.run([sys.executable, "-c", code], check=True, timeout=120)
+    done = run_inner([sys.executable, "-c", code])
+    assert done.returncode == 0, done.stdout + done.stderr
 
 
 def test_register_refuses_a_duplicate_and_an_unknown_cause() -> None:
@@ -2086,6 +2088,25 @@ def test_a_failure_that_stops_the_content_part_is_noted_and_does_not_mark_the_pa
     assert not ctx.behind and [what for what, *_ in ctx.failures] == ["content legal holds"]
     spec = worker_spec(source_governance.WORKER)
     assert next_interval_seconds(spec, ctx, partial=True) == spec.interval_seconds == 900
+
+
+def test_a_waits_step_that_fails_after_a_full_page_of_holds_leaves_the_pass_behind(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a failure of the waits step clears the work the holds step left, or keeps
+    the pass at a partial pass's wait: a full page of holds marks the pass behind, the
+    failure is noted, and the next pass comes at the behind interval."""
+
+    async def full_page(result: Any, stop_at: float) -> None:
+        result.holds, result.left = 100, True
+
+    async def unread(result: Any, stop_at: float) -> None:
+        raise ConnectionError("the directory is gone")
+
+    ctx = _content_part_pass(monkeypatch, holds=full_page, waits=unread)
+    assert ctx.behind and ctx.behind_despite_failures and not ctx.idle
+    assert [what for what, *_ in ctx.failures] == ["content legal holds"]
+    assert next_interval_seconds(worker_spec(source_governance.WORKER), ctx, partial=True) == 30
 
 
 def test_the_sources_leg_alone_marks_a_pass_behind(monkeypatch: pytest.MonkeyPatch) -> None:

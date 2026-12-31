@@ -1,6 +1,7 @@
 """Provisioning owns exact resources and never substitutes fake native evidence."""
 
 import json
+import os
 import subprocess
 import tempfile
 import unittest
@@ -8,6 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from examples.software_factory.harbor.build_recipe import PYTHON_IMAGE
 from examples.software_factory.harbor.provision import Provisioner
 
 
@@ -93,6 +95,103 @@ class ProvisioningContracts(unittest.TestCase):
         self.assertEqual(writes, ["_backfill", "_compile", "_backfill", "_compile"])
         self.assertEqual(provision._rpc.call_args.args[1]["compiler_snapshots"], {head: snapshot})
 
+    def seed_history(self, kind, notes, reads):
+        """Run `_prepare_group` for one group with two history slots until its read-back
+        number `reads` refuses. Returns each write's operation, namespace, credential and
+        `labels`, and the roles each token was minted with."""
+        head = "b" * 40
+        provision = Mock()
+        provision.output = self.root
+        minted = {}
+
+        def mint(org, roles, name):
+            minted[name] = roles
+            path = self.root / (name + ".token")
+            path.write_text(name)
+            return path
+
+        installer = self.root / "installer.token"
+        installer.write_text("installer")
+        provision._mint.side_effect = mint
+        provision._mint_setup.return_value = installer
+        provision._source.return_value = (head, {"src/a.py": "source"})
+        rows = {note["key"]: {"content_sha256": "sha"} for note in notes}
+        provision._gets.side_effect = [(rows, {"checked_head": head})] * (reads - 1) + [
+            RuntimeError("Reached the read-back")
+        ]
+        answers = {
+            "anchor_fingerprints": {"anchors": {}},
+            "audit": {"source_scope": {}},
+        }
+        provision._rpc.side_effect = lambda operation, body=None: answers.get(operation)
+        provision._status.return_value = {"response": {"git_head": head}, "request_id": "r"}
+        writes = []
+
+        def api(operation, body, credential, *, phase):
+            if operation.startswith("memory."):
+                writes.append((operation, body["namespace"], credential, body.get("labels")))
+            return {}
+
+        provision._api.side_effect = api
+        group = {
+            "task_id": "task",
+            "org": "org",
+            "namespace": "code",
+            "index_tier": "treesitter",
+            "producer": "tree-sitter",
+            "producer_count_fields": {},
+            "memory_slots": [
+                {"order": 2, "arm": "loom-treesitter-memory"},
+                {"order": 7, "arm": "loom-treesitter-memory"},
+            ],
+        }
+        with self.assertRaisesRegex(RuntimeError, "Reached the read-back"):
+            Provisioner._prepare_group(
+                provision,
+                "task:treesitter",
+                group,
+                {"task": {"source_roots": ["src"]}},
+                {"task": {"data": {"kind": kind, "history_events": notes}}},
+                [],
+                {"2": {"repository_tag": "repo:task"}, "7": {"repository_tag": "repo:task"}},
+                {},
+                {},
+                {"task": "source.git"},
+                {},
+                {},
+            )
+        return writes, minted
+
+    def test_history_notes_declare_outside_content_through_one_token_per_slot(self):
+        note = {"revision": "B", "operation": "set", "key": "a", "value": "v", "files": []}
+        writes, minted = self.seed_history("historical-snapshot", [note], reads=1)
+        self.assertEqual(
+            writes,
+            [
+                ("memory.set", "memory-2", "seed-code-2", []),
+                ("memory.set", "memory-7", "seed-code-7", []),
+            ],
+        )
+        self.assertEqual(minted["seed-code-2"], {"memory-2": "writer"})
+        self.assertEqual(minted["seed-code-7"], {"memory-7": "writer"})
+
+    def test_history_updates_go_through_the_slot_token(self):
+        notes = [
+            {"revision": "A", "operation": "set", "key": "a", "value": "v1", "files": []},
+            {"revision": "B", "operation": "update", "key": "a", "value": "v2", "files": []},
+        ]
+        # Revision A reads each slot back once, and revision B before its writes.
+        writes, _ = self.seed_history("authored", notes, reads=5)
+        self.assertEqual(
+            writes,
+            [
+                ("memory.set", "memory-2", "seed-code-2", []),
+                ("memory.set", "memory-7", "seed-code-7", []),
+                ("memory.update", "memory-2", "seed-code-2", None),
+                ("memory.update", "memory-7", "seed-code-7", None),
+            ],
+        )
+
     def test_namespace_installer_and_attempt_tokens_use_distinct_claim_shapes(self):
         from examples.software_factory.harbor.native_setup import external
 
@@ -158,6 +257,36 @@ class ProvisioningContracts(unittest.TestCase):
         self.assertEqual(git(mirror, "show", commit + ":source.py"), "value = 1")
         self.assertTrue((mirror / "shallow").is_file())
         self.assertEqual(git(source, "for-each-ref"), "")
+
+    def test_start_reads_a_checkout_that_another_user_owns(self):
+        # Host git configuration stays out, so a trusted '*' there cannot hide a regression.
+        isolated = {**os.environ, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
+
+        def git(*args):
+            subprocess.run(["git", "-C", str(self.source), *args], check=True, env=isolated)
+
+        git("init", "-q")
+        identity = ["-c", "user.name=agent", "-c", "user.email=agent@example.com"]
+        git(*identity, "commit", "-q", "--allow-empty", "-m", "base")
+
+        commands = []
+
+        def foreign(command, **kwargs):
+            # Git's own test switch makes the checkout look owned by another user.
+            commands.append(command)
+            kwargs["env"] = {**isolated, "GIT_TEST_ASSUME_DIFFERENT_OWNER": "1"}
+            return subprocess.run(command, **kwargs)
+
+        self.provision.run = foreign
+        # The empty checkout has no Dockerfile, so start refuses after three source reads:
+        # the revision, the dirty check and the build context's file list.
+        with self.assertRaisesRegex(PermissionError, "Native build input is not a regular"):
+            self.provision.start()
+        self.assertEqual(len(commands), 3)
+        # Only this checkout is trusted, never a wildcard.
+        for command in commands:
+            safe = [arg for arg in command if arg.startswith("safe.directory=")]
+            self.assertEqual(safe, [f"safe.directory={self.source.resolve()}"])
 
     def test_runtime_build_uses_the_local_model_stage_in_the_same_recipe(self):
         owner = self.provision.owner
@@ -539,6 +668,11 @@ class ProvisioningContracts(unittest.TestCase):
         context = self.provision._build_context()
         dockerfile = (context / "Dockerfile").read_text()
         self.assertIn("FROM py-builder AS local-models\n", dockerfile)
+        # The production builder takes the pinned toolchain image instead of its apt step.
+        builder = dockerfile.split("FROM py-builder AS local-models\n")[0]
+        _, toolchain, steps = builder.partition("FROM " + PYTHON_IMAGE + " AS py-builder\n")
+        self.assertTrue(toolchain)
+        self.assertNotIn("apt-get", steps)
         self.assertIn("FROM local-models AS factory-runtime\n", dockerfile)
         contents = "".join(path.read_text() for path in context.rglob("*") if path.is_file())
         self.assertNotIn("credential-sentinel", contents)
