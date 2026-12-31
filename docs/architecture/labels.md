@@ -1223,8 +1223,8 @@ the keys a failed run or the read record names and the ids the served-read log h
 none. Their read of the served-read log by id (`curator.served_days_of`) names no label
 and holds the figures back where the org may hold a labelled row, and their scans of the
 namespace (`curator.rows_tagged`, `pinned_rows` and `citing_rows`; the worklist's
-changed-evidence kind also reads `citing_rows`) hold them back by the request's scope. The namespaces a
-decision part's bare key is hinted in are found by an org-wide lookup
+changed-evidence kind also reads `citing_rows`) hold them back by the request's scope. The
+namespaces a decision part's bare key is hinted in are found by an org-wide lookup
 (`records.namespaces_holding`) that holds nothing back: its statement counts, and the
 rows and bytes it reads grow with the active decision records at the key that the caller's
 labels admit in namespaces the caller does not read. By the same sort as above, a read under
