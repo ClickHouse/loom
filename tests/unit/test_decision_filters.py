@@ -697,7 +697,7 @@ async def test_a_list_that_names_a_person_withholds_its_store_parts(
     reports no store figures, by recency and by score. Fails when such a list answers the
     statements counted or the bytes read in `Server-Timing`, or when a list that names no
     person withholds them in an org that holds no labelled row."""
-    from server.auth import namespace_labels
+    from server.core import label_scope
     from server.core.request_work import RequestWork, bind
     from server.memory.app import query as mq
     from server.memory.app.search import pg_validation
@@ -708,7 +708,7 @@ async def test_a_list_that_names_a_person_withholds_its_store_parts(
     async def unlabelled(_org: str) -> bool:
         return False
 
-    monkeypatch.setattr(namespace_labels, "may_hold_labelled_rows", unlabelled)
+    monkeypatch.setattr(label_scope, "_labels_possible", unlabelled)
     people.by_address["entity:person/ana"] = PersonIdentity(keys=("ka", "kb"))
     ch = RecordingCH().on("SELECT count() AS n", [{"n": 0}]).on("AS value_truncated", [])
     monkeypatch.setattr(mq, "get_client", lambda: ch)
@@ -949,13 +949,13 @@ async def test_precedents_that_name_a_person_withhold_their_store_parts(
     """Precedents under a person filter report no store figures. Fails when such a call
     answers the statements counted or the bytes read in `Server-Timing`, or when one that
     names no person withholds them in an org that holds no labelled row."""
-    from server.auth import namespace_labels
+    from server.core import label_scope
     from server.core.request_work import RequestWork, bind
 
     async def unlabelled(_org: str) -> bool:
         return False
 
-    monkeypatch.setattr(namespace_labels, "may_hold_labelled_rows", unlabelled)
+    monkeypatch.setattr(label_scope, "_labels_possible", unlabelled)
     bag = RequestWork()
     with bind(bag):
         await _precedents(precedents, **asked)
