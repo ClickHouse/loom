@@ -949,25 +949,20 @@ UNPUBLISHED_MAX: Final = 1000
 
 
 async def unpublished_any(
-    org: str, namespaces: Sequence[str] | None, owed: int, *, marked: bool, parked: bool
+    org: str, namespaces: Sequence[str], owed: int, *, marked: bool, parked: bool
 ) -> bool:
-    """Whether `namespaces` (every namespace of `org` when None) hold anything `unpublished`
-    could find, whoever reads it: a delivery owing ClickHouse one of the `owed` targets, but
-    a document whose vectors follow, with `marked` a delivery marker of a revision, and with
-    `parked` a parked delivery owing one of `owed`. One statement, each name one probe of
+    """Whether `namespaces` hold anything `unpublished` could find, whoever reads it: a
+    delivery owing ClickHouse one of the `owed` targets, but a document whose vectors
+    follow, with `marked` a delivery marker of a revision, and with `parked` a parked
+    delivery owing one of `owed`. One statement, each name one probe of
     memory_deliveries_owed and of memory_deliveries_parked that stops at its first row, and
     the markers' primary key, so a wait over the revisions its caller reads sends
     `unpublished` only when there is something to judge. Its answer turns on rows the caller
     may not read, so that caller runs it as private work."""
-    held = None if namespaces is None else sorted({n for n in namespaces if not pg.unstorable(n)})
-    if pg.unstorable(org) or held == []:
+    held = sorted({n for n in namespaces if not pg.unstorable(n)})
+    if pg.unstorable(org) or not held:
         return False  # Postgres holds no such scope, so nothing of it is owed
-    args: list[Any] = [org, owed]
-    scoped = markers = ""
-    if held is not None:
-        args.append(held)
-        scoped = " AND g.scope = ANY($3::text[])"
-        markers = " AND u.namespace = ANY($3::text[])"
+    args: list[Any] = [org, owed, held]
     found = (
         "SELECT 1 FROM loom.memory_deliveries d WHERE d.org = g.org AND d.namespace = g.scope "
         "AND d.targets & $2 <> 0 AND "
@@ -977,12 +972,13 @@ async def unpublished_any(
         each = f"({each} OR EXISTS ({found}{_PARKED_DELIVERY}))"
     sql = (
         "SELECT EXISTS (SELECT 1 FROM loom.scope_generations g "
-        f"WHERE g.org = $1{scoped} AND {each})"
+        f"WHERE g.org = $1 AND g.scope = ANY($3::text[]) AND {each})"
     )
     if marked:
         args.append(list(unconfirmed.DELIVERED))
         sql += (
-            f" OR EXISTS (SELECT 1 FROM {unconfirmed.TABLE} u WHERE u.org = $1{markers} "
+            f" OR EXISTS (SELECT 1 FROM {unconfirmed.TABLE} u WHERE u.org = $1 "
+            "AND u.namespace = ANY($3::text[]) "
             f"AND u.tbl = ANY(${len(args)}::text[]) AND u.seq IS NOT NULL)"
         )
     return bool(await pg.fetchval(sql, *args))
@@ -990,29 +986,28 @@ async def unpublished_any(
 
 async def unpublished(
     org: str,
-    namespaces: Sequence[str] | None,
+    namespaces: Sequence[str],
     owed: int,
     *,
     marked: bool,
     scope: LabelScope,
     parked: Parked | None = None,
 ) -> Pending | None:
-    """The revisions of `namespaces` (every namespace of `org` when None) whose journal row
-    `scope` admits, as `label_scope.admits` judges the row a delivery publishes, that a read
-    at their barrier waits for: each whose delivery owes ClickHouse one of the `owed`
-    targets, but a document whose vectors follow (`barrier`, `search_backlog`), and with
-    `marked` (a replicated ClickHouse) each delivery marker of them (`unconfirmed.DELIVERED`;
-    a direct write's names no revision). A revision whose journal row is not found is read
-    too. With `parked`, also whether such a revision holds a parked delivery owing one of
-    `owed`, of the kind `Parked` names; a "heads" revision is judged by its journal row, so
-    one whose row is not found is not, and a delivery parked with PAYLOAD_CLEARED, which
-    never sends, does not count. One statement, for a wait over the revisions its caller
-    reads (`pg_validation.admit_readable`), sent once `unpublished_any` found something. It
-    reads the deliveries and markers name by name (with None, each namespace of `org` in
-    scope_generations, as `barrier` does): each name is one range of
+    """The revisions of `namespaces` whose journal row `scope` admits, as
+    `label_scope.admits` judges the row a delivery publishes, that a read at their barrier
+    waits for: each whose delivery owes ClickHouse one of the `owed` targets, but a document
+    whose vectors follow (`barrier`, `search_backlog`), and with `marked` (a replicated
+    ClickHouse) each delivery marker of them (`unconfirmed.DELIVERED`; a direct write's
+    names no revision). A revision whose journal row is not found is read too. With
+    `parked`, also whether such a revision holds a parked delivery owing one of `owed`, of
+    the kind `Parked` names; a "heads" revision is judged by its journal row, so one whose
+    row is not found is not, and a delivery parked with PAYLOAD_CLEARED, which never sends,
+    does not count. One statement, for a wait over the revisions its caller reads
+    (`pg_validation.admit_readable`), sent once `unpublished_any` found something. It reads
+    the deliveries and markers name by name: each name is one range of
     memory_deliveries_owed, of memory_deliveries_parked and of the markers' primary key,
-    each read no further than `UNPUBLISHED_MAX` rows whoever reads them (the parked ones
-    in no order, as their index holds them, so none is sorted, and past those parked with
+    each read no further than `UNPUBLISHED_MAX` rows whoever reads them (the parked ones in
+    no order, as their index holds them, so none is sorted, and past those parked with
     PAYLOAD_CLEARED, which that index does not tell apart), and each row read one probe of
     the journal's. So no plan scans the deployment's unsettled deliveries through
     memory_deliveries_due, and a backlog the caller does not read costs at most that many
@@ -1022,15 +1017,12 @@ async def unpublished(
     whoever reads them. Its condition passes over rows the caller does not read, so that
     caller runs it as private work."""
     # Each name once: the statement reads the deliveries once for each name listed.
-    held = None if namespaces is None else sorted({n for n in namespaces if not pg.unstorable(n)})
-    if pg.unstorable(org) or held == []:
+    held = sorted({n for n in namespaces if not pg.unstorable(n)})
+    if pg.unstorable(org) or not held:
         return Pending([], False)  # Postgres holds no such scope, so nothing of it is owed
     args: list[Any] = [org, owed]
     bind = label_scope.binder(args)
-    if held is None:
-        names = "(SELECT g.scope AS namespace FROM loom.scope_generations g WHERE g.org = $1) n"
-    else:
-        names = f"unnest({bind(held)}::text[]) AS n(namespace)"
+    names = f"unnest({bind(held)}::text[]) AS n(namespace)"
     most = bind(UNPUBLISHED_MAX)
     scanned = bind(UNPUBLISHED_MAX + 1)
     admitted = label_scope.pg_namespaces(

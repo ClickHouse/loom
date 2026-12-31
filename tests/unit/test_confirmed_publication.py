@@ -675,22 +675,25 @@ _STATEMENTS: list[Any] = [
     ),
     *(
         pytest.param(
-            lambda names=names, parked=parked: pg_memory.unpublished(
-                "o", names, pg_memory.SEARCHED, marked=True, scope=_REMOVALS_UNREAD, parked=parked
+            lambda parked=parked: pg_memory.unpublished(
+                "o",
+                ["n", "n~derived"],
+                pg_memory.SEARCHED,
+                marked=True,
+                scope=_REMOVALS_UNREAD,
+                parked=parked,
             ),
-            id=f"unpublished-{'org' if names is None else 'names'}-parked-{parked}",
+            id=f"unpublished-parked-{parked}",
         )
-        for names in (None, ["n", "n~derived"])
         for parked in ("heads", "history")
     ),
     *(
         pytest.param(
-            lambda names=names, marked=marked: pg_memory.unpublished_any(
-                "o", names, pg_memory.SEARCHED, marked=marked, parked=marked
+            lambda marked=marked: pg_memory.unpublished_any(
+                "o", ["n", "n~derived"], pg_memory.SEARCHED, marked=marked, parked=marked
             ),
-            id=f"unpublished-any-{'org' if names is None else 'names'}-{marked}",
+            id=f"unpublished-any-{marked}",
         )
-        for names in (None, ["n", "n~derived"])
         for marked in (False, True)
     ),
     *(

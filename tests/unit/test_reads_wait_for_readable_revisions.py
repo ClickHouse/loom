@@ -260,6 +260,24 @@ async def _keys_held(monkeypatch: pytest.MonkeyPatch) -> Any:
     return await key_holders.keys_held(_ORG, _NS, ["k"])
 
 
+async def _keys_read(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """The served-key check of a search's hits (`key_holders.keys_read`), whose wait covers
+    the namespace and its readable shadow; given no key it reads no row past the wait."""
+    from server.memory.app import key_holders
+
+    return await key_holders.keys_read(_ORG, _NS, [])
+
+
+async def _run_keys_served(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """The keys a run was served (`key_holders.run_keys_served`), whose one wait covers the
+    namespace and its readable shadow, over a trace that lists no key."""
+    import server.memory.store as memory_repo
+    from server.memory.app import key_holders
+
+    monkeypatch.setattr(memory_repo, "run_trace_keys", AsyncMock(return_value=[]))
+    return await key_holders.run_keys_served(_ORG, _NS, "r1", 5)
+
+
 async def _validate(monkeypatch: pytest.MonkeyPatch) -> Any:
     """namespace.validate, whose checks read the namespace and its readable shadow: a wait
     that runs out is a `skipped` line of its report rather than a 503."""
@@ -334,6 +352,8 @@ _ADMIT = [
 _PUBLISHED_READS = [
     pytest.param(_inventory, False, id="namespace.inventory"),
     pytest.param(_keys_held, False, id="key-holders"),
+    pytest.param(_keys_read, True, id="served-keys"),
+    pytest.param(_run_keys_served, True, id="run-served-keys"),
     pytest.param(_validate, True, id="namespace.validate"),
 ]
 _REVIEW_ROWS = [pytest.param(_proposals, True, id="memory.proposals")]
@@ -471,21 +491,44 @@ async def test_a_parked_revision_is_named_only_when_the_caller_reads_it(
     assert readable == (False, [], ["parked"])
 
 
-async def test_an_org_wide_wait_waits_for_the_revisions_the_scope_admits_alone(
+async def test_an_org_wide_wait_under_a_scope_waits_for_every_revision(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A wait over every namespace of the org under an org-wide scope. Fails when a
-    revision of a namespace the scope leaves out holds it, or one it reads does not."""
+    """A wait over every namespace of the org, which no read made for a caller takes,
+    waits at the barrier under a scope too. Fails when a revision the scope leaves out
+    does not hold it: such a wait would end before a revision it never judged."""
     org_wide = label_scope.LabelScope(targets=None, unheld={_NS: (_ENTRY,)})
 
     async def wait(monkeypatch: pytest.MonkeyPatch) -> Any:
         return await pg_validation.admit(_ORG, None, owed=pg_memory.MEMORY_ROW, scope=org_wide)
 
     assert await _outcome(monkeypatch, wait, org_wide) == (False, [], [])
-    hidden = _owed(_NS, _REMOVED_ROW)
-    assert await _outcome(monkeypatch, wait, org_wide, hidden) == (False, [], [])
-    readable = _owed("m", _row("m"))
-    assert (await _outcome(monkeypatch, wait, org_wide, readable))[0] == ProjectionBehindError.code
+    for owed in (_owed(_NS, _REMOVED_ROW), _owed("m", _row("m"))):
+        assert (await _outcome(monkeypatch, wait, org_wide, owed))[0] == ProjectionBehindError.code
+
+
+@pytest.mark.parametrize(
+    ("inner", "held"),
+    [
+        pytest.param(_HIDES, False, id="under-the-scope"),
+        pytest.param(None, True, id="every-revision"),
+    ],
+)
+async def test_a_nested_wait_follows_how_the_enclosing_one_waited(
+    monkeypatch: pytest.MonkeyPatch, inner: label_scope.LabelScope | None, held: bool
+) -> None:
+    """A `published_reads` inside one that waited under a scope, in a world holding a
+    revision that scope leaves out. Fails when a nested wait for every revision takes the
+    enclosing wait as its own, which did not wait for that revision, or when one under the
+    scope is held by it."""
+
+    async def nested(monkeypatch: pytest.MonkeyPatch) -> str:
+        async with pg_validation.published_reads(_ORG, [_NS], scope=_HIDES):
+            async with pg_validation.published_reads(_ORG, [_NS], scope=inner):
+                return "read"
+
+    answer = (await _outcome(monkeypatch, nested, _HIDES, _owed(_NS, _REMOVED_ROW)))[0]
+    assert answer == (ProjectionBehindError.code if held else "read")
 
 
 async def test_a_shadow_marker_on_shared_merge_tree_leaves_the_read_as_it_was(

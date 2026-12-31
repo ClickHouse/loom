@@ -196,8 +196,10 @@ def test_the_served_keys_are_judged_after_published_reads_of_the_namespace_and_i
 ) -> None:
     """Fails when `keys_read` judges keys before ClickHouse holds what the namespace and
     its derived shadow committed that the request's label scope admits, under the Postgres
-    authority, where a key moved behind a label is still read as plain, or serves a key
-    once the wait fails. A key no row holds is not served."""
+    authority, where a key is judged by a row that a write the request reads replaced, or
+    serves a key once the wait fails. A write the scope leaves out is not waited for: the
+    key is judged as ClickHouse held it before that write. A key no row holds is not
+    served."""
     trail: list[Any] = []
     behind = False
     label = LabelScope(targets=(NS,), unheld={NS: ("src#1:everyone",)})

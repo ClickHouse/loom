@@ -194,22 +194,22 @@ async def run_keys_served(
 ) -> tuple[list[str], set[str]]:
     """The distinct keys memory.search returned under `run_id` in `namespace` that `judge`
     serves (default `keys_read`), in key order, at most `cut`, and the keys of `also` it
-    serves, judged with the first page. The trace log is read `TRACE_KEYS_PAGE` keys a
-    page (`run_trace_keys`), each page judged before the next is read, until `cut` keys
-    are served or a page comes back short, so a key left out takes no place in the cut,
-    and no bound but the keys' own decides which served keys are read. A page past the
-    first is read only because keys left out made the cut short, so it and its judgment
-    are private work. So is the first: its statement runs on every call, but the bytes it reads
-    include those of keys hidden from the request. Each runs with the op in its statements'
+    serves, judged with the first page. The trace log is read `TRACE_KEYS_PAGE` keys a page
+    (`run_trace_keys`), each page judged before the next is read, until `cut` keys are
+    served or a page comes back short, so a key left out takes no place in the cut, and no
+    bound but the keys' own decides which served keys are read. A page past the first is
+    read only because keys left out made the cut short, so it and its judgment are private
+    work. So is the first: its statement runs on every call, but the bytes it reads include
+    those of keys hidden from the request. Each runs with the op in its statements'
     `log_comment` and its log records kept (`ch.op_named`, `private_work`'s `logs_after`).
     The label scope is taken first, on the request, then the wait for Postgres
-    (`published_reads` of the revisions of the namespace and its shadow that scope admits),
-    once for the run, before its first page, which each page's judgment finds taken; each
-    page is judged even when it lists no key. So neither the scope's notes nor a refusal
-    while ClickHouse lags tell a run whose keys are all hidden from one that recalled none,
-    nor a run of one page from one of more. `since`, a time before the run began, lets each
-    read skip the rows logged before it; with none, each page reads every row the
-    namespace's log keeps."""
+    (`published_reads` of the revisions of the namespace and its shadow that the request's
+    label scope admits), once for the run, before its first page, which each page's judgment
+    finds taken; each page is judged even when it lists no key. So neither the scope's notes
+    nor a refusal while ClickHouse lags tell a run whose keys are all hidden from one that
+    recalled none, nor a run of one page from one of more. `since`, a time before the run
+    began, lets each read skip the rows logged before it; with none, each page reads every
+    row the namespace's log keeps."""
     judged_by = judge or partial(keys_read, org, namespace)
     scope = await label_scope.scope(org, [namespace])
     served: list[str] = []

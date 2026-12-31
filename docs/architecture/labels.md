@@ -2295,9 +2295,10 @@ read that loads the scope for the wait alone loads it as one that serves no row
 audience cut or platform grant on the reply or the call's audit rows. A name the scope
 reads whole waits at its barrier, every revision of it included. A name whose rows it may
 leave out (`LabelScope.leaves_out`: the derived shadow, and the namespace itself where a
-removal entry the caller does not hold lapsed or the removals could not be read), and every
-namespace of an org-wide read, waits for the revisions the scope admits alone
-(`pg_validation.admit_readable`).
+removal entry the caller does not hold lapsed or the removals could not be read) waits for
+the revisions the scope admits alone (`pg_validation.admit_readable`). A wait over every
+namespace of the org, which no read made for a caller takes, waits at the barrier under a
+scope too.
 
 A probe first finds whether those names hold anything to judge
 (`pg_memory.unpublished_any`): one statement that stops at the first owed delivery, parked
@@ -2307,8 +2308,7 @@ and, on a replicated ClickHouse, their delivery markers, each judged in SQL by t
 its journal row (`label_scope.pg_namespaces`), a revision whose journal row is not found
 kept, and for a read that names or refuses a parked write, whether one of them holds a
 parked delivery. It reads name by name, each name one range of the index of the deliveries
-still owed, of the parked ones and of the markers' key (an org-wide read takes the org's
-names from `loom.scope_generations`, as the barrier does), so a backlog in other namespaces
+still owed, of the parked ones and of the markers' key, so a backlog in other namespaces
 does not slow it. It reads at most 1,000 rows of each kind in each name, whoever reads
 them, each one probe of its journal row, the parked ones in the order their index holds
 them, so none is sorted, and past those parked with their payload cleared, which that index
@@ -4549,25 +4549,25 @@ It fails closed: a key no row holds now, such as one whose row retention or an e
 removed, is not served, since nothing tells whether that row was labelled, and a read that
 fails serves nothing. Under the Postgres authority the reads start once ClickHouse holds
 every revision committed in the namespace and its shadow that the reader's label scope
-admits (`published_reads`), or the read fails. A trace row lists only the served keys, and its `result_count` leaves the others out, so
-neither an admin reading another caller's searches nor a reader whose entry lapsed is served
-a key its labels hide. A key is judged by its name, not by the row its hit came from: a key
-the reader reads some row of is listed with the score a hidden row of it took, and a key
-listed twice in a row is shown and counted twice. A key is judged in the namespace the
-trace row is filed under, so a key of another namespace (one an `all_mine` search logged
-under the namespace it addressed, or a promoted copy's) is held by no row there and drops
-out. The row's `abstain`, `retrieval_risk` and `latency_ms` still reflect every hit the
-search took, those a later reader cannot read included. The label scope is read as the
-request's own work, with or without a key to judge, and the rule's reads then run as
-private work: their statements count in no part of `Server-Timing` or of the request's
-ledger row, so a read costs the same whatever kinds of hidden keys a row lists. They still
-carry the op in their `log_comment` (`ch.op_named`), and their log records are kept. The
-wait for Postgres runs with or without a key too, so a refusal while ClickHouse lags does
-not tell a list of hidden keys from an empty one. The trace log's page read is private
-work as well, since the bytes it reads include those of hidden keys. The page is ordered
-and cut before any key is judged, by its columns other than the keys, their scores and
-their count, then by a hash of the keys and scores, which orders only rows equal in every
-other column.
+admits (`published_reads`), or the read fails. A trace row lists only the served keys, and
+its `result_count` leaves the others out, so neither an admin reading another caller's
+searches nor a reader whose entry lapsed is served a key its labels hide. A key is judged
+by its name, not by the row its hit came from: a key the reader reads some row of is
+listed with the score a hidden row of it took, and a key listed twice in a row is shown
+and counted twice. A key is judged in the namespace the trace row is filed under, so a key
+of another namespace (one an `all_mine` search logged under the namespace it addressed, or
+a promoted copy's) is held by no row there and drops out. The row's `abstain`,
+`retrieval_risk` and `latency_ms` still reflect every hit the search took, those a later
+reader cannot read included. The label scope is read as the request's own work, with or
+without a key to judge, and the rule's reads then run as private work: their statements
+count in no part of `Server-Timing` or of the request's ledger row, so a read costs the
+same whatever kinds of hidden keys a row lists. They still carry the op in their
+`log_comment` (`ch.op_named`), and their log records are kept. The wait for Postgres runs
+with or without a key too, so a refusal while ClickHouse lags does not tell a list of
+hidden keys from an empty one. The trace log's page read is private work as well, since
+the bytes it reads include those of hidden keys. The page is ordered and cut before any
+key is judged, by its columns other than the keys, their scores and their count, then by a
+hash of the keys and scores, which orders only rows equal in every other column.
 
 `run.get` judges the run's trace keys and the recalled keys its row stores in one read, and
 leaves the keys not served out of `recalled_keys`, its `recalled` count and the row's
