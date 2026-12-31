@@ -33572,7 +33572,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_record_reads_for_audience.py` check N's side; the mixed-version
       gate does not check this rule.
 
-1105. **A read at a past time leaves out another person's kept version of a key** (no
+1277. **A read at a past time leaves out another person's kept version of a key** (no
       migration, no setting, no wire field, no stored form; `label_scope.unkept_and`). N's
       statements behind `memory.get`, `memory.list`, `memory.history`, `memory.search`,
       `memory.changes`, `namespace.history_coverage` and the ladder a run's items are read
@@ -33631,7 +33631,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       restores N-1's answers and needs no step;
       `tests/unit/test_past_time_name_lines.py` checks N's side.
 
-1106. **A version a call names is fenced as a read by key of that version** (no migration,
+1278. **A version a call names is fenced as a read by key of that version** (no migration,
       no setting, no wire field, no stored form; `app.past_time.read_versions`). N reads
       each version a call names, a run's revision in `run.reliance` with content and a
       version the marks of a replaced decision compare, at itself: its key's versions at
