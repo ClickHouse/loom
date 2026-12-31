@@ -203,6 +203,38 @@ async def forget_dropped(shard: Shard, c: ch.ContentShardClient) -> bool:
     return True
 
 
+# -- an org's move between cells (docs/architecture/cells.md#content-shards) ---------------
+
+
+async def backed_up_since(shard: int, since: datetime | None) -> bool:
+    """Whether this cell holds a complete backup of shard `shard` that started after
+    `since`, any when None; never with no destination."""
+    if not settings.content_backup_destination:
+        return False
+    dest = backups.destination(settings.content_backup_destination)
+    listed = await store.listed(dest, backups.shard_path(settings.cell_number, shard))
+    return any(b.complete and (since is None or b.started_at > since) for b in listed)
+
+
+async def taking(c: ch.ContentShardClient, url: str, cell: int, shard: int) -> bool:
+    """Whether the shard's service `c` is taking a backup of shard `shard` into cell
+    `cell`'s directory at destination `url`."""
+    path = backups.shard_path(cell, shard)
+    running = await store.running(c, f"{backups.destination(url).url}/")
+    return any(p.startswith(f"{path}/") for p in running)
+
+
+async def forget_cell(url: str, cell: int, shard: int) -> int:
+    """Delete every backup of shard `shard` that cell `cell` took at destination `url`, a
+    cell that no longer holds the shard and so never deletes them itself. How many."""
+    dest = backups.destination(url)
+    path = backups.shard_path(cell, shard)
+    listed = await store.listed(dest, path)
+    for b in listed:
+        await store.delete(dest, f"{path}/{b.name}")
+    return len(listed)
+
+
 async def back_up(
     shard: Shard, dest: backups.Destination, result: Result, restored: datetime | None
 ) -> None:

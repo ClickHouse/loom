@@ -2,15 +2,16 @@
 decision, each under its kind, most served key first.
 
 One statement per call. It reads `loom.memory` under FINAL without the value column,
-tags each row with the kinds whose predicate it meets, joins the key's served reads over
-the window (`served.by_key_sql`) and keeps `lim` rows of each kind after the order, with
-the kind's whole count beside every row. Both reads of `loom.memory` take the request's
-namespace condition (`label_scope`) on that table after the merge, as the Review queue's
-count does (`conflicts.count_review`), so the caller's own rows of a set read on its own
-rows, and a version an open publication request names, wait there too. The kinds that
-report on the namespace's rows (`UNREQUESTED_KINDS`) take that condition without the
-requested versions as well. The rows of the changed-evidence kind are those the caller
-names by id, stored namespace and key.
+tags each row with the kinds whose predicate it meets, joins the served reads over the
+window of its key's copies stored under its own name (`served.by_key_sql`) and keeps `lim`
+rows of each kind after the order, with the kind's whole count beside every row. Both
+reads of `loom.memory` take the request's namespace condition (`label_scope`) on that
+table after the merge, as the Review queue's count does (`conflicts.count_review`), so the
+caller's own rows of a set read on its own rows wait there too. A version an open
+publication request names waits in the review kinds, as that count counts it; the kinds
+that report on the namespace's rows (`UNREQUESTED_KINDS`) and the served reads take the
+condition without the requested versions. The rows of the changed-evidence kind are those
+the caller names by id, stored namespace and key.
 """
 
 from __future__ import annotations
@@ -19,7 +20,7 @@ from collections.abc import Sequence
 from datetime import date
 from typing import Any
 
-from server.core import label_scope
+from server.core import label_scope, request_work
 from server.core.ch_params import chunks
 from server.core.label_scope import LabelScope
 from server.core.repo_base import _CHClient, _default_client
@@ -73,11 +74,16 @@ def _statement(
     predicates = dict(KIND_SQL)
     if own_captures:
         predicates["proposal"] += f" AND {VISIBLE_PROPOSAL_SQL}"
+    unrequested_label = label_scope.without_requested(label)
+    # A row the caller reads only through an open publication request, which the reads
+    # beside this one take no field for.
+    requested_only = "0"
     if label.requested:
         # Bound under a prefix of its own beside the whole condition's `ls` names.
         unrequested = label_scope.namespaces_sql(
-            label_scope.without_requested(label), params, prefix="lw", table="loom.memory"
+            unrequested_label, params, prefix="lw", table="loom.memory"
         )
+        requested_only = f"NOT ({unrequested})"
         for kind in UNREQUESTED_KINDS:
             predicates[kind] = f"({predicates[kind]}) AND {unrequested}"
     if evidence:
@@ -90,7 +96,10 @@ def _statement(
     # Each predicate in its own parentheses: one may hold an OR of its own.
     waiting = " OR ".join(f"({predicate})" for predicate in predicates.values())
     names = label_scope.namespaces_sql(label, params, table="loom.memory")
-    served = by_key_sql(label, params, scope_sql)
+    # Each row counts the reads of its key's copies stored under its own name, so a kept
+    # version and the shared one beside it count their own; a requested version's reads,
+    # which a report on the namespace reads none of, are not summed.
+    served = by_key_sql(unrequested_label, params, scope_sql, by_name=True)
     # The limit binds as `lim`: the oldest supported native client refuses a parameter
     # named `limit`. The id is selected as `id`: an alias named memory_id would shadow the
     # column.
@@ -102,21 +111,21 @@ def _statement(
            w.source_class AS source_class, w.sensitivity AS sensitivity,
            w.updated_at AS updated_at,
            w.verified_by AS verified_by, w.verified_at AS verified_at,
-           w.confirmed_at AS confirmed_at,
+           w.confirmed_at AS confirmed_at, w.requested_only AS requested_only,
            ifNull(s.served, 0) AS served_count, ifNull(s.agents, 0) AS served_agents,
            if(s.served > 0, s.last_at, NULL) AS last_served_at,
            count() OVER (PARTITION BY w.kind) AS total
     FROM (
         SELECT memory_id, memory_key, namespace, agent, user_id, session_id, version,
                redacted_at, memory_type, source_class, sensitivity, updated_at, verified_by,
-               verified_at, confirmed_at,
+               verified_at, confirmed_at, {requested_only} AS requested_only,
                arrayJoin(arrayFilter(k -> k != '', [{kinds}])) AS kind
         FROM loom.memory FINAL
         WHERE org = {{org:String}} AND {names} AND tombstoned_at IS NULL
           AND ({waiting}){scope_sql}
     ) AS w
-    LEFT JOIN ({served}) AS s ON s.memory_key = w.memory_key
-    ORDER BY served_count DESC, updated_at ASC, w.memory_id ASC
+    LEFT JOIN ({served}) AS s ON s.namespace = w.namespace AND s.memory_key = w.memory_key
+    ORDER BY served_count DESC, updated_at ASC, w.memory_id ASC, w.namespace ASC
     LIMIT {{lim:UInt32}} BY kind
 """
 
@@ -132,20 +141,26 @@ async def ranked(
     visible_to: str | None = None,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """At most `limit` waiting rows of each kind, ordered by the key's served reads on
-    the days after `since` (most first), then the oldest write, then the id. Each row
-    carries its kind's whole count (`total`), its attestation (`verified_by`,
-    `verified_at`) and the columns `lifecycle.served_rows` reads: the identity tuple,
-    `version` and `redacted_at`. Its `namespace` is the one the row is stored in, a
-    labelled row's derived shadow, where the Postgres authority holds its head; the reply
-    names the target. `scope` bounds both reads of
+    """At most `limit` waiting rows of each kind, ordered by the served reads on the days
+    after `since` of the row's key stored under its name (most first), then the oldest
+    write, then the id, then the name it is stored in. Each row carries its kind's whole
+    count (`total`), its attestation (`verified_by`, `verified_at`) and the columns
+    `lifecycle.served_rows` reads: the identity tuple, `version` and `redacted_at`. Its
+    `namespace` is the one the row is stored in, a labelled row's derived shadow, where the
+    Postgres authority holds its head and every read beside this one keys it; the reply
+    names the target. `requested_only` marks a version the caller reads only through an
+    open publication request, which a review kind lists. `scope` bounds both reads of
     `loom.memory`: the waiting rows and the copies whose served reads are summed.
     `evidence_rows` are the rows of the changed-evidence kind; with none, the kind has no
     row. They are bound in lists that each fit one form field. `visible_to` is
     `capture_review.visible_to`: None counts every proposal, else the proposals another
-    actor captured are left out and the captures of `visible_to` kept."""
+    actor captured are left out and the captures of `visible_to` kept. The statement reads
+    by name and applies the label condition after the read; under the plain filter it reads
+    the namespace's name alone, and a merged granule there can hold its shadow's first rows.
+    So it holds the request's store figures back under the request's label scope before it
+    is sent (`request_work.scope_and_withhold`)."""
     params: dict[str, Any] = {"org": org, "since": since, "lim": int(limit)}
-    label = await label_scope.scope(org, [namespace])
+    label = await request_work.scope_and_withhold(org, [namespace])
     if visible_to is not None:
         params["viewer"] = visible_to
     evidence = []

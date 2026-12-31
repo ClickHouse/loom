@@ -5,8 +5,10 @@ characters, a filter field a table lacks leaving it out, every head read from Po
 under its authority, a declared write's head read by the id its audit row names, a cap
 that refuses, a row whose label carries items left out, a lapsed rule that narrows the
 entries a row must carry, a lapsed page that holds each row to the entries paired with its
-own namespace, a review read to the newest write it marked, and the orgs whose namespaces
-ask for review but those a pass refuses."""
+own namespace, a review read to the newest write it marked, the orgs whose namespaces ask
+for review but those a pass refuses, and a filter whose tags name a people tag of a
+decision selecting no `high` memory under either authority, its answer leaving out what its
+statements read."""
 
 from __future__ import annotations
 
@@ -19,6 +21,7 @@ import pytest
 from server.core import ch, label_scope, pg, set_ids
 from server.core.errors import ScopeTooLargeError
 from server.core.label_scope import SummaryEntry
+from server.core.request_work import RequestWork, bind
 from server.memory.api.models_declassify import GovernanceDeclassifyInput
 from server.memory.app import declassify
 from server.memory.domain.labels import TITLE_MAX
@@ -111,6 +114,34 @@ def test_a_filter_field_a_table_lacks_leaves_it_out() -> None:
     assert _sql("loom.working_memory", store.Selector(tags=("x",)))[0] is None
     assert _sql("loom.working_memory", store.Selector(writer="ana"))[0] is None
     assert _sql("loom.documents", store.Selector(items=(("memory", "m1"),)))[0] is None
+
+
+OWNER = "decision:owner:ka"
+MAKER = "decision:maker:kb"
+TAGGED = "hasAll(tags, {sel_tags:Array(String)})"
+
+
+@pytest.mark.parametrize("tags", [(OWNER,), ("deploy", "Decision:Maker:KB")])
+def test_a_filter_whose_tags_name_a_person_selects_no_high_memory(tags: tuple[str, ...]) -> None:
+    """Fails when the statement over `loom.memory` of a filter whose tags name a people
+    tag keeps a row whose sensitivity is `high`. A document holds no sensitivity class and
+    is no decision, so its statement tests the tags alone."""
+    assert (
+        _sql("loom.memory", store.Selector(tags=tags))[0] == f"{TAGGED} AND sensitivity != 'high'"
+    )
+    assert _sql("loom.documents", store.Selector(tags=tags))[0] == TAGGED
+
+
+def test_a_selector_that_names_no_person_reads_no_sensitivity() -> None:
+    """Fails when a filter whose tags name no people tag, or a selection by item or by
+    run, leaves `high` rows out: a declassification rewrites them as any other row."""
+    for sel in (
+        store.Selector(tags=("deploy", "decision", "decision:outcome-known")),
+        store.Selector(items=(("memory", "m1"),)),
+        store.Selector(run="r1", writer="ana"),
+    ):
+        sql = _sql("loom.memory", sel)[0]
+        assert sql is not None and "sensitivity" not in sql
 
 
 def test_the_statement_reads_live_rows_of_the_target_and_its_shadow() -> None:
@@ -206,6 +237,35 @@ async def test_postgres_reads_every_head_from_the_authority(
 
 
 @pytest.mark.asyncio
+async def test_postgres_selects_no_high_head_under_a_filter_whose_tags_name_a_person(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the statement over the memory heads of a filter whose tags name a people
+    tag keeps a head whose sensitivity is `high`, when a document's statement reads a
+    sensitivity its head does not hold, or when another filter leaves `high` heads out."""
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def fetch_rows(sql: str, *args: Any) -> list[Any]:
+        sent.append((sql, args))
+        return []
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch_rows", fetch_rows)
+    not_high = "row->>'sensitivity' IS DISTINCT FROM 'high'"
+    for tags, kept_out in (((OWNER,), True), (("deploy", MAKER), True), (("deploy",), False)):
+        sent.clear()
+        await store.select(
+            "acme", "team", store.Selector(tags=tags), entries=["legal#0"], removals=[], cap=11
+        )
+        # A block has no tags, so no statement reads it.
+        (memory, memory_args), (document, _) = sent
+        assert " FROM loom.memory_current WHERE " in memory and list(tags) in memory_args
+        assert "coalesce(row->'tags', '[]'::jsonb) ?& " in memory
+        assert (f" AND {not_high}" in memory) is kept_out
+        assert " FROM loom.knowledge_heads WHERE " in document and "sensitivity" not in document
+
+
+@pytest.mark.asyncio
 async def test_a_declared_writes_heads_are_read_by_the_ids_its_audit_rows_name(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -232,7 +292,10 @@ async def test_a_declared_writes_heads_are_read_by_the_ids_its_audit_rows_name(
     assert "memory_id IN {ids:Array(UUID)}" in memory and memory_params["ids"] == [memory_id]
     assert "namespace IN {names:Array(String)}" in memory
     assert memory_params["names"] == ["team", "team~derived"] and memory_params["cap"] == 1
-    assert "ORDER BY item_id, version DESC LIMIT 1 BY item_id LIMIT {cap:UInt32}" in memory
+    # At one version of the target's row of an id and its shadow's, the target's own, whose
+    # name sorts first: ordered by version alone, either could be the row listed.
+    tie = "ORDER BY item_id, version DESC, namespace LIMIT 1 BY item_id LIMIT {cap:UInt32}"
+    assert memory.endswith(tie) and document.endswith(tie)
     assert "source_uri IN {ids:Array(String)}" in document
     assert document_params["ids"] == ["kb://acme/a.md"]
     assert heads[memory_id.upper()].label_set_id == 7
@@ -444,6 +507,51 @@ async def test_a_lapsed_rule_narrows_the_entries(
     assert held["sel"].lapsed == ("legal#0:public",)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("dry_run", [True, False])
+@pytest.mark.parametrize(
+    ("selector", "withheld"),
+    [
+        ({"filter": {"tags": ["deploy", OWNER]}}, True),
+        ({"filter": {"tags": ["Decision:Maker:kb"]}}, True),
+        ({"filter": {"tags": ["deploy", "decision"]}}, False),
+        ({"filter": {"writer": "ana"}}, False),
+        ({"run": "r1"}, False),
+    ],
+)
+async def test_a_filter_whose_tags_name_a_person_withholds_its_store_parts(
+    held: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    selector: dict[str, Any],
+    withheld: bool,
+    dry_run: bool,
+) -> None:
+    """A call whose filter names a people tag reports no store figures, on the dry run
+    and on the confirm alike. Fails when such a call answers the statements counted or
+    the bytes read in `Server-Timing`, or when a call that names no person withholds
+    them."""
+
+    async def view(org: str, rows: list[store.Selected]) -> tuple[list[Any], bool, list[Any]]:
+        return [], False, []
+
+    monkeypatch.setattr(declassify, "_view", view)
+    asked = GovernanceDeclassifyInput(
+        org="acme", namespace="team", drop_namespaces=["legal"], **selector
+    )
+    body = asked.model_copy(
+        update={
+            "dry_run": dry_run,
+            "preview_sha256": declassify.preview_hash(asked, ["legal#0"], []),
+        }
+    )
+    bag = RequestWork()
+    with bind(bag):
+        out = await declassify.handle_governance_declassify.__wrapped__(body)  # type: ignore[attr-defined]
+    assert out.count == 0 and bag.store_parts_withheld is withheld
+    selected = held["sel"].tags
+    assert selected == tuple(selector.get("filter", {}).get("tags", ()))
+
+
 # Four writes into eng declared complete, a day apart: three of run r1, one a document.
 _DECLARED_WRITES = (
     "INSERT INTO loom.audit_log (ts, org, namespace, event_type, actor, subject, request_id)"
@@ -504,3 +612,41 @@ async def test_the_review_orgs_leave_out_those_refused(monkeypatch: pytest.Monke
     monkeypatch.setattr(store.ch, "get_client", lambda: local)
     assert await store.review_orgs(refused=[]) == ["acme", "globex"]
     assert await store.review_orgs(refused=["globex"]) == ["acme"]
+
+
+def _memory(key: str, sensitivity: str) -> str:
+    """A decision labelled with `legal`, owned by one person and decided by another."""
+    return (
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
+        " memory_type, value, version, status, tags, sensitivity, input_namespaces) VALUES"
+        f" ('acme', 'team~derived', 'bot', '-', '-', '{key}', 'decision', '\"v\"', 1, 'active',"
+        f" ['decision', 'deploy', '{OWNER}', '{MAKER}'], '{sensitivity}', ['legal#0'])"
+    )
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+async def test_a_person_filter_selects_the_decisions_that_are_not_high(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two labelled decisions of one owner and one decision maker, one of them `high`,
+    over the production tables. Fails when a filter whose tags name a people tag selects
+    the `high` one, which a dry run would then count and a confirm rewrite, or when a
+    filter that names no person, or a run, leaves it out."""
+    local = LocalCH(
+        ddl("memory"),
+        ddl("working_memory"),
+        ddl("documents"),
+        _memory("plain", ""),
+        _memory("secret", "high"),
+    )
+    monkeypatch.setattr(store.ch, "get_client", lambda: local)
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+
+    async def selected(sel: store.Selector) -> list[str]:
+        rows = await store.select("acme", "team", sel, entries=["legal#0"], removals=[], cap=10)
+        return [r.item_key for r in rows]
+
+    assert await selected(store.Selector(tags=(OWNER,))) == ["plain"]
+    assert await selected(store.Selector(tags=("deploy", MAKER))) == ["plain"]
+    assert await selected(store.Selector(tags=("deploy",))) == ["plain", "secret"]
+    assert await selected(store.Selector(run="")) == ["plain", "secret"]

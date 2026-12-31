@@ -1650,3 +1650,39 @@ def test_the_server_gets_none_of_the_callers_loom_settings(
     env = local.child_env({"LOOM_CH_PORT": "1"})
     assert "LOOM_CH_HOST" not in env
     assert (env["LOOM_CH_PORT"], env["PATH"]) == ("1", "/bin")
+
+
+class _ErasureRows:
+    """An erasure's ledger census and residue, and its `erasure.completed` audit row's
+    steps."""
+
+    def __init__(self, census: str, residue: str, steps: list[dict[str, Any]] | None) -> None:
+        self.census, self.residue, self.steps = census, residue, steps
+
+    def query(self, sql: str, *, parameters: dict[str, Any]) -> Any:
+        assert parameters == {"id": "e-1"}, parameters
+        if ".erasure_requests" in sql:
+            rows: list[tuple[str, ...]] = [(self.census, self.residue)]
+        else:
+            assert ".audit_log" in sql and "'erasure.completed'" in sql, sql
+            rows = [] if self.steps is None else [(json.dumps(self.steps),)]
+        return SimpleNamespace(result_rows=rows)
+
+
+def _figures(rows: _ErasureRows) -> Any:
+    return ladder.ledger_figures(SimpleNamespace(ch=rows, loom_db="loom"), "e-1")  # type: ignore[arg-type]
+
+
+def test_a_withheld_namespace_erasure_is_counted_from_its_stored_rows() -> None:
+    steps = [{"step": "chunks.supersede", "rows_affected": 7}]
+    census = json.dumps({"loom.chunks": 0, "loom.memory": 2})
+    assert _figures(_ErasureRows(census, json.dumps({"loom.memory": 2}), steps)) == (
+        {"loom.chunks": 0, "loom.memory": 2},
+        {"loom.memory": 2},
+        {"chunks.supersede": 7},
+    )
+    # A failed run whose census left a store uncounted keeps its residue and no census.
+    left = json.dumps({"loom.memory": 1, "loom.chunks": 0})
+    assert _figures(_ErasureRows("", left, None)) == ({}, {"loom.memory": 1}, {})
+    # A row written before its census, and a run that wrote no completed row.
+    assert _figures(_ErasureRows("", "", None)) == ({}, {}, {})

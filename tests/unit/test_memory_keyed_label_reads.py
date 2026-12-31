@@ -220,6 +220,25 @@ async def test_the_newest_version_of_an_id_is_judged_in_the_having(
         assert NAMES in grouped.split("PREWHERE", 1)[1]
 
 
+async def test_the_statuses_pick_one_entry_an_id_after_the_label_test(
+    hiding: list[tuple[str, tuple[str, ...]]],
+) -> None:
+    """Fails when the statuses read keeps an entry a name for an id the namespace and its
+    derived shadow both hold, or picks the one before the label test, where an entry the
+    scope leaves out would hide the other name's. The pick: an undeleted one, then the
+    newer, then the namespace's own."""
+    ch = RecordingCH(strict=False)
+    await memory_reads.statuses_by_ids(ORG, NS, [MID], scope=WHOLE_NAMESPACE, ch=ch)
+    (statement,) = ch.calls
+    having = " ".join(statement.sql.split()).split(" HAVING ", 1)[1]
+    tested, _, picked = having.partition(" ORDER BY ")
+    assert TESTS in tested
+    assert picked == (
+        "deleted, max(version) DESC, namespace LIMIT 1 BY memory_id"
+        " SETTINGS select_sequential_consistency = 1"
+    )
+
+
 async def test_heads_read_by_id_leave_out_what_the_scope_hides(
     hiding: list[tuple[str, tuple[str, ...]]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -438,7 +457,7 @@ async def test_a_pooled_row_is_scoped_by_its_target(
     await dedup.status_by_rows(ORG, [row], scope=WHOLE_NAMESPACE, ch=ch)
     await dedup.superseded_successors(ORG, [row], scope=WHOLE_NAMESPACE, ch=ch)
     await dedup.canonical_rows_by_ids(ORG, [shadow], [MID], scope=WHOLE_NAMESPACE, ch=ch)
-    await dedup.live_ids_in_scope(ORG, [shadow], [MID], scope=WHOLE_NAMESPACE, ch=ch)
+    await dedup.read_ids_in_scope(ORG, [shadow], [MID], scope=WHOLE_NAMESPACE, ch=ch)
     assert hiding == [(ORG, (NS,))] * 4
 
 
@@ -450,7 +469,7 @@ async def test_a_postgres_read_of_pooled_ids_is_scoped_by_their_target(
 
     monkeypatch.setattr(pg, "fetch", fetch)
     shadow = naming.shadow_of(NS)
-    await pg_memory.keys_by_ids(ORG, [shadow], [MID], scope=WHOLE_NAMESPACE)
+    await pg_memory.successor_heads(ORG, [shadow], [MID], scope=WHOLE_NAMESPACE)
     await pg_memory.active_heads_by_ids(ORG, [shadow], [MID], scope=WHOLE_NAMESPACE)
     assert hiding == [(ORG, (NS,))] * 2
 
@@ -1217,6 +1236,40 @@ async def test_an_update_by_key_reads_its_candidates_under_the_condition(
 OWN_ROWS = LabelScope(
     targets=(NS,), own_only={naming.shadow_of(NS): frozenset({8})}, own_actor="sa:x"
 )
+
+
+async def test_a_bulk_id_read_serves_only_the_writers_own_row_of_an_own_only_set(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    shadow = naming.shadow_of(NS)
+    other = "00000000-0000-0000-0000-000000000002"
+    digest = "a" * 64
+    requested = label_scope.RequestedRow(other, 8, digest, NS)
+    scope = replace(OWN_ROWS, requested={shadow: (requested,)})
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return scope
+
+    async def resolved(
+        org: str, ids: list[str], names: str, params: dict[str, Any], **kwargs: Any
+    ) -> list[Any]:
+        assert shadow in params["lk_n"]
+        assert "actor = {ls_o:String}" in names and params["ls_o"] == "sa:x"
+        return [
+            SimpleNamespace(
+                namespace=shadow,
+                actor=actor,
+                label_set_id=8,
+                memory_id=mid,
+                version=1,
+                content_sha256=digest,
+            )
+            for mid, actor in ((MID, "sa:x"), (other, "sa:y"))
+        ]
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(memory_reads, "_clickhouse_rows_by_ids", resolved)
+    assert list(await memory_reads.heads_by_ids(ORG, NS, [MID, other])) == [MID]
 
 
 async def test_a_plain_scope_selects_no_label_column() -> None:
