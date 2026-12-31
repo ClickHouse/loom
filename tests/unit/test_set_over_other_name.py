@@ -20,6 +20,7 @@ import pytest
 
 import server.memory.store as memory_repo
 from server.core import label_scope, naming, request_work
+from server.core.logging_config import request_id_var
 from server.memory.app import after_write, labels
 from server.memory.app import write as write_mod
 from server.memory.domain.conflicts import ConflictResult
@@ -29,6 +30,7 @@ from server.memory.store.rows import build_memory_version_row, identity_key
 from server.observability import degradations, metrics, write_trace
 from server.settings import settings
 from tests.unit.clock_fake import ManualClock, idle_time
+from tests.unit.test_hidden_removals_private import _Lines
 from tests.unit.test_memory_set_after_answer import _new, _steps_ran, _under_postgres
 from tests.unit.test_memory_set_verdict import _existing_row, _wire
 from tests.unit.test_set_over_hidden_head import _key_holds, _logged, _World, _write
@@ -163,7 +165,8 @@ async def test_a_tombstone_that_fails_reaches_nothing_of_the_request(
     (which the transport builds `degraded` from: the tombstone runs in a copy of the
     request's context, which shares that list), the statements the request counts, its
     trace or its audit rows from a write at a new key's, or when the failure is not logged
-    for the operator once the tombstone ends."""
+    for the operator once the tombstone ends, from no request: the tombstone runs in a
+    copy of the request's context, which holds its request id."""
     caplog.set_level(logging.WARNING)
     ch, calls = _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
     insert = ch.insert
@@ -176,7 +179,18 @@ async def test_a_tombstone_that_fails_reaches_nothing_of_the_request(
         await insert(table, rows, **kw)
 
     monkeypatch.setattr(ch, "insert", refused)
-    hidden, new = await _both_worlds(monkeypatch, ch, calls)
+    # On the root logger for the whole call: the tombstone logs as its world drains.
+    lines = _Lines()
+    logging.getLogger().addHandler(lines)
+    token = request_id_var.set("req-1")
+    try:
+        hidden, new = await _both_worlds(monkeypatch, ch, calls)
+    finally:
+        request_id_var.reset(token)
+        logging.getLogger().removeHandler(lines)
+    assert [line for line in lines.lines if _LEFT in line[0]] == [
+        (f"memory.set: {_LEFT}: RuntimeError", None)
+    ]
     assert hidden.answer == new.answer
     assert hidden.notes == new.notes == []
     assert hidden.counted() == new.counted()

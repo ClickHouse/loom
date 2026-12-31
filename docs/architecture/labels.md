@@ -4368,9 +4368,10 @@ tombstoned one included.
   the replaced value: the step after the answer sends it beside the row's embed and before
   the row's document (under the Postgres authority once the lanes published the row), as
   private work, so the request sends and counts what a write at a new key does and no
-  `degraded` note names a stub that failed. The step ends no later than at a new key while
-  the provider call outlasts the stub's send, under the Postgres authority the publication
-  and the send, and at most that send later otherwise
+  `degraded` note or line logged with the request id names a stub that failed. The step
+  ends no later than at a new key while the provider call outlasts the stub's send, under
+  the Postgres authority the publication and the send, and at most that send later
+  otherwise
   ([a verdict reached after the answer](../features/memory/conflicts-and-refusal.md#a-verdict-reached-after-the-answer)).
 - **Protect.** Where only people change what a person pinned or verified, a write is judged
   against the protected version of its key under either name, hidden or served, since it
@@ -4421,27 +4422,27 @@ tombstoned one included.
   time grows by that tombstone. The bound is the process's own and not the verdict steps'
   (`LOOM_MEMORY_SET_VERDICT_STEPS_MAX`): sharing it, a later write would wait for and
   answer its verdict because a hidden tombstone is in flight. A failure to tombstone is
-  logged for the operator and leaves the stored row: writing first means a crash or
-  failure between the two leaves two live versions, which reads resolve by the served one;
-  the reverse order could remove a version without its replacement. Every other write or
-  delete that removes what a key, block, record or address holds under the other name
-  removes a row there the caller is not served on the request, before its answer, as
-  private work (`labels.remove_unserved`): `memory.copy_to`, `memory.cross_promote`, a
-  copy rule's proposal, a share, `memory.record.write`, the working-memory writes and
-  deletes, `knowledge.upsert`, `knowledge.delete` and `memory.delete` (**Delete**, below).
-  It runs where the removal of a served row runs, before the answer, so no row written
-  after the answer is at risk from it; a pass with no caller runs it as its own work. Its
-  statements, under the Postgres authority its commits included, count in no `ch` or `pg`
-  part of `Server-Timing`, no figure of the ledger row and no step of the write trace,
-  carry the op alone as their `log_comment` with no request id, and record no span. Its
-  notes reach no `degraded`, and the request's memos it reads and fills are copies, so no
-  later read of the request runs fewer statements for it. What it logs, a failure retiring
-  a removed row's vectors or chunks among it, is logged for the operator once it ends,
-  from no request (`diagnostics.private_work` with `logs_apart`), so the line carries no
-  request id. A failure of the removal itself is logged the same way
-  (`diagnostics.log_apart`), with how many rows stay, and leaves what it did not remove
-  for the key's next write or delete. These reads take a key's, block's, record's or
-  address's rows under both names whatever the caller reads: the pair reads
+  logged for the operator, from no request, and leaves the stored row: writing first means
+  a crash or failure between the two leaves two live versions, which reads resolve by the
+  served one; the reverse order could remove a version without its replacement. Every
+  other write or delete that removes what a key, block, record or address holds under the
+  other name removes a row there the caller is not served on the request, before its
+  answer, as private work (`labels.remove_unserved`): `memory.copy_to`,
+  `memory.cross_promote`, a copy rule's proposal, a share, `memory.record.write`, the
+  working-memory writes and deletes, `knowledge.upsert`, `knowledge.delete` and
+  `memory.delete` (**Delete**, below). It runs where the removal of a served row runs,
+  before the answer, so no row written after the answer is at risk from it; a pass with no
+  caller runs it as its own work. Its statements, under the Postgres authority its commits
+  included, count in no `ch` or `pg` part of `Server-Timing`, no figure of the ledger row
+  and no step of the write trace, carry the op alone as their `log_comment` with no
+  request id, and record no span. Its notes reach no `degraded`, and the request's memos
+  it reads and fills are copies, so no later read of the request runs fewer statements for
+  it. What it logs, a failure retiring a removed row's vectors or chunks among it, is
+  logged for the operator once it ends, from no request (`diagnostics.private_work` with
+  `logs_apart`), so the line carries no request id. A failure of the removal itself is
+  logged the same way (`diagnostics.log_apart`), with how many rows stay, and leaves what
+  it did not remove for the key's next write or delete. These reads take a key's, block's,
+  record's or address's rows under both names whatever the caller reads: the pair reads
   (`labels.key_pair`, `key_pairs`, `record_pair`, `document_pair`), `memory.set`'s read of
   its key, the working-memory writes' and deletes' reads of their block, the copies' and a
   copy rule's reads of the destination, and the reads of `memory.consolidate`'s summary

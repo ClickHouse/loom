@@ -2942,24 +2942,25 @@ _superseding: set[asyncio.Task[Any]] = set()
 
 
 async def supersede_hidden(rows: Sequence[MemoryRow], op: str) -> None:
-    """`supersede_other_name` of `rows`, versions under the other name that the request is
-    not served, which a write at a new key has none of, as the process's work after the
-    answer rather than the request's. It is a task the request does not wait for
+    """`supersede_other_name` of `rows`, versions under the other name that the request
+    is not served, which a write at a new key has none of, as the process's work after
+    the answer rather than the request's. It is a task the request does not wait for
     (`after_write.schedule`, whose `drain` lets it land at shutdown), queued with no
-    request bag bound, so it is no step of the request (`write_trace.timed_step`), and run
-    uncounted (`ch.uncounted_in_request`) with a note list of its own
+    request bag bound, so it is no step of the request (`write_trace.timed_step`), and
+    run uncounted (`ch.uncounted_in_request`) with a note list of its own
     (`degradations.scoped`): its statements, under Postgres its commit and the wait for
-    its publication included, count for no request and add nothing to its time, carry the
-    op and no request id in `system.query_log`, and record no span, and no note of it
-    reaches the request's `degraded`. Its log lines, a failure's warning included, are
-    logged once it ends, for the operator. The caller's row is stored first; a crash or a
-    failure before the tombstone lands leaves two live versions, which reads resolve by
-    the served one. At most `_HIDDEN_SUPERSEDES_MAX` run at once on a process: past it
-    the write tombstones the versions on the request before it answers, as private work
-    (`supersede_unserved`), so no bound leaves one live, and counts them by op
+    its publication included, count for no request and add nothing to its time, carry
+    the op and no request id in `system.query_log`, and record no span, and no note of
+    it reaches the request's `degraded`. Its log lines, a failure's warning included,
+    are logged once it ends, for the operator, from no request (`logs_apart`). The
+    caller's row is stored first; a crash or a failure before the tombstone lands leaves
+    two live versions, which reads resolve by the served one. At most
+    `_HIDDEN_SUPERSEDES_MAX` run at once on a process: past it the write tombstones the
+    versions on the request before it answers, as private work (`supersede_unserved`),
+    so no bound leaves one live, and counts them by op
     (`loom.labels.supersede_on_request`). The bound is the process's alone, never the
-    verdict steps' (`set_after_answer.answers_before_verdict`), which a later write would
-    then wait for and answer."""
+    verdict steps' (`set_after_answer.answers_before_verdict`), which a later write
+    would then wait for and answer."""
     if not rows:
         return
     loop = asyncio.get_running_loop()
@@ -2980,7 +2981,9 @@ async def supersede_hidden(rows: Sequence[MemoryRow], op: str) -> None:
 
 
 async def _supersede_uncounted(rows: Sequence[MemoryRow], op: str) -> None:
-    with degradations.scoped(), uncounted_in_request():
+    # In a copy of the request's context, which holds its request id: the lines are logged
+    # from no request.
+    with degradations.scoped(), uncounted_in_request(logs_apart=True):
         await supersede_other_name(rows, op)
 
 

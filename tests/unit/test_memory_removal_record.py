@@ -913,6 +913,51 @@ async def test_the_judging_follows_what_stopped_the_delete_of_unserved_versions(
     assert judged == expected
 
 
+async def test_a_partial_removals_held_line_and_stay_line_are_logged_from_no_request(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when, inside a request, the delete of versions its caller is not served whose
+    first version's retire logs a warning and whose second version's record is refused
+    drops that warning or the refused record's, logs any line with the request's id, logs
+    them out of order, or counts the first version among those that stay: the held lines
+    are logged once the private work ends, then the stay line, all from no request."""
+    from server.core import request_work
+    from server.core.logging_config import request_id_var
+    from tests.unit.test_hidden_removals_private import _Lines
+
+    store.goes_on = True
+    store.heads = [FIRST, SECOND]
+    store.outbox_takes = 1
+    _unannounced_followers(monkeypatch)
+
+    async def retire(row: Any, **_: Any) -> None:
+        handlers.log.warning("memory_embeddings tombstone write failed (non-fatal): %s", "E")
+
+    async def judged(_row: Any) -> None:
+        return None
+
+    monkeypatch.setattr(handlers, "_retire_followers", retire)
+    monkeypatch.setattr(handlers, "_judge_unserved_summaries", judged)
+    lines = _Lines()
+    logging.getLogger().addHandler(lines)
+    token = request_id_var.set("req-1")
+    try:
+        with request_work.http_owner({}), request_work.bind(request_work.RequestWork()):
+            assert await _unserved_pair() is True
+    finally:
+        request_id_var.reset(token)
+        logging.getLogger().removeHandler(lines)
+    assert lines.lines == [
+        ("memory_embeddings tombstone write failed (non-fatal): E", None),
+        ("governance outbox write refused for memory.delete: OSError", None),
+        (
+            "memory.delete: 1 row(s) the request is not served stay: "
+            "GovernanceOutboxUnavailable status 503",
+            None,
+        ),
+    ]
+
+
 def _logged(caplog: pytest.LogCaptureFixture, says: str) -> list[str]:
     """The error summaries of the warnings whose text holds `says`."""
     return [r.getMessage().rsplit(": ", 1)[1] for r in caplog.records if says in r.getMessage()]
