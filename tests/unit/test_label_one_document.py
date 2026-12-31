@@ -3275,7 +3275,9 @@ async def test_a_conflict_after_the_head_moved_names_no_head_the_caller_does_not
 ) -> None:
     """A commit refused over a head that moved (`HeadMoved`) answers a guarded edit's
     conflict with the head read now: fails when it names the revision of a head stored
-    since under a label set the caller does not read."""
+    since under a label set the caller does not read, or notes it as a head ClickHouse
+    does not hold: the reads that choose the refusal (`head_refusal`) find it in
+    ClickHouse at its head's version."""
     world.put(_doc(SHADOW, 2))
     _scope(monkeypatch, served=True)
     hidden = _doc(SHADOW, 3).model_copy(update={"label_set_id": LABELLED + 1})
@@ -3284,7 +3286,16 @@ async def test_a_conflict_after_the_head_moved_names_no_head_the_caller_does_not
         world.put(hidden)
         raise HeadMoved(URI)
 
+    async def head_versions(org: str, namespace: str, uris: Any) -> dict[str, int]:
+        return {URI: hidden.version}
+
+    async def head_columns(org: str, namespace: str, uris: Any, *_: Any, **__: Any) -> Any:
+        return {URI: {"source_uri": URI, "version": hidden.version, "superseded_at": None}}
+
     monkeypatch.setattr(writes, "_store_edit", refused)
+    monkeypatch.setattr(documents_repo, "head_versions", head_versions)
+    monkeypatch.setattr(documents_repo, "head_columns", head_columns)
     out = await _edit(title="New", expected_revision=2)
     assert out.conflict and out.current is not None
     assert (out.current.revision, out.current.content_sha256) == (0, "")
+    assert out.note == ""

@@ -5176,7 +5176,10 @@ tombstoned one included.
     reading again changes nothing, whoever is served the head. Served a document under
     the derived shadow, it refuses when its read of that document under the claim finds
     no live row it is served, since a head read so carries no label set
-    ([storage authority](storage-authority.md#knowledge-documents)).
+    ([storage authority](storage-authority.md#knowledge-documents)). A
+    `knowledge.update_metadata` of a live row its caller is served is refused at the
+    commit of its row in the same way, 409 `head_unpublished`, or a `conflict` with that
+    `note` when guarded, from the same reads, whoever is served the head.
   - **The Postgres confirm reads.** Under the Postgres authority, a read of a document
     under the target confirms a head in its state, with statements the request counts:
     one more read at sequential consistency for a head ClickHouse does not hold at its
