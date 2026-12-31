@@ -50,6 +50,7 @@ class _Go(_Package):
                 row = _span(path, symbol.name, symbol.start_line)
                 ids[symbol.name] = symbol.id
                 row.update(
+                    kind=symbol.kind,
                     symbol_id=symbol.id,
                     qualified_name=symbol.qualified_name,
                     end_line=symbol.end_line,
@@ -176,3 +177,73 @@ async def test_callback_body_is_not_an_immediate_call(counted: bool) -> None:
     )
     text = await repo.render()
     assert text.splitlines()[1:] == blend_map_entries(repo.summaries, repo.callers, {})
+
+
+@pytest.mark.parametrize("counted", [False, True])
+@pytest.mark.parametrize(
+    "fault",
+    ["bodyless", "interface", "ignored", "test callback", "split literal", "comment", "other name"],
+)
+async def test_go_requires_bodies_and_immediate_calls(fault: str, counted: bool) -> None:
+    repo = _Go(counted=counted)
+    if fault == "bodyless":
+        repo.files[repo.body] = "package dispatch\nfunc encode() interface{}"
+    if fault == "interface":
+        repo.files[repo.body] = "package dispatch\ntype Codec interface { encode() string }"
+        repo.symbols[1]["kind"] = "method"
+    if fault == "ignored":
+        path = "proj/_delivery_test.go"
+        repo.files[path] = repo.files.pop(repo.go_test)
+        repo.symbols[2]["path"] = repo.sites[1]["path"] = repo.go_test = path
+    if fault == "test callback":
+        repo.files[repo.go_test] = (
+            'package dispatch\nimport "testing"\n'
+            "func TestDelivery(t *testing.T) { _ = func() string { return Send() } }"
+        )
+    if fault in ("split literal", "comment"):
+        space = "\n" if fault == "split literal" else " /* anonymous */ "
+        repo.files[repo.api] = (
+            "package dispatch\n\nfunc Send() { _ = func" + space + "() string { return encode() } }"
+        )
+        repo.symbols[0]["end_line"] = repo.sites[0]["line"] = 3 + space.count("\n")
+    if fault == "other name":
+        repo.files[repo.api] = repo.files[repo.api].replace("encode()", "other()")
+    text = await repo.render()
+    assert text.splitlines()[1:] == blend_map_entries(repo.summaries, repo.callers, {})
+
+
+async def test_go_direct_call_after_a_callback_stays_eligible() -> None:
+    repo = _Go()
+    repo.files[repo.api] = (
+        "package dispatch\n\nfunc Send() string { _ = func() {}; return encode() }"
+    )
+    assert "Send` calls `3 → proj/codec.go:2 encode" in await repo.render()
+
+
+@pytest.mark.parametrize("nested", [False, True])
+async def test_indexed_go_test_must_own_its_call(nested: bool) -> None:
+    from server.code.domain.extract.edges_treesitter import extract_edges_and_misses
+
+    repo = _Go()
+    inner = "_ = func() string { return Send() }" if nested else "Send()"
+    repo.files[repo.go_test] = (
+        'package dispatch\nimport "testing"\nfunc TestDelivery(t *testing.T) { ' + inner + " }"
+    )
+    table = {s["name"]: [(s["symbol_id"], s["qualified_name"], s["kind"])] for s in repo.symbols}
+    repo.sites.clear()
+    for path in (repo.api, repo.go_test):
+        parsed = parse_go(path, repo.files[path].encode())
+        edges, _ = extract_edges_and_misses(parsed, table)
+        for edge in edges:
+            if edge.edge_kind == "calls":
+                site = _site(path, edge.from_symbol_id, edge.to_symbol_id)
+                site.update(line=edge.line, confidence=edge.confidence)
+                repo.sites.append(site)
+    assert len(repo.sites) == 2
+    assert ("Runtime tour" in await repo.render()) == (not nested)
+
+
+async def test_function_typed_parameter_does_not_hide_a_direct_call() -> None:
+    repo = _Go()
+    repo.files[repo.api] = "package dispatch\n\nfunc Send(fn ...func()) string { return encode() }"
+    assert "Send` calls `3 → proj/codec.go:2 encode" in await repo.render()

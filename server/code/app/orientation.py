@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from itertools import zip_longest
 
 from server.code.app.index import gitrepo
@@ -402,6 +403,14 @@ async def _package_tour(
     )
     live = await repo.live_paths_present(org, ns, paths)
     source = await _source(repo, org, ns, model, [p for p in paths if p in live])
-    return package.render(
-        list(selected.values()), source, compact=ranked is not None, token_budget=token_budget
-    )
+    # Go verifies the selected spans with the bounded parser.
+    candidates = list(selected.values())
+    if any(route.entry["path"].endswith(".go") for route in candidates):
+        return await asyncio.to_thread(
+            package.render,
+            candidates,
+            source,
+            compact=ranked is not None,
+            token_budget=token_budget,
+        )
+    return package.render(candidates, source, compact=ranked is not None, token_budget=token_budget)

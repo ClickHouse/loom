@@ -9,7 +9,7 @@ from collections import Counter
 from typing import NamedTuple
 
 from server.code.domain.draft_doc import code
-from server.code.domain.extract import lang_go, lang_python, py_layouts
+from server.code.domain.extract import bounded_parse, lang_go, lang_python, py_layouts
 from server.code.domain.index.package_entries import is_ci_or_docs_path
 from server.code.domain.index.test_conventions import is_test_unit_path
 from server.code.domain.index.test_gate import is_test_named, is_test_path
@@ -26,17 +26,15 @@ _SUPPORT = re.compile(
 )
 
 
+def _go_ignored(path: str) -> bool:
+    return any(part == "testdata" or part.startswith(("_", ".")) for part in path.split("/"))
+
+
 def production(path: str) -> bool:
     return (
         path.endswith((".py", ".go"))
         and not path.endswith((".pb.go", "_test.go"))
-        and not (
-            path.endswith(".go")
-            and any(
-                segment == "testdata" or segment.startswith(("_", "."))
-                for segment in path.split("/")
-            )
-        )
+        and not (path.endswith(".go") and _go_ignored(path))
         and path.isprintable()
         and not is_test_path(path)
         and not is_ci_or_docs_path(path)
@@ -102,7 +100,8 @@ def _go_entry(row: Row) -> bool:
 def _test_function(row: Row) -> bool:
     if row["path"].endswith("_test.go"):
         return bool(
-            re.fullmatch(r"Test(?:[^a-z].*)?", row["name"])
+            not _go_ignored(row["path"])
+            and re.fullmatch(r"Test(?:[^a-z].*)?", row["name"])
             and row["qualified_name"].count("::") == 1
         )
     return bool(row["path"].endswith(".py") and row["name"].startswith("test"))
@@ -319,22 +318,50 @@ def _quote(source: Excerpts, path: str, number: int) -> str:
     return f"{number} {line}"
 
 
-def _go_delegation(route: Route, source: Excerpts) -> bool:
-    """The parser gives a function literal's calls to the enclosing function.
-    Stop at a possible callback because it can run after the caller returns."""
-    start, site = route.entry["start_line"], route.site["line"]
-    lines = source.get(route.entry["path"], {})
-    if site - start > 512:
+def _go_body(symbol: Row, source: Excerpts, *, line: int = 0, callee: str = "") -> bool:
+    """Check the indexed span for a body and, when requested, a direct call.
+
+    The index can give calls inside callbacks to the enclosing declaration.
+    Check only the bounded spans selected for display, never an entire module.
+    """
+    start, end = symbol["start_line"], symbol["end_line"]
+    if symbol["kind"] != "function" or not 0 <= end - start <= 512:
         return False
-    for n in range(start, site + 1):
-        line = lines.get(n)
-        if line is None or len(line) > 2048:
-            return False
-        if n == start:
-            line = line.partition("func")[2]
-        if re.search(r"\bfunc\s*\(", line):
-            return False
-    return True
+    lines = source.get(symbol["path"], {})
+    try:
+        text = "\n".join(lines[n] for n in range(start, end + 1))
+    except KeyError:
+        return False
+    if len(text) > 64_000:
+        return False
+    data = ("package tour\n" + text + "\n").encode()
+    try:
+        root = lang_go.parse_go(symbol["path"], data).tree.root_node
+    except bounded_parse.ParseTimeout:
+        return False
+    if root.has_error:
+        return False
+    for decl in root.named_children:
+        if decl.type not in ("function_declaration", "method_declaration"):
+            continue
+        name = decl.child_by_field_name("name")
+        body = decl.child_by_field_name("body")
+        if body is None or name is None or name.text != symbol["name"].encode():
+            continue
+        if not line:
+            return True
+        pending = [body]
+        # A synthetic package clause occupies row zero.
+        row = line - start + 1
+        while pending:
+            node = pending.pop()
+            if node.type == "func_literal" or not node.start_point.row <= row <= node.end_point.row:
+                continue
+            if node.type == "call_expression" and node.start_point.row == row:
+                if lang_go.go_callee(node, data)[0] == callee:
+                    return True
+            pending.extend(node.named_children)
+    return False
 
 
 def _lines(
@@ -348,7 +375,11 @@ def _lines(
     # ellipsis-only ending cannot establish an implementation.
     end = source.get(target["path"], {}).get(target["end_line"], "").strip()
     if target["path"].endswith(".go"):
-        if "}" not in end or not _go_delegation(route, source):
+        if not (
+            _go_body(entry, source, line=site["line"], callee=target["name"])
+            and _go_body(target, source)
+            and _go_body(test, source, line=use["line"], callee=called["name"])
+        ):
             return None
     elif not end or end.startswith("#") or re.search(r"\.\.\.[ \t;]*(?:#.*)?$", end):
         return None
