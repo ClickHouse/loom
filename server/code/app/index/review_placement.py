@@ -2,9 +2,11 @@
 
 A comment's line counts in the file of the commit it was made on, so at ingest the
 comment is placed on the innermost definition holding that line there, and the reads
-match that definition at the indexed head, not the line. A definition is its path and
-qualified name; where the file at that commit holds the name under more than one
-signature (overloads), its symbol id too.
+match that definition at the indexed head, not the line. The comment keeps the
+definition's qualified name and symbol id, and whether the file at that commit held the
+name under more than one signature (overloads). At the head it is on the definition of
+that id. Where that id is gone, it follows the name only if the name had one signature
+at that commit and has one at the head: the same definition under a new signature.
 """
 
 from __future__ import annotations
@@ -31,7 +33,8 @@ _ROWS_LIMIT = 20_000
 
 
 async def place_comments(cfg: Any, comments: Mapping[int, Sequence[ReviewComment]]) -> None:
-    """Set the `symbol` and `symbol_id` of each comment (PR number -> its comments). A
+    """Set the `symbol`, `symbol_id` and `symbol_overloaded` of each comment (PR number
+    -> its comments). A
     commit the mirror lacks is fetched with its pull request's head, once. A comment that
     stays unread (no mirror, a force-pushed branch, a git or parse failure) keeps '' and
     is one on the file."""
@@ -59,17 +62,31 @@ async def _place(cfg: Any, wanted: list[tuple[int, ReviewComment]]) -> None:
         key = (c.original_commit_id, c.path)
         if key not in files:
             files[key] = await _definitions_at(cfg, git_dir, *key)
-        row = _innermost(files[key], c.original_line)
+        row = _innermost(_with_body(files[key]), c.original_line)
         if row:
-            c.symbol, c.symbol_id = str(row["qualified_name"]), _distinct_id(files[key], row)
+            c.symbol, c.symbol_id = str(row["qualified_name"]), str(row["symbol_id"])
+            c.symbol_overloaded = len(_ids_by_name(files[key])[c.symbol]) > 1
 
 
-def _distinct_id(rows: list[dict[str, Any]], row: dict[str, Any]) -> str:
-    """The symbol id of `row` where the name alone does not tell it from another of
-    `rows`, else '': a definition with a name of its own keeps its comments when its
-    signature changes."""
-    ids = {r["symbol_id"] for r in rows if r["qualified_name"] == row["qualified_name"]}
-    return str(row["symbol_id"]) if len(ids) > 1 else ""
+def _ids_by_name(rows: list[dict[str, Any]]) -> dict[str, set[str]]:
+    """Qualified name -> the symbol ids that one file's `rows` hold under it."""
+    ids: dict[str, set[str]] = {}
+    for r in rows:
+        ids.setdefault(str(r["qualified_name"]), set()).add(str(r["symbol_id"]))
+    return ids
+
+
+def _with_body(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The rows a comment's line can be on. A body-less declaration takes none, and still
+    counts as a signature of its name; the index's rows do not say, and all stay."""
+    return [r for r in rows if r.get("has_body", True)]
+
+
+def _by_path(rows: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
+    files: dict[str, list[dict[str, Any]]] = {}
+    for r in rows:
+        files.setdefault(str(r["path"]), []).append(r)
+    return files
 
 
 async def _fetch_missing(cfg: Any, git_dir: str, wanted: list[tuple[int, ReviewComment]]) -> None:
@@ -111,9 +128,10 @@ async def _definitions_at(cfg: Any, git_dir: str, sha: str, path: str) -> list[d
             "symbol_id": s.id,
             "start_line": s.start_line,
             "end_line": s.end_line,
+            "has_body": getattr(s, "has_body", True),
         }
         for s in parsed.symbols
-        if s.kind in PLACED_KINDS and getattr(s, "has_body", True)
+        if s.kind in PLACED_KINDS
     ]
 
 
@@ -121,8 +139,9 @@ async def at_head(
     repo: Any, org: str, ns: str, comments: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
     """`comments` as the indexed head reads them, in their order. One placed on a
-    definition the head no longer holds, its file deleted included, is left out. One
-    whose file the index never held, or could not be read, names its path alone."""
+    definition the head no longer holds, its file deleted included, is left out, as is
+    every comment on a definition after its first. One whose file the index never held,
+    or could not be read, names its path alone."""
     paths = list(dict.fromkeys(str(c["path"]) for c in comments if c.get("symbol")))
     if not paths:
         return comments
@@ -132,17 +151,23 @@ async def at_head(
     except Exception as e:  # noqa: BLE001 — an unread index drops no comment
         degradations.partial("code_index", "pr_reviews_unplaced", e)
         return [{**c, "symbol": ""} for c in comments]
-    # each definition under its name, and under its name and id
-    held = {
-        (str(r["path"]), str(r["qualified_name"]), sid)
-        for r in rows
-        for sid in ("", str(r["symbol_id"]))
-    }
+    held = {path: _ids_by_name(defs) for path, defs in _by_path(rows).items()}
     out: list[dict[str, Any]] = []
+    taken: set[tuple[str, str, str]] = set()
     for c in comments:
         path, symbol = str(c["path"]), str(c.get("symbol") or "")
-        if not symbol or (path, symbol, str(c.get("symbol_id") or "")) in held:
+        if not symbol:
             out.append(c)
+            continue
+        ids = held.get(path, {}).get(symbol, set())
+        sid = str(c.get("symbol_id") or "")
+        if sid not in ids:
+            same = len(ids) == 1 and not c.get("symbol_overloaded")
+            sid = next(iter(ids)) if same else ""
+        if sid:
+            if (path, symbol, sid) not in taken:
+                taken.add((path, symbol, sid))
+                out.append(c)
         elif path not in indexed:
             out.append({**c, "symbol": ""})
     return out
@@ -151,12 +176,10 @@ async def at_head(
 async def definitions_in_range(
     repo: Any, org: str, ns: str, paths: list[str], lines: tuple[int, int]
 ) -> list[tuple[str, str, str]]:
-    """(path, qualified name, symbol id or '') under which a comment on the innermost
-    definition of each line in `lines` at the indexed head may be stored."""
-    by_path: dict[str, list[dict[str, Any]]] = {}
-    for r in await _definition_rows(repo, org, ns, paths):
-        by_path.setdefault(str(r["path"]), []).append(r)
-    return _in_range(by_path, lines)
+    """The keys of the comments on the innermost definition of each line in `lines` at
+    the indexed head: (path, qualified name, symbol id), and (path, qualified name, '')
+    where the file holds the name under one signature."""
+    return _in_range(_by_path(await _definition_rows(repo, org, ns, paths)), lines)
 
 
 async def definitions_in_range_at(
@@ -175,12 +198,15 @@ def _in_range(
 ) -> list[tuple[str, str, str]]:
     found: dict[tuple[str, str, str], None] = {}
     for path, rows in by_path.items():
+        ids = _ids_by_name(rows)
+        rows = _with_body(rows)
         last = max((int(r.get("end_line") or 0) for r in rows), default=0)
         span = list(range(max(1, lines[0]), min(lines[1], last) + 1))
         for inside in definitions_at_lines(rows, span).values():
             if inside:
                 name = str(inside[0]["qualified_name"])
-                found[(path, name, "")] = None
+                if len(ids[name]) == 1:
+                    found[(path, name, "")] = None
                 found[(path, name, str(inside[0]["symbol_id"]))] = None
     return list(found)
 

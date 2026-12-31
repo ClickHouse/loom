@@ -546,6 +546,7 @@ class ReviewComment:
     original_line: int = 0
     symbol: str = ""
     symbol_id: str = ""
+    symbol_overloaded: bool = False
 
 
 def parse_review_comment(d: dict[str, Any]) -> ReviewComment | None:

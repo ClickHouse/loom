@@ -414,3 +414,126 @@ async def test_a_signature_counts_only_where_it_tells_definitions_apart(
     )
     pack = await packs._reviews_for(repo, "o", "n", [_CPP], exclude_pr=0)
     assert [r["author"] for r in pack] == shown
+
+
+async def _placed(
+    mirror: _Mirror, pull: int, source: str, path: str, line: int, author: str
+) -> ReviewComment:
+    """A comment on `line` of `source`, the head of pull `pull`, placed."""
+    c = _comment(pull, mirror.pull(pull, source, path), line)
+    c.path, c.author = path, author
+    await review_placement.place_comments(mirror.cfg, {pull: [c]})
+    return c
+
+
+async def _shown(repo: CodeRepo, path: str, lines: tuple[int, int]) -> tuple[list[str], int]:
+    """(the reviewers shown, the count on the file) of pull 7 for a ranged read."""
+    got = await reviews_for(repo, "o", "n", [7], [path], per_pr=3, lines=lines)
+    assert got is not None
+    shown, count = got[7]
+    return [r["reviewer"] for r in shown], count
+
+
+@pytest.mark.parametrize(
+    ("head", "on_int_lines", "on_double_lines"),
+    [
+        (f"{_F_INT}\n{_F_DOUBLE}", (1, 4), (6, 9)),
+        (f"{_F_DOUBLE}\n{_F_INT}", (6, 9), (1, 4)),
+    ],
+    ids=["added-after", "added-before"],
+)
+async def test_a_new_overload_does_not_inherit_a_comment(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    head: str,
+    on_int_lines: tuple[int, int],
+    on_double_lines: tuple[int, int],
+) -> None:
+    mirror = _Mirror(tmp_path, monkeypatch)
+    c = await _placed(mirror, 7, _F_INT, _CPP, 3, "on_int")
+    repo = _reviews_table(
+        *await _head_of(head, _CPP), *map(_inserted, review_rows("o", "n", 7, [c]))
+    )
+    assert await _shown(repo, _CPP, on_int_lines) == (["on_int"], 1)
+    assert await _shown(repo, _CPP, on_double_lines) == ([], 1)
+    pack = await packs._reviews_for(repo, "o", "n", [_CPP], exclude_pr=0)
+    assert [r["author"] for r in pack] == ["on_int"]
+
+
+async def test_a_new_overload_in_java_does_not_inherit_a_comment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = "src/C.java"
+    one = "class C {\n    int f(int a) {\n        return a;\n    }\n}\n"
+    two = one[:-2] + "\n    int f(double a) {\n        return 2;\n    }\n}\n"
+    mirror = _Mirror(tmp_path, monkeypatch)
+    c = await _placed(mirror, 7, one, path, 3, "on_int")
+    repo = _reviews_table(
+        *await _head_of(two, path), *map(_inserted, review_rows("o", "n", 7, [c]))
+    )
+    assert await _shown(repo, path, (2, 4)) == (["on_int"], 1)
+    assert await _shown(repo, path, (6, 8)) == ([], 1)
+
+
+async def test_a_new_signature_beside_a_new_overload_leaves_the_comment_on_neither(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mirror = _Mirror(tmp_path, monkeypatch)
+    c = await _placed(mirror, 7, _F_INT, _CPP, 3, "on_int")
+    head = f"{_F_INT.replace('int a', 'long a')}\n{_F_DOUBLE}"
+    repo = _reviews_table(
+        *await _head_of(head, _CPP), *map(_inserted, review_rows("o", "n", 7, [c]))
+    )
+    assert await _shown(repo, _CPP, (1, 4)) == ([], 1)
+    assert await _shown(repo, _CPP, (6, 9)) == ([], 1)
+    assert await packs._reviews_for(repo, "o", "n", [_CPP], exclude_pr=0) == []
+
+
+async def test_the_pack_keeps_the_newest_comment_of_a_definition_across_signatures(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mirror = _Mirror(tmp_path, monkeypatch)
+    old = await _placed(mirror, 7, _F_INT, _CPP, 3, "old")
+    changed = _F_INT.replace("int a", "long a")
+    new = await _placed(mirror, 8, changed, _CPP, 3, "new")
+    new.created_at = AT.replace(year=2021)
+    repo = _reviews_table(
+        *await _head_of(changed, _CPP),
+        *map(_inserted, review_rows("o", "n", 7, [old])),
+        *map(_inserted, review_rows("o", "n", 8, [new])),
+    )
+    pack = await packs._reviews_for(repo, "o", "n", [_CPP], exclude_pr=0)
+    assert [r["author"] for r in pack] == ["new"]
+    assert await _shown(repo, _CPP, (1, 4)) == (["old"], 1)
+
+
+@pytest.mark.parametrize(
+    ("head", "shown"),
+    [(_F_INT, ["ana"]), (f"{_F_INT}\n{_F_DOUBLE}", [])],
+    ids=["one-definition", "overloads"],
+)
+async def test_a_comment_stored_without_an_id_is_on_no_overload(
+    head: str, shown: list[str]
+) -> None:
+    parsed = await parse_symbols("o", "n", _CPP, head.encode(), time.monotonic() + 30)
+    assert parsed is not None
+    name = parsed.symbols[0].qualified_name
+    repo = _reviews_table(*await _head_of(head, _CPP), _stored(7, _CPP, name))
+    assert await _shown(repo, _CPP, (1, 4)) == (shown, 1)
+    pack = await packs._reviews_for(repo, "o", "n", [_CPP], exclude_pr=0)
+    assert [r["author"] for r in pack] == shown
+
+
+async def test_a_body_less_overload_counts_as_another_signature(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    declared = "struct S {\n    virtual int f(int a) = 0;\n"
+    both = declared + "    int f(double a) { return 2; }\n};\n"
+    mirror = _Mirror(tmp_path, monkeypatch)
+    c = await _placed(mirror, 7, both, _CPP, 3, "on_double")
+    repo = _reviews_table(
+        *await _head_of(declared + "};\n", _CPP),
+        *map(_inserted, review_rows("o", "n", 7, [c])),
+    )
+    assert await packs._reviews_for(repo, "o", "n", [_CPP], exclude_pr=0) == []
+    assert await _shown(repo, _CPP, (2, 2)) == ([], 1)

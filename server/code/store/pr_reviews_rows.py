@@ -24,6 +24,7 @@ class ReviewComment(Protocol):
     original_line: int
     symbol: str
     symbol_id: str
+    symbol_overloaded: bool
 
 
 FETCHED_MARKER_ID = 0
@@ -50,6 +51,7 @@ def fetched_marker_row(org: str, ns: str, pr_number: int) -> dict[str, Any]:
         "original_line": 0,
         "symbol": "",
         "symbol_id": "",
+        "symbol_overloaded": False,
     }
 
 
@@ -77,6 +79,7 @@ def review_rows(
             "original_line": c.original_line,
             "symbol": c.symbol,
             "symbol_id": c.symbol_id,
+            "symbol_overloaded": c.symbol_overloaded,
         }
         for c in comments
     ]

@@ -86,9 +86,9 @@ class ReviewsMixin(CodeRepoBase):
         not conventions); replies to other comments excluded (the convention
         is in the opening comment, the thread is negotiation). A comment on a PR
         merged after the indexed head is left out: it reviews code the index lacks.
-        With `newest_per_definition`, one comment per (path, symbol, symbol_id): a caller that
-        leaves definitions out gets the ones it keeps, however many comments the left-out
-        ones carry.
+        With `newest_per_definition`, one comment per (path, symbol, symbol_id,
+        symbol_overloaded): a caller that leaves definitions out gets the ones it keeps,
+        however many comments the left-out ones carry.
         With `before` (naive UTC), only comments left before it on PRs the ledger records
         as merged before it: a PR is reviewed before it merges, so a bound on the comment
         alone would keep the review of a PR that merged after the bound."""
@@ -104,11 +104,13 @@ class ReviewsMixin(CodeRepoBase):
             if before is not None
             else ""
         )
-        one_each = "LIMIT 1 BY path, symbol, symbol_id" if newest_per_definition else ""
+        one_each = (
+            "LIMIT 1 BY path, symbol, symbol_id, symbol_overloaded" if newest_per_definition else ""
+        )
         rows = await self._ch.query_all(
             f"""
-            SELECT pr_number, comment_id, path, line, symbol, symbol_id, author, body,
-                   comment_created_at
+            SELECT pr_number, comment_id, path, line, symbol, symbol_id, symbol_overloaded,
+                   author, body, comment_created_at
             FROM loom.code_pr_reviews FINAL
             WHERE org = {{org:String}} AND namespace = {{ns:String}}
               AND path IN {{paths:Array(String)}} AND tombstoned_at IS NULL
@@ -156,7 +158,8 @@ class ReviewsMixin(CodeRepoBase):
         `(pr_number, comment_id)` keeps its newest version (`LIMIT 1 BY`)
         before the tombstone and human filters.
         Per PR, up to `per_pr` comments placed on a (path, symbol, symbol_id) of `within`
-        (None = every comment), newest first, and `on_file`: the PR's count
+        (None = every comment; a key with '' for the id takes the name's comments that
+        were not made on an overload), newest first, and `on_file`: the PR's count
         on the paths. A PR with comments on the paths but none in the range
         still returns one row (`in_range = 0`) so its count is known."""
         nums = sorted({int(n) for n in pr_numbers if n})[: pr_reviews.MAX_PRS]
@@ -180,7 +183,9 @@ class ReviewsMixin(CodeRepoBase):
                            substringUTF8(body, 1, {chars:UInt32}) AS excerpt,
                            ({anywhere:Bool}
                             OR concat(path, '\\n', symbol, '\\n', symbol_id)
-                               IN {within:Array(String)}) AS in_range
+                               IN {within:Array(String)}
+                            OR (NOT symbol_overloaded AND concat(path, '\\n', symbol, '\\n')
+                               IN {within:Array(String)})) AS in_range
                     FROM loom.code_pr_reviews
                     WHERE org = {org:String} AND namespace = {ns:String}
                       AND pr_number IN {nums:Array(UInt32)}

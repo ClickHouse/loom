@@ -1614,6 +1614,7 @@ CREATE TABLE IF NOT EXISTS loom.code_pr_reviews
     `original_line` UInt32 DEFAULT 0,
     `symbol` String DEFAULT '',
     `symbol_id` String DEFAULT '',
+    `symbol_overloaded` Bool DEFAULT false,
     `comment_created_at` DateTime,
     `tombstoned_at` Nullable(DateTime) DEFAULT NULL,
     `created_at` DateTime DEFAULT now(),
