@@ -5797,12 +5797,13 @@ test fails any function under `server/` that calls `pair_of` without either.
   another person's kept version or a shared version its scope does not admit, the refusal
   is 422 `row_key_held` and names nothing of that version: not its content, its label,
   whose it is or that it is kept. It still tells the caller that the row key holds a
-  version it does not read, which is the one exception to a hidden version never being
-  named. A caller reaches it only by writing under that version's identity (for a kept
-  version, its person's own `user_id`) or at a document's address, which is one row
-  whatever its user. Storing the row would remove a version this design never removes in
-  passing, and answering as stored without storing would lose the write unannounced, so
-  the refusal is the narrowest answer left.
+  version it does not read, as the residuals of a write or delete over a hidden row do
+  ([one current version per key](#one-current-version-per-key)). A caller reaches it
+  only by writing under that version's identity (for a kept version, its person's own
+  `user_id`) or at a document's address, which is one row whatever its user. Storing the
+  row would remove a version this design never removes in passing, and answering as
+  stored without storing would lose the write unannounced, so the refusal is the
+  narrowest answer left.
 - **Compare-and-set.** A person who reads both versions may name either one's hash in
   `memory.set`'s `if_match_sha256`, whichever is served. A kept write filed under its
   person's `user_id` is compared against the version it was served under the `user_id` the

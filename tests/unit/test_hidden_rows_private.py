@@ -17,7 +17,7 @@ from typing import Any
 import pytest
 
 from server.core import label_scope, request_work
-from server.knowledge.app.writes import head_refusal as _HEAD_REFUSAL  # before a world's
+from server.knowledge.app import writes
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 from tests.unit.source_claims_fake import claims  # noqa: F401 — the module's source claims
 from tests.unit.test_hidden_removals_private import (
@@ -29,6 +29,9 @@ from tests.unit.test_hidden_removals_private import (
 from tests.unit.test_label_one_document import world  # noqa: F401 — fixture
 from tests.unit.test_record_write_cas import table  # noqa: F401 — fixture
 from tests.unit.test_working_memory_pg import store  # noqa: F401 — fixture
+
+# The refusal as written, before _noted_documents replaces it.
+_HEAD_REFUSAL = writes.head_refusal
 
 # ------------------------------------------------------------------------ knowledge.delete
 
