@@ -304,6 +304,9 @@ def cache_key_for(search_kwargs: dict[str, Any], synth_model: str) -> CacheKey:
     bucket = token_budget_bucket(search_kwargs.get("token_budget"))
     if bucket:
         scope["budget_basis"] = "rendered"
+        # Entries from a page of names and locations could explain behavior
+        # without any source. Keep them out of finite-budget lookups.
+        scope["cache_locations_only"] = False
     # A threshold as the verdict compares it: `finalize_abstain` switches on
     # `top_similarity < abstain_threshold`, so two values inside the fourth decimal
     # are two verdicts for a top hit between them, and an entry computed under one

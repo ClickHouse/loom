@@ -5382,6 +5382,63 @@ async def live_heads_in(
     return [_counted(r) for r in rows]
 
 
+async def served_heads_page(
+    org: str,
+    namespace: str,
+    label: LabelScope,
+    *,
+    after: IdentityKey | None = None,
+    limit: int = 1000,
+) -> tuple[list[dict[str, Any]], IdentityKey | None]:
+    """The heads that `label`'s condition admits among a namespace's next `limit` live
+    heads in key order after the key `after`, and the last key of those `limit`, which the
+    next page starts after: None once no head is left. The statement takes the page by key
+    with no label condition and tests the condition on the page alone, so it reads at most
+    `limit` live heads, and the deleted heads among them, and a head the condition leaves
+    out sends nothing back but its key when it ends the page, which moves the reader past a
+    page with no head served."""
+    if pg.unstorable((org, namespace)):
+        return [], None  # no head holds what Postgres cannot store
+    args: list[Any] = [org, namespace, limit]
+    where = "c.org = $1 AND c.namespace = $2 AND c.row->>'tombstoned_at' IS NULL"
+    if after is not None:
+        args += list(after[2:])
+        where += " AND (c.agent, c.user_id, c.session_id, c.memory_key) > ($4, $5, $6, $7)"
+    served = label_scope.pg_namespaces(
+        label, label_scope.binder(args), alias="c", table="loom.memory"
+    )
+    rows = await pg.fetch(
+        f"""
+        WITH page AS MATERIALIZED (
+            SELECT c.* FROM loom.memory_current c WHERE {where}
+            ORDER BY c.org, c.namespace, c.agent, c.user_id, c.session_id, c.memory_key
+            LIMIT $3
+        ), tail AS (
+            SELECT agent, user_id, session_id, memory_key FROM page
+            ORDER BY agent DESC, user_id DESC, session_id DESC, memory_key DESC LIMIT 1
+        )
+        SELECT tail.agent AS next_agent, tail.user_id AS next_user_id,
+               tail.session_id AS next_session_id, tail.memory_key AS next_memory_key, h.*
+        FROM tail LEFT JOIN LATERAL (
+            SELECT {_COUNTED_ROW} FROM page c {_COUNTERS} WHERE {served}
+        ) h ON true
+        """,
+        *args,
+    )
+    if not rows:
+        return [], None
+    end = rows[0]
+    cursor = (
+        org,
+        namespace,
+        end["next_agent"],
+        end["next_user_id"],
+        end["next_session_id"],
+        end["next_memory_key"],
+    )
+    return [_counted(r) for r in rows if r["memory_key"] is not None], cursor
+
+
 # What a blacklist sweep reads of a live head (`swept_heads`): the value it judges, its
 # status, and the fields `label_scope.admits` (the label columns and the writer) and
 # `protection.is_protected` (the pin, the attestation and the expiry) read. Its typed
@@ -5446,8 +5503,9 @@ def open_swept(record: Mapping[str, Any]) -> dict[str, Any]:
 
 async def kept_head_count(org: str, shadow: str) -> int:
     """How many live heads of the derived shadow `shadow` carry a person's kept entry
-    (`label_scope.is_kept_entry`), with no read scope: `reads.kept_row_count` on the
-    authority, for a snapshot whose caller reads none of the shadow's rows."""
+    (`label_scope.is_kept_entry`), with no read scope, in one statement:
+    `reads.kept_row_count` on the authority, which a snapshot's count of the kept rows it
+    leaves out starts from."""
     if pg.unstorable((org, shadow)):
         return 0  # no head holds what Postgres cannot store
     return int(

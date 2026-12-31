@@ -333,6 +333,12 @@ async def _restricted_sets(ch: RecordingCH, c: dict[str, Any]) -> None:
     await namespace_classification.restricted_sets(orgs)
 
 
+async def _scope_totals(ch: RecordingCH, c: dict[str, Any]) -> None:
+    from server.cli import authority_mover
+
+    await authority_mover._scope_totals(ch, (ORG, NS), threads=1)
+
+
 async def _usage_credit(ch: RecordingCH, c: dict[str, Any]) -> None:
     """run.retract_credit's check for a mutation still rewriting the events, its check
     that a run has a label at all, and its read of the labels still counting: a run's or
@@ -1659,6 +1665,7 @@ def cases() -> list[Case]:
             {"held": (False, True)},
         ),
         Case("workers.first_pass", "server.workers.first_pass", _first_pass, {}),
+        Case("authority.scope_totals", "server.cli.authority_mover", _scope_totals, {}),
         Case(
             "memory.usage_credit",
             "server.memory.store.usage_credit",
