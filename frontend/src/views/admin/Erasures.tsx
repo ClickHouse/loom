@@ -53,7 +53,7 @@ import {
 import { DegradedNotes } from "../../components/ui/DegradedNotes";
 import { progressText, shellWord, useExportFile } from "../../lib/useExportFile";
 import { isRecord } from "../../lib/guards";
-import { holdBadge, leftBehindLabel, waitsOn } from "../../lib/erasureHolds";
+import { HELD_WITHHELD, holdBadge, leftBehindLabel, waitsOn } from "../../lib/erasureHolds";
 import { holdLink } from "../../lib/legalHolds";
 import { FindByEmail } from "./FindByEmail";
 import { SpeakerErasure, type SpeakerStart } from "./SpeakerErasure";
@@ -796,6 +796,7 @@ function ErasureDetails({
                 // A user erasure's census covers only what is filed under the user id.
                 nothing={status.scope_type === "user_id" ? "Nothing filed under this user id" : "Nothing"}
                 waiting={status.waiting_on_holds ?? []}
+                withheld={status.hold_counts_withheld === true}
                 onClose={onClose}
               />
             ) : (
@@ -1215,9 +1216,29 @@ function HoldBadge({ waiting }: { waiting: WaitingOnHold[] | undefined }) {
   );
 }
 
-/** Nothing left behind, less the documents legal holds keep: each hold a link to it. */
-function HeldLeft({ nothing, waiting, onClose }: { nothing: string; waiting: WaitingOnHold[]; onClose: () => void }) {
+/** Nothing left behind, less the documents legal holds keep: each hold a link to it.
+ *  Where their count is withheld, what the holds keep is never shown as nothing. */
+function HeldLeft({
+  nothing,
+  waiting,
+  withheld,
+  onClose,
+}: {
+  nothing: string;
+  waiting: WaitingOnHold[];
+  withheld: boolean;
+  onClose: () => void;
+}) {
   const navigate = useStore((s) => s.navigate);
+  if (withheld)
+    return (
+      <>
+        {nothing} outside legal holds{" · "}
+        <TipTarget tip={HELD_WITHHELD} underline>
+          held documents not counted
+        </TipTarget>
+      </>
+    );
   if (waiting.length === 0) return <>{nothing}</>;
   return (
     <>

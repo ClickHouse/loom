@@ -8054,6 +8054,7 @@ export interface ErasureListRow {
   held_skipped?: number | null;
   waiting_on_holds?: WaitingOnHold[] | null;
   holds_partial?: boolean | null;
+  hold_counts_withheld?: boolean | null;
   reference?: string;
   documents_rewritten?: number | null;
   turns_removed?: number | null;
@@ -8138,6 +8139,7 @@ export interface ErasureRequestOutput {
   held_skipped?: number | null;
   waiting_on_holds?: WaitingOnHold[] | null;
   holds_partial?: boolean | null;
+  hold_counts_withheld?: boolean | null;
   purge?: boolean;
   failure_reason?: string;
   steps_completed?: string[];
@@ -8474,6 +8476,7 @@ export interface ErasureStatusOutput {
   held_skipped?: number | null;
   waiting_on_holds?: WaitingOnHold[] | null;
   holds_partial?: boolean | null;
+  hold_counts_withheld?: boolean | null;
   reference?: string;
   documents_rewritten?: number | null;
   turns_removed?: number | null;

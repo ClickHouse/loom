@@ -44,6 +44,9 @@ export function holdBadge(waiting: readonly WaitingOnHold[] | undefined): { text
   return { text: `${n} on legal hold`, tip: released ? `${tip} ${releasedTip(released)}` : tip };
 }
 
+/** Why an erasure answers no count of what legal holds keep (`hold_counts_withheld`). */
+export const HELD_WITHHELD = "Documents kept by legal holds aren't counted: labels may hide some of them from you.";
+
 /** The label of an erasure's "Left behind" row: only the namespaces whose holds the caller
  *  reads are counted when the scope reaches others. */
 export function leftBehindLabel(partial: boolean | undefined): string {

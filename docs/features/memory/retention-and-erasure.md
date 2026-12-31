@@ -2714,8 +2714,13 @@ asserts to the person's entity records with the rest
 it skipped, and `waiting_on_holds`, per hold the documents not erased yet (`hold_id: null`
 once their hold is released and the release leg has not erased them yet);
 `holds_partial: true` says the scope reaches namespaces whose holds the caller may not
-read, and that both count only the others. A namespace erasure counts there too a
-document of another namespace, labelled with an erased name or carrying a removal of one,
+read, and that both count only the others. In an organization that may hold a labelled
+document, a caller with a token is answered neither count, with
+`hold_counts_withheld: true`: the documents an erasure skipped can sit in a namespace its
+scope does not name, under labels the caller does not hold
+([counts and labels](../../architecture/legal-holds.md#counts-and-labels)). The dashboard
+and `loom erasure status` then say the held documents are not counted. A namespace
+erasure counts there too a document of another namespace, labelled with an erased name or carrying a removal of one,
 that a hold of that namespace covers, and takes it once the hold is released: the versions
 it would have taken, never a version written during the hold. A labelled document is kept
 by every hold of the namespace it is stored under a label for, and counts under that

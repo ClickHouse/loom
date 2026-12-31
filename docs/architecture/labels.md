@@ -3640,7 +3640,10 @@ hold's document list and a document target's title take the caller's removal con
 and so does a source's `documents_on_hold`; a source's `deferred_deletions` counts every
 document's records and is withheld from such a caller with `hold_counts_withheld: true`. A
 hold op's audit row records its counts only in an org that may hold no labelled row, and
-none for any caller elsewhere ([legal holds](legal-holds.md#counts-and-labels)).
+none for any caller elsewhere ([legal holds](legal-holds.md#counts-and-labels)). An
+erasure's `held_skipped` and `waiting_on_holds` count the documents it skipped in any
+namespace it reached, so in an org that may hold a labelled row a caller with a principal
+is answered neither, with `hold_counts_withheld: true`, and no wait row is read for them.
 
 ### The request ledger of labelled rows
 
@@ -6548,7 +6551,9 @@ cannot judge a version the step never read; a version written after the release'
 goes with a whole document. Their vector copies go at the leg's index rebuild, which keeps
 the row waiting until they are gone, as for every other runner. Meanwhile the receipt
 counts the document in `held_skipped` and `waiting_on_holds` for a caller who reads the
-holds of its namespace, a shadow's document under its target. The memory index of each
+holds of its namespace, a shadow's document under its target, where the org may hold no
+labelled row or the request has no caller
+([legal holds](legal-holds.md#counts-and-labels)). The memory index of each
 namespace that lost a row, and the document index of each that lost a document or version
 with vector copies, are built again at their next audit; the document index's rebuild is
 asked for once the documents are gone, also when the step stopped part way, since a rerun

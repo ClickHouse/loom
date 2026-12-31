@@ -1564,6 +1564,7 @@ def _set_hold_fields(
         else [WaitingOnHold(**w) for w in fields.waiting_on_holds]
     )
     out.holds_partial = fields.holds_partial
+    out.hold_counts_withheld = fields.hold_counts_withheld
 
 
 async def _keys_retired(org: str, erasure_id: str) -> bool | None:

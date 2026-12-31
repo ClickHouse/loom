@@ -1099,6 +1099,17 @@ describe("ErasuresPanel", () => {
     expect(navigate).toHaveBeenCalledWith("admin:legal_holds", { query: { hold: "H-7", hold_ns: "ns1" } });
   });
 
+  it("never shows what legal holds keep as nothing when their count is withheld", async () => {
+    const dialog = await openDetails(
+      ROW,
+      userStatus({ scope_type: "namespace", scope_value: "ns1", hold_counts_withheld: true }),
+    );
+    expect(within(dialog).getByText(/Nothing outside legal holds/)).toBeInTheDocument();
+    expect(within(dialog).getByText("held documents not counted")).toBeInTheDocument();
+    expect(within(dialog).queryByText("Nothing")).toBeNull();
+    expect(screen.queryByText(/on legal hold/)).toBeNull();
+  });
+
   it("says what it counts when the scope reaches namespaces whose holds the caller can't read", async () => {
     invalidateSharedCollections();
     vi.mocked(api.listErasures).mockResolvedValueOnce({ rows: [USER_ROW] });

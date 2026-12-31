@@ -583,6 +583,22 @@ document list of `get` (`documents_page` takes the caller's removal condition) a
 document target's title (`page_document_presence`), so a document they cannot read is
 neither listed nor titled.
 
+An erasure's hold fields count the documents it skipped wherever they sit, and an
+erasure reaches namespaces its scope does not name: a user's erasure every namespace, a
+namespace erasure's label reach the rows of other namespaces labelled with an erased
+name, a person erasure its mirrors and the namespaces its preview searched. Where they
+sit is what a hidden document would tell, so no namespace's label scope can vouch for
+them before they are read, and the org's label state decides. In an org that may hold a
+labelled row, or whose label state cannot be read
+(`label_scope.may_hold_labelled_rows`), `erasure.request`, `erasure.status` and
+`erasure.list` answer a caller with a principal no `held_skipped` and no
+`waiting_on_holds`, and `hold_counts_withheld: true` (`hold_waits.counts_withheld`).
+No wait row is read for them: the fields come from the erasure's scope and the caller's
+access alone, for an org-wide caller on every erasure and for any other on one whose
+scope names a namespace whose holds it reads, with `holds_partial`. In any other org,
+and for a request with no caller, they count every held document. Either way the erasure
+keeps every held document and finishes it once its hold is released.
+
 `knowledge.source.list` and `knowledge.source.inspect` count `documents_on_hold` over the
 documents the caller is served (`on_hold_by_source` takes the caller's removal
 condition). A source's `deferred_deletions` counts the deferred records of every document,
@@ -1121,8 +1137,10 @@ removed, and the release leg erases them on its next pass, except a document wit
 delivery not yet settled at its address that names an original or an artifact: its row
 waits until that delivery lands or is deleted, and a parked delivery lands only after a
 retry. `holds_partial` says the scope reaches namespaces whose holds the caller may not
-read, so both count only the others. `knowledge.legal_hold.get` answers `waiting_erasures`
-on the hold, which names each erasure by its id and the reference its waiting rows carry,
+read, so both count only the others. In an org that may hold a labelled row a caller with
+a principal is answered neither count, with `hold_counts_withheld: true`
+([counts and labels](#counts-and-labels)). `knowledge.legal_hold.get` answers
+`waiting_erasures` on the hold, which names each erasure by its id and the reference its waiting rows carry,
 and `waiting_erasure` on each document, which is that reference, else the id; a release's
 `would_run.erasures` names the erasures it lets finish.
 
