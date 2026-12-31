@@ -25,6 +25,9 @@ READ_SQL: Final = (
     f"SELECT {_COLUMNS}, clock_timestamp() AS server_now FROM loom.audit_keys "
     "ORDER BY activate_at, kid"
 )
+# The Postgres clock alone: for a read of an empty table, whose rows carry none, and the
+# time a rotation stamps.
+CLOCK_SQL: Final = "SELECT clock_timestamp()"
 # One `ensure` or rotation at a time across the deployment, for its transaction: an `ensure`
 # skips while another holds it, a rotation waits for it.
 _LOCK_KEY: Final = "hashtextextended('loom.audit_keys', 0)"
@@ -45,6 +48,12 @@ async def rows(conn: Any = None) -> list[dict[str, Any]]:
     """Every row, on `conn` or else a pooled connection."""
     found = await (pg.fetch(READ_SQL) if conn is None else conn.fetch(READ_SQL))
     return [_naive(r) for r in found]
+
+
+async def clock(conn: Any = None) -> datetime:
+    """The Postgres clock as naive UTC, on `conn` or else a pooled connection."""
+    at: datetime = await (pg.fetchval(CLOCK_SQL) if conn is None else conn.fetchval(CLOCK_SQL))
+    return to_naive_utc(at)
 
 
 async def lock(conn: Any) -> bool:

@@ -10,12 +10,12 @@ import asyncio
 import contextlib
 import functools
 from collections.abc import AsyncIterator, Iterator
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, tzinfo
 from typing import Any
 
 import pytest
 
-from server.core import audit_keys, mode_steps, pg, pg_audit_keys, secrets_at_rest
+from server.core import audit_keys, datetimes, mode_steps, pg, pg_audit_keys, secrets_at_rest
 from server.core import ch as ch_module
 from server.core.audit_keys import AuditKeyUnavailable
 from server.settings import settings
@@ -50,7 +50,7 @@ class Postgres:
     async def fetchval(self, sql: str, *args: Any) -> Any:
         if sql == pg_audit_keys._LOCK:
             return self.lock_free.is_set()
-        assert sql == "SELECT clock_timestamp()", sql
+        assert sql == pg_audit_keys.CLOCK_SQL, sql
         return self.now()
 
     async def execute(self, sql: str, *args: Any) -> str:
@@ -196,3 +196,43 @@ def test_a_rotation_before_the_first_key_leaves_ensure_nothing_to_make(store: Po
     assert list(store.rows) == [kid]
     store.ahead = timedelta(seconds=2 * REFRESH_S + 1)
     assert _run(audit_keys.active()).kid == kid
+
+
+@pytest.mark.parametrize("ahead_s", [600, -600])
+def test_the_first_key_is_stamped_on_the_stores_clock(store: Postgres, ahead_s: int) -> None:
+    """An empty table's read has no row to carry the Postgres clock, so the clock is read
+    alone: the first key activates at the store's time, and signs at once whether the
+    store is ahead of this host or behind it."""
+    store.ahead = timedelta(seconds=ahead_s)
+    kid = _run(audit_keys.ensure(keep=()))
+    [row] = store.rows.values()
+    assert abs(row["activate_at"] - store.now()) < timedelta(seconds=5)
+    assert _run(audit_keys.active()).kid == kid
+
+
+@pytest.mark.parametrize("forward", [True, False])
+def test_a_wall_clock_step_between_reads_moves_no_key(
+    store: Postgres, monkeypatch: pytest.MonkeyPatch, forward: bool
+) -> None:
+    """Between two reads a view counts the Postgres clock on, so a step of this host's wall
+    clock neither starts a waiting key early nor keeps a retired key signing."""
+    first = _run(audit_keys.ensure(keep=()))
+    second = _run(audit_keys.rotate())
+    step = timedelta(seconds=2 * REFRESH_S + 1)
+    if not forward:
+        store.ahead = step  # the second key signs and the first is retired
+    signing = first if forward else second
+    moved = step if forward else -step
+
+    class Stepped(datetime):
+        @classmethod
+        def now(cls, tz: tzinfo | None = None) -> Stepped:
+            return super().now(tz) + moved
+
+    async def read_then_step() -> tuple[str, str]:
+        before = (await audit_keys.active()).kid
+        # This host's wall clock steps past the rotation, or back before it.
+        monkeypatch.setattr(datetimes, "datetime", Stepped)
+        return before, (await audit_keys.active()).kid
+
+    assert _run(read_then_step()) == (signing, signing)
