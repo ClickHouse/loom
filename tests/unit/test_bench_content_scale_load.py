@@ -1,5 +1,6 @@
 """bench/content_scale_load.py: a document's write and its vectors as the writers' batch
-takes them, each by its writer bucket, namespace-wide documents in the namespace's group,
+takes them, each by its writer bucket, a new version written over the live head read before
+it, namespace-wide documents in the namespace's group,
 the load's writes of one namespace each and no more of them in flight than it is given, a
 resumed load writing only what did not land, the loader's leases and pool wait, the wait for
 each slice's training and the path it leaves, the refusal of a shared directory and of a
@@ -26,7 +27,7 @@ from server.knowledge.app import content_search
 from server.knowledge.app.writer_client import WriterStarting
 from server.knowledge.domain import vector_lists
 from server.knowledge.domain.access_groups import namespace_group
-from server.knowledge.domain.content_batch import Refusal
+from server.knowledge.domain.content_batch import Read, Refusal
 from server.knowledge.domain.content_seal import DIRECT, doc_address
 from server.llm.embedding_route import Reads
 from server.settings import settings
@@ -59,16 +60,22 @@ class Writers:
         self.starting = starting
         self.writes: list[tuple[int, list[Any]]] = []
         self.vectors: list[Any] = []
+        self.calls: list[str] = []
 
     async def write(self, org: str, namespace: str, bucket: int, entries: list[Any]):
         if self.starting:
             self.starting -= 1
             raise WriterStarting(0)
         self.writes.append((bucket, entries))
+        self.calls.append("write")
         return [Refusal.MOVED if e.source_uri in self.refuse else None for e in entries]
 
     async def heads_of(self, shard: Any, org_id: int, ns_id: int, keys: list[bytes]):
-        return [SimpleNamespace(doc_key=k, content_version=4, state="live") for k in keys]
+        self.calls.append("heads")
+        return [
+            SimpleNamespace(doc_key=k, content_version=4, head_version=9, revision=2, state="live")
+            for k in keys
+        ]
 
     async def submit_vectors(self, entry: Any, vectors: list[Any]) -> list[bool]:
         self.vectors += vectors
@@ -133,6 +140,35 @@ async def test_a_batch_writes_each_document_then_its_vectors_of_record(writers) 
     assert [(v.doc_key, v.chunk) for v in writers.vectors] == [
         (doc_address(d.uri), c) for d in written for c in range(len(d.texts))
     ]
+
+
+def test_a_new_version_is_written_over_the_live_head_at_its_address() -> None:
+    doc = corpus.document(SPEC, 3)
+    group = load.access_group(_entry(), 2)
+    live = SimpleNamespace(content_version=4, head_version=9, revision=2)
+
+    entry = load.entry_of(doc, group, live)
+
+    assert (entry.over, entry.revision) == (Read(4, 9), 3)
+    assert entry.segments == load.entry_of(doc, group).segments
+    first = load.entry_of(doc, group)
+    assert (first.over, first.revision) == (None, 1)
+
+
+async def test_an_upsert_batch_writes_over_the_heads_it_reads_first(writers) -> None:
+    docs = list(corpus.documents(SPEC, 0, 3))
+    layout = corpus.Layout(3, wide_every=NO_WIDE)
+
+    got = await load.write_batch(_entry(), docs, layout, upserts=True)
+
+    assert writers.calls == ["heads", "write", "heads"]
+    [(_, entries)] = writers.writes
+    assert {(e.over, e.revision) for e in entries} == {(Read(4, 9), 3)}
+    assert got.documents == 3
+    writers.calls.clear()
+    await load.write_batch(_entry(), docs, layout)
+    assert writers.calls == ["write", "heads"]
+    assert {e.over for e in writers.writes[-1][1]} == {None}
 
 
 async def test_a_batch_writes_each_document_by_its_writer_bucket(writers) -> None:

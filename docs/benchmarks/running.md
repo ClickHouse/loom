@@ -2385,6 +2385,15 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung L \
   its first batch has landed. The rate it reached counts the batches that landed in order,
   over their schedule. The results are saved after each row. On a local object store it
   spends nothing.
+- The writer's every fourth batch writes new versions of documents it wrote before. It times
+  each write through the content writer end to end, and the writer's steps (1) to (6) within
+  it, as `server/knowledge/app/content_writer.py` numbers them. The `write_chain` section
+  holds each step's p50 and p99 in the order the steps ran, the chain's p50, p99 and count,
+  and the p99 of adds and of upserts. Without `--ingest-rate` the run writes no
+  `write_chain` section, and `judge` fails that gate as not measured.
+- After the searches, the one-namespace class's readers of f = 1 and f = 0.01 each get 1,000
+  documents they read by address, warm. The `get` gate judges each reader's p99 against
+  `knowledge.get`'s budget for a content namespace in the settings catalog.
 - `rig` also writes its points to `rig.npz`, beside its output, for the `growth` command.
 - `judge` merges the results files, reads from the model file the lines measured or priced
   before the harness, the cost model's other lines, the reference ingest rate and the

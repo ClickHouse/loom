@@ -9,12 +9,16 @@ as it measures them, kept services dropped with their hours in the spend, the gr
 over every file's points with the generator section rung H3 reads, refused over generator
 points of another spec than the rig's, the judge's exit codes on merged results files and
 sections read whole, and rung L's share grants, truth chunks, result rows from stubbed
-searches, and its scheduled writer, the rate it reached and the process it runs in. The
-results saver makes its file's directory when it is made. No server and no spend."""
+searches, its scheduled writer, its upsert batches after the batches they rewrite, each
+write and step it times and the write-chain section from them, the rate it reached and the
+process it runs in, and its readers' warm gets. The results saver makes its file's directory
+when it is made. No server and no spend."""
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
+import inspect
 import json
 import pickle
 from dataclasses import asdict
@@ -33,6 +37,8 @@ from bench import content_scale_load as load
 from bench import content_scale_rig as rig
 from bench import content_scale_run as run
 from server.core import pg
+from server.knowledge.app import content_writer as cw
+from server.knowledge.domain.content_batch import Read
 from server.knowledge.domain.content_seal import doc_address
 from tests.unit.test_bench_content_scale_gates import passing_h1, passing_model, passing_results
 
@@ -1009,14 +1015,17 @@ async def test_a_search_cell_times_early_and_complete_pages_in_passes_of_their_o
 async def test_the_writer_keeps_its_schedule_and_tells_each_landed_batch(monkeypatch) -> None:
     clock = [0.0]
     starts: list[tuple[float, int]] = []
+    written: list[list[corpus.Document]] = []
     landed: list[run.BatchLanded] = []
 
     async def sleep(s: float) -> None:
         clock[0] += s
 
-    async def write_batch(entry, docs, layout, group_index=None) -> load.Loaded:
+    async def write_batch(entry, docs, layout, group_index=None, *, upserts) -> load.Loaded:
         assert group_index == layout.groups  # a group no reader is granted
         starts.append((clock[0], docs[0].index))
+        written.append(docs)
+        assert upserts is (len(starts) == run.UPSERT_EVERY)
         clock[0] += 3.0 if len(starts) < 3 else 7.0  # then longer than the schedule's step
         if len(starts) == 5:
             raise RuntimeError("the shard went away")
@@ -1032,15 +1041,222 @@ async def test_the_writer_keeps_its_schedule_and_tells_each_landed_batch(monkeyp
         await run.ingest(SimpleNamespace(), job, landed.append)
 
     # Batch k of 10 documents at 2 a second is due at 5k s, or starts as soon as the one
-    # before it ends.
-    assert [d for _, d in starts] == [100, 110, 120, 130, 140]
+    # before it ends. The fourth writes new versions of the first's documents, with the
+    # content drawn at its own.
+    assert [d for _, d in starts] == [100, 110, 120, 100, 140]
     assert [t for t, _ in starts] == [0.0, 5.0, 10.0, 17.0, 24.0]
+    upserts = written[3]
+    assert [d.index for d in upserts] == list(range(100, 110))
+    assert [d.texts for d in upserts] == [corpus.document(spec, i).texts for i in range(130, 140)]
     assert landed == [
         run.BatchLanded(0, 0.0, 9),
         run.BatchLanded(1, 5.0, 9),
         run.BatchLanded(2, 10.0, 9),
         run.BatchLanded(3, 17.0, 9),
     ]
+
+
+async def test_an_upsert_batch_starts_once_the_batch_it_rewrites_has_landed(monkeypatch) -> None:
+    told: list[str] = []
+    landed: list[run.BatchLanded] = []
+    release, fourth_landed = asyncio.Event(), asyncio.Event()
+
+    async def write_batch(entry, docs, layout, group_index=None, *, upserts) -> load.Loaded:
+        told.append(f"start {docs[0].index}{' upserts' if upserts else ''}")
+        if docs[0].index == 100 and not upserts:
+            await release.wait()  # the first batch lands only once the fifth started
+        elif docs[0].index >= 108:
+            # The fifth starts past the fourth's due time, so the fourth waits by then; it
+            # and the batches after it never land.
+            release.set()
+            await asyncio.Event().wait()
+        return load.Loaded(documents=len(docs))
+
+    def tell(b: run.BatchLanded) -> None:
+        told.append(f"landed {b.k}")
+        landed.append(b)
+        if b.k == 3:
+            fourth_landed.set()
+
+    monkeypatch.setattr(load, "write_batch", write_batch)
+    job = run.Ingest(
+        corpus.Spec(seed=1, dims=8, topics=4, words=2), corpus.Layout(10), 100, 1e4, 2, 4
+    )
+    task = asyncio.create_task(run.ingest(SimpleNamespace(), job, tell))
+    await asyncio.wait_for(fourth_landed.wait(), 10)
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+
+    assert told.index("landed 0") < told.index("start 100 upserts") < told.index("landed 3")
+    # It started late, past its due time, and says so.
+    [fourth] = [b for b in landed if b.k == 3]
+    assert fourth.started > 3 * job.batch / job.rate
+
+
+def _entries(*over: Any) -> list[Any]:
+    return [SimpleNamespace(over=o) for o in over]
+
+
+@pytest.fixture
+def steps(monkeypatch) -> list[float]:
+    """The content writer's steps as fakes that each take their ms on a clock of the test's,
+    and a write that runs them in the writer's order: the clock."""
+    clock = [0.0]
+    monkeypatch.setattr(run.time, "monotonic", lambda: clock[0])
+
+    def step(ms: float) -> Any:
+        async def call(*args: Any, **kwargs: Any) -> None:
+            clock[0] += ms / 1000
+
+        return call
+
+    for name, ms in zip(run.STEP_CALLS.values(), (5, 20, 30, 40, 10, 5), strict=True):
+        monkeypatch.setattr(run.cw, name, step(ms))
+
+    async def write(
+        org: str, namespace: str, bucket: int, entries: list[Any], *, sync: bool = True
+    ):
+        if not entries:
+            raise RuntimeError("no entries")
+        clock[0] += 0.1 if any(e.over for e in entries) else 0.002  # an upsert's build
+        for name in run.STEP_CALLS.values():
+            await getattr(run.cw, name)()
+        return [None] * len(entries)
+
+    monkeypatch.setattr(run.cw, "write", write)
+    return clock
+
+
+def test_each_writer_step_is_timed_around_a_function_the_content_writer_has() -> None:
+    assert tuple(run.STEP_CALLS) == gates.WRITE_STEPS
+    for name in run.STEP_CALLS.values():
+        assert inspect.iscoroutinefunction(getattr(cw, name)), name
+    assert inspect.iscoroutinefunction(cw.write)
+
+
+async def test_the_writer_times_each_write_and_its_steps_as_the_chain_gate_reads(steps) -> None:
+    told: list[run.Told] = []
+
+    with run.timed_chain(told.append):
+        for over in (None, None, Read(4, 9)):
+            await run.cw.write("o", "n", 0, _entries(None, over))
+        # A step outside a write is not timed, and a write that raises is not told.
+        await run.cw._heads()
+        with pytest.raises(RuntimeError, match="no entries"):
+            await run.cw.write("o", "n", 0, [])
+    # Once out, nothing is timed.
+    await run.cw.write("o", "n", 0, _entries(None))
+    assert len(told) == 3
+
+    assert [t.kind for t in told] == ["add", "add", "upsert"]
+    assert [t.ms for t in told] == pytest.approx([112.0, 112.0, 210.0])
+    assert [s for s, _, _ in told[0].steps] == list(gates.WRITE_STEPS)
+    assert [ms for _, _, ms in told[0].steps] == pytest.approx([5, 20, 30, 40, 10, 5])
+    assert [start for _, start, _ in told[2].steps] == pytest.approx([100, 105, 125, 155, 195, 205])
+    section = run.chain_section(told)
+    assert section is not None
+    assert [s["step"] for s in section["steps"]] == list(gates.WRITE_STEPS)
+    assert section["steps"][3] == {
+        "step": "rows",
+        "p50_ms": pytest.approx(40),
+        "p99_ms": pytest.approx(40),
+    }
+    assert section["count"] == 3
+    assert section["p50_ms"] == pytest.approx(112.0)
+    assert section["kinds"]["add"] == {"p99_ms": pytest.approx(112.0), "count": 2}
+    assert section["kinds"]["upsert"] == {"p99_ms": pytest.approx(210.0), "count": 1}
+    line = gates.write_chain({"write_chain": section}, gates.Model())
+    assert line.verdict == "pass", line.checks
+    assert run.chain_section([]) is None
+
+
+async def test_the_chains_steps_are_ordered_as_they_ran(steps, monkeypatch) -> None:
+    async def write(
+        org: str, namespace: str, bucket: int, entries: list[Any], *, sync: bool = True
+    ):
+        # The log after the heads, and the heads read twice, as a close of an unclosed batch
+        # reads them before the batch's own read.
+        for name in ("_heads", "_keys", "_send_before_heads", "_insert_heads", "_write_log"):
+            await getattr(run.cw, name)()
+        await run.cw._heads()
+        return [None] * len(entries)
+
+    monkeypatch.setattr(run.cw, "write", write)
+    told: list[run.Told] = []
+
+    with run.timed_chain(told.append):
+        await run.cw.write("o", "n", 0, _entries(None))
+
+    [timed] = told
+    assert [s for s, _, _ in timed.steps] == [
+        "heads read",
+        "keys and holds",
+        "rows",
+        "heads",
+        "batch log",
+    ]
+    assert timed.steps[0] == ("heads read", pytest.approx(0.0), pytest.approx(10.0))
+    section = run.chain_section(told)
+    checks = {c.name: c for c in gates.write_chain({"write_chain": section}, gates.Model()).checks}
+    assert checks["the log first"].verdict == "fail"
+    assert checks["step lease re-check"].detail == "not timed"
+
+
+def test_get_documents_are_ones_the_reader_reads_in_the_first_namespace() -> None:
+    layout = corpus.Layout(2000, fixed_groups=16, wide_every=50)
+    first = run.SCOPES["one"][0]
+
+    docs = run.get_documents(layout, [1, 2], 30, seed=3)
+
+    assert len(set(docs)) == 30
+    for d in docs:
+        assert load.namespace_of(d) == first
+        assert layout.group_of(d) in (None, 1, 2)
+    assert run.get_documents(layout, [1, 2], 30, seed=3) == docs
+    readable = [
+        d for d in range(2000) if load.namespace_of(d) == first and layout.group_of(d) in (None, 1)
+    ]
+    assert any(layout.group_of(d) is None for d in readable)
+    assert sorted(run.get_documents(layout, [1], 10**6, seed=3)) == readable
+
+
+async def test_each_reader_gets_its_documents_warm_then_timed(monkeypatch) -> None:
+    clock = [0.0]
+    calls: list[tuple[str, str, frozenset[bytes]]] = []
+
+    async def get(org: str, namespace: str, source_uri: str, principals: frozenset[bytes]):
+        assert org == load.ORG
+        # A document's first get is slow, a warm one 10 ms.
+        clock[0] += 1.0 if (namespace, source_uri, principals) not in calls else 0.010
+        calls.append((namespace, source_uri, principals))
+        return SimpleNamespace(document=None if source_uri.endswith("/missing") else object())
+
+    monkeypatch.setattr(run.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(run.shard_reads, "get", get)
+    monkeypatch.setattr(run, "GETS", 5)
+    layout = corpus.Layout(400, fixed_groups=8, wide_every=10)
+    grants = {1.0: None, 0.3: [0, 1, 2], 0.01: [3]}
+
+    rows = await run.timed_gets(layout, grants, seed=0)
+
+    assert rows == [
+        {"share": share, "p50_ms": pytest.approx(10.0), "p99_ms": pytest.approx(10.0), "count": 5}
+        for share in gates.GET_SHARES
+    ]
+    assert len(calls) == 20
+    for share, part in zip(gates.GET_SHARES, (calls[:10], calls[10:]), strict=True):
+        assert part[:5] == part[5:]  # the warm-up pass, then the timed one
+        groups = range(8) if grants[share] is None else grants[share]
+        assert {c[0] for c in part} == {run.SCOPES["one"][0]}
+        assert {c[2] for c in part} == {load.reader(groups)}
+        uris = [c[1] for c in part[:5]]
+        assert uris == [corpus.uri_of(d) for d in run.get_documents(layout, groups, 5, 0)]
+    assert gates.get({"get": rows}, gates.Model()).verdict == "pass"
+
+    # A get that finds nothing the reader reads stops the run.
+    monkeypatch.setattr(run.corpus, "uri_of", lambda d: "ladder://doc/missing")
+    with pytest.raises(SystemExit, match="found nothing"):
+        await run.timed_gets(layout, grants, seed=0)
 
 
 def test_the_writer_reaches_its_rate_only_while_its_batches_keep_their_schedule() -> None:
@@ -1112,12 +1328,16 @@ def _writer(process: Process, *told: run.Told) -> run.Writer:
 
 def test_the_writer_process_is_alive_until_it_tells_an_error_or_exits() -> None:
     told = [run.BatchLanded(0, 0.0, 10), run.BatchLanded(1, 5.0, 10)]
-    writer = _writer(Process(), *told)
+    timed = run.ChainTimed("add", 50.0, (("heads read", 0.0, 5.0),))
+    writer = _writer(Process(), told[0], timed, told[1])
+    assert writer.write_chain() is None
 
     writer.poll()
     assert writer.alive
     assert writer.landed == {0: told[0], 1: told[1]}
     assert writer.summary() == {"documents": 20, "batches": 2, "docs_per_s": 2.0, "error": ""}
+    assert writer.chains == [timed]
+    assert writer.write_chain() == run.chain_section([timed])
     writer.events.told.append(run.WriterFailed("RuntimeError: the shard went away"))
     # What it told is read only at a poll.
     assert writer.alive
@@ -1185,7 +1405,7 @@ def stack(monkeypatch) -> list[str]:
 async def test_the_writer_process_writes_until_stopped_then_lets_go(stack, monkeypatch) -> None:
     told: list[run.Told] = []
 
-    async def write_batch(entry, docs, layout, group_index=None) -> load.Loaded:
+    async def write_batch(entry, docs, layout, group_index=None, *, upserts) -> load.Loaded:
         assert entry.namespace == run.INGEST
         return load.Loaded(documents=len(docs))
 
@@ -1211,7 +1431,7 @@ async def test_the_writer_process_writes_until_stopped_then_lets_go(stack, monke
 async def test_the_writer_process_tells_the_error_that_stopped_it(stack, monkeypatch) -> None:
     told: list[run.Told] = []
 
-    async def write_batch(entry, docs, layout, group_index=None) -> load.Loaded:
+    async def write_batch(entry, docs, layout, group_index=None, *, upserts) -> load.Loaded:
         raise RuntimeError("the shard went away")
 
     monkeypatch.setattr(load, "write_batch", write_batch)
