@@ -29840,7 +29840,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_reads_at_keys_store_figures.py` checks N's side; the mixed-version
       gate does not check this rule.
 
-1120. **`memory.search`'s evidence support counts the links of the memories its hits name**
+1143. **`memory.search`'s evidence support counts the links of the memories its hits name**
       (no migration, no setting, no wire field; no stored row changes shape;
       `evidence_support._evidence_support_count`). N counts the live links of each memory
       a hit names whose newest version the caller's label condition and read scope admit,
