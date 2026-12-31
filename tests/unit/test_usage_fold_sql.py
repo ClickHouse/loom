@@ -159,6 +159,29 @@ async def test_late_same_second_totals_are_folded_on_the_next_pass(fold_db: Kept
     assert (await _reinforced(kept))[("o", "a", "k")] == 1 + 4
 
 
+async def test_a_labelled_memorys_credit_folds_only_under_the_namespace_it_is_stored_in(
+    fold_db: KeptCH,
+) -> None:
+    """The fold finds a memory by the org, namespace and id its row is stored under: a
+    labelled row's credit recorded under the derived shadow it is stored in folds into
+    it, and one recorded under the namespace it was labelled from finds no memory there
+    and is skipped."""
+    from server.core.naming import shadow_of
+
+    kept, shadow = fold_db, shadow_of("a")
+    await _memory(kept, ("o", shadow, "k", MID))
+    await _usage(kept, evidence=1)
+    skipped = await usage_fold.run_pass(ch=kept)
+    assert (skipped.folded, skipped.skipped_no_memory) == (0, 1)
+    assert await _reinforced(kept) == {}
+
+    await _usage(kept, evidence=1, namespace=shadow)
+    usage_fold.reset_watermark()
+    folded = await usage_fold.run_pass(ch=kept)
+    assert folded.folded == 1
+    assert await _reinforced(kept) == {("o", shadow, "k"): 1 + 1}
+
+
 @pytest.mark.parametrize("handover", [False, True], ids=["one-pass", "handover-between-batches"])
 async def test_timestamp_ties_larger_than_the_cap_are_not_skipped(
     fold_db: KeptCH, handover: bool

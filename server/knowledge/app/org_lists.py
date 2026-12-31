@@ -41,7 +41,15 @@ from typing import Any
 
 import numpy as np
 
-from server.core import background, ch, content_directory, leases, rmt_carry, tenant_pool
+from server.core import (
+    background,
+    ch,
+    content_directory,
+    leases,
+    org_registry,
+    rmt_carry,
+    tenant_pool,
+)
 from server.core.content_directory import Entry
 from server.core.ttl_cache import TtlCache
 from server.core.vectors.index import ivf
@@ -222,7 +230,8 @@ async def run(org: str, org_id: int) -> None:
     if lease is None:
         return
     try:
-        await check(org, org_id, held=lambda: lease.held)
+        # A move that fences the org stops it: the cell that serves the org next checks it.
+        await check(org, org_id, held=lambda: lease.held and not org_registry.fenced(org))
     except Exception as e:  # noqa: BLE001 — a failed check must not fail the writer
         log.warning("content org lists of %s failed: %s: %s", org, type(e).__name__, e)
     finally:

@@ -48,8 +48,8 @@ def _rows():
 def test_ranks_within_the_pool_and_never_exceeds_the_weight() -> None:
     rows, now = _rows()
     folded = {
-        ("a", "-", "generic"): Folded(1000, now, ""),
-        ("a", "-", "specific"): Folded(30, now, ""),
+        ("", "a", "-", "generic"): Folded(1000, now, ""),
+        ("", "a", "-", "specific"): Folded(30, now, ""),
     }
     changed = apply_folded_reinforcement(rows, folded, weight=0.15, half_life_days=90, now=now)
     assert changed == 3

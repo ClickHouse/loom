@@ -186,13 +186,14 @@ class RoundReads:
         self._pending_paths: set[str] = set()
         self._pending_rows = 0
         self.flushes = 0
-        # table -> rows a failed flush did not write: the INSERT that raised and every
-        # table queued behind it. The flush raises in whichever file's read or write
-        # started it, so only this count says how much the round lost.
+        # table -> rows a failed or cancelled flush did not write: the INSERT that raised
+        # and every table queued behind it, and the `code_files` rows of every later
+        # flush. The flush raises in whichever file's read or write started it, so only
+        # this count says how much the round lost.
         self.unwritten: dict[str, int] = {}
         # The error of the first flush that dropped rows, which `check_landed` raises again:
         # the step that started the flush may have swallowed it.
-        self._dropped: Exception | None = None
+        self.dropped: Exception | None = None
         # A flush in progress still counts as buffered: its paths are not yet
         # durable, so a concurrent reader (the dependents' tasks) waits on the
         # lock rather than read around it.
@@ -267,10 +268,12 @@ class RoundReads:
         await self.flush()
 
     async def flush(self) -> None:
-        """Write the buffered rows, one INSERT per table in first-write order; returns once
-        every earlier flush is durable too. An INSERT that raises ends the flush: its rows
-        and the tables behind it are dropped and counted in `unwritten`, and the error is
-        kept for `check_landed`."""
+        """Write the buffered rows, one INSERT per table in first-write order with
+        `code_files` last; returns once every earlier flush is durable too. An INSERT that
+        raises ends the flush: its rows and the tables behind it are dropped and counted in
+        `unwritten`, and the error is kept for `check_landed`. A cancelled flush counts
+        what it did not write the same way. Once a flush has dropped rows, the round's
+        later flushes write no `code_files` row."""
         async with self._flush_lock:
             pending, self._pending = self._pending, {}
             self._by_name.clear()
@@ -278,6 +281,16 @@ class RoundReads:
             self._inflight_paths, self._pending_paths = self._pending_paths, set()
             self._inflight_keys, self._pending_keys = self._pending_keys, _BufferedKeys()
             self._pending_rows = 0
+            # A path's file row tells the reconcile which blob the path is indexed at.
+            # `ingest_file`, `tombstone_file` and the refused and oversize steps buffer it
+            # after the path's other rows, so it lands only behind them, and not at all
+            # once a failed or cancelled flush of the round has dropped rows. The shipped
+            # apply writes its file rows first, in a flush of their own.
+            files = pending.pop("code_files", None)
+            if files and not self.unwritten:
+                pending["code_files"] = files
+            elif files:
+                self.unwritten["code_files"] = self.unwritten.get("code_files", 0) + len(files)
             written = 0
             try:
                 for table, rows in pending.items():
@@ -288,7 +301,7 @@ class RoundReads:
                     await self._repo.insert_rows(table, rows)
                     written += 1
             except Exception as e:
-                self._dropped = self._dropped or e
+                self.dropped = self.dropped or e
                 raise
             finally:
                 self._inflight_paths = set()
@@ -301,9 +314,10 @@ class RoundReads:
     def check_landed(self) -> None:
         """Raise the error of a flush that dropped rows of the round. An owner calls it once
         the round's last flush is done: a step that swallows its own failures also swallows
-        a flush it started, which can hold rows of any file of the round."""
-        if self._dropped is not None:
-            raise self._dropped
+        a flush it started, which can hold rows of any file of the round. No file row of
+        the round has landed since (`flush`)."""
+        if self.dropped is not None:
+            raise self.dropped
 
     # -- what the round's model prefetch read ------------------------------------------
 

@@ -1138,7 +1138,7 @@ function SkillPage({ address }: { address: string }) {
                 <MetaRow label="Last decision">
                   <span className="flex flex-wrap items-center gap-x-2">
                     <span>
-                      {actLabel(decision.act)}
+                      {decision.act === "publish" && decision.restored ? "Restored" : actLabel(decision.act)}
                       {decision.actor && ` by ${authorName(decision.actor)}`}
                     </span>
                     <ListTime time={decision.at} quiet className="text-xs text-text-muted" />
@@ -1225,6 +1225,7 @@ function SkillPage({ address }: { address: string }) {
                     setCompared(n);
                     selectTab("changes");
                   }}
+                  onOpen={openRevision}
                 />
               </Tabs.Content>
             )}

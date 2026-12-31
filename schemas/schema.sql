@@ -134,6 +134,7 @@ CREATE TABLE IF NOT EXISTS loom.agent_events
     `tool_call_id` String DEFAULT '',
     `operation` LowCardinality(String),
     `request_id` String,
+    `call_tag` UUID,
     `trace_id` String DEFAULT '',
     `latency_ms` UInt32,
     `input_tokens` UInt32 DEFAULT 0,
@@ -205,6 +206,7 @@ CREATE TABLE IF NOT EXISTS loom.agent_events_private
     `tool_call_id` String DEFAULT '',
     `operation` LowCardinality(String),
     `request_id` String,
+    `call_tag` UUID,
     `trace_id` String DEFAULT '',
     `latency_ms` UInt32,
     `input_tokens` UInt32 DEFAULT 0,
@@ -2261,6 +2263,7 @@ CREATE TABLE IF NOT EXISTS loom.content_batch_logs
 (
     `org_id` UInt64,
     `ns_id` UInt64,
+    `org` LowCardinality(String) DEFAULT '',
     `writer_bucket` UInt16,
     `head_version` UInt64,
     `kind` Enum8('batch' = 1, 'closing' = 2),
@@ -9155,6 +9158,21 @@ CREATE TABLE IF NOT EXISTS loom.sso_links
             org,
             namespace,
             email
+        ORDER BY
+            org,
+            namespace,
+            email
+    ),
+    PROJECTION by_org
+    (
+        SELECT
+            org,
+            namespace,
+            email,
+            linked,
+            version,
+            hosted_domain,
+            issuer
         ORDER BY
             org,
             namespace,

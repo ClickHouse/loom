@@ -2123,15 +2123,16 @@ namespace. `curator.status` says how each question ended in the `questions` of i
 `last_pass`, and whether drafts wait in the `under_draft_cap` entry of `setup`
 ([the draft step](../../architecture/curator.md#the-draft-step)).
 
-The `drafts` section of `curator.status` lists the drafts that wait, each with the
-question it answers, the document and revision it cites, who wrote that document, and
-the quote check's verdict with the passage around the quotes
+The `drafts` section of `curator.status` counts the drafts that wait and lists those
+whose cited document the request's label condition keeps, each with the question it
+answers, the document and revision it cites, who wrote that document, and the quote
+check's verdict with the passage around the quotes
 ([the section](../../architecture/curator.md#drafts)). The check runs on the call, under
 the caller's token, so it states the document as it is now: a draft whose document
-changed reads `unchecked` with the reason `superseded`, and one whose document is gone
-or whose quote left it has no passage. The section does not hold the drafted answer,
-which `learnings.list` serves with its hash. In the dashboard an admin reads all of it in
-the draft's review on the **Review queue**'s
+changed reads `unchecked` with the reason `superseded`, and one whose document is gone or
+whose quote left it has no passage. The section does not hold the drafted answer, which
+`learnings.list` serves with its hash. In the dashboard an admin reads all of it in the
+draft's review on the **Review queue**'s
 [Learnings tab](../../architecture/curator.md#the-review-in-the-dashboard).
 
 The check proves that each quote stands in the document, not that the answer follows
@@ -2183,7 +2184,10 @@ They answer predicate questions without parsing text.
   `2024年度`, `№`, `℃`) keys on those characters alone, so two values that differ only in
   their other characters share one key. Any other field with no letter or digit
   (punctuation, symbols or marks alone) is refused with 400 `MISSING_IDENTITY_FIELD`.
-- Each field value carries a `state` (`value`, `unknown`, `rejected`, `absent`).
+- Each field value carries a `state` (`value`, `unknown`, `rejected`, `absent`). A field
+  in a state other than `value` stores no value in its field row. A value sent with it is
+  in the record's JSON, as `memory.record.query` serves it, so it is judged as a value
+  sent with `value`; a field with no value or a blank text is not judged.
 - A `number` or `integer` value is a finite number: an infinity, a NaN and an integer past
   a float's range are refused (400 `BAD_FIELD_VALUE`), sent as a number or as its text. A
   `string` field stores an infinity or a NaN as its text (`inf`, `-inf`, `nan`), in the

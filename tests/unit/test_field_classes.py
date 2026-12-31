@@ -1156,6 +1156,20 @@ _ONE_BRACKET = [
         "## Renewal for <a href='https://git.example/masked</a>",
         id="end of the attributes of a tag in single quotes",
     ),
+    pytest.param(
+        'acme-70">ACME Corp</h2>',
+        '<h2 id="acme-70">ACME Corp</h2>',
+        "masked",
+        '<h2 id="masked',
+        id="end of the attributes of a heading tag and its closing tag",
+    ),
+    pytest.param(
+        'acme">ACME Corp</a></h2>',
+        '<h2>Renewal for <a href="https://git.example/acme">ACME Corp</a></h2>',
+        "Renewal for masked",
+        '<h2>Renewal for <a href="https://git.example/masked',
+        id="end of the attributes of a tag and the closing heading tag after its own",
+    ),
 ]
 
 
@@ -1166,9 +1180,10 @@ async def test_a_read_looks_for_a_value_that_holds_one_bracket_as_a_heading_is_c
     """A heading is cleaned of both brackets of a tag or an autolink. Fails when the path
     of a heading that spells a value stored with one bracket of a pair, with one of each
     tag of a pair, with one `<hN>` tag, with one end of an emphasis pair before a bracket
-    of its own or from inside the attributes of a tag on, read as a text that spells
-    cleaned headings, or the heading line as written, read by whole words, does not read
-    `masked` in place of the value, each counted once."""
+    of its own or from inside the attributes of a tag on, through the closing `<hN>` tag
+    of its line too, read as a text that spells cleaned headings, or the heading line as
+    written, read by whole words, does not read `masked` in place of the value, each
+    counted once."""
     world = classed_world(
         monkeypatch,
         [Declaration("a", "customer", "customer_id", facet_origin("plans", "customer"))],
@@ -1208,6 +1223,16 @@ async def test_a_read_looks_for_a_value_that_holds_one_bracket_as_a_heading_is_c
             ["rate=5 limit cap", "limit > cap", "limit cap"],
             id="two closing brackets",
         ),
+        pytest.param(
+            "rate=5 > <h2>limit",
+            ["rate=5 h2limit", "<h2>limit", "h2limit", "limit"],
+            id="opening heading tag after the attributes",
+        ),
+        pytest.param(
+            "Home > Plans</h2>",
+            ["Home Plans/h2", "Home > Plans", "Home Plans"],
+            id="closing heading tag after a bracket of the value",
+        ),
     ],
 )
 def test_a_bracket_a_value_holds_as_written_adds_only_the_forms_the_cleaner_reads(
@@ -1215,10 +1240,11 @@ def test_a_bracket_a_value_holds_as_written_adds_only_the_forms_the_cleaner_read
 ) -> None:
     """Fails when a value that holds a bracket no heading is cleaned of gains a form
     with a bracket put before or after it that the cleaner does not read, or the text
-    after its `>` where neither `=` nor a quote nor the name of an inline tag stands
-    before that; or loses the form without its brackets, the form that keeps them
-    without the one emphasis or code mark before them, or the text after its `>` where
-    `=` stands before that."""
+    after its `>`, with or without the heading tag it ends with, where neither `=` nor
+    a quote nor the name of an inline tag stands before that; or loses the form without
+    its brackets, the form that keeps them without the one emphasis or code mark before
+    them, or the text after its `>` where `=` stands before that, as it stands and
+    without the heading tag it begins with."""
     assert list(field_masking._forms([stored])) == forms
 
 
@@ -1262,8 +1288,10 @@ def test_a_spelling_that_holds_no_bracket_is_cleaned_once_for_each_heading_text(
     """Fails when the forms of a spelling that holds markup and neither `<` nor `>` clean
     it with a bracket put beside it: it leaves no bracket open, so each of its heading
     texts is cleaned once; when a spelling that holds a bracket is no longer cleaned with
-    one put before it, after it and both; or when the text after the attributes of a tag
-    a spelling begins inside, which holds no bracket, is not cleaned once more."""
+    one put before it, after it and both; when the text after the attributes of a tag a
+    spelling begins inside, which holds no bracket, is not cleaned once more; or when the
+    text after those attributes that ends with a closing `<hN>` tag is not also cleaned
+    without it, or a spelling is cleaned in more than four heading texts."""
     clean_title = field_masking._clean_title
     cleaned: list[str] = []
 
@@ -1284,6 +1312,18 @@ def test_a_spelling_that_holds_no_bracket_is_cleaned_once_for_each_heading_text(
     cleaned.clear()
     assert list(field_masking._forms(['acme">ACME Corp'])) == ['acme"ACME Corp', "ACME Corp"]
     assert (len(cleaned), cleaned[-1]) == (9, "ACME Corp")
+    cleaned.clear()
+    assert list(field_masking._forms(['a="1">b>c</h2>'])) == [
+        'a="1"bc/h2',
+        'a="1">b>c',
+        'a="1"bc',
+        "b>c</h2>",
+        "bc/h2",
+        "c</h2>",
+        "c/h2",
+        "b>c",
+    ]
+    assert len(cleaned) == 32
 
 
 async def test_a_passage_masked_whole_is_counted_under_the_classes_its_masks_found(

@@ -10,8 +10,8 @@ from __future__ import annotations
 
 import logging
 import time
-from collections.abc import Coroutine, Iterable
-from datetime import UTC, datetime, timedelta
+from collections.abc import Iterable
+from datetime import UTC, datetime
 from typing import Any
 
 from server.core.errors import AuthInsufficientError
@@ -82,54 +82,6 @@ async def namespace_retention_days(org: str, namespace: str, *, ch: _CHClient | 
     if own:
         return own
     return (await retention_repo.org_days([org], ch=ch)).get(org, 0)
-
-
-# The request ledger's tables, whose rows a namespace's retention reaches.
-_LEDGER_TABLES = ("loom.agent_events", "loom.agent_events_private")
-
-
-async def ledger_retention(org: str, *, ch: _CHClient | None = None) -> tuple[int, datetime | None]:
-    """How long the request ledger (`_LEDGER_TABLES`) keeps every row of `org` at the
-    least: the fewest days (the shortest of its namespaces' own `retention_days`, its
-    default, and the ledger's global window as this process's settings and the default the
-    TTL leader last recorded (`retention_state.note_defaults`) give it; 0: forever), and
-    the time before which a row may have followed a shorter retention no longer recorded
-    (the latest lengthening of a namespace's own or of the org's default, plus the time a
-    row stamped before it can still land in; None: none was lengthened). The recorded
-    default covers a process still on a longer setting than the leader's. The three reads
-    run side by side. Raises when a read fails."""
-    from server.core.background import gather_or_cancel
-    from server.core.repo_base import _default_client
-    from server.core.retention_stamps import EPOCH, FOREVER_DAYS, read_time
-    from server.identity.store import retention as retention_repo
-    from server.settings import settings
-    from server.storage import retention_state
-
-    client = ch or _default_client()
-    reads: tuple[Coroutine[Any, Any, Any], ...] = (
-        retention_repo.namespace_bounds(org, ch=client),
-        retention_repo.org_row(org, ch=client),
-        retention_state.table_states(client),
-    )
-    (own_days, own_lengthened), default, recorded = await gather_or_cancel(*reads)
-    default = default or {}
-    days = (
-        own_days,
-        int(default.get("retention_days") or 0),
-        settings.retention_agent_events_days,
-        *(
-            state.default_days
-            for table, state in recorded.items()
-            if table in _LEDGER_TABLES and state.default_days != FOREVER_DAYS
-        ),
-    )
-    lengthened = max(own_lengthened, read_time(default.get("retention_lengthened_at")))
-    settled = (
-        None
-        if lengthened <= EPOCH
-        else lengthened + timedelta(seconds=retention_state.eligibility_delay_s())
-    )
-    return min((d for d in days if d > 0), default=0), settled
 
 
 async def refused_as_in_use(org: str, namespace: str, *, ch: _CHClient | None = None) -> bool:

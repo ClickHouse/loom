@@ -32,13 +32,15 @@ FEED_KINDS: Final = {"gdrive": frozenset({"shared", "connected"})}
 class FeedRow:
     """A source's feed state, as `loom.permission_feeds` holds it: the cursor the feed
     resumes from ('' before a listing gave it one); the start of the last complete
-    permissions listing; how far the feed is drained; and when a gap was recorded since
-    that listing (None for none)."""
+    permissions listing; how far the feed is drained; when a gap was recorded since that
+    listing (None for none); and the changes the next drain asks for in a page (0 for
+    `knowledge_source_feed_changes_per_page`)."""
 
     cursor: str = ""
     t0: datetime | None = None
     drained_to: datetime | None = None
     gap_at: datetime | None = None
+    page_size: int = 0
 
 
 @dataclass(frozen=True)

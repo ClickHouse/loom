@@ -147,8 +147,9 @@ class _World:
             return min(versions(namespace), default=0)
 
         async def _earliest_read(org: str, namespace: str, **_k: object) -> int:
-            note("earliest", _SHADOW)
-            return min(versions(_SHADOW, readable=True), default=0)
+            # The versions stored under the name that the caller reads.
+            note("earliest", namespace)
+            return min(versions(namespace, readable=True), default=0)
 
         async def _changes(
             org: str,
@@ -705,7 +706,11 @@ async def test_a_hidden_row_a_check_refuses_is_left_and_tells_nothing(
     world.heads.pop((_SHADOW, f"{_PREFIX}new"))
     audited = list(world.audited)
     out = await _rollback(dry_run=False)
-    assert (out.reinstate, out.remove, out.applied_at, world.audited) == (0, 0, None, audited)
+    assert (out.reinstate, out.remove, out.applied_at) == (0, 0, None)
+    # The pass wrote nothing and did not complete: its row says so, served to no reader.
+    (row,) = world.audited[len(audited) :]
+    assert (row["completed"], row[audit_label.FIELD]) == (False, [audit_label.unread_entry(_NS)])
+    assert await _served(world.audited) == await _served(audited)
     assert world.heads[_SHADOW, _HIDDEN].value == f"{_HIDDEN} now"
 
 
@@ -857,7 +862,8 @@ async def test_a_shutdown_waits_for_the_pass_then_stops_it_and_says_so(
 ) -> None:
     """Fails when the shutdown drain does not wait for a pass, or leaves one running past
     its wait without a log that names the namespace and the instant and says that the
-    next rollback to that instant finishes it."""
+    next rollback to that instant finishes it, or when the pass it stops before it counts
+    a key leaves no audit row that says it did not complete, served to no reader."""
     world = _world(monkeypatch, hidden=True)
     release = asyncio.Event()
     reads = store.rollback_change_rows
@@ -875,6 +881,15 @@ async def test_a_shutdown_waits_for_the_pass_then_stops_it_and_says_so(
     assert f"namespace.rollback of o/{_NS} to {asked.as_of.isoformat()} stopped" in caplog.text
     assert "the next rollback of the namespace to that instant" in caplog.text
     assert world.heads[_SHADOW, _HIDDEN].value == f"{_HIDDEN} now"
+    (stopped,) = [a for a in world.audited if a.get("apart")]
+    assert {k: stopped[k] for k in ("reinstate", "remove", "left", "completed")} == {
+        "reinstate": 0,
+        "remove": 0,
+        "left": 0,
+        "completed": False,
+    }
+    assert stopped["skipped_protected"] == 0
+    assert stopped[audit_label.FIELD] == [audit_label.unread_entry(_NS)]
     assert await memory_rollback.drain_passes(timeout_s=1.0) == 0
 
     caplog.clear()
@@ -1759,7 +1774,8 @@ async def test_a_pass_of_named_keys_a_later_whole_calls_pass_came_before_writes_
     """A rollback of the whole namespace to `t2`, its pass ended, then one to `t1` made
     before it that names `h/1`, whose head already stands as of `t2`, so the later pass
     left it. Fails when the earlier call's pass, spawned after the later call's took the
-    mark, writes `h/1` back to `t1`, or does not log once that it wrote nothing."""
+    mark, writes `h/1` back to `t1`, does not log once that it wrote nothing, or leaves no
+    audit row that says it did not complete, served to no reader."""
     calls = _Calls(monkeypatch)
     calls.world.heads[_SHADOW, "h/1"] = calls.world.history[_SHADOW, "h/1"][-1]
     await calls.send(calls.t2, calls.made + timedelta(seconds=2))
@@ -1774,6 +1790,13 @@ async def test_a_pass_of_named_keys_a_later_whole_calls_pass_came_before_writes_
     assert written == [["h/2"], ["h/3"]]
     nothing = "wrote nothing: the pass of a later rollback of the whole namespace"
     assert caplog.text.count(nothing) == 1
+    last = [a for a in calls.world.audited if a.get("apart")][-1]
+    assert (last["reinstate"], last["remove"], last["completed"], last[audit_label.FIELD]) == (
+        0,
+        0,
+        False,
+        [audit_label.unread_entry(_NS)],
+    )
 
 
 async def test_a_mark_read_the_store_does_not_answer_is_asked_again_and_one_refused_ends_the_pass(
@@ -1816,7 +1839,7 @@ async def test_a_mark_read_the_store_does_not_answer_is_asked_again_and_one_refu
         await asyncio.wait_for(_pass_done(), timeout=5)
     assert refused.heads[_SHADOW, _HIDDEN].value == f"{_HIDDEN} now"
     assert (len(reads), caplog.text.count("asked again in")) == (1, 0)
-    assert "left keys of o/n~derived as they were" in caplog.text
+    assert "left keys of o/n as they were" in caplog.text
 
 
 async def test_a_pass_the_lease_store_does_not_answer_asks_again(
@@ -2092,6 +2115,7 @@ def _memory_rows(table: str, rows: Iterable[tuple[Any, ...]]) -> str:
         "actor": "",
         "content_sha256": "",
         "tombstoned_at": None,
+        "reach_removed": [],
     }
     names = list(defaults)
     values = []
@@ -2419,7 +2443,7 @@ async def test_a_row_of_a_set_read_on_the_callers_own_rows_is_read_when_it_wrote
     others = await store.rollback_change_rows("o", _SHADOW, 200, terms=terms.others(), ch=ch)
     assert [r["memory_key"] for r in mine] == ["a/written_by_me"]
     assert [r["memory_key"] for r in others] == ["b/written_by_them"]
-    assert await store.earliest_readable_version("o", _NS, ch=ch) == 100
+    assert await store.earliest_readable_version("o", _SHADOW, ch=ch) == 100
 
 
 @needs_clickhouse
@@ -2446,7 +2470,7 @@ async def test_the_earliest_version_judges_each_shadow_version_by_its_own_label(
     none = label_scope.LabelScope(targets=(_NS,))
     for scope, readable, oldest in ((_READS_MINE, 9, 9), (_READS_BOTH, 5, 5), (none, 0, 11)):
         monkeypatch.setattr(label_scope, "scope", AsyncMock(return_value=scope))
-        assert await store.earliest_readable_version("o", _NS, ch=ch) == readable
+        assert await store.earliest_readable_version("o", _SHADOW, ch=ch) == readable
         found = await memory_rollback.earliest_version(
             "o", _NS, retention_days=None, now=now, ch=ch
         )
