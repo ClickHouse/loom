@@ -378,6 +378,44 @@ async def test_a_copy_past_its_sources_retention_says_so(
     assert not rows["young.md"]["past_retention"]
 
 
+async def test_a_target_row_and_a_shadow_row_at_one_address_share_no_event_or_retention(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A document deleted from the target and one deleted from its derived shadow an hour
+    earlier, at the same address: the events are read once for each name, each row's
+    from its own deletion time (the stub answers one event a time), and only the target's
+    copy, of a source whose retention has passed it, says it is past retention. Fails
+    when the events or the retention are keyed by the address alone: both rows take the
+    event read from one of their times (`deleted_by` the same) and the shadow's row the
+    target's warning."""
+    _thirty_days(world, monkeypatch)
+    shadow_at = AT - timedelta(hours=1)
+    by_time = {
+        AT.replace(tzinfo=UTC): RemovalEvent(
+            "knowledge.delete", "human:ana", AT.replace(tzinfo=UTC)
+        ),
+        shadow_at.replace(tzinfo=UTC): RemovalEvent(
+            "knowledge.delete", "human:bo", shadow_at.replace(tzinfo=UTC)
+        ),
+    }
+
+    async def events(org: str, ns: str, deleted_at: Any) -> Any:
+        assert ns == "eng"  # a delete files its row under the namespace asked for
+        return {u: by_time[t] for u, t in deleted_at.items() if t in by_time}
+
+    monkeypatch.setattr(document_state, "removal_events", events)
+    old = (NOW - timedelta(days=40)).isoformat()
+    world.rows = [
+        doc("q4.md", tags=("source:calls",)) | {"source_modified_at": old},
+        doc("q4.md", at=shadow_at, namespace=SHADOW),
+    ]
+    rows = {r["namespace"]: r for r in (await world.page()).rows}
+    target, shadow = rows["eng"], rows[SHADOW]
+    assert (target["deleted_by"], shadow["deleted_by"]) == ("human:ana", "human:bo")
+    assert (target["past_retention"], target["retention_days"]) == (True, 30)
+    assert not shadow["past_retention"]
+
+
 async def test_a_meetings_copy_is_past_retention_by_the_meetings_start(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:

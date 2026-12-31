@@ -110,6 +110,16 @@ def _request(*, caller: bool = True) -> Iterator[request_work.RequestWork]:
         current_auth_var.reset(token)
 
 
+async def _run(call: str) -> None:
+    """One of the three functions over `a.md`, deleted now."""
+    if call == "restorable_counts":
+        await decision_lineage.restorable_counts("o", "docs", {"a.md": datetime.now(UTC)})
+    elif call == "restore_for_document":
+        await decision_lineage.restore_for_document("o", "docs", "a.md")
+    else:
+        await decision_lineage.removal_effects("o", "docs", ["a.md"])
+
+
 async def _unlabelled(org: str) -> bool:
     """An org that holds no removal entry and no label set."""
     return False
@@ -313,22 +323,13 @@ async def test_the_store_figures_do_not_tell_a_hidden_decision_from_none(
     namespace, read whatever the caller is served, so the request's `Server-Timing` is
     the same with and without the hidden decision's edge and head."""
     timings, heads_of = [], decision_lineage._heads
-
-    async def run() -> None:
-        if call == "restorable_counts":
-            await decision_lineage.restorable_counts("o", "docs", {"a.md": datetime.now(UTC)})
-        elif call == "restore_for_document":
-            await decision_lineage.restore_for_document("o", "docs", "a.md")
-        else:
-            await decision_lineage.removal_effects("o", "docs", ["a.md"])
-
     for beside in (False, True):
         served, hidden = _served(), _hidden()
         rows = [served, hidden] if beside else [served]
         _Restore(monkeypatch, [_retired(r) for r in rows], rows)
         _counting_reads(monkeypatch, heads_of)
         with _request():
-            await run()
+            await _run(call)
             timings.append(server_timing_header(1, narrowed=False))
     assert timings[0] == timings[1], timings
     assert timings[0] == "app;dur=1"
@@ -337,8 +338,37 @@ async def test_the_store_figures_do_not_tell_a_hidden_decision_from_none(
     monkeypatch.setattr(label_scope, "_loader", namespace_labels.request_scope)
     monkeypatch.setattr(label_scope, "_labels_possible", _unlabelled)
     with _request(caller=False):
-        await run()
+        await _run(call)
         assert "ch;" in server_timing_header(1, narrowed=False)
+
+
+@pytest.mark.parametrize(
+    "call",
+    ["restorable_counts", "restore_for_document", "removal_effects"],
+)
+async def test_a_callers_figures_do_not_tell_a_decision_of_a_namespace_it_may_not_read(
+    monkeypatch: pytest.MonkeyPatch, call: str
+) -> None:
+    """In an org that holds no labelled row, under the platform's loader, no scope reads a
+    label column and the org check holds nothing back (`_admitted_heads`), while the
+    edges at the document's address include a decision of a namespace the caller may not
+    read (`secret`). Three worlds: a decision the caller is served, the same beside a
+    retired edge whose row is in `secret`, and that edge alone, where no key is in a
+    namespace the caller reads. With a caller, the request's `Server-Timing` is the same
+    in all three and carries no store figure: fails when a call reads before it holds
+    the figures back, or holds none (`_hold_figures`)."""
+    monkeypatch.setattr(label_scope, "_loader", namespace_labels.request_scope)
+    monkeypatch.setattr(label_scope, "_labels_possible", _unlabelled)
+    heads_of = decision_lineage._heads
+    walled = _row("decision:walled", namespace="secret", memory_id=M4, **_gone())
+    timings = []
+    for rows in ([_served()], [_served(), walled], [walled]):
+        _Restore(monkeypatch, [_retired(r) for r in rows], rows)
+        _counting_reads(monkeypatch, heads_of)
+        with _request():
+            await _run(call)
+            timings.append(server_timing_header(1, narrowed=False))
+    assert timings == ["app;dur=1"] * 3, timings
 
 
 def _shadow_doc(uri: str, at: datetime) -> dict[str, Any]:

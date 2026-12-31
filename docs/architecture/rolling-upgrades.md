@@ -31461,11 +31461,11 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       whose row is gone, `replaced` in a restore (N counts them in no outcome), counts
       the target's decisions at a shadow document's address, restores the decisions of a
       namespace the caller may not read, takes its 200 before it leaves any out, and keeps
-      the figures in an org that holds no labelled row. While both serve, a request's counts and
-      figures follow the build that served it, and a decision of a namespace its caller may
-      not read comes back with the document on N-1. On N the cascade's next pass revives it
-      only if an own edge was retired within the last 14 days when the pass runs, so a
-      restore in the window's last pass interval, or one made while
+      the figures in an org that holds no labelled row. While both serve, a request's
+      counts and figures follow the build that served it, and a decision of a namespace
+      its caller may not read comes back with the document on N-1. On N the cascade's next
+      pass revives it only if an own edge was retired within the last 14 days when the
+      pass runs, so a restore in the window's last pass interval, or one made while
       `decision_cascade_enabled` is off, can leave it retired; it is not deleted, and a
       writer of its namespace whose label scope admits its row can restore it with
       `memory.restore` within 14 days of its retirement. A rollback needs no step.

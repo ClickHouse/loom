@@ -748,8 +748,8 @@ another writer's holds the key, or a person deleted, blacklisted or redacted its
 since). A restore that fails counts in neither and notes the degradation
 `decisions_deferred`; the worker's next pass revives the row only within the window and
 while `decision_cascade_enabled` is on (R3). An earlier incarnation's edge restores
-nothing, and a privacy-marked edge is never restored. A decision restored on its own (`memory.restore`) while its document is
-gone is kept with `kept_by = restored`.
+nothing, and a privacy-marked edge is never restored. A decision restored on its own
+(`memory.restore`) while its document is gone is kept with `kept_by = restored`.
 
 `knowledge.inspect` `decisions_of` previews what removing up to 50 addresses would do:
 per address, the decisions mined from it alone whose row the caller is served that a

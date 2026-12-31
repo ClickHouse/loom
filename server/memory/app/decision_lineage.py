@@ -798,12 +798,7 @@ async def restore_for_document(
     document. An edge whose row is gone counts in none, as in `restorable_counts`, and so
     does a restore that failed: its edge stays `retired`, and the cascade's next pass
     revives the row under the same conditions (R3). With a caller, the request's store
-    figures are held back before the first read (`_hold_figures`). A label scope that
-    cannot be built raises before any decision is restored: `knowledge.restore` then
-    answers no decision restored, notes `decisions_deferred` and leaves them to the
-    cascade (`knowledge.app.restore._restore_decisions`). The scopes are built only when a
-    retired edge's key is in a namespace the caller reads, so whether that failure shows
-    depends on such an edge, whatever its row; the caller cannot cause the failure."""
+    figures are held back before the first read (`_hold_figures`)."""
     _hold_figures()
     edges = [
         e
@@ -813,18 +808,18 @@ async def restore_for_document(
     if not edges:
         return 0, 0, 0
     readable = await _readable(org, {e.key[0] for e in edges})
-    shown = await _admitted_heads(
+    heads = await _admitted_heads(
         org, {e.key for e in edges if e.key[0] in readable}, include_tombstoned=True
     )
     # The cap is taken after the decisions the caller is not served are left out, so none
     # of them takes the place of one it is served.
-    served = sorted((e for e in edges if e.key in shown), key=lambda e: (e.key, e.memory_id))
+    served = sorted((e for e in edges if e.key in heads), key=lambda e: (e.key, e.memory_id))
     counted = served[:RESTORE_DECISIONS_MAX]
     sem = asyncio.Semaphore(RESTORE_CONCURRENCY)
     versions: dict[MemoryKey, int] = {}
 
     async def one(e: LineageEdge) -> RestoreOutcome:
-        if str(shown[e.key].memory_id) != e.memory_id:
+        if str(heads[e.key].memory_id) != e.memory_id:
             return "replaced"  # an earlier incarnation's edge
         async with sem:
             try:

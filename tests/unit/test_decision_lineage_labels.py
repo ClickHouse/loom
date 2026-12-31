@@ -110,7 +110,10 @@ class _World:
     entry unless `holds`, and an org that may hold a labelled row unless `labelled_org` is
     False. memory.restore restores a head as it reads it, under the caller's scope.
     `calls` lists every read and write with what it was asked, and each read at keys or
-    addresses whether the request held its store figures back when it was asked."""
+    addresses whether the request held its store figures back when it was asked. No token
+    is bound, so `current_auth` sees no caller and `decision_lineage._hold_figures` holds
+    nothing: the "caller" is the scope the `label_scope` loader answers, and every hold
+    here comes from that scope and the org."""
 
     def __init__(
         self,
@@ -277,12 +280,14 @@ async def test_a_removal_preview_counts_a_labelled_decision_for_a_reader_of_its_
 
 
 @pytest.mark.parametrize("arm", ARMS)
-async def test_a_count_in_an_org_that_holds_no_labelled_row_keeps_its_store_figures(
+async def test_a_count_with_no_caller_in_an_org_that_holds_no_labelled_row_keeps_its_figures(
     monkeypatch: pytest.MonkeyPatch, arm: str
 ) -> None:
-    """With no removal entry and no label set in the org, every reader reads every row at
-    the keys, so the preview, the deleted list and the restore keep their figures. Fails
-    when the hold is set whatever the scope and the org."""
+    """A request with no caller (a worker, or a call with auth off), with no removal entry
+    and no label set in the org: every reader reads every row at the keys, so the
+    preview, the deleted list and the restore keep their figures. Fails when the hold is
+    set whatever the scope and the org. A caller's figures are held back in any org
+    (`decision_lineage._hold_figures`; `test_decision_counts_served_rows.py`)."""
     seen = _row("decision:seen", SEEN)
     edges = [_edge(seen), _edge(seen, source_uri="b.md")]
     plain = _World(
