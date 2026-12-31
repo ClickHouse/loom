@@ -188,6 +188,7 @@ P_ALLOWED: tuple[Allowed, ...] = (
     *_allowed((*_DOCUMENT_READERS, _PROPOSED), ["final:documents"], _HEADS),
     # The read of the hits' code links (`code_links.live_links`) takes the memories' ids from
     # ClickHouse's copy, which can lack a hit Postgres holds: its links are then not shown.
+    # `code_links.served_heads` reads that copy too, for a hit with a link; no case has one.
     *_allowed(("memory.search",), ["final:memory"], _HIT_IDS),
     # What a user erasure reads of the user's documents.
     *_allowed(
