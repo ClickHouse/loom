@@ -929,7 +929,7 @@ async def test_chunk_provenance_and_rollup_statements_pass_the_analyzer(ch_clien
     from server.memory.app import chunk_links as cl
 
     statements: list[tuple[str, dict[str, Any]]] = []
-    params = {"org": "o", "ns": "n", "sessions": ["s1", "s2"]}
+    params = {"org": "o", "names": ["n"], "sessions": ["s1", "s2"]}
     statements.append((cl.KEYS_SQL, params))
 
     class _KeysCH(_RecordingCH):

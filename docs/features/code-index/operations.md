@@ -153,6 +153,12 @@ A test can import the module or match a file or symbol name. For example,
 `request-queue.test.ts` can match `RequestQueue`. Neither link proves coverage.
 The map uses the indexed revision. Check local changes before editing.
 
+A root map with file counts and no summary text can also show a short example.
+Loom looks for a ranked JavaScript or TypeScript entry and a test linked by
+an indexed import. When both excerpts fit by shortening the count labels, the map keeps the
+file order and counts and shows numbered lines from each file. Check the
+arguments and assertions in the test before relying on its title.
+
 A coding client bound to a repository with `X-Loom-Code-Scope` can request
 `/mcp?toolset=coding&schema_profile=graph`. This profile lists one tool,
 `loom_op`. Use `{"op":"code.context_pack","arguments":{}}` for a tour.
@@ -823,6 +829,13 @@ directory matches the repository name. Path filters, exact symbol lookups and
 a reranker's picks keep their order. If search finds no matches, it skips the
 package lookup.
 
+For a question about a named constructor, the default search can show its
+implementation where the class outline would appear. Both search methods
+must find the outline and the method in the same file. The index must place
+the method inside the class. This applies to Python `__init__` and JavaScript
+or TypeScript `constructor`. The file order stays the same. An ambiguous match,
+a question about the class itself or a file preview keeps the usual order.
+
 A client that still sees inline source can pass `delivered_ranges` to
 `code.search` through HTTP or the SDK. Send at most 16 ranges. Each has a
 repository-relative `path`, inclusive `start_line` and `end_line` (1-based,
@@ -1110,7 +1123,8 @@ two matching `lines` of at most 120 characters:
 - `lines` are the lines that hold most of the query's words. Each has its line number
   when the indexed body covers the span line for line; a class skeleton's lines have none.
 - The first place has `body` in place of `lines` when the source is at most 30 lines
-  and it is the only result or its score is at least twice the second's.
+  and it is the only result or its score is at least twice the second's. The body
+  must fit alongside every place before MCP adds matching lines.
 - A place also has `description` on the first three results when the index holds one,
   `lessons` when memories are linked to it, `lessons_unread` when the read of them did
   not finish, and `namespace` in a search across repositories. They count toward the
@@ -2016,6 +2030,12 @@ most 12,000 effective over MCP.
 
 `code.ask` uses `code_ask_token_budget` when the request omits a budget; the setting
 defaults to `0`. An explicit request value of `0` overrides a finite deployment cap.
+For a fresh synthesis, `context_tokens` estimates the evidence shown to the model.
+It counts code excerpts with their source labels after clipping and expansion, plus
+the history and memory records in the prompt. A cache hit, an abstention or a call
+without synthesis reports zero. The question, fixed instructions and output are
+separate. A provider's tokenizer can count the same text differently.
+
 Attached file lessons use `code_result_lessons_tokens`, also unlimited by default. A
 `code.search` call's `token_budget` caps its lessons too: they take at most what its page
 leaves of it, or over MCP, for a call that lists places (no `bodies: "auto"`), what its
