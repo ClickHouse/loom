@@ -29271,6 +29271,37 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_stored_answer_by_audience.py` check N's side. The mixed-version
       gate does not check this rule.
 
+1130. **`knowledge.delete` served no document runs as for no document over a head its
+      caller is not served** (no migration, no setting, no stored form, no wire field;
+      `writes._delete`, `writes.handle_knowledge_delete`). On N, a head at the address,
+      live or deleted, that the request is not served under its label scope of the
+      target reads as no document, and the chunks there as that head's, not orphans. The
+      delete sends a missing document's statements: the chunk count, the head read and,
+      under the Postgres authority, the head check against the version it read. It
+      answers as for a missing document, then removes the hidden documents as private
+      work under the address's claim; a `conflict` removes none. N-1 differs in four
+      ways:
+      - Over a deleted head the caller is not served, N-1 runs a re-delete: it files a
+        governance removal under the caller's actor and forgets the version's dataset
+        snapshot, and with leftover chunks it retires them and answers `deleted: true`
+        with their count. N answers `deleted: false` with no chunks and files nothing.
+      - Under the Postgres authority, over a live such head below the address's Postgres
+        head, one ClickHouse does not hold at its version, N refuses 409
+        (`head_unpublished` or `head_moved`), or answers `conflict` when guarded, as for a
+        missing document under such a head. N-1 answers `unchanged` and logs its
+        removal's refusal for the operator.
+      - Over a live such head under the namespace the call names, N-1 answers before the
+        missing document's steps: it sends no chunk count, head read or head check, so
+        the ledger row's compute differs between the builds.
+      - N-1 removes the hidden documents before the missing document's steps and N after
+        them, so a step that refuses leaves them in place on N alone, for the next delete
+        or write of the address.
+
+      So during the upgrade the same call answers and counts by the build that serves
+      it. Both builds read and write the same rows. A rollback needs no step.
+      `tests/unit/test_hidden_rows_private.py` checks N's side; the mixed-version gate
+      does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

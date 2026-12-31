@@ -4518,9 +4518,14 @@ tombstoned one included.
   - **The governance records.** Each version a `memory.delete` removes that its caller is
     not served goes in a governance removal of its own whose record names its id, except
     one with the served version's id, which goes inside the served version's removal
-    (**Delete**). Each document a `knowledge.delete` removes that its caller is not served
+    (**Delete**). Every document a write or delete removes that its caller is not served
     goes in a removal of its own whose record names its address. The request counts none
     of it.
+  - **A head ClickHouse does not hold.** Under the Postgres authority, a
+    `knowledge.delete` served no document refuses 409, or answers `conflict` when guarded,
+    when the address's head under the namespace the call names is above the row its read
+    found there, whether or not the caller is served that head: the check reads the
+    head's version alone ([storage authority](storage-authority.md#knowledge-documents)).
   - **A copy rule's earlier copy.** A proposal over the rule's earlier copy of the source,
     one the caller is not served, writes over that copy and keeps its id: the copy decides
     the outcome, and the answer and its audit row name the id.
@@ -4646,8 +4651,8 @@ tombstoned one included.
   served it: in the conflict of a guarded `knowledge.delete` or `knowledge.bulk_add` entry
   refused at commit, in a re-delete's answer when the address was written again meanwhile,
   and when a delete's read of the head under the claim finds it, where the delete, guarded
-  or not, leaves that head and runs as for a deleted one. A list reads the parse records
-  and open marks of its documents, which hold no label column, under
+  or not, leaves that head and runs as for no document there. A list reads the parse
+  records and open marks of its documents, which hold no label column, under
   `label_scope.read_names`, keeps a mark only when the condition admits its document, and
   matches protection rules, `protected_prefix` and the items under stewardship of a stale
   or `mine` list by the document's target. The repositories a stale list, an inspection's
