@@ -62,7 +62,12 @@ def language(grammar: str) -> Any:
     return tree_sitter.Language(getattr(importlib.import_module(module), function)())
 
 
-def _parse(parser: Any, source: bytes, budget: float) -> bytes:
+def _peak_bytes() -> int:
+    # On macOS, malloc can fill reserved pages without increasing virtual size.
+    return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss if sys.platform == "darwin" else 0
+
+
+def _parse(parser: Any, source: bytes, budget: float, *, peak_limit: int = 0) -> bytes:
     last_read = time.thread_time()
     deadline = last_read + budget
     stopped = whole = False
@@ -70,6 +75,10 @@ def _parse(parser: Any, source: bytes, budget: float) -> bytes:
 
     def read(offset: int, _point: Any) -> bytes:
         nonlocal stopped, whole, last_read, longest
+        if peak_limit and _peak_bytes() > peak_limit:
+            # The child aborts on an allocation failure. Stop reading on this one too.
+            stopped = True
+            return b""
         now = time.thread_time()
         longest, last_read = max(longest, now - last_read), now
         if offset >= len(source):
@@ -81,6 +90,9 @@ def _parse(parser: Any, source: bytes, budget: float) -> bytes:
         return source[offset : offset + CHUNK]
 
     parser.parse(read)
+    # Native work after the last read also counts, even if the tree was freed.
+    if peak_limit and _peak_bytes() > peak_limit:
+        raise MemoryError
     # The server's repeat holds the GIL between reads and after the last: a stretch past a
     # tenth of the deadline is refused (real files take a few milliseconds at most).
     end = time.thread_time()
@@ -139,6 +151,7 @@ def main() -> int:
     inherited_as = resource.getrlimit(resource.RLIMIT_AS)
     stdin, stdout = sys.stdin.buffer, sys.stdout.buffer
     start = _address_space()
+    initial_peak = _peak_bytes()
     parsers: dict[str, Any] = {}
     while header := stdin.read(HEADER.size):
         grammar_len, source_len, budget, memory = HEADER.unpack(header)
@@ -152,7 +165,8 @@ def main() -> int:
         resource.setrlimit(resource.RLIMIT_CPU, (cpu, inherited_cpu[1]))
         resource.setrlimit(resource.RLIMIT_AS, (space, inherited_as[1]))
         try:
-            answer = _parse(parsers[grammar], source, budget)
+            peak_limit = _peak_bytes() + memory if sys.platform == "darwin" else 0
+            answer = _parse(parsers[grammar], source, budget, peak_limit=peak_limit)
         except Exception:  # noqa: BLE001 — any error mid-parse ends it, as a limit hit does
             os.abort()
         # the next request is read under the limits this process started with
@@ -161,6 +175,7 @@ def main() -> int:
         # Memory a parse freed stays mapped and would raise the next limit: one grown more
         # than `_RETIRE_GROWTH` past its start (its grammars included) retires.
         retire = _address_space() > start + _RETIRE_GROWTH
+        retire = retire or _peak_bytes() > initial_peak + _RETIRE_GROWTH
         # and one near an inherited CPU limit, so the next parse gets its whole deadline
         need = _cpu_limit(budget)
         retire = retire or _within(need, inherited_cpu) < need

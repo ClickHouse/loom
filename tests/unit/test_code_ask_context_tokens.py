@@ -291,6 +291,10 @@ def test_only_a_finite_budget_changes_the_cache_scope() -> None:
     assert uncapped.scope == '{"path_prefix":"lib/"}'
     assert finite.scope != uncapped.scope
     assert finite.budget_bucket == 1000
+    assert (
+        finite.scope
+        == '{"budget_basis":"rendered","cache_locations_only":false,"path_prefix":"lib/"}'
+    )
 
 
 def _overflow() -> CodeUnit:
@@ -589,3 +593,311 @@ async def test_a_wrapper_cannot_hide_a_method_on_a_different_owner(
         monkeypatch, cards, budget=80, pool=pool, question="How does Table.load() work?"
     )
     assert prompt.endswith("\n\n".join(map(_text, cards)))
+
+
+def _location() -> CodeUnit:
+    return _unit("load", "").model_copy(
+        update={"granularity": "card", "elided": True, "signature": ""}
+    )
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "What happens if load() fails?",
+        "How does load handle missing files?",
+        "Why is the default empty?",
+        "How does find() choose an index?",
+        "Both modules define load. What happens when I register both?",
+        "Where is load() defined, and what happens when it fails?",
+        "What does the file export? How does load() recover from failure?",
+        "In what order are callbacks invoked?",
+    ],
+)
+async def test_names_alone_cannot_establish_behavior(
+    monkeypatch: pytest.MonkeyPatch, question: str
+) -> None:
+    result, prompt = await _run(monkeypatch, [_location()], question=question, budget=80)
+    assert "[load.py:1-2] load" in prompt
+    assert result.answer == "An answer." and not result.abstain
+    assert result.coverage == "partial" and result.partial and not result.memoize
+    assert "only names and locations" in result.note
+    assert result.context_tokens > 0
+    assert [c["unit_id"] for c in result.citations] == ["load"]
+    check = AsyncMock(return_value=False)
+    monkeypatch.setattr("server.code.app.answers_cache._answer_may_be_gone", check)
+    ctx: Any = SimpleNamespace(index_head="head")
+    await answers_cache._remember(ctx, result, None)
+    check.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Where is load() defined?",
+        "Which file defines load?",
+        "What does this module export?",
+        "What does this file define?",
+        "How do I find the definition of load?",
+        "load",
+    ],
+)
+async def test_a_location_answer_is_not_reused_as_an_explanation(
+    monkeypatch: pytest.MonkeyPatch, question: str
+) -> None:
+    result, _ = await _run(monkeypatch, [_location()], question=question, budget=80)
+    assert result.coverage == "full" and not result.partial
+    assert result.note == "The model saw only names and locations."
+    assert not result.memoize
+
+
+async def test_location_check_uses_only_the_final_automatic_context(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    loc = _location()
+    variants: list[dict[str, Any]] = [
+        {"budget": 0},
+        {"budget": 80, "bodies": "none"},
+        {"budget": 80, "history": {"prs": [{"pr_number": 1234, "title": "fix"}]}},
+        {"budget": 80, "extra": [_unit("helper", "return 9")]},
+        {
+            "budget": 80,
+            "memory": answers.MemoryContext(
+                "org", "notes", (answers.MemoryExcerpt("decision", "why", "included"),)
+            ),
+        },
+    ]
+    for kw in variants:
+        result, _ = await _run(monkeypatch, [loc], **kw)
+        assert result.coverage == "full" and not result.partial and result.memoize
+    signature = loc.model_copy(update={"signature": "(path)"})
+    result, _ = await _run(monkeypatch, [loc, signature], budget=80)
+    assert result.coverage == "full" and result.memoize
+    result, _ = await _run(monkeypatch, [loc], budget=80, stop="content_filter")
+    assert result.abstain and result.coverage == "none"
+    assert "only names and locations" not in result.note
+
+
+def _ranked_method(name: str, body: str, path: str = "jobs.py") -> CodeUnit:
+    return _unit(name, body, path).model_copy(
+        update={"lexical_rank": 4, "vector_rank": 2, "via": "both"}
+    )
+
+
+_PAIR_QUESTION = "How do Queue.submit() and Queue.drain() handle jobs?"
+
+
+async def test_named_siblings_can_replace_a_fitting_page_of_cards(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pool = [
+        _ranked_method("Queue::submit", "def submit(self, job): self.jobs.add(job)"),
+        _ranked_method("Queue::drain", "def drain(self): return list(self.jobs)"),
+        _unit("other", "unused"),
+    ]
+    cards, _ = budget_units(pool, 0, bodies="none")
+    text = "\n\n".join(map(_text, pool[:2]))
+    cost = ceil(len(_text(pool[0])) / 4) + ceil(len("\n\n" + _text(pool[1])) / 4)
+    result, prompt = await _run(monkeypatch, cards, question=_PAIR_QUESTION, budget=cost, pool=pool)
+    assert prompt.endswith(text) and result.context_tokens == cost
+    assert result.retrieval is not None
+    assert result.retrieval.units == cards and all(u.elided for u in cards)
+    assert [c["unit_id"] for c in result.citations] == [u.unit_id for u in pool[:2]]
+    _, prompt = await _run(monkeypatch, cards, question=_PAIR_QUESTION, budget=cost - 1, pool=pool)
+    assert prompt.endswith("\n\n".join(map(_text, cards)))
+
+
+@pytest.mark.parametrize(
+    ("first", "body", "second", "question", "recover"),
+    [
+        (
+            "Queue::submit",
+            "self.jobs.add(job)",
+            "Queue::drain",
+            "How does submit() handle drain?",
+            True,
+        ),
+        (
+            "Queue::submit",
+            "self.log(job)",
+            "Queue::drain",
+            "How does submit() handle drain?",
+            False,
+        ),
+        ("Queue::submit", "self.jobs()", "Queue::drain", "How does submit() handle drain?", False),
+        ("queue", "return Worker(job)", "Worker::__call__", "How does queue() dispatch?", True),
+        ("queue", "# return Worker(job)", "Worker::__call__", "How does queue() dispatch?", False),
+        (
+            "queue",
+            "return Worker(job)",
+            "Other::Worker::__call__",
+            "How does queue() dispatch?",
+            False,
+        ),
+    ],
+)
+async def test_implied_companions_need_shared_state_or_a_returned_callable(
+    monkeypatch: pytest.MonkeyPatch,
+    first: str,
+    body: str,
+    second: str,
+    question: str,
+    recover: bool,
+) -> None:
+    pool = [_ranked_method(first, body), _ranked_method(second, "return self.jobs.pop()")]
+    cards, _ = budget_units(pool, 0, bodies="none")
+    _, prompt = await _run(monkeypatch, cards, question=question, budget=200, pool=pool)
+    assert prompt.endswith("\n\n".join(map(_text, pool if recover else cards)))
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Where are Queue.submit() and Queue.drain() defined?",
+        "How do Queue.submit() and Queue.drain() affect Scheduler.start()?",
+        "How do Queue.submit() and Other.drain() handle jobs?",
+        "How do callers of Queue.submit() and Queue.drain() handle jobs?",
+        "How do Queue.submit() and Queue.drain() behave in tests?",
+    ],
+)
+async def test_a_named_pair_does_not_replace_requested_evidence(
+    monkeypatch: pytest.MonkeyPatch, question: str
+) -> None:
+    pool = [_ranked_method("Queue::submit", "add(job)"), _ranked_method("Queue::drain", "pop(job)")]
+    cards, _ = budget_units(pool, 0, bodies="none")
+    _, prompt = await _run(monkeypatch, cards, question=question, budget=200, pool=pool)
+    assert prompt.endswith("\n\n".join(map(_text, cards)))
+
+
+async def test_restoring_a_pair_requires_two_unambiguous_hits_from_both_searches(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    first = _ranked_method("Queue::submit", "add(job)")
+    other = _ranked_method("Queue::drain", "pop(job)")
+    for update in (
+        {"vector_rank": 0, "via": "lexical"},
+        {"lexical_rank": 0, "via": "vector"},
+        {"namespace": "other"},
+        {"path": "other.py"},
+        {"symbol": "Other::drain"},
+    ):
+        pool = [first, other.model_copy(update=update)]
+        cards, _ = budget_units(pool, 0, bodies="none")
+        _, prompt = await _run(monkeypatch, cards, question=_PAIR_QUESTION, budget=200, pool=pool)
+        assert prompt.endswith("\n\n".join(map(_text, cards)))
+    pool = [first, other, _ranked_method("Queue::drain", "pop_all()", "other.py")]
+    cards, _ = budget_units(pool, 0, bodies="none")
+    _, prompt = await _run(monkeypatch, cards, question=_PAIR_QUESTION, budget=200, pool=pool)
+    assert prompt.endswith("\n\n".join(map(_text, cards)))
+
+
+async def test_pair_recovery_keeps_explicit_body_modes_and_background_context(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pool = [_ranked_method("Queue::submit", "add(job)"), _ranked_method("Queue::drain", "pop(job)")]
+    cards, _ = budget_units(pool, 0, bodies="none")
+    variants: list[dict[str, Any]] = [
+        {"budget": 0},
+        {"budget": 200, "bodies": "none"},
+        {"budget": 200, "history": {"prs": [{"pr_number": 1234, "title": "fix"}]}},
+        {
+            "budget": 200,
+            "memory": answers.MemoryContext(
+                "org", "notes", (answers.MemoryExcerpt("decision", "why", "included"),)
+            ),
+        },
+    ]
+    for kw in variants:
+        _, prompt = await _run(monkeypatch, cards, question=_PAIR_QUESTION, pool=pool, **kw)
+        assert "\n\n".join(map(_text, cards)) in prompt
+
+
+async def test_a_test_group_does_not_count_as_a_competing_function(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    submit = _ranked_method("Queue::submit", "add(job)")
+    drain = _ranked_method("Queue::drain", "pop(job)")
+    suite = _unit("suite::drain", "tests").model_copy(update={"kind": "class_skeleton"})
+    pool = [submit, drain, suite]
+    cards, _ = budget_units(pool, 0, bodies="none")
+    cards[0] = submit
+    _, prompt = await _run(
+        monkeypatch,
+        cards,
+        question="How do submit() and drain() handle jobs?",
+        budget=200,
+        pool=pool,
+        extra=[_unit("helper", "unrelated")],
+    )
+    assert prompt.endswith("\n\n".join(map(_text, pool[:2])))
+
+
+@pytest.mark.parametrize("expanded", [False, True])
+async def test_a_visible_helper_keeps_the_deciding_condition(
+    monkeypatch: pytest.MonkeyPatch, expanded: bool
+) -> None:
+    pool = [
+        _ranked_method("Queue::submit", "return self.retry_policy(job)"),
+        _ranked_method("Queue::drain", "return retry_policy(job)"),
+    ]
+    helper = _unit("retry_policy", "return job.attempt < 3")
+    cards, _ = budget_units(pool, 0, bodies="none")
+    if not expanded:
+        pool.append(helper)
+        cards.append(helper)
+    _, prompt = await _run(
+        monkeypatch,
+        cards,
+        question="How do Queue.submit() and Queue.drain() decide the retry policy?",
+        budget=200,
+        pool=pool,
+        extra=[helper] if expanded else [],
+    )
+    assert prompt.endswith("\n\n".join(map(_text, [*cards[:2], helper])))
+
+
+@pytest.mark.parametrize("qualified", [False, True])
+async def test_an_expanded_definition_can_make_the_pair_ambiguous(
+    monkeypatch: pytest.MonkeyPatch, qualified: bool
+) -> None:
+    pool = [
+        _ranked_method("Queue::submit_job", "add(job)"),
+        _ranked_method("Queue::drain_jobs", "pop(job)"),
+    ]
+    cards, _ = budget_units(pool, 0, bodies="none")
+    other = _unit(
+        "Queue::drain_jobs" if qualified else "Other::drain_jobs", "raise Error()", "other.py"
+    )
+    method = "Queue.drain_jobs" if qualified else "drain_jobs"
+    _, prompt = await _run(
+        monkeypatch,
+        cards,
+        question=f"How do Queue.submit_job() and {method}() handle errors?",
+        budget=200,
+        pool=pool,
+        extra=[other],
+    )
+    assert prompt.endswith("\n\n".join(map(_text, [*cards, other])))
+
+
+@pytest.mark.parametrize("receiver", ["", "self.backend.", "super().", "backend->", "Backend::"])
+async def test_a_wrapper_can_call_a_visible_method_with_the_same_name(
+    monkeypatch: pytest.MonkeyPatch, receiver: str
+) -> None:
+    pool = [
+        _ranked_method("Queue::submit", f"def submit(self, job): return {receiver}submit(job)"),
+        _ranked_method("Queue::drain", "self.jobs.clear()"),
+    ]
+    cards, _ = budget_units(pool, 0, bodies="none")
+    delegate = _unit(
+        "Backend::submit" if receiver else "submit", "return job.accepted", "backend.py"
+    )
+    _, prompt = await _run(
+        monkeypatch,
+        cards,
+        question=_PAIR_QUESTION,
+        budget=200,
+        pool=pool,
+        extra=[delegate],
+    )
+    assert prompt.endswith("\n\n".join(map(_text, [*cards, delegate])))
