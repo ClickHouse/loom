@@ -273,8 +273,10 @@ async def test_a_stop_mid_pass_after_a_success_writes_a_cancelled_row_without_co
         await task
     await store.flush()
     ok, cancelled = _rows(ch)
-    assert ok["status"] == "ok" and ok["rows_written"] == 3
+    assert ok["status"] == "ok" and ok["rows_written"] == 3 and ok["next_wait_s"] == 1.0
     assert cancelled["status"] == "cancelled" and cancelled["trigger"] == "interval"
+    # Due again at once after a restart.
+    assert cancelled["next_wait_s"] == 0.0
     assert (cancelled["items_planned"], cancelled["items_done"], cancelled["rows_written"]) == (
         0,
         0,
@@ -285,9 +287,9 @@ async def test_a_stop_mid_pass_after_a_success_writes_a_cancelled_row_without_co
 async def test_a_rerun_a_stop_cuts_writes_its_trigger_on_the_cancelled_row(
     ch: _FakeCH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when the row of a rerun a stop cut loses its `rerun` trigger: the next boot
-    would then rerun it at once again, and a pass that loses the lease itself would stop
-    every worker every few minutes."""
+    """Fails when the row of a rerun a stop cut loses its `rerun` trigger or records no
+    wait: the next boot would then rerun it at once again, and a pass that loses the lease
+    itself would stop every worker every few minutes."""
     cut = store.LastPasses(datetime.now(UTC) - timedelta(minutes=5), None, cut=True)
     monkeypatch.setattr(store, "last_passes", AsyncMock(return_value=cut))
     monkeypatch.setattr(sup, "first_pass_is_due", AsyncMock(return_value=False))
@@ -310,7 +312,87 @@ async def test_a_rerun_a_stop_cuts_writes_its_trigger_on_the_cancelled_row(
         await task
     await store.flush()
     (row,) = _rows(ch)
-    assert (row["status"], row["trigger"]) == ("cancelled", "rerun")
+    assert (row["status"], row["trigger"], row["next_wait_s"]) == ("cancelled", "rerun", 3600.0)
+
+
+async def _behind() -> None:
+    pass_context.mark_behind()
+
+
+async def _idle() -> None:
+    pass_context.mark_idle()
+
+
+async def _failed_leg() -> None:
+    pass_context.note_failure(KeyError("leg"), "leg")
+
+
+async def _raises() -> None:
+    raise ValueError("no")
+
+
+async def _too_long() -> None:
+    await asyncio.sleep(5)
+
+
+async def _private_idle() -> None:
+    ctx = pass_context.current()
+    assert ctx is not None
+    ctx.private_work = True
+    pass_context.mark_idle()
+
+
+_HELD = {"on": False}
+
+
+async def _then_held() -> None:
+    _HELD["on"] = True
+
+
+@pytest.mark.parametrize(
+    ("spec", "slept", "recorded"),
+    [
+        (WorkerSpec("w", 86400.0, _behind, behind_interval_seconds=600), 600.0, 600.0),
+        (WorkerSpec("w", 60.0, _idle, idle_interval_seconds=3600), 3600.0, 3600.0),
+        # A failed leg of a worker whose interval is longer than worker_partial_retry_s.
+        (WorkerSpec("w", 86400.0, _failed_leg), 3600.0, 3600.0),
+        # The first backoff of a worker whose interval is within its deadline.
+        (WorkerSpec("w", 60.0, _raises), 1.0, 1.0),
+        (WorkerSpec("w", 30.0, _too_long, max_pass_seconds=0.05), 30.0, 30.0),
+        # A pass that did private work records only its interval, not how it went.
+        (WorkerSpec("w", 60.0, _private_idle, idle_interval_seconds=3600), 3600.0, 60.0),
+        # A worker held for an LLM once its pass ended records the wait before the held one:
+        # a held worker reads no last pass at start.
+        (WorkerSpec("w", 86400.0, _then_held, needs_llm=True), 60.0, 86400.0),
+    ],
+    ids=["behind", "idle", "failed-leg", "backoff", "deadline", "private", "held"],
+)
+async def test_the_row_carries_the_wait_the_loop_then_sleeps(
+    ch: _FakeCH,
+    monkeypatch: pytest.MonkeyPatch,
+    spec: WorkerSpec,
+    slept: float,
+    recorded: float,
+) -> None:
+    """Fails when a pass's row records another wait than the one its loop sleeps, so a
+    restart would count another due time than the running process kept."""
+    _HELD["on"] = False
+    monkeypatch.setattr(sup, "held_for_llm", lambda needs_llm: needs_llm and _HELD["on"])
+    monkeypatch.setattr(sup, "_begin_loop", AsyncMock(return_value=(0.0, sup.LoopState())))
+    monkeypatch.setattr(sup.settings, "worker_partial_retry_s", 3600.0)
+    monkeypatch.setattr(sup.settings, "worker_backoff_base_s", 1.0)
+    waits: list[float] = []
+    s = sup.WorkerSupervisor()
+
+    async def _sleep(seconds: float) -> None:
+        waits.append(seconds)
+        s._stopping.set()
+
+    s._sleep_or_drain = _sleep  # type: ignore[method-assign]
+    await asyncio.wait_for(s._supervise(spec), timeout=5)
+    await store.flush()
+    (row,) = _rows(ch)
+    assert waits == [slept] and row["next_wait_s"] == recorded
 
 
 async def test_three_failures_write_the_degraded_verdict_on_the_row(ch: _FakeCH) -> None:
@@ -392,7 +474,8 @@ async def test_stop_all_returns_after_a_pass_slow_to_stop_with_its_cut_row_writt
     asyncio.get_running_loop().call_later(0.2, stopped.set)
     await s.stop_all(drain_timeout_s=0.01)
     assert stopped.is_set() and not s._tasks
-    assert [r["status"] for r in _rows(ch)] == ["cancelled"] and store.queued() == 0
+    assert [(r["status"], r["next_wait_s"]) for r in _rows(ch)] == [("cancelled", 0.0)]
+    assert store.queued() == 0
 
 
 async def test_the_flush_tasks_attribute_their_insert_to_the_store_not_the_first_worker(
