@@ -29769,6 +29769,27 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       (`tests/integration/test_pg_delivery_barrier.py`); the mixed-version gate does not
       check this rule.
 
+1141. **On ClickHouse a copy written only over the heads it read refuses a row deleted
+      since as a deletion** (no migration, no setting, no wire field; no stored row
+      changes shape; `lifecycle.insert_versions_over_heads`). Under the ClickHouse
+      authority N checks every live copy, also one written with exact-head admission or
+      beside guarded heads (a `memory.touch` at a named version, `memory.lock`,
+      `memory.verify`, a hypothesis's status, a conflict mark of two judged sides, the
+      conflict resolver's removal of a flag), for a row deleted since its read, inside
+      its fences and before the rules and the heads it is held to, as the Postgres commit
+      does on both builds. N-1 compares those heads alone. A copy of one memory answers
+      503 `ADMISSION_CONTENDED` on both builds, with another message, and a `memory.touch`
+      of one key says `retryable: true` on N where N-1 says `retryable: false`. A batch
+      reads its rows again on N, where N-1 answers 503: a hypothesis's status and the
+      resolver's flag removal write the rest, and a conflict mark of two judged sides marks
+      nothing, as one whose row moved; N-1 runs a hypothesis's pass again instead, one of
+      the call's `CONTENDED_TRIES`. N answers the deletion where N-1 can answer a
+      protection or review refusal of the copy. While both serve, the same write can
+      answer either by the replica that served it. Both builds write the same rows when
+      they write, so no operator step is needed and a rollback needs none. `tests/unit/test_write_fence_heads.py` and
+      `tests/unit/test_copy_of_deleted_row_sql.py` check N's side; the mixed-version gate
+      does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

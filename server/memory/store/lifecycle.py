@@ -579,7 +579,6 @@ async def _insert_clickhouse_copies(
     guard_heads: Mapping[IdentityKey, MemoryRow | None] | None,
     reinstates: bool,
     before_write: Callable[[], Awaitable[None]] | None,
-    refuse_deleted_copies: bool = False,
 ) -> int:
     inserted = not rows
     count = 0
@@ -599,13 +598,14 @@ async def _insert_clickhouse_copies(
         if rows:
             heads = {identity_key(r): h for r, h in zip(rows, read, strict=True)}
             check_all = exact or bool(guard_heads)
-            copied = not check_all or refuse_deleted_copies
+            # Every copy is checked for a deletion since its read before any head it is
+            # held to, as the Postgres commit checks `Admission.copies` first.
             await insert_memory_versions(
                 rows,
                 ch=ch,
                 expected_heads=heads if check_all else None,
-                read_heads=heads if copied else None,
-                copies=copied,
+                read_heads=heads,
+                copies=True,
                 guard_heads=guard_heads,
                 on_inserted=mark_inserted,
                 refuse_values=refuse_values,
@@ -643,7 +643,6 @@ async def insert_versions_over_heads(
     caused: Sequence[jobs.Spec] = (),
     reinstates: bool = False,
     before_write: Callable[[], Awaitable[None]] | None = None,
-    refuse_deleted_copies: bool = False,
 ) -> int:
     """Write `rows`, each a copy of the authority's head beside it in `read`, drawn above
     it (`rows.version_over`) or, to yield to a write since, before the read: a copy below
@@ -652,11 +651,14 @@ async def insert_versions_over_heads(
     redaction it did not see, and a live copy of a head deleted since it was read is
     `SourceDeletedError`; a key with no head read (None) is held to having no live
     head. Guard heads are checked under the same fences or commit locks without being
-    rewritten. On ClickHouse, `exact` checks the rows under the same Keeper fences every
-    memory insert takes, refusing a moved head with 503 `ADMISSION_CONTENDED`; without
-    it, a copy still checks the source if it had or now has a capture timer, and a live
-    copy of a head deleted since it was read is refused the same way (`SourceDeletedError`).
-    Other copies fence the insert but the source may have been written before the fence.
+    rewritten. On ClickHouse a live copy of a head deleted since it was read is
+    `SourceDeletedError` under the Keeper fences every memory insert takes, before any other
+    check of them, as the Postgres commit refuses it first, so a caller that writes its
+    batch again on it (`protection_gate.rejudged`) answers alike on both. There `exact`
+    checks the rows under the same fences, refusing a moved head with 503
+    `ADMISSION_CONTENDED`; without it, a copy still checks the source if it had or now has a
+    capture timer. Other copies fence the insert but the source may have been written
+    before the fence.
 
     `then` runs once the rows are in and its count is returned; under Postgres within the
     commit's lease, which holds the rows' deliveries from the lanes until it is done, so a
@@ -678,10 +680,7 @@ async def insert_versions_over_heads(
     fences once their checks passed, before anything is sent (`write_fence.checked_write`).
     `reinstates`: the rows bring back older versions whole (`namespace.rollback`), so a
     hypothesis row among them holds the status tags of its old version even over a live
-    head. `refuse_deleted_copies`, on ClickHouse with `exact`: a live copy of a head deleted
-    since it was read is `SourceDeletedError` before the moved-head check, as the Postgres
-    commit refuses it first, so a caller that writes the batch again on it
-    (`protection_gate.rejudged`) answers alike on both.
+    head.
 
     Once the rows are in, the writes that change a hypothesis's evidence are heard
     (`kind_changes`, `hear_kind_changes`), on both authorities also when a follow-up then
@@ -705,7 +704,6 @@ async def insert_versions_over_heads(
             guard_heads=guard_heads,
             reinstates=reinstates,
             before_write=before_write,
-            refuse_deleted_copies=refuse_deleted_copies,
         )
     if before_write is not None:
         raise ValueError("only a ClickHouse write runs a step inside its fences")

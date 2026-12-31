@@ -1,7 +1,9 @@
 """A new version that carries a row's columns forward (a conflict mark, a touch, an unpin, a
 rejection, an observation's tag), and a delete that lands after it read the row and before it
 drew its version, on the real tables under clickhouse-local. The copy is the newer version, so
-without the check at its insert the deleted row is live again."""
+without the check at its insert the deleted row is live again. A copy written only over the
+heads it read (a judged conflict mark, a touch at a named version) is told of the deletion as
+the Postgres commit tells it, not as of a head that moved."""
 
 from __future__ import annotations
 
@@ -129,6 +131,30 @@ async def test_a_conflict_mark_leaves_a_peer_deleted_after_it_read_it(world: _Wo
     assert (heads["stays"].status, heads["stays"].conflict_with) == ("conflicted", [_IDS["new"]])
 
 
+async def test_a_judged_conflict_mark_of_a_peer_deleted_after_it_read_it_is_moved(
+    world: _World,
+) -> None:
+    """The resolver judged both sides, so the mark is written only over the hashes it compared
+    (`guard_sha256`). Fails when the deletion answers 503 where the Postgres commit refuses the
+    deleted peer first and the batch is read again, which finds a judged peer gone and marks
+    nothing."""
+    await world.store()
+    heads = await world.heads()
+    world.deleted_after(_BY_IDS)
+    marked = await conflicts.mark_peers_conflicted(
+        org="o",
+        namespace="n",
+        new_memory_id=_IDS["new"],
+        peer_ids=[_IDS["gone"], _IDS["stays"]],
+        expected_sha256=heads["new"].content_sha256,
+        peer_sha256={_IDS[k]: heads[k].content_sha256 for k in ("gone", "stays")},
+    )
+    assert marked == "moved" and world.reads == 2
+    after = await world.heads()
+    assert after["gone"].tombstoned_at is not None
+    assert [after[k] for k in ("new", "stays")] == [heads["new"], heads["stays"]]
+
+
 async def test_a_supersession_leaves_the_row_deleted_after_it_read_it(world: _World) -> None:
     """Fails when the deleted row comes back as superseded, is recorded as retired, or keeps
     the row beside it from being retired."""
@@ -248,16 +274,24 @@ async def test_a_copy_of_one_row_deleted_after_it_read_it_answers_503(
     assert (await world.heads())["gone"].tombstoned_at is not None
 
 
+@pytest.mark.parametrize("named", [False, True], ids=["at_its_head", "at_a_named_version"])
 async def test_a_touch_of_one_row_deleted_after_it_read_it_can_be_sent_again(
-    world: _World,
+    world: _World, named: bool
 ) -> None:
     """Fails when the answer says both when to send it again and not to: a touch is not
-    idempotent, and this one wrote nothing."""
+    idempotent, and this one wrote nothing. A touch at a named version (`expected_version`),
+    written only over that head, fails too when it answers a moved head's 503 where the
+    Postgres commit refuses the deleted row first."""
     await world.store()
+    version = (await world.heads())["gone"].version if named else None
     world.deleted_after((memory_repo, "get_by_key"))
     with pytest.raises(SourceDeletedError) as refused:
-        await _touch()
+        await hm.handle_memory_touch(
+            MemoryTouchInput(**_ID, memory_key="gone", ttl_seconds=3600),
+            expected_version=version,
+        )
     assert refused.value.extra["retryable"] is True
+    assert (await world.heads())["gone"].tombstoned_at is not None
 
 
 async def _roll_back(world: _World) -> tuple[Any, namespace_rollback.Applied]:

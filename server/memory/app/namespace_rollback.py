@@ -904,7 +904,6 @@ async def _write(
             policy=policy,
             on_commit=answer.mark_committed,
             exact=exact,
-            refuse_deleted_copies=True,
             # A hypothesis row brought back holds its old version's status tags.
             reinstates=True,
         )
