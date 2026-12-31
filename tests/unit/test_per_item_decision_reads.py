@@ -986,11 +986,12 @@ def test_a_mirror_cursor_reads_back_only_for_its_caller_and_filters(
     cannot read it back."""
     import base64
 
+    from server.auth import context
     from server.core.errors import ValidationError
     from server.memory.app import query
 
     monkeypatch.setattr(
-        query, "current_auth", lambda: SimpleNamespace(subject="x", wields_platform_admin=False)
+        context, "current_auth", lambda: SimpleNamespace(subject="x", wields_platform_admin=False)
     )
     asked = _list(prefix="decision:", mirror_cursor="")
     near, far = query._mirror_cursor(asked, 3), query._mirror_cursor(asked, 987_654)
@@ -1004,13 +1005,13 @@ def test_a_mirror_cursor_reads_back_only_for_its_caller_and_filters(
     with pytest.raises(ValidationError):
         query._mirror_position(asked.model_copy(update={"mirror_cursor": "not-a-cursor"}))
     member = SimpleNamespace(subject="r", wields_platform_admin=False)
-    monkeypatch.setattr(query, "current_auth", lambda: member)
+    monkeypatch.setattr(context, "current_auth", lambda: member)
     with pytest.raises(ValidationError):
         query._mirror_position(paged)
     # In another org an operator is `platform:<subject>`, never the member sharing its name.
     shared = asked.model_copy(update={"mirror_cursor": query._mirror_cursor(asked, 3)})
     operator = SimpleNamespace(subject="r", org="ops", wields_platform_admin=True)
-    monkeypatch.setattr(query, "current_auth", lambda: operator)
+    monkeypatch.setattr(context, "current_auth", lambda: operator)
     with pytest.raises(ValidationError):
         query._mirror_position(shared)
 
@@ -1022,6 +1023,7 @@ def test_a_mirror_cursor_reads_back_across_a_build_that_adds_a_defaulted_field(
     what a mirror cursor is bound to: a pager whose pages land on the two builds of a
     rolling upgrade would be refused `bad_cursor` and start over. A value other than the
     default still chooses rows, so it is still bound."""
+    from server.auth import context
     from server.core.errors import ValidationError
     from server.memory.api.models_crud import MemoryListInput
     from server.memory.app import query
@@ -1030,7 +1032,7 @@ def test_a_mirror_cursor_reads_back_across_a_build_that_adds_a_defaulted_field(
         newer_filter: str = ""
 
     monkeypatch.setattr(
-        query, "current_auth", lambda: SimpleNamespace(subject="x", wields_platform_admin=False)
+        context, "current_auth", lambda: SimpleNamespace(subject="x", wields_platform_admin=False)
     )
     asked = _list(prefix="decision:", mirror_cursor="")
     sent = asked.model_dump(exclude_unset=True)

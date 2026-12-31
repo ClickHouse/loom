@@ -66,7 +66,7 @@ from server.core.naming import (
 )
 from server.core.numbers import float32_shown
 from server.core.per_item_scope import LIMIT_NAMES
-from server.core.principals import COLLECTION_PREFIX, actor_in, is_public, subject_in
+from server.core.principals import COLLECTION_PREFIX, actor_in, is_public
 from server.core.retention_stamps import EPOCH
 from server.core.ttl_cache import MISS, TtlCache
 from server.identity.api.models import (
@@ -2094,13 +2094,13 @@ async def _caller_completes(org: str, namespace: str, row: dict[str, Any]) -> bo
     """Whether the caller may complete the registration of `row` without admin
     (`owner_completes`). With sign-in off, for a token with no subject, and when the
     grants cannot be read, False: `namespace.register` decides again."""
-    from server.auth.context import current_auth
+    from server.auth.context import caller_in
 
-    auth = current_auth()
-    if auth is None or not auth.subject:
+    caller = caller_in(org)
+    if not caller:
         return False
     try:
-        return await owner_completes(row, org, namespace, subject_in(auth, org))
+        return await owner_completes(row, org, namespace, caller)
     except Exception as e:  # noqa: BLE001 — the settings answer without the owner's flag
         degradations.partial("namespace.get", "owner_unread", e)
         return False

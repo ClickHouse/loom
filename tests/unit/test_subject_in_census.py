@@ -7,9 +7,10 @@ no grant and never reads as the operator, nor the operator as the member.
 The census fails on a grant or alias read passed a token's `.subject` straight, on an
 `actor_for` call fed one outside `server/core/principals.py`, on a read of a token's
 `.subject`, or a `getattr(<token>, "subject")`, not listed below with why it is no grant
-read and no row's subject in an org it may not be the token's own, and on a call of a
+read and no row's subject in an org it may not be the token's own, on a call of a
 person helper (`person_behind`, `token_person`, `reader_subject`, `signed_in_subject`,
-`live_accounts_subject`) not listed below with what its person is for."""
+`live_accounts_subject`) not listed below with what its person is for, and on
+`context.caller_in` written out by hand."""
 
 from __future__ import annotations
 
@@ -136,8 +137,10 @@ def test_a_self_service_op_and_a_task_poster_name_the_operator_in_another_org() 
     """Fails when the caller a self-service op (`namespace.register`, `namespace.leave`,
     `collection.create`, `namespace.restore`) acts as, the poster a task op matches
     (`task.list` posted by me, `task.get`, `task.cancel`), or the key of a duplicate
-    check's remembered answers, is the member who shares the operator's handle. With no
-    token the self-service op takes the dev-mode `subject` and the task op its fallback."""
+    check's remembered answers, is the member who shares the operator's handle, or when the
+    body's `subject` or `from_subject` outranks the token, so a caller acts as someone
+    else. With no token the self-service op takes the dev-mode `subject` and the task op
+    its fallback."""
     from server.identity.app.namespace import resolve_subject
     from server.tasks.app import common
     from server.tracker.app import dupcheck
@@ -150,6 +153,9 @@ def test_a_self_service_op_and_a_task_poster_name_the_operator_in_another_org() 
         ):
             assert spelled_in(ORG) == "platform:kim@example.com", spelled_in
             assert spelled_in(OPS) == "kim@example.com", spelled_in
+        for org, named in ((ORG, AWAY), (OPS, "kim@example.com")):
+            assert resolve_subject(org, "victim") == named
+            assert common._caller_subject(org, "victim") == named
         assert dupcheck._recent_scope(ORG, "code-a")[1] == "platform:kim@example.com"
     assert resolve_subject(ORG, "dev") == "dev"
     assert common._caller_subject(ORG, "poster") == "poster"
@@ -413,13 +419,12 @@ def test_the_rows_an_operator_writes_or_owns_in_another_org_name_it() -> None:
     edge's author, an ontology term's or a policy change's actor, a copy rule's owner, an
     invitation's maker, a forget request's actor, a link audit's labeller, a setting's or
     alias's changer, an adopting admin), the subject whose erasure fences a schema write,
-    the person whose taken-up namespaces narrow a fan-out, or the caller a links cursor is
-    bound to, is the member who shares the operator's handle. At home it is the operator's
-    subject."""
+    or the person whose taken-up namespaces narrow a fan-out, is the member who shares
+    the operator's handle. At home it is the operator's subject."""
     from server.auth import context, single_user
     from server.identity.app import invites, namespace_membership, org_admin
     from server.insights.app.admin_routes import _admin_actor
-    from server.knowledge.app import item_links_read, link_audits, schema_checks
+    from server.knowledge.app import link_audits, schema_checks
     from server.memory.app import copy_rules, pipeline
 
     with acting_as(OPERATOR):
@@ -431,13 +436,34 @@ def test_the_rows_an_operator_writes_or_owns_in_another_org_name_it() -> None:
             pipeline._forget_actor,
             namespace_membership._taker,
             lambda org: link_audits._labeller(org)["user_id"],
-            lambda org: item_links_read._cursor_scope(org, "team")[-1],
             org_admin.caller,
             lambda org: _admin_actor(OPERATOR, org),
             lambda org: "".join(schema_checks._callers(org)),
         ):
             assert spelled_in(ORG) == AWAY, spelled_in
             assert spelled_in(OPS) == "kim@example.com", spelled_in
+
+
+def test_a_cursor_bound_to_its_caller_names_the_operator_in_another_org() -> None:
+    """Fails when the caller a links cursor, an audit page's cursor or a `memory.list`
+    mirror cursor is bound to in another org is the member who shares the operator's
+    handle, so each reads back the other's cursor. At home it is the operator's subject."""
+    from server.insights.app import audit_pages
+    from server.knowledge.app import item_links_read
+    from server.memory.api.models_crud import MemoryListInput
+    from server.memory.app import query
+
+    def mirror_caller(org: str) -> str:
+        return query._mirror_scope(MemoryListInput(org=org, namespace="team", agent="*"))[1]
+
+    with acting_as(OPERATOR):
+        for bound_to in (
+            lambda org: item_links_read._cursor_scope(org, "team")[-1],
+            lambda org: audit_pages.scope("audit.list", org, {})[1],
+            mirror_caller,
+        ):
+            assert bound_to(ORG) == AWAY, bound_to
+            assert bound_to(OPS) == "kim@example.com", bound_to
 
 
 def test_an_operators_skill_draft_names_it_so_it_reviews_none_of_its_own() -> None:
@@ -989,7 +1015,6 @@ SUBJECT_READS: dict[str, tuple[int, str]] = {
         "only whether a subject, and its spellings after an operator was answered alone",
     ),
     "server/code/app/member_writes.py::is_member": (1, WHETHER),
-    "server/code/app/repo_admin.py::_register": (1, WHETHER),
     "server/code/app/repos.py::_spellings": (
         1,
         "only whether the subject asked is the token's own, which `spelled_in` spells in each org",
@@ -1030,10 +1055,7 @@ SUBJECT_READS: dict[str, tuple[int, str]] = {
         1,
         "a person's consent, in the token's own org (`auth.org`)",
     ),
-    "server/identity/app/grants.py::_write_grant": (1, WHETHER),
     "server/identity/app/grants.py::handle_grants_pending_for_me": (1, WHETHER),
-    "server/identity/app/grants.py::audit_stored_row": (1, WHETHER),
-    "server/identity/app/grants.py::_decide_request": (1, WHETHER),
     "server/identity/app/invites.py::mail_maker": (1, "spelled in the org by `in_org`"),
     "server/identity/app/invites.py::_accepter": (
         2,
@@ -1070,7 +1092,6 @@ SUBJECT_READS: dict[str, tuple[int, str]] = {
     ),
     "server/identity/app/namespace.py::admit_restrict": (1, WHETHER),
     "server/identity/app/namespace.py::admit_person_rule": (1, WHETHER),
-    "server/identity/app/namespace.py::_caller_completes": (1, WHETHER),
     "server/identity/app/namespace.py::owner_reads": (
         2,
         "in the token's own org alone (`auth.org != org` answers False)",
@@ -1202,7 +1223,6 @@ SUBJECT_READS: dict[str, tuple[int, str]] = {
     ),
     "server/memory/app/copy_rules.py::handle_copy_rule_run": (1, WHETHER),
     "server/memory/app/lock.py::_actor": (1, WHETHER),
-    "server/memory/app/pipeline.py::_forget_actor": (1, WHETHER),
     "server/memory/app/provenance.py::writer_actor": (1, WHETHER),
     "server/memory/app/read_receipts.py::_principal_recorded": (
         1,
@@ -1559,3 +1579,97 @@ def _assert_listed(found: dict[str, int], listing: dict[str, tuple[int, str]]) -
         f"unlisted or changed: { {k: n for k, n in found.items() if listed.get(k) != n} }; "
         f"gone: {sorted(set(listed) - set(found))}"
     )
+
+
+def _called(call: ast.Call) -> str:
+    func = call.func
+    return func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
+
+
+def _hand_spelled_callers(tree: ast.AST, rel: str) -> list[str]:
+    """`file::function:line` of each `subject_in(<token>, org)` of the request's token
+    (`current_auth()`) that is `context.caller_in(org)` written out: in a function that
+    reads the token for nothing but whether it names a subject, or as
+    `subject_in(<token>, org) if ... else <fallback>`."""
+    found = []
+    for fn in ast.walk(tree):
+        if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) or fn.name == "caller_in":
+            continue
+        parent = {child: node for node in ast.walk(fn) for child in ast.iter_child_nodes(node)}
+        tokens = {
+            target.id
+            for node in ast.walk(fn)
+            if isinstance(node, ast.Assign)
+            and isinstance(node.value, ast.Call)
+            and _called(node.value) == "current_auth"
+            for target in node.targets
+            if isinstance(target, ast.Name)
+        }
+        for token in tokens:
+            uses = [
+                n
+                for n in ast.walk(fn)
+                if isinstance(n, ast.Name) and n.id == token and isinstance(n.ctx, ast.Load)
+            ]
+            spelled = [
+                call
+                for u in uses
+                if isinstance(call := parent[u], ast.Call)
+                and _called(call) == "subject_in"
+                and call.args[0] is u
+            ]
+            if spelled and (
+                all(_names_only(u, parent[u]) for u in uses)
+                or any(isinstance(parent[c], ast.IfExp) and parent[c].body is c for c in spelled)
+            ):
+                found.append(f"{rel}::{fn.name}:{spelled[0].lineno}")
+    return found
+
+
+def _names_only(use: ast.Name, parent: ast.AST) -> bool:
+    """Whether this use of the token asks only whether there is one naming a subject, or
+    spells it with `subject_in`."""
+    if isinstance(parent, ast.Attribute):
+        return parent.attr == "subject"
+    if isinstance(parent, ast.Compare):
+        return all(isinstance(op, (ast.Is, ast.IsNot)) for op in parent.ops)
+    if isinstance(parent, ast.Call):
+        return _called(parent) == "subject_in"
+    if isinstance(parent, (ast.If, ast.IfExp)):
+        return parent.test is use
+    return isinstance(parent, (ast.BoolOp, ast.UnaryOp))
+
+
+@pytest.mark.parametrize(
+    ("body", "by_hand"),
+    [
+        ('auth = current_auth()\nreturn subject_in(auth, org) if auth is not None else ""', True),
+        (
+            "auth = current_auth()\nif auth is None:\n    return ''\nreturn subject_in(auth, org)",
+            True,
+        ),
+        (
+            'auth = context.current_auth()\nreturn auth.roles, subject_in(auth, org) if auth else ""',
+            True,
+        ),
+        ("auth = current_auth()\nreturn auth.roles, subject_in(auth, org)", False),
+        ('return subject_in(auth, org) if auth is not None else ""', False),
+    ],
+)
+def test_the_census_sees_the_request_caller_spelled_by_hand(body: str, by_hand: bool) -> None:
+    source = "def f(org, auth=None):\n" + "".join(f"    {line}\n" for line in body.splitlines())
+    assert bool(_hand_spelled_callers(ast.parse(source), "m.py")) is by_hand
+
+
+def test_the_request_caller_in_an_org_is_spelled_by_caller_in_alone() -> None:
+    """Fails on `context.caller_in(org)` written out by hand (`_hand_spelled_callers`):
+    call it, with `or <fallback>` where there is one, so how an operator is named in
+    another org is decided in one place. A function that holds the token for more (its
+    roles, aliases, creator or kind) spells it from the token it holds."""
+    found = [
+        site
+        for path in sorted((ROOT / "server").rglob("*.py"))
+        if "subject_in" in (text := path.read_text(encoding="utf-8"))
+        for site in _hand_spelled_callers(ast.parse(text), path.relative_to(ROOT).as_posix())
+    ]
+    assert not found, f"caller_in written out: {found}"

@@ -613,11 +613,10 @@ def _labeller(org: str) -> dict[str, str]:
     (`context.caller_in`, which a user erasure of the person finds), no session, and its
     actor."""
     auth = current_auth()
-    subject = caller_in(org)
     agent = auth.agent_principal.removeprefix("agent:") if auth is not None else ""
     return {
         "agent": agent or "-",
-        "user_id": subject or "-",
+        "user_id": caller_in(org) or "-",
         "session_id": "-",
         "actor": writer_actor(),
     }
