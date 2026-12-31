@@ -1374,12 +1374,18 @@ class MemoryClearOutput(BaseModel):
 
     # UTC time the clear ran.
     cleared_at: datetime
-    rows_affected: dict[str, int]  # {table_name: rows_tombstoned}
-    total: int  # sum across all tables
-    # Live rows in scope that carried a lock in force and were left alone.
+    # {table_name: rows_tombstoned}, every table named, 0 rows too; `{}` where the caller's
+    # label scope leaves out a row of the namespace, so a count could tell of a row the
+    # caller is not served.
+    rows_affected: dict[str, int]
+    # Sum across all tables; 0 where `rows_affected` is `{}`.
+    total: int
+    # Live rows in scope that carried a lock in force and were left alone; 0 where
+    # `rows_affected` is `{}`.
     locked_skipped: int = 0
     # Live rows in scope that were left because a person pinned or verified them and the
-    # namespace's `memory_protection` lets only a person's own call delete one.
+    # namespace's `memory_protection` lets only a person's own call delete one; 0 where
+    # `rows_affected` is `{}`.
     skipped_protected: int = 0
 
 
