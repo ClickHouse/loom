@@ -2211,7 +2211,7 @@ async def test_the_pass_row_counts_the_correction_step_in_codes_only(
     from server.memory.app import curator_corrections
 
     stepped: list[tuple[str, int]] = []
-    counted = {"prepared": 1, "waiting": 3, "target_changed": 1}
+    counted = {"prepared": 1, "waiting": 3, "target_changed": 1, "report_closed": 2}
 
     async def run_step(org: str, namespace: str, began: float) -> Any:
         return curator_opinions.ModelWork()
@@ -2248,6 +2248,11 @@ async def test_the_pass_row_counts_the_correction_step_in_codes_only(
     ).model_dump()["corrections"]
     assert served == [
         {"code": "prepared", "title": "A correction was prepared", "count": 1},
+        {
+            "code": "report_closed",
+            "title": "The report is not open or matches no served fact",
+            "count": 2,
+        },
         {"code": "waiting", "title": codes.CORRECTION_TITLES["waiting"], "count": 3},
         {"code": "target_changed", "title": "target_changed", "count": 1},
     ]

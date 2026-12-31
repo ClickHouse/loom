@@ -71,6 +71,93 @@ def _asks_for_its_callers(text: str) -> bool:
     return asks_for_named_callers(intent, "it")
 
 
+def method_state_target(query: str, symbols: list[str], fields: set[str]) -> int | None:
+    """A setup call can explain both a later observation and a field it sets."""
+    setup, *requests = re.split(r"(?<=[.?!])\s+", query.strip())
+    call = _QUALIFIED_CALL.search(setup)
+    if (
+        not requests
+        or not call
+        # A first-person request for callers can also name the method and its input.
+        or not re.fullmatch(
+            r"(?:(?:I|we)\s+(?:use|call|invoke|await)|"
+            r"(?:my|our)(?:\s+\w+)+\s+(?:uses|calls|invokes|awaits))\s+",
+            setup[: call.start()],
+            re.I,
+        )
+        or _LOOKUP.search(setup)
+        or _LOCATION.search(setup)
+        or re.search(
+            r"\b(?:list|show|tell|give|identify|which|what|who|how|when|why)\b", setup, re.I
+        )
+    ):
+        return None
+    owner, _ = spelled_names(call[0], 1)
+    if not owner or len(owner[0]) < 2 or not (argument := _PATH_ARGUMENT.match(setup, call.end())):
+        return None
+    setup = setup[: argument.start(2)] + setup[argument.end(2) :]
+    if called_names(_QUALIFIED_CALL.sub(" ", setup, count=1)) or _asks_for_its_callers(setup):
+        return None
+    # The setup's qualified name can mask a second, unqualified call with
+    # the same spelling. Single-letter names also matter here.
+    page_names = {bare_name(symbol) for symbol in symbols}
+    if not page_names.isdisjoint(called_names(" ".join(requests))):
+        return None
+    other_names = page_names - {owner[0][-2], call[1]}
+    observed = False
+    asked = False
+    questions = []
+    for part in requests:
+        # Only a separate condition can precede the question. A request for
+        # callers or another method can refer to code missing from the page.
+        question = re.fullmatch(
+            r"(?:(?:if|when|in|given)\b[^?]*,\s*)?(what (?:will|would|is|does)\b[^?]*\?)",
+            part,
+            re.I,
+        )
+        if (
+            not question
+            or _LOOKUP.search(question[1])
+            or _asks_for_its_callers(part)
+            or not other_names.isdisjoint(re.findall(r"\w+", part))
+        ):
+            return None
+        names, _ = spelled_names(part, settings.code_search_places_query_max_words + 1)
+        if any(len(parts) > 1 for parts in names) or called_names(part[: question.start(1)]):
+            return None
+        if called_names(question[1]):
+            if _LOCATION.search(part) or not re.fullmatch(
+                r"what (?:will|would|does) \w+\(\) [^()]*\bafter\b[^()]*", question[1], re.I
+            ):
+                return None
+            observed = True
+        else:
+            # Require the attribute as the subject. A mention in a question
+            # about another object's state does not identify this method.
+            subject = re.fullmatch(
+                r"what (?:will|would) (?:(?:the|my|its) )?(?:(\w+)(?:['’]s)? )?(\w+) be"
+                r"(?:\s+(?:if|when|after|before|once|unless)\s+[^?()]*)?\?",
+                question[1],
+                re.I,
+            )
+            if (
+                not subject
+                or subject[2] not in fields
+                or (subject[1] or "").lower()
+                not in {"", "instance", "object", owner[0][-2].lower()}
+                or _LOCATION.search(part[: question.start(1)] + subject[0][subject.end(2) :])
+            ):
+                return None
+            asked = True
+        questions.append(question[1])
+    if not asked or not observed or not asks_for_implementation(" ".join([setup, *requests])):
+        return None
+    target = named_function(symbols, " ".join([setup, *questions]))
+    if target is not None and bare_name(symbols[target]) == call[1]:
+        return target
+    return None
+
+
 def _test_scenario(query: str) -> tuple[str, str] | None:
     """A test can supply the inputs to a later question about a method."""
     parts = re.split(r"(?<=[.?!])\s+", query.strip())
