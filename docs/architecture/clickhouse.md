@@ -4854,8 +4854,9 @@ an id an op is addressed by, with each holder's reach check:
 `past_time.namespaces_of_id` for a read at a past time; `ch.uncounted_in_request`; for a
 links read's pages and the reads that find its starting items, `knowledge.links.read`,
 `knowledge.links.expand`, `knowledge.links.filter`, `knowledge.links.derived` or
-`code.bisect.causes`, and the op itself for a tracker's edges, the decision chain and the
-code plane's closing read, `knowledge.links.audit` for an extractor audit's walk, its read
+`code.bisect.causes`, and the op itself for a tracker's edges, the decision chain, the
+code plane's closing read, the pages built from a document that `knowledge.inspect` lists
+and the documents that rest on a decision, `knowledge.links.audit` for an extractor audit's walk, its read
 and check of a sample to label and its label counts, and `knowledge.source.update` for a
 source profile preview's sample and its checks, of which the tags reads of a native
 withhold send `copy_withheld_tags`), it sends no `query_id` of Loom's (ClickHouse assigns

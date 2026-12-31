@@ -1188,11 +1188,29 @@ async def _scoped_record_rows(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _resting_pages(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The documents resting on some decisions: the reverse table's prefix."""
+    """The documents resting on some decisions: the reverse table's prefix, from its
+    start and on from the last document a read took."""
     from server.knowledge.store import document_links
 
     keys = ["decision:0123456789abcdef", "decision:fedcba9876543210"]
     await document_links.resting_pages(ORG, NS, keys, limit=1000, ch=ch)
+    await document_links.resting_pages(ORG, NS, keys, limit=1000, after=(NS, "a.md"), ch=ch)
+
+
+async def _derived_into_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The pages built from some documents: the first keys of each in the reverse table,
+    then those of one document on from the last key a read took, and the edges at the keys
+    taken."""
+    from server.knowledge.store import document_links
+
+    docs = [(NS, "kb/one.md"), (NS, "kb/two.md")]
+    edge = "0f4e6b0a-5d7e-4c1a-9a51-3c0d6c9b2e11"
+    await document_links.reverse_keys(ORG, docs, kind="derived_from", per_target=101, ch=ch)
+    await document_links.reverse_keys(
+        ORG, docs[:1], kind="derived_from", per_target=202, after=(NS, "p.md", edge), ch=ch
+    )
+    taken = {docs[0]: [(NS, "p.md", edge), (NS, "q.md", edge)]}
+    await document_links.edges_at(ORG, taken, kind="derived_from", ch=ch)
 
 
 async def _decision_link_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1576,6 +1594,12 @@ def cases() -> list[Case]:
             "knowledge.resting_pages",
             "server.knowledge.store.document_links",
             _resting_pages,
+            {},
+        ),
+        Case(
+            "knowledge.derived_into_reads",
+            "server.knowledge.store.document_links",
+            _derived_into_reads,
             {},
         ),
         Case(
