@@ -19,8 +19,19 @@ from datetime import datetime
 from functools import partial
 from typing import TYPE_CHECKING, Any, Final, Literal, cast
 
+from server.auth import fail_closed, reach
+from server.auth.context import request_memos_apart
 from server.code.domain import units
-from server.core import audit_label, ifc, invisible_chars, label_scope, naming, pg, request_work
+from server.core import (
+    audit_label,
+    ifc,
+    invisible_chars,
+    label_scope,
+    naming,
+    per_item_scope,
+    pg,
+    request_work,
+)
 from server.core.background import gather_pair_or_cancel
 from server.core.cursors import (
     decode_bound_cursor,
@@ -45,6 +56,7 @@ from server.core.read_envelope import (
     NextCall,
     ReplyBudget,
     Units,
+    WithheldReason,
     current_budget,
     reply_digest,
 )
@@ -90,6 +102,7 @@ from server.knowledge.app import (
     links_read,
     list_living,
     marks_read,
+    permission_recheck,
     pg_serving,
     source_publication,
     source_windows,
@@ -1332,7 +1345,10 @@ async def _current_answer(
     label condition hides included: the marks read its parse record and open marks, and
     the drafts and own reads the withhold's tags. So the request holds its store figures
     back by the target's scope and the org before any of them starts
-    (`documents.judged_scope`)."""
+    (`documents.judged_scope`). Until the row at the address is the one served, the marks
+    read keeps its unverified checks, its `degraded` entries, its platform grants'
+    admissions, its audience cuts and its mark of a read of a mirror off the request, and
+    asks no source live (`_marks_apart`)."""
     from server.knowledge.app import source_access
     from server.knowledge.store import documents as documents_repo
 
@@ -1340,7 +1356,7 @@ async def _current_answer(
     key = (input.namespace, input.source_uri)
     persons = keep is None or "discussion" in keep  # a discussion left out looks up no person
     # Beside the row's read: the namespace's own document is the usual answer.
-    marks_task = asyncio.create_task(_marks(input.org, key))
+    marks_task = asyncio.create_task(_marks_apart(input.org, key))
     rules_task = asyncio.create_task(
         document_rules.rules_for_reader(input.org, [input.namespace], op="knowledge.get")
     )
@@ -2018,13 +2034,93 @@ async def _review_rules(
     return (await document_rules.rules_for_reader(org, [namespace], op="knowledge.get"))[namespace]
 
 
+@dataclass(frozen=True, eq=False)
+class _MarksApart:
+    """What the marks read `_marks_apart` ran left: its page (None: the read failed) and
+    what it kept off the request."""
+
+    page: PageMarks | None
+    unverified: bool  # a check it ran could not verify
+    notes: list[degradations.Entry]  # its `degraded` entries
+    admissions: set[tuple[str, str]]  # the (org, namespace) pairs a platform grant admitted
+    cuts: dict[str, WithheldReason]  # the namespaces the request's audience cut
+    mirrored: bool  # it read a mirror
+    rechecks_due: bool  # a check left a copy unasked that it would have asked its source about
+
+    def note(self) -> None:
+        """Give the request what the read kept off it: its `degraded` entries, the mark of
+        a check that could not verify (`fail_closed.note_answered_unverified`), the platform
+        grants' admissions for the `namespace.platform_access` audit rows
+        (`request_work.note_platform_access`), the audience's cuts, which decide the
+        request's `loom.read.audience` tick (`reach.note_withheld`), and the mark of a read
+        of a mirror (`request_work.mark_mirrored`)."""
+        degradations.restore(self.notes)
+        if self.unverified:
+            fail_closed.note_answered_unverified()
+        for pair in sorted(self.admissions):
+            request_work.note_platform_access(*pair)
+        for name, reason in sorted(self.cuts.items()):
+            reach.note_withheld(name, reason)
+        if self.mirrored:
+            request_work.mark_mirrored()
+
+
+async def _marks_apart(org: str, stored: tuple[str, str]) -> _MarksApart:
+    """`_read_marks` of the address, started beside the row's read, before the row there is
+    known to be served: it reads the parse record and open marks there whatever label
+    columns the document carries, so the checks of the decisions they name and the reads
+    of those decisions follow a row the caller may not be served. What it would note on
+    the request is kept for `_page_marks`, which notes it once the answer serves that row,
+    and an answer that serves another row, or none, drops it: a check that could not verify
+    (`fail_closed.noting_unverified` apart), a `degraded` entry, `marks_unread` included
+    (`degradations.scoped`), a platform grant's admission
+    (`request_work.platform_access_held`), an audience cut (`reach.withheld_held`) and the
+    mark of a read of a mirror its item checks make (`request_work.mirror_marks_held`). It
+    builds its label scopes, gate checks and item loads in memos of its own
+    (`context.request_memos_apart`): a build notes an unverified check only when it runs,
+    and one inside the read keeps its audience cuts off the scope, so a later read of the
+    request that took a scope it built would note neither. It reads login handles in a
+    copy of the request's (`reach.login_handles_apart`), and collection limits in a copy
+    of the request's reads of them (`per_item_scope.limits_apart`), so a read of either
+    that fails in it fails no later read of the request. Its checks ask no source whether
+    the caller may still read a copy past its recheck age (`permission_recheck.deferring`):
+    the ask would run a leg, file its `live.leg` audit row and keep its outcome for the
+    request. Its statements count in the request, as the answer's own reads do."""
+    with (
+        request_memos_apart(),
+        reach.login_handles_apart(),
+        per_item_scope.limits_apart(),
+        degradations.scoped() as notes,
+        request_work.platform_access_held() as admissions,
+        reach.withheld_held() as cuts,
+        request_work.mirror_marks_held() as mirrors,
+        permission_recheck.deferring() as rechecks,
+    ):
+        page, unverified = await fail_closed.noting_unverified(_read_marks(org, stored), apart=True)
+    return _MarksApart(page, unverified, notes, admissions, cuts, mirrors.marked, rechecks.due)
+
+
 async def _page_marks(
-    org: str, stored: tuple[str, str], started: asyncio.Task[PageMarks] | None
+    org: str, stored: tuple[str, str], started: asyncio.Task[_MarksApart] | None
 ) -> PageMarks | None:
-    """The marks of the document stored at `stored`: from the read `started` beside the
-    row's, else read now; None when the read failed, after a degradation note."""
+    """The marks of the document stored at `stored`, which the answer serves: from the read
+    `started` beside the row's, noting now what it kept off the request
+    (`_MarksApart.note`), else read now, as also when that read left a source it would
+    have asked about a copy unasked, and so served none of that copy's items; None when
+    the read failed, after a degradation note."""
+    if started is None:
+        return await _read_marks(org, stored)
+    held = await started
+    if held.rechecks_due:
+        return await _read_marks(org, stored)
+    held.note()
+    return held.page
+
+
+async def _read_marks(org: str, stored: tuple[str, str]) -> PageMarks | None:
+    """`_marks` of `stored`; None when the read failed, after a degradation note."""
     try:
-        return await started if started is not None else await _marks(org, stored)
+        return await _marks(org, stored)
     except Exception as e:  # noqa: BLE001 — a failed marks read leaves the marks out, never fails the get
         degradations.partial("knowledge.get", "marks_unread", error_summary(e))
         return None
