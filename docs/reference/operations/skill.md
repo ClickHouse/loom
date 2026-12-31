@@ -57,7 +57,7 @@ Publish or reject a revision of a namespace's skill, or archive the skill.
 | `decision` | `Literal['publish', 'reject', 'archive']` | required | `publish` or `reject` a revision, or `archive` the skill. |
 | `revision` | `int` | `0` | The revision to publish or reject; left at 0 (the default) to archive. |
 | `approved_sha256` | `str` | `''` | To publish: the `content_sha256` of the revision as the caller read it. |
-| `note` | `str` | `''` | Why: required to reject, optional to archive, not taken to publish; at most 500 characters. |
+| `note` | `str` | `''` | Why: required to reject or to restore a previously published revision, optional to archive, not taken on a normal publish of the latest revision; at most 500 characters. |
 | `dry_run` | `bool` | `False` | True to judge the decision and write nothing: the answer is what it would leave, and a refusal is the one it would get. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
@@ -74,6 +74,7 @@ Publish or reject a revision of a namespace's skill, or archive the skill.
 | `published_revision` | `int` | The served revision's number after the call; 0 when none is served. |
 | `operations` | `list[SkillOperation]` | The operations and MCP tools the published revision's text named when it was saved, judged against the build that answers; empty for `reject` and `archive`. |
 | `self_published` | `bool` | True when a contributor of the revision published it, which the namespace's review rule `off` allows on their own call; the audit row records it as self-published. |
+| `restored` | `bool` | True when this publish restored a previously published revision. |
 | `dry_run` | `bool` | True when the call was a dry run: nothing was written, and the fields above are what the decision would leave. |
 
 ## `skill.delete`
@@ -238,7 +239,7 @@ List skills: the ones the caller's namespaces hold, then the ones built into the
 
 ## `skill.review`
 
-Approve another person's draft or publish your draft after an administrator approved it.
+Approve another person's draft or earlier published revision, or publish it after an administrator approved it.
 
 `POST /v1/skill.review` · not served over MCP · role `writer` · idempotent, no replay · experimental
 
@@ -246,16 +247,18 @@ Approve another person's draft or publish your draft after an administrator appr
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
-| `name` | `str` | required | The skill name in the namespace that owns the draft. |
-| `revision` | `int` | required | The open draft's revision number from `skill.get`. |
+| `name` | `str` | required | The skill name in the namespace that owns the skill. |
+| `revision` | `int` | required | The open draft's or restorable revision's number from `skill.get`. |
 | `approved_sha256` | `str` | required | The `content_sha256` returned by `skill.get` for the files you reviewed. |
-| `action` | `Literal['approve', 'publish']` | required | Use `approve` to record a review or `publish` to serve your approved draft. |
+| `action` | `Literal['approve', 'publish']` | required | Use `approve` to record a review or `publish` to serve the approved revision. |
+| `note` | `str` | `''` | Why an earlier published revision is restored; required when `action="publish"` restores a superseded or withdrawn earlier revision, not taken otherwise; at most 500 characters. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `revision` | `int` | The revision reviewed. |
 | `admin_approved` | `bool` | Whether an administrator approved this revision. |
 | `published` | `bool` | Whether readers can now use this revision. |
+| `restored` | `bool` | True when `action="publish"` restored a previously published revision. |
 
 ## `skill.save`
 

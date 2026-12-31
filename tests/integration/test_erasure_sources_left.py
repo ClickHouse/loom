@@ -94,7 +94,6 @@ class _Org:
         org = self.org
         # The organization's administrator holds no grant on any collection here.
         self.admin = _mint(org, ["org_admin", "admin"], "boss")
-        self.platform = _mint("*", ["platform_admin"], "operator")
         self.user = f"dana-{tag}"
         col = {
             name: f"col-{name}-{tag}"
@@ -142,9 +141,15 @@ class _Org:
             self.plain,
         ):
             seed_source(ch, org, namespace)
+        # Only service accounts retain access after Dana's erasure.
+        worker = f"sa:collections-{tag}"
+        spaces = (col["only"], col["later"])
+        for space in spaces:
+            self.as_dana("grants.create", namespace=space, subject=worker, role="admin")
+        self.worker = _mint(org, ["admin"], worker, spaces)
         # A document no user wrote: the erasure of a person has no reason to touch it.
         self.document = {"namespace": col["only"], "source_uri": f"doc://kept-{tag}"}
-        _ok(base, self.platform, "knowledge.add", {"org": org, **self.document, "content": "Kept"})
+        _ok(base, self.worker, "knowledge.add", {"org": org, **self.document, "content": "Kept"})
         self.documents_before = self.documents()
         self.first = _erase(base, self.admin, org, "user_id", self.user)
         self.second = _erase(base, self.admin, org, "user_id", f"nobody-{tag}")
@@ -189,7 +194,7 @@ def org(control_plane_url: str) -> Iterator[_Org]:
 def test_erasing_the_only_reader_names_the_source_and_deletes_nothing(org: _Org) -> None:
     assert org.col["only"] in org.named()
     scope = {"org": org.org, "namespace": org.col["only"]}
-    listed = _ok(org.base, org.platform, "knowledge.source.list", scope)
+    listed = _ok(org.base, org.worker, "knowledge.source.list", scope)
     assert [s["name"] for s in listed["sources"]] == [NAME], "the source stays active"
     assert org.documents_before == 1 and org.documents() == 1
 
@@ -229,7 +234,7 @@ def test_the_list_empties_when_a_reader_is_added(org: _Org) -> None:
     later = org.col["later"]
     grant = {"org": org.org, "namespace": later, "subject": "user:someone", "role": "viewer"}
     assert later in org.named()
-    _ok(org.base, org.platform, "grants.create", grant)
+    _ok(org.base, org.worker, "grants.create", grant)
     assert later not in org.named()
 
 

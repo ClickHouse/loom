@@ -151,6 +151,26 @@ async def _run_all() -> None:
         await _run(reader, args, kwargs)
 
 
+async def test_build_history_uses_the_spelling_of_the_bound_store(monkeypatch) -> None:
+    spec = store_loom.filled(
+        store_loom.StoreSpec.model_validate(
+            {
+                "read_namespaces": ["team"],
+                "tables": {
+                    "version_history": {"family": "change", "columns": {"repo": "item:container"}}
+                },
+            }
+        )
+    )
+    tl.bind(monkeypatch, tl.loom_row(spec=spec))
+    tl.reach(monkeypatch, {"team": True})
+    gate = tl.install(monkeypatch, tl.LoomGate())
+    source = TrackerSource(tl.ORG, tl.NAMESPACE)
+    await source.builds_naming(tl.ORG, tl.NAMESPACE, "abc1234", repo="Acme/Widgets")
+    await source.builds_after(tl.ORG, tl.NAMESPACE, datetime(2026, 9, 1), repo="Acme/Widgets")
+    assert [s.params["repo"] for s in gate.statements] == [tl.REPO, tl.REPO]
+
+
 async def test_a_statement_that_names_its_items_reads_only_them(gate) -> None:
     await _run_all()
     unbound = set()

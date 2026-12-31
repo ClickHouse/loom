@@ -22,13 +22,7 @@ from typing import Any
 
 from server.core.naming import SHADOW_SUFFIX, target_sql
 from server.core.pg_registry import folded
-from server.core.principals import (
-    HUMAN_PREFIX,
-    PROCESS_PREFIX,
-    SERVICE_ACCOUNT,
-    UNMAPPED,
-    USER,
-)
+from server.core.principals import HUMAN_PREFIX, PROCESS_PREFIX, SERVICE_ACCOUNT, UNMAPPED, USER
 from server.core.vectors.index.classes import DERIVED_SCOPE
 from server.erasure.domain.scopes import (
     ERASED,
@@ -256,6 +250,14 @@ USER_WINDOW_KEYS = f"hasAny(window_keys, {USER_LISTED_KEY_LIST})"
 USER_PRECEDENT_KEYS = f"hasAny(arrayConcat(window_keys, cited_keys), {USER_LISTED_KEY_LIST})"
 WINDOW_KEYS_IN = "hasAny(window_keys, {keys:Array(String)})"
 PRECEDENT_KEYS_IN = "hasAny(arrayConcat(window_keys, cited_keys), {keys:Array(String)})"
+# A cached response that lists no key names no user: the step deletes every one of
+# the org, after those it deletes by key.
+NO_WINDOW_KEYS = "empty(window_keys)"
+# What a census counts of them: the ones stored up to the second the erasure was
+# recorded in, as for `CODE_CALLER_UP_TO`. The step deletes every one it finds; other
+# callers store more behind it, and those must not fail the census.
+NO_WINDOW_KEYS_UP_TO = f"({NO_WINDOW_KEYS} AND created_at <= {{recorded_at:DateTime}})"
+USER_CACHE_ROWS = f"({USER_WINDOW_KEYS} OR {NO_WINDOW_KEYS_UP_TO})"
 # A cached code.ask answer names the memory it quoted (`memory_namespace`, `memory_keys`);
 # MEMORY_NS_EQ contains NS_EQ, so a namespace list rewrites it to `IN` the same way.
 MEMORY_NS_EQ = "memory_namespace = {ns:String}"
@@ -846,8 +848,9 @@ READ_NS_HAS_ANY = "hasAny(namespaces_read, {ns:Array(String)})"
 # items, and every label row copies `namespaces_read`.
 FEEDBACK_NS_EQ = f"({NS_EQ} OR {READ_NS_HAS})"
 FEEDBACK_NS_IN = f"({NS_IN} OR {READ_NS_HAS_ANY})"
-# A precedent belongs to an erased namespace when it was asked there or its window names a
-# memory row of it (`window_namespaces`; a row of another plane is listed under `#<plane>`).
+# A precedent belongs to an erased namespace when it was asked there or lists a row of it
+# in `window_namespaces`: a memory row of its window (a window row of another plane is
+# listed under `#<plane>`) or a ranked row its window leaves out.
 # A namespace list rewrites `has` of one to `hasAny` of the list (`ns_list_predicate`).
 WINDOW_NS_HAS = "has(window_namespaces, {ns:String})"
 WINDOW_NS_HAS_ANY = "hasAny(window_namespaces, {ns:Array(String)})"

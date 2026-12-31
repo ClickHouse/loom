@@ -626,11 +626,16 @@ with accounts in several orgs signs in to the one it names, and nothing is place
   times, then answers 404: its registry holds only its own orgs, so another cell's org or a
   typo would reload forever.
 - **Writes and removal.** Each writer of an account's contact email, active flag or link
-  posts its row (account creation, a link, a relink, an unlink, a claim release, a namespace
-  delete, a register or restore that reactivates or deactivates an account), and a grant
-  stored under an email posts an invited row. Under `personal` an account writer posts
-  before its write and runs both within `CLAIM_TTL_S`, so a failure leaves at most a row
-  with no account, and a failed post fails the write; an owner claim's redeem posts the
+  posts its row (account creation, a link, a relink, an unlink, a claim release and its
+  retry, a namespace delete, a register or restore that reactivates or deactivates an
+  account), and a grant stored under an email posts an invited row. A write that takes an
+  address off an account removes its row unless another active account of the org names it,
+  and posts it back invited while a live grant of the org is stored under it; the retry of a
+  claim release cut off after it cleared the account does so for each address the account
+  keeps in `released_aliases`. Under `personal` a writer that gives an account its row posts
+  it before the write and runs both within `CLAIM_TTL_S`, so a failure leaves at most a row
+  with no account. Only an add posted before its account write fails that write; every post
+  that follows a write already stored is best effort. An owner claim's redeem posts the
   owner's row before it spends the claim. Under `fixed` every post is best effort and runs
   on its own, so no write waits for the router; a failed one is counted on
   `loom.identity_index.posts_skipped`. A deleted org's rows and verified domains go with its
@@ -2677,14 +2682,14 @@ org created before owner claims: a platform admin issues one with
   mails nothing. `org.update(reissue_owner_claim)` with `owner_email` binds the new claim to
   that address and mails it there; the row's address stays as it is. A resend of the reissue
   would name the version it moved, so a mail not taken answers the new version with
-  `emailed` false, and the caller reissues again at it. An org admin of the org, or a
-  platform admin, reads the address with `org.owner.get`, which with no router answers none
-  for an org in use with no row and 404 for a name in no use. Only an org admin changes it,
-  with `org.owner.set` on a token of the org that its principal uses itself and that holds
-  org_admin among its own roles (`authz.org_reach`): a platform admin's token, of the org or
-  of another, and a `*`, scoped or delegated token are refused, as is a third-party client's
-  session. With no router the change gives an org in use with no row its row first, as the
-  host's `loom org admin add` does. The address is stored trimmed and lowercased, with no
+  `emailed` false, and the caller reissues again at it. An org admin of the org reads the
+  address with `org.owner.get`, which with no router answers none for an org in use with no
+  row and 404 for a name in no use. Only an org admin changes it, with `org.owner.set` on a
+  token of the org that its principal uses itself and that holds org_admin among its own
+  roles (`authz.org_reach`): a platform admin's token, of the org or of another, and a `*`,
+  scoped or delegated token are refused, as is a third-party client's session. With no
+  router the change gives an org in use with no row its row first, as the host's
+  `loom org admin add` does. The address is stored trimmed and lowercased, with no
   confirmation mail: the dashboard shows it to every admin of the org. The org's cell serves
   both ops, and the router takes the change only from the cell the org is placed on (404 for
   another) and only for an active or suspended org. No audit row holds the address, since

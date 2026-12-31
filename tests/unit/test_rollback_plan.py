@@ -456,8 +456,10 @@ async def test_the_plan_is_read_after_the_namespace_is_published(
     monkeypatch: pytest.MonkeyPatch, dry_run: bool
 ) -> None:
     """Under Postgres a write answers at its commit: the plan's first read of ClickHouse's
-    history waits until it holds the memory rows the namespace committed, and for a
-    rollback that applies its search documents too, whose marks the stubs keep."""
+    history waits until it holds the memory rows the namespace committed and those of its
+    derived shadow the caller reads, and for a rollback that applies their search
+    documents too, whose marks the stubs keep."""
+    from server.core import label_scope, pg
     from server.identity.api.models import NamespaceRollbackInput
     from server.identity.app import namespace_rollback as handler
     from server.memory.app import namespace_rollback as memory_rollback
@@ -470,11 +472,20 @@ async def test_the_plan_is_read_after_the_namespace_is_published(
         order.append(f"admit {namespaces} owed={kw.get('owed')}")
         return False
 
+    async def _admit_readable(org: str, namespaces: list[str], **kw: object) -> None:
+        order.append(f"admit_readable {namespaces} owed={kw.get('owed')}")
+
+    async def _scope(*_a: object) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=("n",))
+
     async def _earliest(*_a: object, **_k: object) -> int:
         order.append("earliest")
         return 0
 
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(memory_rollback, "reads_scope", _scope)
     monkeypatch.setattr(pg_validation, "admit", _admit)
+    monkeypatch.setattr(pg_validation, "admit_readable", _admit_readable)
     monkeypatch.setattr(handler, "get_client", lambda: object())
     monkeypatch.setattr(memory_rollback, "earliest_version", _earliest)
     with pytest.raises(ValidationError):
@@ -482,7 +493,11 @@ async def test_the_plan_is_read_after_the_namespace_is_published(
             NamespaceRollbackInput(org="o", namespace="n", as_of=datetime.now(UTC), dry_run=dry_run)
         )
     owed = pg_memory.MEMORY_ROW if dry_run else pg_memory.SEARCHED
-    assert order == [f"admit ['n', 'n~derived'] owed={owed}", "earliest"]
+    assert order == [
+        f"admit ['n'] owed={owed}",
+        f"admit_readable ['n~derived'] owed={owed}",
+        "earliest",
+    ]
 
 
 # ------------------------------------------------- a required regression suite

@@ -39,6 +39,14 @@ opens. Each batch picks up to `content_embed_drain_batch_chunks` and:
    share of the drain, which a sync turn's backpressure reads, `content_sync`) and takes
    back the count of each vector the writer dropped.
 
+The groups an org's embedding route carries go to the turn's route lane instead
+(docs/architecture/embedding-routes.md#route-lanes): the turn hands each to the lane as it
+picks it and keeps picking, the lane sends and lands it in parts of one route request, at
+most the route's concurrency at once, and the turn passes over an org while a route of it
+has no call free. A route's failure leaves that route's chunks queued and never ends the
+pass; a route call still running when the turn ends is cut, its chunks left queued, and
+what the part's earlier calls brought back still lands.
+
 An embedder that fails ends the pass once what it already sent has landed: the rest stays
 queued, the queue grows while it is down and drains once it answers. A writer that fails
 leaves its namespace's rows for a later turn. A model this process cannot embed with
@@ -49,15 +57,18 @@ ClickHouse-only and Lite have no content shard and run no drain.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 import zlib
 from collections import Counter, defaultdict
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Coroutine, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
+from functools import partial
 from typing import Any, Final
 
+from server.clients.embedding_route import calls_at_once, route_inputs
 from server.core import ch, content_directory, embed_controls, leases, org_registry, pg
 from server.core.content_directory import Entry
 from server.core.errors import ProviderUnavailableError
@@ -80,7 +91,8 @@ from server.knowledge.store import content_metering, shard_holds, source_keys
 from server.knowledge.store import embed_queue as store
 from server.knowledge.store.content_vectors import unembedded_metric
 from server.knowledge.store.embed_queue import ChunkKey, Cursor, Queued, QueueRow, VersionKey
-from server.llm import customer
+from server.llm import customer, embedding_route
+from server.llm.embedding_route import Route
 from server.llm.identity import Attribution
 from server.settings import settings
 from server.workers import pass_context
@@ -305,16 +317,81 @@ class _Scan:
 
 
 @dataclass
+class _Lane:
+    """A turn's route lane: the parts of routed groups it was handed, each sent and landed
+    by a task of its own (`_routed`) once its route, (org, role), has a call free (`width`,
+    the route's concurrency) and the process has a reply buffer free (`calls_at_once`). No
+    route call starts past `until`, and one still running then is cut."""
+
+    until: float
+    room: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(calls_at_once()))
+    slots: dict[tuple[str, str], asyncio.Semaphore] = field(default_factory=dict)
+    width: dict[tuple[str, str], int] = field(default_factory=dict)
+    # Parts handed and not done, by route.
+    queued: Counter[tuple[str, str]] = field(default_factory=Counter)
+    tasks: list[asyncio.Task[None]] = field(default_factory=list)
+    # The first error a part raised.
+    error: Exception | None = None
+    freed: asyncio.Event = field(default_factory=asyncio.Event)
+
+    def full(self, org: str) -> bool:
+        """Whether a route of `org` has no call free for another part."""
+        return any(n >= self.width[key] for key, n in self.queued.items() if key[0] == org)
+
+    def blocked(self) -> bool:
+        """Whether the turn passes over an org whose route has no call free."""
+        return any(n >= self.width[key] for key, n in self.queued.items())
+
+    def start(self, route: Route, part: Callable[[], Coroutine[Any, Any, None]]) -> None:
+        key = (route.org, route.role)
+        if key not in self.slots:
+            self.slots[key] = asyncio.Semaphore(route.concurrency)
+            self.width[key] = route.concurrency
+        slot = self.slots[key]
+        self.queued[key] += 1
+
+        async def run() -> None:
+            try:
+                async with slot, self.room:
+                    await part()
+            except Exception as e:  # noqa: BLE001 — raised by `finish`, once every part is done
+                self.error = self.error or e
+            finally:
+                self.queued[key] -= 1
+                self.freed.set()
+
+        self.tasks.append(asyncio.ensure_future(run()))
+
+    async def wait_freed(self) -> None:
+        """Wait until a part is done since `freed` was cleared, or the turn's time is up."""
+        try:
+            await asyncio.wait_for(self.freed.wait(), max(0.0, self.until - time.monotonic()))
+        except TimeoutError:
+            pass
+
+    async def finish(self, *, cut: bool) -> None:
+        """Wait for the parts handed, each route call cut at `until`; with `cut`, cut them
+        now. Raises the first error a part raised, once every part is done."""
+        if cut:
+            for task in self.tasks:
+                task.cancel()
+        await asyncio.gather(*self.tasks, return_exceptions=True)
+        if self.error is not None and not cut:
+            raise self.error
+
+
+@dataclass
 class _Turn:
     """A shard's turn: its client, round-robin and quantum, the orgs the cell takes no work
     from, each org it met, the window of orgs its round-robin runs over, the chunks picked
-    since that opened and the scan that fills it, and whether a batch left chunks queued for
-    a later pass."""
+    since that opened and the scan that fills it, its route lane, and whether a batch left
+    chunks queued for a later pass."""
 
     client: ch.ContentShardClient
     fair: Fair
     quantum: float
     refused: Collection[str]
+    lane: _Lane
     orgs: dict[int, _Org] = field(default_factory=dict)
     window: list[int] = field(default_factory=list)
     handed: int = 0
@@ -326,9 +403,10 @@ async def _turn(
     shard: int, until: float, refused: Collection[str], pace: _Pace, result: Result
 ) -> bool:
     """Drain the shard in batches until the turn has picked every chunk it found queued or
-    `until` (monotonic) leaves no room for another batch. True when it left chunks queued:
-    for want of time, or chunks that wait (their writer's batch still landing, their
-    namespace being restored, their org's calls held, their writer failing)."""
+    `until` (monotonic) leaves no room for another batch, then wait for its route lane's
+    parts. True when it left chunks queued: for want of time, or chunks that wait (their
+    writer's batch still landing, their namespace being restored, their org's calls held,
+    their writer or route failing)."""
     fair = _fair.setdefault(shard, Fair())
     fair.start()
     turn = _Turn(
@@ -336,12 +414,32 @@ async def _turn(
         fair,
         settings.content_embed_drain_quantum_tokens,
         refused,
+        _Lane(until),
     )
+    try:
+        left = await _batches(turn, until, pace, result)
+    except BaseException:
+        await turn.lane.finish(cut=True)
+        raise
+    await turn.lane.finish(cut=False)
+    return left or turn.waiting
+
+
+async def _batches(turn: _Turn, until: float, pace: _Pace, result: Result) -> bool:
+    """`_turn`'s batches: True when time ran out. With nothing to pick while an org waits
+    for a call of its route, wait for one."""
     while True:
         pass_context.check_stop()
+        turn.lane.freed.clear()
         picked = await _pick(turn)
         if not picked:
-            return turn.waiting
+            # A part done during the pick may have freed an org it passed over.
+            if not turn.lane.blocked() and not turn.lane.freed.is_set():
+                return False
+            await turn.lane.wait_freed()
+            if time.monotonic() >= until:
+                return True
+            continue
         started = time.monotonic()
         await _batch(turn, picked, result)
         pace.longest = max(pace.longest, time.monotonic() - started)
@@ -372,7 +470,8 @@ async def _pick(turn: _Turn) -> list[Queued]:
         await _read(turn)
         if not turn.window:
             continue
-        orgs = {o: turn.orgs[o] for o in turn.window}
+        # An org whose route has no call free waits for one.
+        orgs = {o: turn.orgs[o] for o in turn.window if not turn.lane.full(turn.orgs[o].name)}
         got = turn.fair.pick(
             {o: org.chunks for o, org in orgs.items()},
             {o: embed_controls.of(org.name).weight for o, org in orgs.items()},
@@ -502,6 +601,7 @@ async def _batch(turn: _Turn, picked: list[Queued], result: Result) -> None:
     before it failed has landed."""
     batch = _Batch(turn.client, Counter(q.org_id for q in picked))
     work, embedders = await _prepare(batch, _merged(picked), turn.refused, result)
+    work = await _hand_routed(turn, work, embedders, result)
     vectors, down = await _send(batch, work, embedders, result)
     for entry, landing in vectors.items():
         await _land(batch, entry, landing, result)
@@ -511,6 +611,60 @@ async def _batch(turn: _Turn, picked: list[Queued], result: Result) -> None:
     result.embedded += batch.sent.total()
     if down is not None:
         raise EmbedderDown() from down
+
+
+async def _hand_routed(
+    turn: _Turn, work: list[_Chunk], embedders: Mapping[str, ContentEmbedder], result: Result
+) -> list[_Chunk]:
+    """Hand each group of `work` (`customer.groups`) an org's embedding route carries to the
+    turn's lane, in parts of one route request; the chunks of the other groups. A group
+    whose chunks need a routed call and a deployment one goes to the lane whole, so each
+    chunk's vectors still land in one insert."""
+    rest: list[_Chunk] = []
+    who = [Attribution(c.queued.org, c.queued.namespace) for c in work]
+    for attribution, positions in (await customer.groups(who)).items():
+        chunks = [work[i] for i in positions]
+        route = None
+        for base, _ in _calls(chunks, embedders).values():
+            role = getattr(base, "route_role", embedding_route.ROLE)
+            route = route or await embedding_route.lane_of(
+                attribution.org, attribution.namespace, role
+            )
+        if route is None:
+            rest += chunks
+            continue
+        step = route_inputs(max(_base(embedders[m]).dim for c in chunks for m in c.models))
+        for i in range(0, len(chunks), step):
+            part = chunks[i : i + step]
+            turn.lane.start(route, partial(_routed, turn, part, embedders, result))
+    return rest
+
+
+async def _routed(
+    turn: _Turn, work: list[_Chunk], embedders: Mapping[str, ContentEmbedder], result: Result
+) -> None:
+    """Send and land one part of a routed group, its route calls cut when the turn's time
+    is up: what the calls before the cut brought back lands, and was metered once. A call
+    the route did not answer (`embedding_route.isolating`) leaves its chunks queued, and
+    the turn goes on."""
+    batch = _Batch(turn.client, Counter())
+    if time.monotonic() >= turn.lane.until:
+        turn.waiting = True
+        return
+    with embedding_route.isolating():
+        vectors, failed = await _send(batch, work, embedders, result, until=turn.lane.until)
+    if isinstance(failed, TimeoutError):
+        batch.waiting = True
+    elif failed is not None:
+        pass_context.note_failure(failed, "content embedding route")
+        batch.waiting = True
+    for entry, landing in vectors.items():
+        await _land(batch, entry, landing, result)
+    # The org's pick was settled with its batch, as if it took no tokens: its route's
+    # calls are its own, beside the deployment's. Its count still sets its estimate.
+    turn.fair.settle({}, batch.sent, batch.tokens, turn.quantum)
+    turn.waiting |= batch.waiting
+    result.embedded += batch.sent.total()
 
 
 def _merged(picked: Iterable[Queued]) -> list[Queued]:
@@ -744,7 +898,12 @@ def _base(embedder: ContentEmbedder) -> Embedder:
 
 
 async def _send(
-    batch: _Batch, work: Sequence[_Chunk], embedders: Mapping[str, ContentEmbedder], result: Result
+    batch: _Batch,
+    work: Sequence[_Chunk],
+    embedders: Mapping[str, ContentEmbedder],
+    result: Result,
+    *,
+    until: float | None = None,
 ) -> tuple[dict[Entry, list[tuple[Queued, Embedded]]], BaseException | None]:
     """Step 2: embed `work`, each customer's chunks (`customer.groups`: a call names one
     org) sent once to each provider call their models need, under that customer. Each call's
@@ -752,7 +911,8 @@ async def _send(
     A call the customer's switch or the gateway holds leaves its chunks queued, every model
     of them, so a chunk's vectors still land together; an input refused as too long is taken
     off the drain's reads, its count kept (`_refuse`). The vectors by namespace, and the
-    error of a call that failed otherwise, which ends the sending."""
+    error of a call that failed otherwise, which ends the sending: a TimeoutError for a call
+    still running at `until` (monotonic), which is cut."""
     got: dict[tuple[str, ChunkKey], list[float]] = {}
     refused: set[tuple[str, ChunkKey]] = set()
     held: set[ChunkKey] = set()
@@ -760,9 +920,11 @@ async def _send(
     who = [Attribution(c.queued.org, c.queued.namespace) for c in work]
     for attribution, positions in (await customer.groups(who)).items():
         for name, (base, chunks) in _calls([work[i] for i in positions], embedders).items():
+            cut = None if until is None else max(0.0, until - time.monotonic())
             try:
                 with customer.attributed(attribution):
-                    vectors = await _vectors(base, [c.text for c in chunks])
+                    async with asyncio.timeout(cut):
+                        vectors = await _vectors(base, [c.text for c in chunks])
             except customer.GROUP_HOLDS as e:
                 pass_context.note_failure(e, "content embedder customer")
                 held |= {c.queued.key for c in chunks}

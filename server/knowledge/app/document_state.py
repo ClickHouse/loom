@@ -1,7 +1,8 @@
 """The state of a namespace's documents by address: what a reader that holds a stored
 reference to a document compares it with. `head_states` answers shared documents alone,
-`head_facts` every owner's, `stored_at` the address hashes whose live head the label
-condition keeps, and `removal_events` how an address last left. No text is read."""
+`head_facts` every owner's, `admitted_head_facts` those of them the label condition keeps,
+`stored_at` the address hashes whose live head the label condition keeps, and
+`removal_events` how an address last left. No text is read."""
 
 from __future__ import annotations
 
@@ -9,8 +10,9 @@ from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime
 from typing import Any, NamedTuple
 
-from server.core import ch_params
+from server.core import ch_params, label_scope, request_work
 from server.core.datetimes import as_aware_utc
+from server.core.naming import target_of
 from server.knowledge.app import copy_freshness
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.domain.sources import json_object
@@ -93,8 +95,9 @@ def _facts(row: dict[str, Any]) -> HeadFacts:
 
 async def head_facts(org: str, namespace: str, keys: Iterable[str]) -> dict[str, HeadFacts]:
     """Every head among `keys`, any owner, a deleted one marked; a key with no row is
-    absent. Read where the last write is, one statement for each list of keys a parameter
-    carries."""
+    absent. A withheld copy is kept: the copy freshness bound is not applied, so a caller
+    that serves a document applies it itself. Read where the last write is, one statement
+    for each list of keys a parameter carries."""
     from server.core.ch import own_write_reads
     from server.knowledge.store import documents as documents_repo
 
@@ -104,6 +107,28 @@ async def head_facts(org: str, namespace: str, keys: Iterable[str]) -> dict[str,
             rows = await documents_repo.head_facts(org, namespace, part)
             facts.update((uri, _facts(row)) for uri, row in rows.items())
     return facts
+
+
+async def admitted_head_facts(
+    org: str, namespace: str, keys: Iterable[str]
+) -> dict[str, HeadFacts]:
+    """`head_facts` less the addresses whose newest row, a deleted one included, the
+    request's label condition leaves out (`documents.label_hidden`): each answers as an
+    address with no row, for a count its caller reads. A withheld copy is kept: the copy
+    freshness bound is not applied, so a caller that serves a document applies it itself.
+    Every head is read whatever the condition keeps, so the scope of the namespace's
+    target and the org decide, before the read, whether the request holds its store
+    figures back (`request_work.withhold_store_parts_under`), and the condition's own
+    read is decided by the scope alone: none while it leaves no row of the namespace
+    out."""
+    from server.knowledge.store import documents as documents_repo
+
+    wanted = sorted(set(keys))
+    scope = await label_scope.scope(org, [target_of(namespace)])
+    await request_work.withhold_store_parts_under(org, scope)
+    facts = await head_facts(org, namespace, wanted)
+    hidden = await documents_repo.label_hidden(org, namespace, wanted, scope=scope)
+    return {uri: f for uri, f in facts.items() if uri not in hidden}
 
 
 async def stored_at(org: str, namespace: str, address_sha256s: Iterable[str]) -> frozenset[str]:
@@ -118,10 +143,14 @@ async def stored_at(org: str, namespace: str, address_sha256s: Iterable[str]) ->
     addresses a parameter carries. Left out though stored: a copy in the namespace's
     mirror, which is not read, so the answer shows no admin whether the mirror stores an
     item their access may not admit, and, under the Postgres authority, a document stored
-    again until its commit is published to ClickHouse."""
+    again until its commit is published to ClickHouse. Both reads count whatever label
+    columns the rows carry, and the heads are read only where the first found an address,
+    so the request holds its store figures back by the target's scope and the org before
+    the first (`documents.judged_scope`)."""
     from server.core.ch import own_write_reads
     from server.knowledge.store import documents as documents_repo
 
+    await documents_repo.judged_scope(org, namespace)
     uris = await documents_repo.uris_at_address_sha256(org, namespace, list(address_sha256s))
     stored: set[str] = set()
     with own_write_reads():
