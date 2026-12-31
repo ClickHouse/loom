@@ -842,9 +842,12 @@ async def test_a_write_ends_what_a_document_left_only_when_its_caller_is_not_ser
         gone = {"version": doc.version + 1, "superseded_at": SET_AT}
         store.documents[doc.source_uri] = doc.model_copy(update=gone)
 
-    async def end_left_behind(prior: DocumentRow, *, actor: str) -> document_effects.EndedLineage:
-        ended.append((prior.version, prior.superseded_at is not None, store.document_inserts))
-        return document_effects.NOTHING_ENDED
+    async def end_left_behind(
+        priors: Sequence[DocumentRow], *, actor: str
+    ) -> document_effects.EndedLineage:
+        for prior in priors:
+            ended.append((prior.version, prior.superseded_at is not None, store.document_inserts))
+        return document_effects.EndedLineage()
 
     monkeypatch.setattr(writes, "_remove_unserved", remove_unserved)
     monkeypatch.setattr(document_effects, "end_left_behind", end_left_behind)

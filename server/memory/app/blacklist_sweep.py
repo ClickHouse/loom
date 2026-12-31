@@ -11,8 +11,16 @@ a `memory.tombstoned` event per row. It matches every row of the pattern's scope
 namespace's derived shadow and, for an org pattern, every namespace of the org included,
 and answers, announces and records only those the caller's label scope admits: a match
 the caller cannot read is tombstoned unannounced and uncounted, as memory.delete removes
-a version it does not serve. A token narrowed to one user never reaches a sweep (no
-blacklist op is in NARROW_SAFE_OPS).
+a version it does not serve, its statements as private work that notes no label for the
+request's audit rows. Neither the answer, the request's figures, its ledger row's
+arguments nor its governance record say whether there were such matches: the sweep holds
+its request's store figures back (the match query reads their bytes), and writes its
+record whatever it matched. Two channels still can. The response time, with the ledger
+row's timings, grows with their tombstones: up to `limit` of them and, under Postgres,
+every such parked head, each part of them a protection read, a head read and an insert.
+The CPU of the match query, which sorts and returns them, is the request's, and
+`cost.summary` joins it to the request by its id. A token narrowed to one user never
+reaches a sweep (no blacklist op is in NARROW_SAFE_OPS).
 
 Matching is the SQL twin of `server.memory.app.blacklist_guard.find_match`:
 `positionCaseInsensitiveUTF8(value, pattern) > 0` for a substring pattern (in any case, like
@@ -45,8 +53,8 @@ from datetime import datetime
 from operator import itemgetter
 from typing import Any
 
-from server.core import governance_journal, label_scope, naming, pg
-from server.core.ch import sequential_reads
+from server.core import audit_label, governance_journal, label_scope, naming, pg, request_work
+from server.core.ch import sequential_reads, uncounted_in_request
 from server.core.datetimes import naive_utc_now
 from server.core.error_summary import error_summary
 from server.core.errors import LoomServerError, ValidationError, caller_text
@@ -145,9 +153,18 @@ class _Tombstoner:
 
     async def tombstone(self, ids: set[tuple[str, str]], *, announced: bool = True) -> None:
         """Tombstone `ids`, (namespace, memory_id) pairs; unless `announced`, rows the
-        caller may not read: no webhook, drop row, count or failure names them. Those a
-        failure leaves stay live for the next sweep, as a delete leaves a version it does
-        not serve."""
+        caller may not read: no webhook, drop row, count or failure names them, their
+        statements run uncounted in the request (`ch.uncounted_in_request`), and no audit
+        row of the request takes their labels (`audit_label.unnoted`), so the call's ledger
+        row keeps its arguments as without them. Those a failure leaves stay live for the
+        next sweep, as a delete leaves a version it does not serve."""
+        if announced:
+            await self._tombstone(ids, announced=True)
+            return
+        with uncounted_in_request(), audit_label.unnoted():
+            await self._tombstone(ids, announced=False)
+
+    async def _tombstone(self, ids: set[tuple[str, str]], *, announced: bool) -> None:
         from server.memory.app.drops import record_drop
 
         for ns, group in itertools.groupby(sorted(ids), key=itemgetter(0)):
@@ -290,6 +307,10 @@ async def sweep_pattern(
     matched: they stay for the next sweep."""
     if limit is None:
         limit = settings.memory_blacklist_sweep_limit
+    # The match query reads the matches the caller cannot read too, and its bytes would
+    # say whether there are any: the request's `Server-Timing` and ledger row carry no
+    # statement figures, whatever it matched.
+    request_work.withhold_store_parts()
     from server.core.repo_base import _default_client
     from server.memory.app.search import pg_validation
     from server.memory.store import pg_memory
@@ -362,12 +383,11 @@ async def sweep_pattern(
             pattern_id, len(found) + unseen, len(landed), truncated, error, protected=len(kept)
         )
 
-    if not found and not hidden and not authority:  # nothing to tombstone or record
-        return result()
-    # The record names the pattern, which the journal seals: replayed, it tombstones what
-    # the pattern matches. A long one is named by its SHA-256; its row keeps the text.
-    # Under Postgres the parked heads are judged page by page inside it, so a sweep there
-    # that matches nothing is recorded too.
+    # The record names the pattern, which the journal seals; `loom reconcile` lists it for
+    # re-issue, or the republication carries it. A long one is named by its SHA-256; its
+    # row keeps the text. A sweep that matches nothing is recorded too: a record only when
+    # it matched would say whether it matched rows the caller cannot read, and under
+    # Postgres the parked heads are judged page by page inside it.
     removal = governance_journal.removal(
         "blacklist.sweep",
         org=org,
@@ -394,10 +414,10 @@ async def sweep_pattern(
                 raise tombstoner.refused
     except Exception as e:  # once a row may have landed, the answer names what did
         if not found and not authority:
-            # On ClickHouse the removal was for matches the caller does not read alone: it
-            # answers as a sweep that matched nothing, since an error would say they exist.
+            # On ClickHouse with no match the caller reads, it answers as a sweep that
+            # matched nothing whether or not it matched others: an error would say which.
             log.warning(
-                "blacklist sweep %s: matches the caller does not read stay: %s",
+                "blacklist sweep %s: no match the caller reads, and any other stays: %s",
                 log_value(pattern_id),
                 error_summary(e),
             )

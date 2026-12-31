@@ -773,6 +773,29 @@ def _capture_interrupted_call(metadata: dict[str, Any], began: float) -> bool:
     return True
 
 
+def _capture_cut_off_held_call(metadata: dict[str, Any], began: float) -> None:
+    """The `REQUEST_INTERRUPTED` row of an unmarked call cut off (cancelled) after it held
+    its store parts back, which the transports, catching `Exception` alone, file no row
+    for: its row is what leaves its statements out of `cost.summary`'s compute for a call
+    sent with its id. The call's own bag decides, not its HTTP request's, which an earlier
+    entry of an MCP batch may have held. A marked call's row is
+    `_capture_interrupted_call`'s."""
+    from server.core import request_work
+
+    try:
+        bag = request_work.current()
+        if bag is None or not bag.store_parts_withheld or request_work.mirror_marked():
+            return
+        emit_agent_event(
+            **metadata,
+            latency_ms=request_work.ms_since(began),
+            success=False,
+            error_code="REQUEST_INTERRUPTED",
+        )
+    except Exception:  # noqa: BLE001 — a cut-off call's row never replaces its cancellation
+        pass
+
+
 @contextmanager
 def required_call_exit(
     *,
@@ -785,7 +808,8 @@ def required_call_exit(
     budget_ms: int = 0,
     impersonated_by: str = "",
 ) -> Iterator[None]:
-    """Capture pending marked spend on exit; the outer request tail owns settlement.
+    """Capture pending marked spend on exit, and the row of a held call cut off
+    (`_capture_cut_off_held_call`); the outer request tail owns settlement.
 
     REQUEST_INTERRUPTED is a constant ledger failure, never a new wire error.
     Keep only resolved attribution, not private arguments, results or exceptions.
@@ -807,11 +831,13 @@ def required_call_exit(
     began = request_work.request_began()
     try:
         yield
-    except BaseException:  # preserve primary control while retaining mandatory failure
+    except BaseException as error:  # preserve primary control while retaining mandatory failure
         try:
             _capture_interrupted_call(metadata, began)
         except BaseException:  # noqa: BLE001 — the capture helper already latched required failure
             pass
+        if not isinstance(error, Exception):
+            _capture_cut_off_held_call(metadata, began)
         raise
     else:
         if _capture_interrupted_call(metadata, began):

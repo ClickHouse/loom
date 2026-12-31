@@ -24,11 +24,12 @@ from __future__ import annotations
 from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Literal, Protocol
+from typing import Literal, NamedTuple, Protocol
 
 from server.core.datetimes import as_aware_utc
 from server.core.past_time import record_bound_ns
 from server.memory.domain.delete_marks import is_amend
+from server.memory.domain.temporal_sql import SERVED_STATUSES
 
 Verdict = Literal[
     "value",
@@ -352,3 +353,28 @@ def change_kind(
     if before_live and not after_live:
         return "retired"
     return "revised"
+
+
+class LadderVersion(NamedTuple):
+    """One version a receipt ladder lists (`store.past_time.ladder`): its identity
+    (agent, user_id, session_id, memory_key), version stamp and stored content hash, the
+    name it is stored under, whether the request may read it, whether it is a delete,
+    and its status."""
+
+    key_id: tuple[str, str, str, str]
+    version: int
+    sha256: str
+    namespace: str
+    readable: bool
+    deleted: bool
+    status: str
+
+
+def takes_over(status: str, *, by_status: str, readable: bool, deleted: bool) -> bool:
+    """Whether a read by key serves a version of another name over a version of `status`
+    of the same key, as it picks between the names' heads (`reads.WILDCARD_KEY_ORDER`):
+    the request may read it, it is not a delete, and it is of a served status where the
+    version of `status` is one."""
+    return (
+        readable and not deleted and (by_status in SERVED_STATUSES or status not in SERVED_STATUSES)
+    )

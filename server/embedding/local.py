@@ -50,7 +50,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from typing import ClassVar, Literal, Protocol
 
 from server.core import request_work
-from server.embedding import local_models
+from server.embedding import local_models, routed
 from server.embedding._cache import cached_embed, consume_exception
 from server.embedding._provider import check_size, fit_query
 from server.embedding.normalize import query_text
@@ -316,8 +316,12 @@ class LocalEmbedder:
     # The module that reports this client's usage (usage meter); "": it runs in this
     # process, and no provider bills it.
     usage_reporter: ClassVar[str] = ""
+    # A route's answers are scaled to unit length, as this model's own vectors are.
+    route_unit: ClassVar[bool] = True
+    # The role of the route that stands in for it: the deployment's embedder.
+    route_role: str = "served"
 
-    def __init__(self, spec: str) -> None:
+    def __init__(self, spec: str, *, space: str = "") -> None:
         try:
             from fastembed import TextEmbedding  # noqa: F401
         except ImportError as e:
@@ -333,6 +337,8 @@ class LocalEmbedder:
 
         self.alias = _alias(spec)
         self.model_name = spec
+        # The embedding space it serves, for an org's route (`routed`); '' for none.
+        self.space = space
         self.fastembed_name, self.dim = LOCAL_EMBEDDING_MODELS[self.alias]
         pin = local_models.PINNED[self.alias]
         # Pinned, so knowing the limit reads no file; only a count loads the tokenizer.
@@ -517,10 +523,22 @@ class LocalEmbedder:
         query to the query lane (`fit_search`), so the key names the text embedded. The
         prefix goes on after the cache normalises the text, so a newline in it stays."""
         text = await self._fit(text, self.max_input_tokens)
-        vec, _ = await cached_embed(
-            self._cache_model, text, self._query_vector, dim=self.dim, remote=False
-        )
+        async with routed.call(self, query=True) as route_model:
+            # A routed call's send leaves the process, as a hosted embedder's does.
+            model = self._cache_model if route_model is None else route_model
+            remote = route_model is not None
+            vec, _ = await cached_embed(
+                model, text, self._query_vector, dim=self.dim, remote=remote
+            )
         return vec
+
+    def route_model(self) -> str:
+        """The model a route's endpoint serves these weights under: `local:<alias>`, the
+        default alias spelled out."""
+        return f"local:{self.alias}"
+
+    def route_dimensions(self) -> int | None:
+        return None  # the width is the model's own
 
     async def fit_search(self, text: str) -> str:
         """A search's query cut to the query lane (`PinnedModel.query_lane_tokens`), its
@@ -572,7 +590,8 @@ class LocalEmbedder:
         model with a token budget splits by the counts that check took."""
         live = [i for i, t in enumerate(texts) if t and t.strip()]
         counted = await asyncio.to_thread(self._sized, texts, live) if live else {}
-        return await self._embed(texts, counted=counted)
+        async with routed.call(self, query=False):
+            return await self._embed(texts, counted=counted)
 
     def _sized(self, texts: list[str], live: list[int]) -> dict[int, int]:
         """The token count of each text at a `live` index, refusing the first past the
@@ -597,7 +616,6 @@ class LocalEmbedder:
         loop, or on it with `count_on_loop`, for texts already counted there with the
         tokenizer loaded; documents' size check passes its counts as `counted`."""
         from server.llm import customer
-        from server.settings import settings
 
         # In-process, nothing is sent; checked as a provider is, so a switched-off
         # org gets no vector here either, and a path naming no customer shows.
@@ -606,9 +624,35 @@ class LocalEmbedder:
         live = [i for i, t in enumerate(texts) if t and t.strip()]
         if not live:
             return out
-        embedder = await self._ensure_loaded()
         prefix = self.query_prefix if query else ""
-        sent = {i: prefix + texts[i] for i in live}
+        sent = [prefix + texts[i] for i in live]
+        known = None if counted is None else [counted[i] for i in live]
+
+        async def infer(part: list[str]) -> list[list[float]]:
+            # What the route left: the tail of `sent`, counted again.
+            own = known if len(part) == len(sent) else None
+            return await self._infer(part, query=query, count_on_loop=count_on_loop, counted=own)
+
+        vectors = await routed.send(self, sent, infer)
+        for i, vec in zip(live, vectors, strict=True):
+            out[i] = vec
+        return out
+
+    async def _infer(
+        self,
+        texts: list[str],
+        *,
+        query: bool,
+        count_on_loop: bool,
+        counted: list[int] | None,
+    ) -> list[list[float]]:
+        """A vector per text, already prefixed and none blank, inferred here."""
+        from server.settings import settings
+
+        out = [[0.0] * self.dim for _ in texts]
+        live = list(range(len(texts)))
+        embedder = await self._ensure_loaded()
+        sent = dict(enumerate(texts))
 
         def _run(part: list[int], batch_size: int) -> None:
             vectors = self._unit_vectors(embedder, [sent[i] for i in part], batch_size)
@@ -625,7 +669,7 @@ class LocalEmbedder:
                 return {i: self.count_tokens(sent[i]) for i in live}
 
             if counted is not None:
-                counts = counted
+                counts = dict(enumerate(counted))
             elif count_on_loop:
                 counts = _counts()
             else:
