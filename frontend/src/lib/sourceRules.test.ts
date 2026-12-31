@@ -37,6 +37,7 @@ import {
   ruleAddedToast,
   ruleDeleteLines,
   ruleRemovalLine,
+  ruleRowTail,
   rulesErrorLine,
   rulesInOrder,
 } from "./sourceRules";
@@ -149,6 +150,17 @@ describe("the Exclusion rules section's words", () => {
     expect(ruleAddedToast("eng-chat", [], "author")).toBe(
       "Added the exclusion rule to eng-chat. Loom never reads what it matches.",
     );
+  });
+
+  // Fails when a rule's pending change or row whose counts the server withholds reads as
+  // 0 matched, 0 removed, or a document on legal hold.
+  it("words a rule whose counts are withheld without a count", () => {
+    const change = { id: "pc_3", cause: "rule", deletes_at: "2999-01-01T00:00:00Z", documents: null, by_type: null };
+    expect(ruleAddedToast("eng-chat", [change], "author")).toMatch(
+      /^Added the exclusion rule to eng-chat\. What it matches will be deleted on .+\. Until then, Cancel on the source's row stops it\.$/,
+    );
+    expect(documentRuleWhen(RULE({ removed: null }))).toBe("added on Dec 3, 2026");
+    expect(ruleRowTail(RULE({ kind: "author", removed: null }))).not.toContain("removed");
   });
 
   // Fails when rules leave number order (r_9 before r_14).

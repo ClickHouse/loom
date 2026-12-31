@@ -7551,7 +7551,9 @@ async def handle_knowledge_source_remove(
                 # Before the retired row: the worker reads the change to remove every copy
                 # for good, and reads none as a restorable retirement.
                 at, change = await _write_removal_change(src, worker, reason, requester, stamp)
-            copies = await _removal_copies(src, stamp, worker=worker, queued=pending_delete)
+            copies = await _removal_copies(
+                src, stamp, worker=worker, queued=pending_delete, counted=whole
+            )
             retired = domain.retired(src, pending_delete)
             from server.knowledge.app.source_push import retire
 
@@ -7598,13 +7600,16 @@ async def handle_knowledge_source_remove(
 _PURGING = "purging"
 
 
-async def _removal_copies(src: KnowledgeSource, at: datetime, *, worker: bool, queued: bool) -> str:
+async def _removal_copies(
+    src: KnowledgeSource, at: datetime, *, worker: bool, queued: bool, counted: bool
+) -> str:
     """A removal's `copies`: `purging` once it queued the purge of a rolling source's
-    copies, else a worker source's word ("" for any other source). Called before the row
-    is retired, the last time the source's mode reads as it was."""
+    copies, else a worker source's word ("" for any other source), the word of a source
+    that holds copies when the caller is not `counted` (`_removed_copies`). Called before
+    the row is retired, the last time the source's mode reads as it was."""
     if await _queue_rolling_purge(src, at):
         return _PURGING
-    return await _removed_copies(src, queued=queued) if worker else ""
+    return await _removed_copies(src, queued=queued, counted=counted) if worker else ""
 
 
 async def _queue_rolling_purge(src: KnowledgeSource, at: datetime) -> bool:
@@ -7887,18 +7892,25 @@ async def _copies_for_good(
         return at, await store.count_documents(src.org, *domain.home(at))
 
 
-async def _removed_copies(src: KnowledgeSource, *, queued: bool) -> str:
+async def _removed_copies(src: KnowledgeSource, *, queued: bool, counted: bool) -> str:
     """`copies` of a removed worker source: `retiring` when it holds a stored copy,
     `none` otherwise. The caller holds the sources lease and reads this before the
     retirement runs. An assigned source's copies are counted in its namespace; a mirrored
     one's, and a source worker's registration's, in the mirror its retirement was queued
-    under (`queued`), and a `live` one or a namespace without a mirror stores none."""
+    under (`queued`), and a `live` one or a namespace without a mirror stores none. A
+    caller who is not `counted`, whose labels may hide a copy, is answered `retiring`
+    wherever copies are counted, with no count read: `none` would tell that no hidden
+    copy was there."""
     from server.knowledge.app.mirrors import live_mirror
 
     with sequential_reads():
         if domain.is_assigned(src) and src.access == domain.NAMESPACE_ACCESS:
+            if not counted:
+                return "retiring"
             held = await store.count_assigned_copies(src.org, src.namespace, src.source_id)
         elif queued and (mirror := await live_mirror(src.org, src.namespace)):
+            if not counted:
+                return "retiring"
             held = await store.count_documents(src.org, mirror, domain.source_id_tag(src.source_id))
         else:
             held = 0

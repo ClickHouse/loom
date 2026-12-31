@@ -3652,18 +3652,41 @@ through `served_counts.counts_whole`), decided before anything is read; a reques
 caller counts every row.
 
 - `knowledge.source.remove` answers `documents_pending` and `documents_on_hold` null with
-  `documents_withheld: true` to any other caller. The change row of cause
+  `documents_withheld: true` to any other caller, and a worker source's removal answers
+  `copies: retiring` whether or not a copy is left. The change row of cause
   `source_removed` keeps the count whole: no op serves it, and the retirement worker
   reads it.
-- A dry run of `knowledge.source.set_retention` or `knowledge.source.set_rules` answers
-  such a caller a `would_delete` with every count null and `counts_withheld: true`, and
-  each added rule's preview with no match, sample, unchecked count, `over_half` warning
-  or meeting id. It plans and scans nothing, and its `preview_sha256` binds the change's
-  values alone (`source_controls.withheld_sha256`), so a confirm is stale only when its
-  bucket left the hour. Every change of such a caller that may delete takes the confirm,
-  a retention with a cut-off and an added rule alike, whatever it matches, so neither the
-  confirm nor its refusal tells what the namespace holds. What the confirm then does
-  follows every copy: it deletes at once or opens a pending change as for any caller.
+- Whether such a caller's retention change may delete is told by its values alone
+  (`source_controls.may_delete`): a retention where none was, a shorter one, one over
+  more item types, or following the store. A change that clears, lengthens or narrows
+  retention reaches nothing the retention in force keeps: its dry run answers no
+  `would_delete`, and it is in force at once.
+- The dry run of a retention change that may delete, of follow-the-store and of
+  `knowledge.source.set_rules` answers such a caller a `would_delete` with every count
+  null and `counts_withheld: true`, and each added rule's preview with no match, sample,
+  unchecked count, `over_half` warning or meeting id. It reads no document and no hold,
+  and its `preview_sha256` binds the change's values alone
+  (`source_controls.withheld_sha256`; follow-the-store's binds the check too), so a
+  confirm is stale only when its bucket left the hour or the source's state moved. The
+  name and the hash are checked before anything is read.
+- Every such change that may delete, and every rule such a caller adds but a `document`
+  rule, takes the confirm and opens a pending change, whatever it matches. So the
+  answer's shape, the confirm and its refusals do not tell what the namespace holds. The
+  pending change deletes what it reaches when its hour is over: the governance pass
+  applies the change's values, not its list of candidates.
+- Every answer to such a caller withholds the counts of the pending changes it carries
+  (`documents` and `by_type` null), in the `set_retention` and `set_rules` answers and in
+  the `change_pending` refusal; the tallies of each rule a `set_rules` answer lists
+  (`removed`, `excluded` and `unchecked` null); and the Zoom check's counts in a
+  `set_retention` answer (`checked`, `total` and `missing_at_store` null), the one that
+  starts a check included.
+- One refusal still depends on documents such a caller is not served: a confirm whose
+  plan passes 200,000 rows answers `SCOPE_TOO_LARGE`. The withheld hash costs no read, so
+  a caller can probe that bound by varying `retention_days`. The bound stays as the limit
+  on one request's work.
+- Still open: `knowledge.source.inspect` and `knowledge.source.list` answer such a caller
+  the counts of `pending_changes[]`, of `rules[]` and of the Zoom check as they answer any
+  caller, and a `document` rule's add still tells whether its document is stored.
 - An audit row of these ops records its counts only in an org that may hold no labelled
   row (`served_counts.recorded`), and none for any caller elsewhere: every reader of the
   namespace's audit lists the row, and a reader's scope at read time cannot vouch for

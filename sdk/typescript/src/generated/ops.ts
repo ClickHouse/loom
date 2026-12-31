@@ -15962,10 +15962,10 @@ export interface PendingChange {
   cause: string;
   /** When the change applies and its documents are deleted, UTC. */
   deletes_at: string; // date-time
-  /** Documents it deletes then, never counting a held one. */
-  documents: number;
-  /** documents by item type. */
-  by_type: RetentionByType;
+  /** Documents it deletes then, never counting a held one; null when withheld. */
+  documents: number | null;
+  /** documents by item type; null when withheld. */
+  by_type: RetentionByType | null;
   /** The values a cancel keeps; namespace admins only. */
   previous?: Record<string, unknown> | null;
   /** The values the change sets when it applies; namespace admins only. */
@@ -15986,12 +15986,12 @@ export interface StoreCheck {
   state: "none" | "running" | "done" | "failed" | "stale";
   /** The check's id, as the next.check_id of the store_check change confirmed against it names it; '' when no check ran. */
   check_id?: string;
-  /** Transcripts the check has asked Zoom about. */
-  checked?: number;
-  /** Transcripts Loom held when the check started. */
-  total?: number;
-  /** Transcripts Zoom answered it no longer has, while it still shows the meeting. */
-  missing_at_store?: number;
+  /** Transcripts the check has asked Zoom about; null when withheld. */
+  checked?: number | null;
+  /** Transcripts Loom held when the check started; null when withheld. */
+  total?: number | null;
+  /** Transcripts Zoom answered it no longer has, while it still shows the meeting; null when withheld. */
+  missing_at_store?: number | null;
   /** When the check started, UTC. */
   started_at?: string | null;
   /** When it finished, UTC. */
@@ -16024,12 +16024,12 @@ export interface RuleOut {
   created_by?: string;
   /** When it was added, UTC. */
   created_at?: string | null;
-  /** Stored items the rule deleted. */
-  removed?: number;
-  /** Items it kept out of the store's current listing window. */
-  excluded?: number;
-  /** Items the last listing could not check against it. */
-  unchecked?: number;
+  /** Stored items the rule deleted; null in a `knowledge.source.set_rules` answer to a caller whose labels may hide a document of the namespace. */
+  removed?: number | null;
+  /** Items it kept out of the store's current listing window; null when removed is. */
+  excluded?: number | null;
+  /** Items the last listing could not check against it; null when removed is. */
+  unchecked?: number | null;
   /** The id of its pending change; '' when none. */
   pending_change?: string;
 }

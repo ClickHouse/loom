@@ -539,7 +539,13 @@ def add_answer_lines(
     changes = [c for c in answer.get("pending_changes") or [] if isinstance(c, Mapping)]
     if changes:
         change = changes[0]
-        noun = _plural(int(change.get("documents") or 0), *_item_nouns(kind))
+        # Counts the server withholds: the caller's labels may hide an item it matches.
+        documents = change.get("documents")
+        noun = (
+            "What it matches"
+            if documents is None and change.get("by_type") is None
+            else _plural(int(documents or 0), *_item_nouns(kind))
+        )
         cancel = rules_command(
             "cancel", namespace, name, args, "--cancel-pending", str(change.get("id") or "")
         )
@@ -619,7 +625,8 @@ def list_lines(answer: Mapping[str, Any]) -> list[str]:
             if not isinstance(r, Mapping):
                 continue
             line = f"{_line(r.get('rule_id'))}  {_line(r.get('kind'))}  {rule_label(r)}"
-            line += f"  removed {int(r.get('removed') or 0)}"
+            if isinstance(removed := r.get("removed"), int):  # null when withheld
+                line += f"  removed {removed}"
             if r.get("pending_change"):
                 line += f"  pending {_line(r['pending_change'])}"
             out.append(line)
@@ -661,9 +668,11 @@ def excluded_lines(
             if not isinstance(r, Mapping):
                 continue
             rule_id = str(r.get("rule_id") or "")
-            removed = int(r.get("removed") or 0)
+            removed = r.get("removed")
             gone = (
-                "deleted for good" if r.get("kind") == "document" else f"{removed} deleted for good"
+                f"{removed} deleted for good"
+                if r.get("kind") != "document" and isinstance(removed, int)
+                else "deleted for good"
             )
             rows += [
                 f"  Rule {_line(rule_id)} · {rule_label(r)} · {gone}",

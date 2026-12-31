@@ -14384,13 +14384,13 @@ fn default_knowledge_source_inspect_output_follow_store() -> bool {
 fn default_store_check_check_id() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_store_check_checked() -> Integer {
+fn default_store_check_checked() -> Option<Integer> {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_store_check_total() -> Integer {
+fn default_store_check_total() -> Option<Integer> {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_store_check_missing_at_store() -> Integer {
+fn default_store_check_missing_at_store() -> Option<Integer> {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_store_check_started_at() -> Option<String> {
@@ -14469,13 +14469,13 @@ fn default_rule_out_created_by() -> String {
 fn default_rule_out_created_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_rule_out_removed() -> Integer {
+fn default_rule_out_removed() -> Option<Integer> {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_rule_out_excluded() -> Integer {
+fn default_rule_out_excluded() -> Option<Integer> {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_rule_out_unchecked() -> Integer {
+fn default_rule_out_unchecked() -> Option<Integer> {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_rule_out_pending_change() -> String {

@@ -31683,13 +31683,13 @@ class EffectiveRetention(TypedDict, total=False):
 
 
 class PendingChange(TypedDict, total=False):
-    "A confirmed change that deletes a source's documents when its hour has passed."
+    "A confirmed change that deletes a source's documents when its hour has passed. In"
 
     id: Required[str]
     cause: Required[str]
     deletes_at: Required[str]  # date-time as ISO-8601 text
-    documents: Required[int]
-    by_type: Required["RetentionByType"]
+    documents: Required[Optional[int]]
+    by_type: Required[Optional["RetentionByType"]]
     previous: NotRequired[Optional[dict[str, Any]]]
     next: NotRequired[Optional[dict[str, Any]]]
     confirmed_by: NotRequired[Optional[str]]
@@ -31709,9 +31709,9 @@ class StoreCheck(TypedDict, total=False):
 
     state: Required[Literal["none", "running", "done", "failed", "stale"]]
     check_id: NotRequired[str]
-    checked: NotRequired[int]
-    total: NotRequired[int]
-    missing_at_store: NotRequired[int]
+    checked: NotRequired[Optional[int]]
+    total: NotRequired[Optional[int]]
+    missing_at_store: NotRequired[Optional[int]]
     started_at: NotRequired[Optional[str]]
     finished_at: NotRequired[Optional[str]]
     usable_until: NotRequired[Optional[str]]
@@ -31735,9 +31735,9 @@ class RuleOut(TypedDict, total=False):
     note: NotRequired[str]
     created_by: NotRequired[str]
     created_at: NotRequired[Optional[str]]
-    removed: NotRequired[int]
-    excluded: NotRequired[int]
-    unchecked: NotRequired[int]
+    removed: NotRequired[Optional[int]]
+    excluded: NotRequired[Optional[int]]
+    unchecked: NotRequired[Optional[int]]
     pending_change: NotRequired[str]
 
 

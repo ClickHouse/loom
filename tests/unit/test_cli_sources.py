@@ -2088,3 +2088,102 @@ def test_show_prints_the_switch_and_the_store_check(
         assert not any("Zoom check" in x or "--check-store" in x for x in lines)
     else:
         assert line in lines
+
+
+# ---- counts the server withholds ----
+
+
+def test_a_withheld_retention_change_names_what_it_reaches_without_a_count(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a pending change whose count the server withholds prints as 0
+    documents."""
+    change = {
+        "id": "pc_31",
+        "cause": "retention",
+        "documents": None,
+        "by_type": None,
+        "deletes_at": "2026-12-13T15:05:00Z",
+    }
+    wired(
+        ScriptedServer(
+            knowledge_source_set_retention=[_answer(changed=True, pending_change=change)],
+            knowledge_source_inspect=[_inspect()],
+        )
+    )
+    code, out, _ = _run(
+        capsys, "retention", "--retention-days", "30", "--confirm", NAME, "--preview-sha256", HASH
+    )
+    assert code == 0
+    assert out.splitlines()[0] == (
+        "Retention change pc_31: the documents past retention will be deleted at "
+        "2026-12-13 15:05 UTC."
+    )
+
+
+def test_a_withheld_store_check_prints_its_state_without_counts(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a store check whose counts the server withholds prints as 0 of 0
+    transcripts, or a withheld follow-the-store preview names what the check found."""
+    counts = {"checked": None, "total": None, "missing_at_store": None}
+    running, done = _check("running", **counts), _check("done", **counts)
+    wired(
+        ScriptedServer(
+            knowledge_source_set_retention=[
+                _answer(changed=True, store_check=running),
+                _answer(store_check=done, would_delete=_withheld() | {"store_check": done}),
+            ],
+            knowledge_source_inspect=[_inspect(), _inspect()],
+        )
+    )
+    code, out, _ = _run(capsys, "retention", "--check-store")
+    assert code == 0 and "Checking Zoom." in out.splitlines()
+    code, out, _ = _run(capsys, "retention", "--follow-store", "--dry-run")
+    assert code == 0 and "transcripts." not in out.splitlines()[0]
+    assert out.splitlines()[0] == "Delete the transcripts Zoom has deleted, for board-calls."
+    assert cli_sources.WITHHELD in out.splitlines()
+    (apply,) = [line.strip() for line in out.splitlines() if line.strip().startswith("loom ")]
+    assert _retention_body(apply)["preview_sha256"] == HASH
+
+
+def test_a_withheld_rule_change_names_what_it_matches_without_a_count(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a rule's pending change whose count the server withholds prints as 0
+    transcripts."""
+    change = {
+        "id": "pc_31",
+        "documents": None,
+        "by_type": None,
+        "deletes_at": "2026-12-13T15:05:00Z",
+        "cause": "rule",
+    }
+    wired(
+        ScriptedServer(
+            knowledge_source_inspect=[_inspect()],
+            knowledge_source_set_rules=[
+                _rules_answer(
+                    previews=[{"index": 0, "rule_id": "r_14", "counts_withheld": True}],
+                    pending_changes=[change],
+                    changed=True,
+                )
+            ],
+        )
+    )
+    code, out, _ = _run(
+        capsys,
+        "rules",
+        "add",
+        "--title-contains",
+        "[privileged]",
+        "--confirm",
+        NAME,
+        "--preview-sha256",
+        HASH,
+    )
+    assert code == 0
+    assert out.splitlines()[0] == (
+        "Added rule r_14. What it matches will be deleted at 2026-12-13 15:05 UTC "
+        "(pending change pc_31)."
+    )

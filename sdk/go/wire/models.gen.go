@@ -26711,8 +26711,8 @@ type PendingChange struct {
 	ID          string                               `json:"id"`
 	Cause       string                               `json:"cause"`
 	DeletesAt   string                               `json:"deletes_at"`
-	Documents   int64                                `json:"documents"`
-	ByType      RetentionByType                      `json:"by_type"`
+	Documents   *int64                               `json:"documents"`
+	ByType      *RetentionByType                     `json:"by_type"`
 	Previous    Optional[map[string]json.RawMessage] `json:"previous,omitempty"`
 	Next        Optional[map[string]json.RawMessage] `json:"next,omitempty"`
 	ConfirmedBy Optional[string]                     `json:"confirmed_by,omitempty"`
@@ -29099,9 +29099,9 @@ type RuleOut struct {
 	Note          *string           `json:"note,omitempty"`
 	CreatedBy     *string           `json:"created_by,omitempty"`
 	CreatedAt     Optional[string]  `json:"created_at,omitempty"`
-	Removed       *int64            `json:"removed,omitempty"`
-	Excluded      *int64            `json:"excluded,omitempty"`
-	Unchecked     *int64            `json:"unchecked,omitempty"`
+	Removed       Optional[int64]   `json:"removed,omitempty"`
+	Excluded      Optional[int64]   `json:"excluded,omitempty"`
+	Unchecked     Optional[int64]   `json:"unchecked,omitempty"`
 	PendingChange *string           `json:"pending_change,omitempty"`
 }
 
@@ -32209,9 +32209,9 @@ type StillHeld struct {
 type StoreCheck struct {
 	State          string           `json:"state"`
 	CheckID        *string          `json:"check_id,omitempty"`
-	Checked        *int64           `json:"checked,omitempty"`
-	Total          *int64           `json:"total,omitempty"`
-	MissingAtStore *int64           `json:"missing_at_store,omitempty"`
+	Checked        Optional[int64]  `json:"checked,omitempty"`
+	Total          Optional[int64]  `json:"total,omitempty"`
+	MissingAtStore Optional[int64]  `json:"missing_at_store,omitempty"`
 	StartedAt      Optional[string] `json:"started_at,omitempty"`
 	FinishedAt     Optional[string] `json:"finished_at,omitempty"`
 	UsableUntil    Optional[string] `json:"usable_until,omitempty"`

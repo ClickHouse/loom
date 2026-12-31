@@ -697,12 +697,13 @@ export interface RetentionByType {
 
 /** A recording source's Zoom check: Loom asked Zoom about each transcript it holds, the
  *  evidence deleting what Zoom deleted is turned on against. `stale`: done more than 7 days
- *  ago. A later server may send another state. */
+ *  ago. A later server may send another state. The counts are null where the caller's
+ *  labels may hide a transcript of the namespace. */
 export interface StoreCheck {
   state: "none" | "running" | "done" | "failed" | "stale" | (string & {});
-  checked: number;
-  total: number;
-  missing_at_store: number;
+  checked: number | null;
+  total: number | null;
+  missing_at_store: number | null;
   started_at?: string | null;
   finished_at?: string | null;
   usable_until?: string | null;
@@ -746,8 +747,9 @@ export interface PendingChange {
    *  server may send another. */
   cause: string;
   deletes_at: string;
-  documents: number;
-  by_type: RetentionByType;
+  /** Both null where the caller's labels may hide a document of the namespace. */
+  documents: number | null;
+  by_type: RetentionByType | null;
   previous?: Record<string, unknown> | null;
   next?: Record<string, unknown> | null;
   confirmed_by?: string | null;
@@ -766,11 +768,12 @@ export interface RuleOut {
   note: string;
   created_by: string;
   created_at: string | null;
-  /** Stored items the rule deleted for good. */
-  removed: number;
+  /** Stored items the rule deleted for good. Each count is null where the caller's labels
+   *  may hide a document of the namespace. */
+  removed: number | null;
   /** Items it kept out of the store's current listing window. */
-  excluded: number;
-  unchecked: number;
+  excluded: number | null;
+  unchecked: number | null;
   /** The id of its pending change; "" when none. */
   pending_change: string;
 }
@@ -3094,13 +3097,31 @@ export function utcDay(iso: string | null | undefined): string {
   return at.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
 }
 
-function count(n: number | undefined): string {
+function count(n: number | null | undefined): string {
   return (n ?? 0).toLocaleString("en-US");
 }
 
-/** A Zoom check's counts in words: "Zoom no longer has 412 of 1,030 transcripts." */
+/** A Zoom check's counts in words: "Zoom no longer has 412 of 1,030 transcripts."; "" when
+ *  the server withholds them. */
 export function storeMissingLine(check: StoreCheck): string {
+  if (check.missing_at_store === null || check.total === null) return "";
   return `Zoom no longer has ${count(check.missing_at_store)} of ${count(check.total)} transcripts.`;
+}
+
+/** A running Zoom check in words: "Checked 512 of 1,030.", or "Checking Zoom." when the
+ *  server withholds the counts. */
+export function storeProgressLine(check: StoreCheck): string {
+  if (check.checked === null || check.total === null) return "Checking Zoom.";
+  return `Checked ${count(check.checked)} of ${count(check.total)}.`;
+}
+
+/** The toast after deleting what Zoom deleted was turned on: the deletion it opened, or
+ *  that it is on. */
+export function storeFollowToast(name: string, change: PendingChange | null | undefined, changed: boolean): string {
+  if (!change || !changed) return `${name} now deletes the transcripts Zoom has deleted.`;
+  const what =
+    change.documents === null ? "The transcripts Zoom deleted" : `${count(change.documents)} transcripts Zoom deleted`;
+  return `${what} will be deleted from ${name} in 1 hour.`;
 }
 
 /** Until when a done check turns deletion on, as a sentence; "" without the date. */
@@ -3132,7 +3153,13 @@ export function storeCheckRowLine(
   if (!check || following) return null;
   switch (check.state) {
     case "running":
-      return { text: `Checking Zoom: ${count(check.checked)} of ${count(check.total)} transcripts.`, action: null };
+      return {
+        text:
+          check.checked === null || check.total === null
+            ? "Checking Zoom."
+            : `Checking Zoom: ${count(check.checked)} of ${count(check.total)} transcripts.`,
+        action: null,
+      };
     case "done":
       return {
         text: ["Zoom check finished:", storeMissingLine(check), storeUsableLine(check)].filter(Boolean).join(" "),
@@ -3307,8 +3334,10 @@ export function previewDeletes(w: WouldDelete): boolean {
 }
 
 /** A preview that deletes nothing now: "No meeting transcript is older than 30 days. They
- *  will be deleted as they pass 30 days." */
-export function quietSentence(kind: string, scope: RetentionScope, days: number): string {
+ *  will be deleted as they pass 30 days." Without `would`, the server withheld the preview
+ *  of a change that reaches nothing the retention in force keeps (a longer or narrower
+ *  one), so the sentence says that rather than a count. */
+export function quietSentence(kind: string, scope: RetentionScope, days: number, would = true): string {
   const noun =
     kind === "slack"
       ? "thread"
@@ -3316,6 +3345,8 @@ export function quietSentence(kind: string, scope: RetentionScope, days: number)
         ? "meeting transcript"
         : "document";
   const span = plural(days, "day");
+  if (!would)
+    return `This change deletes no ${noun} the retention in force keeps. They will be deleted as they pass ${span}.`;
   return `No ${noun} is older than ${span}. They will be deleted as they pass ${span}.`;
 }
 
@@ -3323,12 +3354,25 @@ type ChangeCounts = Pick<PendingChange, "cause" | "by_type" | "documents" | "del
 
 /** What a pending change deletes: its documents by type, or, for a chat source's retention
  *  change that deletes none, the older messages of the threads it cuts (`threads`, when a
- *  preview counted them). */
+ *  preview counted them); what it reaches, by its cause, when the server withholds the
+ *  counts. */
 function changeCounts(change: ChangeCounts, kind: string, threads = 0): string {
-  if (change.documents > 0 || change.cause !== "retention" || kind !== "slack") {
-    return typedCounts(change.by_type, change.documents);
+  if (change.documents === null && change.by_type === null) return pendingWhat(change);
+  if ((change.documents ?? 0) > 0 || change.cause !== "retention" || kind !== "slack") {
+    return pendingWhat(change);
   }
   return `older messages of ${threads > 0 ? plural(threads, "thread") : "chat threads past retention"}`;
+}
+
+/** What a pending change deletes, by type: "214 meeting transcripts"; what it reaches, by
+ *  its cause, when the server withholds the counts: "the documents past retention". */
+export function pendingWhat(change: Pick<PendingChange, "cause" | "by_type" | "documents">): string {
+  if (change.documents === null && change.by_type === null) {
+    if (change.cause === "store_check") return "the transcripts Zoom deleted";
+    if (isRuleChange(change)) return "the stored items it matches";
+    return "the documents past retention";
+  }
+  return typedCounts(change.by_type, change.documents ?? 0);
 }
 
 /** A retention change already waits: what it deletes, when, and what the person may do. */
@@ -3354,10 +3398,14 @@ export function retentionSavedToast(
 export function retireRetentionLines(days: number, changes: readonly PendingChange[]): string[] {
   const lines = days > 0 ? ["Its retention ends with it: the documents you keep stay until someone deletes them."] : [];
   if (!changes.length) return lines;
+  if (changes.some((c) => c.documents === null)) {
+    lines.push("The pending deletion is cancelled; what it would delete stays with the documents you keep.");
+    return lines;
+  }
   const byType: Record<string, number> = {};
   let documents = 0;
   for (const c of changes) {
-    documents += c.documents;
+    documents += c.documents ?? 0;
     for (const [t, n] of Object.entries(c.by_type ?? {})) byType[t] = (byType[t] ?? 0) + (n ?? 0);
   }
   lines.push(
@@ -7372,7 +7420,8 @@ export const RESTORABLE_CHIP = "Restorable";
 /** The badge of a document an exclusion rule deleted for good. */
 export const DELETED_FOR_GOOD_CHIP = "Deleted for good";
 /** An exclusion rule's badge in Excluded: "2 deleted for good", "nothing deleted yet". */
-export function deletedForGoodCount(n: number): string {
+export function deletedForGoodCount(n: number | null): string {
+  if (n === null) return "count withheld";
   return n > 0 ? `${n} deleted for good` : "nothing deleted yet";
 }
 /** The button on an exclusion rule's row in Excluded: it opens the rule where it is removed. */
@@ -7518,7 +7567,8 @@ export function heldDeletedToast(title: string): string {
 export function seriesRuleToast(source: string, meetingId: string, change: PendingChange | undefined): string {
   const never = `${source} never reads meeting ${meetingId} again.`;
   if (!change) return never;
-  return `${never} Its ${typedCounts(change.by_type, change.documents)} will be deleted ${momentAhead(change.deletes_at)}. Until then, Cancel on the source's row stops it.`;
+  const what = change.documents === null ? "stored transcripts" : typedCounts(change.by_type, change.documents);
+  return `${never} Its ${what} will be deleted ${momentAhead(change.deletes_at)}. Until then, Cancel on the source's row stops it.`;
 }
 
 /** "2 decisions a person kept stay, marked 'Source gone'." */

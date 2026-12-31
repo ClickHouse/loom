@@ -82,7 +82,7 @@ import {
   takesRetention,
   takesTermsAttestation,
   termsAttested,
-  typedCounts,
+  pendingWhat,
   revocationLine,
   revokedSourceLines,
   silentLine,
@@ -565,7 +565,7 @@ function SourceRow({
             {changes.map((c, i) => (
               <span key={c.id}>
                 {retention || i > 0 ? " · " : ""}
-                {typedCounts(c.by_type, c.documents)} will be deleted {momentAhead(c.deletes_at)}
+                {pendingWhat(c)} will be deleted {momentAhead(c.deletes_at)}
                 {admin && (
                   <>
                     {" · "}
@@ -574,7 +574,7 @@ function SourceRow({
                       type="button"
                       size="sm"
                       disabled={!idle}
-                      aria-label={`Cancel the deletion of ${typedCounts(c.by_type, c.documents)} from ${s.name}`}
+                      aria-label={`Cancel the deletion of ${pendingWhat(c)} from ${s.name}`}
                       onClick={() => onStopDeletion(c)}
                     >
                       Cancel

@@ -15,6 +15,7 @@ change row a removal for good writes keeps every copy it found: no op serves it.
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -33,6 +34,7 @@ from server.knowledge.app import sources as source_app
 from tests.unit import test_source_set_retention as retention
 from tests.unit import test_source_set_rules as rules
 from tests.unit.source_governance_fake import GovWorld
+from tests.unit.test_assigned_source import registry as registry  # the fixture
 from tests.unit.test_knowledge_sources import NS, ORG, _add, _Store
 from tests.unit.test_knowledge_sources import fake as fake  # the fixture
 from tests.unit.test_source_set_retention import World
@@ -262,13 +264,13 @@ def test_a_retention_preview_answers_a_partial_reader_no_count(
     assert seen[0][1]["would_delete"]["counts_withheld"] is True
 
 
-def test_a_partial_readers_retention_change_always_takes_its_confirm(
+def test_a_partial_readers_retention_change_always_takes_its_confirm_and_its_hour(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when whether a retention change of a caller whose labels may hide a copy
-    takes a confirm depends on the copies: one that deletes nothing that caller reads
-    would go through at once, and so tell that a hidden copy is past the cut-off where it
-    is refused."""
+    takes a confirm, or waits its hour, depends on the copies: one that deletes nothing
+    that caller reads would go through at once, and so tell that a hidden copy is past the
+    cut-off where it is refused or held back."""
     _install(monkeypatch, partial=True)
     retention._transcripts(world, 2)  # nothing past the cut-off
     with pytest.raises(ValidationError) as e:
@@ -277,7 +279,7 @@ def test_a_partial_readers_retention_change_always_takes_its_confirm(
     assert world.writes() == 0
     digest = _retention(retention_days=30, dry_run=True).would_delete.preview_sha256
     out = _retention(retention_days=30, confirm=retention.NAME, preview_sha256=digest)
-    assert out.changed and out.retention_days == 30
+    assert out.changed and out.pending_change is not None and out.retention_days == 0
 
 
 def test_a_whole_readers_retention_preview_counts_every_copy(
@@ -379,7 +381,7 @@ def test_a_partial_readers_rule_always_takes_its_confirm(
     assert e.value.extra["code"] == "CONFIRM_REQUIRED"
     digest = rules.call(add=[rules._title("budget")], dry_run=True).would_delete.preview_sha256
     out = rules.call(add=[rules._title("budget")], confirm=rules.NAME, preview_sha256=digest)
-    assert out.changed
+    assert out.changed and len(out.pending_changes) == 1
 
 
 @pytest.mark.parametrize(("partial", "labelled"), [(False, False), (False, True), (True, True)])
@@ -410,3 +412,341 @@ def test_a_rule_change_holds_its_store_figures_back_in_a_labelled_org(
     _rules_world(w, hidden=False)
     rules.call(add=[rules._title("salary")], dry_run=True)
     assert held
+
+
+# ---- what a partial reader's confirm answers, and what it reads ----
+
+
+def _fresh(world: World) -> None:
+    """A source with no controls row, change, check or candidate yet."""
+    world.controls.clear()
+    world.changes.clear()
+    world.candidates.clear()
+    world.statements.clear()
+    world.store.clear()
+    world.check_row = None
+    world.live = None
+    world.change_no = 0
+
+
+def _raising(*_: Any, **__: Any) -> Any:
+    raise AssertionError("a withheld dry run reads no document")
+
+
+def test_a_partial_readers_retention_confirm_answers_the_same_in_both_worlds(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the confirm of a caller whose labels may hide a copy tells what its
+    preview withheld: whether the change opened a pending one or applied at once, and the
+    count and types of what it deletes."""
+    _install(monkeypatch, partial=True)
+    seen = []
+    for hidden in (False, True):
+        _fresh(world)
+        retention._transcripts(world, 2, *((45,) if hidden else ()))
+        digest = _retention(retention_days=30, dry_run=True).would_delete.preview_sha256
+        seen.append(
+            _retention(
+                retention_days=30, confirm=retention.NAME, preview_sha256=digest
+            ).model_dump()
+        )
+    assert seen[0] == seen[1]
+    change = seen[0]["pending_change"]
+    assert change is not None and (change["documents"], change["by_type"]) == (None, None)
+    assert seen[0]["retention_days"] == 0  # in force once the hour is over
+    [row] = world.newest(world.changes, "change_id").values()
+    assert row["documents"] == 1  # the change row keeps every copy it deletes
+
+
+def test_a_pending_change_refuses_and_answers_a_partial_reader_without_its_count(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a change another admin confirmed is named to a caller whose labels may
+    hide a copy with the count of what it deletes: in the refusal of a new change, dry run
+    or not, its message, or the answer of a save that changes nothing."""
+    seen = []
+    for hidden in (False, True):
+        _fresh(world)
+        _install(monkeypatch, partial=False)
+        retention._transcripts(world, 40, *((45,) if hidden else ()))
+        retention._confirmed(world)
+        _install(monkeypatch, partial=True)
+        got: list[Any] = [_retention(retention_days=0).model_dump()]
+        for dry_run in (False, True):
+            with pytest.raises(PreconditionFailedError) as e:
+                _retention(retention_days=20, dry_run=dry_run)
+            got.append(dict(e.value.extra))
+        seen.append(got)
+    assert seen[0] == seen[1]
+    assert seen[0][0]["pending_change"]["documents"] is None
+    refusal = seen[0][1]
+    assert refusal["reason"] == "change_pending"
+    assert refusal["pending_change"]["documents"] is None
+    assert refusal["pending_change"]["by_type"] is None
+
+
+@pytest.mark.parametrize("days", [0, 90])
+def test_a_partial_readers_change_that_reaches_nothing_new_is_in_force_at_once(
+    world: World, monkeypatch: pytest.MonkeyPatch, days: int
+) -> None:
+    """Fails when turning retention off, or lengthening it, as a caller whose labels may
+    hide a copy is previewed as a change that deletes and asks for the confirm: it reaches
+    nothing the retention in force does not, which the values alone tell."""
+    retention._transcripts(world, 2)
+    assert _retention(retention_days=30).retention_days == 30
+    _install(monkeypatch, partial=True)
+    retention._transcripts(world, 2, 45, 100)
+    monkeypatch.setattr(retention.gov_store, "plan_items", _raising)
+    assert _retention(retention_days=days, dry_run=True).would_delete is None
+    out = _retention(retention_days=days)
+    assert out.changed and out.retention_days == days and out.pending_change is None
+
+
+def test_a_partial_readers_follow_the_store_preview_and_confirm_count_nothing(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when turning follow-the-store on as a caller whose labels may hide a copy
+    answers the store check's counts, a preview that differs with a copy the check found
+    gone at Zoom, or a confirm that applies at once where none was found."""
+    _install(monkeypatch, partial=True)
+    seen = []
+    for hidden in (False, True):
+        _fresh(world)
+        world.done_check(*(("zoom://rec/1",) if hidden else ()))
+        dry = _retention(follow_store=True, dry_run=True)
+        refused = _refusal(follow_store=True)
+        digest = dry.would_delete.preview_sha256
+        done = _retention(follow_store=True, confirm=retention.NAME, preview_sha256=digest)
+        seen.append((dry.model_dump(), refused, done.model_dump()))
+    assert seen[0] == seen[1]
+    dry_out, refused, done_out = seen[0]
+    for check_view in (dry_out["store_check"], dry_out["would_delete"]["store_check"]):
+        assert (check_view["checked"], check_view["total"], check_view["missing_at_store"]) == (
+            None,
+            None,
+            None,
+        )
+    assert dry_out["would_delete"]["counts_withheld"] is True
+    assert refused["code"] == "CONFIRM_REQUIRED"
+    assert done_out["pending_change"]["documents"] is None and not done_out["follow_store"]
+    # The hash binds the check: one done since does not confirm with it.
+    _fresh(world)
+    world.done_check(check_id="sc_2")
+    with pytest.raises(PreconditionFailedError) as e:
+        _retention(follow_store=True, confirm=retention.NAME, preview_sha256=digest)
+    assert e.value.extra["reason"] == "preview_stale"
+
+
+def test_a_partial_reader_starts_a_store_check_without_its_counts(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when starting a check as a caller whose labels may hide a copy answers how
+    many transcripts Loom holds."""
+    _install(monkeypatch, partial=True)
+    world.documents = 1030
+    out = _retention(start_store_check=True).store_check
+    assert out.state == "running"
+    assert (out.checked, out.total, out.missing_at_store) == (None, None, None)
+
+
+def test_a_partial_readers_dry_runs_read_no_document_and_no_hold(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a withheld preview of a retention change or of follow-the-store reads
+    the documents, the threads, the check's candidates, the decisions or the hold state it
+    does not answer: an outage of the hold state refuses it, and a large source costs every
+    read for no count."""
+    _install(monkeypatch, partial=True)
+    retention._transcripts(world, 45)
+    world.done_check("zoom://rec/0")
+    world.held = None  # an unreadable hold state
+    for target, name in [
+        (retention.gov_store, "plan_items"),
+        (retention.gov_store, "plan_threads"),
+        (retention.decision_lineage, "removal_effects"),
+        (retention.document_removals, "removals_where"),
+    ]:
+        monkeypatch.setattr(target, name, _raising)
+    assert _retention(retention_days=30, dry_run=True).would_delete.counts_withheld
+    assert _retention(follow_store=True, dry_run=True).would_delete.counts_withheld
+
+
+def test_a_partial_readers_stale_confirm_under_the_lease_plans_nothing_again(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the confirm of a caller whose labels may hide a copy, whose controls
+    moved between its plan and the lease, plans every document again only to answer no
+    count."""
+    _install(monkeypatch, partial=True)
+    retention._transcripts(world, 45)
+    digest = _retention(retention_days=30, dry_run=True).would_delete.preview_sha256
+    real = source_controls.read_state
+    reads = 0
+
+    async def read_state(src: Any) -> Any:
+        nonlocal reads
+        reads += 1
+        if reads == 2:  # the re-read under the lease sees another admin's save
+            controls = replace(
+                source_controls.defaults("recording", retention.SID), follow_store=True
+            )
+            world.controls.append(
+                retention.store.controls_row(world.src, controls, "", actor="x", version=9)
+            )
+        return await real(src)
+
+    monkeypatch.setattr(source_controls, "read_state", read_state)
+    with pytest.raises(PreconditionFailedError) as e:
+        _retention(retention_days=30, confirm=retention.NAME, preview_sha256=digest)
+    assert e.value.extra["reason"] == "preview_stale"
+    assert e.value.extra["would_delete"]["counts_withheld"] is True
+    assert world.statements.count("plan items") <= 1
+
+
+def test_a_partial_readers_stale_follow_confirm_under_the_lease_plans_nothing_again(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the follow-the-store confirm of a caller whose labels may hide a copy,
+    whose check moved between its plan and the lease, reads the new check's candidates
+    only to answer no count."""
+    _install(monkeypatch, partial=True)
+    world.done_check("zoom://rec/1")
+    digest = _retention(follow_store=True, dry_run=True).would_delete.preview_sha256
+    real = retention.check_store.read_checks
+    reads = 0
+
+    async def read_checks(org: str, ns: str, names: Any) -> Any:
+        nonlocal reads
+        reads += 1
+        if world.leased:  # the check under the lease is a new one
+            world.done_check(check_id="sc_9")
+        return await real(org, ns, names)
+
+    monkeypatch.setattr(retention.check_store, "read_checks", read_checks)
+    before = world.statements.count("removals where")
+    with pytest.raises(PreconditionFailedError) as e:
+        _retention(follow_store=True, confirm=retention.NAME, preview_sha256=digest)
+    assert e.value.extra["reason"] == "preview_stale"
+    assert e.value.extra["would_delete"]["counts_withheld"] is True
+    assert world.statements.count("removals where") - before <= 1
+
+
+def _rules_fresh(w: GovWorld, *, hidden: bool) -> None:
+    _rules_world(w, hidden=hidden)
+    w.rules.clear()
+    w.changes.clear()
+    w.states.clear()
+    w.sync.clear()
+    w.candidates_of.clear()  # type: ignore[attr-defined]
+
+
+def test_a_partial_readers_rule_confirm_answers_the_same_in_both_worlds(
+    w: GovWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the confirm of a rule by a caller whose labels may hide a copy tells
+    what its preview withheld: whether it opened a pending change, the change's count and
+    types, and the rules' tallies."""
+    _install(monkeypatch, partial=True)
+    seen = []
+    for hidden in (False, True):
+        _rules_fresh(w, hidden=hidden)
+        rule = rules._title("hidden")
+        digest = rules.call(add=[rule], dry_run=True).would_delete.preview_sha256
+        seen.append(rules.call(add=[rule], confirm=rules.NAME, preview_sha256=digest).model_dump())
+    assert seen[0] == seen[1]
+    (change,) = seen[0]["pending_changes"]
+    assert (change["documents"], change["by_type"]) == (None, None)
+    (out,) = seen[0]["rules"]
+    assert (out["removed"], out["excluded"], out["unchecked"]) == (None, None, None)
+    assert out["pending_change"] == change["id"]
+
+
+def test_a_partial_readers_rule_dry_run_answers_no_tally_and_scans_nothing(
+    w: GovWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a rule's dry run by a caller whose labels may hide a copy scans the
+    stored items, counts decisions or reads the hold state it does not answer, or lists a
+    stored rule's tallies of every item."""
+    from server.knowledge.app import source_rules
+
+    _install(monkeypatch, partial=True)
+    _rules_fresh(w, hidden=True)
+    src = w.sources[0]
+    w.rule(src, "title_contains", {"text": "roadmap"})
+    monkeypatch.setattr(source_rules, "stored_matches", _raising)
+    monkeypatch.setattr(rules.decision_lineage, "removal_effects", _raising)
+    monkeypatch.setattr(source_controls, "_held", _raising)
+    out = rules.call(add=[rules._title("salary")], dry_run=True)
+    assert out.would_delete.counts_withheld
+    (stored,) = out.rules
+    assert (stored.removed, stored.excluded, stored.unchecked) == (None, None, None)
+
+
+def _new_rule_under_the_lease(w: GovWorld) -> Any:
+    """A hook for the first read of the rules that makes the next one, the read under the
+    lease, see a rule another admin wrote."""
+    src = w.sources[0]
+
+    def after_plan() -> None:
+        w.before["read rules"] = lambda: w.rule(src, "title_contains", {"text": "roadmap"})
+
+    return after_plan
+
+
+def test_a_partial_readers_stale_rule_confirm_answers_the_same_in_both_worlds(
+    w: GovWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the refusal of a rule's confirm with a hash no live preview answers, or
+    one whose rules moved under the lease, differs for a caller whose labels may hide a
+    copy with that copy."""
+    _install(monkeypatch, partial=True)
+    seen = []
+    for hidden in (False, True):
+        _rules_fresh(w, hidden=hidden)
+        rule = rules._title("salary")
+        stale = _rule_refusal(add=[rule], confirm=rules.NAME, preview_sha256="0" * 64)
+        digest = rules.call(add=[rule], dry_run=True).would_delete.preview_sha256
+        w.before["read rules"] = _new_rule_under_the_lease(w)
+        moved = _rule_refusal(add=[rule], confirm=rules.NAME, preview_sha256=digest)
+        w.before.clear()
+        seen.append((stale, moved))
+    assert seen[0] == seen[1]
+    for refusal in seen[0]:
+        assert refusal["reason"] == "preview_stale"
+        assert refusal["would_delete"]["counts_withheld"] is True
+
+
+def test_a_rules_audit_row_records_no_count_a_withheld_answer_left_out(
+    w: GovWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the audit row of a rule change whose answer withheld its counts records
+    0 for them in an org where the row records counts."""
+    _install(monkeypatch, partial=True, labelled=False)
+    _rules_world(w, hidden=False)
+    body = KnowledgeSourceSetRulesInput(
+        org=ORG, namespace="legal", name=rules.NAME, add=[rules._title("salary")], dry_run=True
+    )
+
+    async def subject() -> dict[str, Any]:
+        out = await source_set_rules.handle_knowledge_source_set_rules(body)
+        return source_set_rules.set_rules_audit_subject(body, out.model_dump())
+
+    got = asyncio.run(subject())
+    assert (got["matches"], got["documents"]) == (None, None)
+
+
+@pytest.mark.parametrize("copies", [False, True])
+def test_a_partial_readers_removal_of_an_assigned_source_says_nothing_of_its_copies(
+    registry: Any, monkeypatch: pytest.MonkeyPatch, copies: bool
+) -> None:
+    """Fails when removing a source assigned to a worker subject, as a caller whose labels
+    may hide a copy, says whether it held a copy: the copies left, and the word for them."""
+    from tests.unit import test_assigned_source as assigned
+
+    _install(monkeypatch, partial=True)
+    source_id = assigned._assign().source_id
+    if copies:
+        registry.put(source_id, "page-1", "page-2")
+    out = assigned._remove()
+    assert (out.documents_pending, out.documents_on_hold) == (None, None)
+    assert (out.copies, out.documents_withheld) == ("retiring", True)

@@ -2619,7 +2619,10 @@ deletes stored documents is previewed, confirmed with the source's name and the
 preview's hash, and waits one hour as a pending change, which a namespace admin cancels
 with `cancel_pending`. An admin whose labels may hide a document of the namespace is
 answered a preview with no count (`counts_withheld: true`), since the change deletes
-those documents too, and confirms every retention that has a cut-off:
+those documents too. For that admin, a change that may delete, as its values alone tell
+(a retention where none was, a shorter one, one over more item types, or following the
+store), always takes the confirm and waits its hour, and the answers carry the pending
+change and the Zoom check without their counts:
 
 ```bash
 loom sources retention --namespace legal --name board-calls --retention-days 30 --dry-run
@@ -4103,7 +4106,8 @@ loom sources rules add --namespace legal --name board-calls --title-contains "[p
 The dry run answers what the rule matches among the stored items, with up to 20 samples,
 the items it cannot be decided on and why, and the hash; to an admin whose labels may
 hide a stored item of the namespace it answers no count or sample (`counts_withheld:
-true`), and every rule that admin adds takes the confirm. A rule that matches stored items
+true`), and every rule that admin adds takes the confirm and, but a `document` rule,
+opens a pending change, whose count and the rules' tallies the answer leaves out. A rule that matches stored items
 deletes them for good, with the decisions mined only from them, one hour after the
 confirm (`--confirm` with the source's name and `--preview-sha256`); until then the
 pending change's cancel (`loom sources rules cancel --cancel-pending <id>`, or the

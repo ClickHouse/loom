@@ -325,8 +325,16 @@ def typed_counts(by_type: object) -> str:
 
 def _change_counts(change: Mapping[str, Any], kind: str) -> str:
     """What a pending change deletes: its documents by type, or, for a chat source's
-    retention change that deletes none, the older messages of the threads it cuts."""
-    if kind == "slack" and change.get("cause") == "retention" and not change.get("documents"):
+    retention change that deletes none, the older messages of the threads it cuts; what
+    it reaches, by its cause, when the server withholds the counts (both null)."""
+    cause = str(change.get("cause") or "")
+    if change.get("documents") is None and change.get("by_type") is None:
+        if cause == "store_check":
+            return "the transcripts Zoom deleted"
+        if cause.startswith("rule"):
+            return "the stored items it matches"
+        return "the documents past retention"
+    if kind == "slack" and cause == "retention" and not change.get("documents"):
         return "older messages of chat threads past retention"
     return typed_counts(change.get("by_type"))
 
@@ -396,15 +404,18 @@ def store_check_line(
         return ""
     state = str(check.get("state") or "")
     checked, total = _count(check.get("checked")), _count(check.get("total"))
+    # The server withholds the counts (null) when the caller's labels may hide a transcript.
+    counted = check.get("total") is not None
     again = command(namespace, name, args, "--check-store")
     if state == "running":
-        return f"Checking Zoom: {checked} of {total} transcripts."
+        return f"Checking Zoom: {checked} of {total} transcripts." if counted else "Checking Zoom."
     if state == "done":
         missing = _count(check.get("missing_at_store"))
         apply = command(namespace, name, args, "--follow-store", "--dry-run")
+        found = f": Zoom no longer has {missing} of {total} transcripts" if counted else ""
         return (
-            f"Zoom check finished: Zoom no longer has {missing} of {total} transcripts. Turn on "
-            f"deletion from this check until {_day(check.get('usable_until'))}: {apply}"
+            f"Zoom check finished{found}. Turn on deletion from this check until "
+            f"{_day(check.get('usable_until'))}: {apply}"
         )
     if state == "failed":
         reason = _line(check.get("error") or "no reason given").rstrip(".")
@@ -621,10 +632,12 @@ def follow_preview_lines(
             lines.append(f"Start one with: {command(namespace, name, args, '--check-store')}")
         return lines
     missing, total = _count(check.get("missing_at_store")), _count(check.get("total"))
-    lines = [
-        f"Delete the transcripts Zoom has deleted, for {_line(name)}: Zoom no longer has "
-        f"{missing} of {total} transcripts."
-    ]
+    found = (
+        f": Zoom no longer has {missing} of {total} transcripts"
+        if check.get("total") is not None  # null: the server withholds the counts
+        else ""
+    )
+    lines = [f"Delete the transcripts Zoom has deleted, for {_line(name)}{found}."]
     flags = ["--follow-store"]
     if _found(would) or would.get("counts_withheld") is True:
         lines += would_delete_lines(would)

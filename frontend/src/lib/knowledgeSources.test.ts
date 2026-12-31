@@ -127,6 +127,7 @@ import {
   keptWithoutRetention,
   noRetentionLabel,
   pendingChangeLine,
+  pendingWhat,
   previewDeletes,
   previewSentences,
   retentionClause,
@@ -134,6 +135,7 @@ import {
   retentionSavedToast,
   retentionSentence,
   retentionSummary,
+  quietSentence,
   retireRetentionLines,
   takesRetention,
   waitingLine,
@@ -3142,6 +3144,27 @@ describe("a source's retention in words", () => {
       "Every transcript Zoom deleted, including what you cannot read,",
     );
     expect(previewDeletes(withheld)).toBe(true);
+  });
+
+  // Fails when a change whose counts the server withholds reads as "0 documents will be
+  // deleted", or a change it answered no preview of claims no document is past it.
+  it("words a withheld change by what it reaches, with no count", () => {
+    const change = { id: "pc_3", deletes_at: "2999-01-01T00:00:00Z", documents: null, by_type: null };
+    expect(retentionSavedToast(30, { ...change, cause: "retention" }, "recording")).toMatch(
+      /^Retention set to 30 days\. The documents past retention will be deleted on .+\. Until then, Cancel on the source's row stops it\.$/,
+    );
+    expect(waitingLine({ ...change, cause: "retention" }, "slack")).toMatch(
+      /^A deletion is pending: the documents past retention will be deleted on /,
+    );
+    expect(pendingWhat({ ...change, cause: "store_check" })).toBe("the transcripts Zoom deleted");
+    expect(pendingWhat({ ...change, cause: "rule:r_14" })).toBe("the stored items it matches");
+    expect(retireRetentionLines(30, [{ ...change, cause: "retention" }])).toEqual([
+      "Its retention ends with it: the documents you keep stay until someone deletes them.",
+      "The pending deletion is cancelled; what it would delete stays with the documents you keep.",
+    ]);
+    expect(quietSentence("recording", "all", 90, false)).toBe(
+      "This change deletes no meeting transcript the retention in force keeps. They will be deleted as they pass 90 days.",
+    );
   });
 
   // Fails when a pending change that only cuts threads reads as "0 documents will be

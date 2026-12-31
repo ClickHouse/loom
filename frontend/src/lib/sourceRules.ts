@@ -212,6 +212,7 @@ export function documentRulesNewestFirst(rules: readonly RuleOut[]): RuleOut[] {
  *  release: the release deletes the copy without adding to the rule's `removed`. */
 export function documentRuleWhen(rule: Pick<RuleOut, "created_at" | "removed">): string {
   const when = utcDate(rule.created_at);
+  if (rule.removed === null) return when ? `added on ${when}` : "";
   if (rule.removed > 0) return when ? `on ${when}` : "";
   const held = "once no legal hold covers it";
   return when ? `${held} · added on ${when}` : held;
@@ -328,7 +329,9 @@ export function ruleAddedToast(source: string, changes: readonly PendingChange[]
   const added = `Added the exclusion rule to ${source}.`;
   const change = changes[0];
   if (!change) return `${added} Loom never ${ruleKind === "min_length" ? "stores" : "reads"} what it matches.`;
-  return `${added} ${typedCounts(change.by_type, change.documents)} will be deleted ${momentAhead(change.deletes_at)}. Until then, Cancel on the source's row stops it.`;
+  // Counts the server withholds: the caller's labels may hide an item the rule matches.
+  const what = change.documents === null ? "What it matches" : typedCounts(change.by_type, change.documents);
+  return `${added} ${what} will be deleted ${momentAhead(change.deletes_at)}. Until then, Cancel on the source's row stops it.`;
 }
 
 /** What a rule matches, by its kind and the source's: "meetings", "meeting transcripts". */
@@ -355,10 +358,11 @@ export function ruleRowTail(rule: RuleOut): string {
   const when = utcDate(rule.created_at);
   const on = when ? ` on ${when}` : "";
   const by = rule.created_by ? ` by ${rule.created_by}` : "";
-  if (rule.kind === "document") return ` · ${rule.removed > 0 ? "deleted for good" : "added"}${on}${by}`;
+  const removed = rule.removed ?? 0;
+  if (rule.kind === "document") return ` · ${removed > 0 ? "deleted for good" : "added"}${on}${by}`;
   if (rule.kind === "unreadable") return "";
   const parts = [`added${by}${on}`];
-  if (rule.removed > 0) parts.push(`removed ${rule.removed}`);
+  if (removed > 0) parts.push(`removed ${removed}`);
   if (rule.pending_change) parts.push("deletion pending");
   return parts.map((p) => ` · ${p}`).join("");
 }
@@ -385,7 +389,7 @@ export function ruleRemovalLine(rule: RuleOut, sourceKind: string, backfillDays?
     min_length: `new ${items} shorter than ${rule.value?.chars ?? ""} characters`,
   };
   const lead = `Removing it: ${what[rule.kind] ?? "what it excluded"} will be read again.`;
-  const n = rule.removed;
+  const n = rule.removed ?? 0;
   if (n <= 0) return lead;
   const store = storeStill(sourceKind, backfillDays);
   return n === 1
