@@ -544,14 +544,15 @@ async def test_a_rewrite_that_is_no_erasure_keeps_the_state_a_field_is_stored_in
 
 
 @pytest.mark.parametrize("state", ["unknown", "rejected"])
-async def test_a_change_to_a_field_stored_in_another_state_writes_what_it_brings(
+async def test_a_field_stored_in_another_state_takes_a_value_brought_and_keeps_its_state_emptied(
     monkeypatch: pytest.MonkeyPatch, state: str
 ) -> None:
     """A change that brings another value to a field stored `unknown` or `rejected`
     states that value: the row is a `value` and holds it, with no evidence, which the
     stored row held for its state. One that empties the field leaves it in its stored
     state with its evidence and no value. Fails when a rewrite keeps the stored state or
-    its evidence over a value its change brings, or writes an emptied field `absent`."""
+    its evidence over a value its change brings, or writes an emptied field `absent` or
+    without its evidence id."""
     whole, stored = _stated(state)
     held = _install(monkeypatch, whole, stored)
     brought = record_app.RecordChange({**whole, "run_id": "r-8"}, read_version=2)

@@ -1654,7 +1654,7 @@ def _restamped_fields(
             fields[name] = stated if stated is not None else RecordFieldInput(state="absent")
             continue
         if stated is not None and name in was and same_value(value, was[name]):
-            fields[name] = stated.model_copy(update={"value": value})
+            fields[name] = stated
             continue
         evidence = valued.evidence_id if valued and valued.value_string == stored_as else None
         fields[name] = RecordFieldInput(value=value, evidence_id=evidence)

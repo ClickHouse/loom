@@ -306,9 +306,9 @@ async def _decision_rows(
 
 def _confidence(value: Any) -> float | None:
     """The confidence a read serves of the stored `value`: a finite number as a float, and
-    none of any other value. An integer past a float's range, an infinity and a NaN, each
-    of which the `number` field refuses, read as no confidence."""
-    if not isinstance(value, (int, float)):
+    none of any other value. A boolean, an integer past a float's range, an infinity and a
+    NaN, each of which the `number` field refuses, read as no confidence."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
     try:
         number = float(value)

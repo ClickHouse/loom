@@ -479,9 +479,9 @@ async def test_under_postgres_a_value_its_field_refuses_is_refused_before_the_fo
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when the Postgres write folds onto the head it read before it judges its
-    fields: an integer of more digits than Python writes as text, over a head that holds
-    a value in the field, raises where the fold compares the two, an error that is no
-    refusal. The field refuses the integer as on ClickHouse, and nothing is committed."""
+    fields: the fold then compares a value its field refuses with the head's, and the
+    write answers no refusal. The field refuses the value as on ClickHouse, and nothing
+    is committed."""
     committed = _under_postgres(monkeypatch)
     past_text = 10 ** (sys.get_int_max_str_digits() + 700)
     with pytest.raises(HTTPException) as refused:
