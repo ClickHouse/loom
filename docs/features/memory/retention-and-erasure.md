@@ -677,7 +677,12 @@ under the row's own key deletes those answers with it: a verbatim chunk
 and a namespace-wide copy (its key). Such a step first stamps its rows as deleted
 (`tombstoned_at`), so the retrieval of a `memory.ask` sent after that reads none of them,
 then reads their keys, deletes the answers that list one, deletes the rows, and deletes
-those answers once more. The match is by key within the org.
+those answers once more. The match is by key within the org. A `user_id` erasure also
+deletes every cached model response of the org that lists no key (an empty `window_keys`;
+[which calls store one](../../architecture/llm-architecture.md#response-cache)): such a
+row names no user, so the step that deletes the cached answers by key deletes them after
+those, and the step that deletes the user's memory rows does so again. The census counts
+the ones stored up to the second the erasure was requested in.
 
 A `namespace` erasure deletes the `memory.ask` precedents asked in the namespace and those
 whose window names a memory row of it or of its derived namespace, and the cached
@@ -2675,7 +2680,8 @@ rule to run it keeps waiting
 set to the hold id and `preview_sha256` set to that hash. Without them it answers
 `CONFIRM_REQUIRED`; when what would run changed since the preview, it answers 409
 `PRECONDITION_FAILED`, `detail.reason` `preview_stale`, and the caller previews again. When
-nothing waits, the change applies at once.
+nothing waits, the change applies at once. A change whose counts are withheld always
+waits for `confirm`.
 
 **Listing every namespace.** `list` with `namespaces: ["*"]` leaves out restricted
 namespaces and collections the caller is not a member of, and answers `partial: true`
@@ -2683,11 +2689,13 @@ when it did.
 
 **Who sees it.** `knowledge.get`, `knowledge.list`, `knowledge.source.list` and
 `knowledge.source.inspect` answer `on_hold` and `hold_ids` (and a source's
-`documents_on_hold`) to a namespace admin only, and on no read narrowed to an audience. The
-source list and inspect answer no `documents_on_hold` or `deferred_deletions` to an admin
-whose labels may hide a document of the namespace: a document of any source can carry a
-removal entry, and both counts take every one. A writer's refused delete says a namespace
-admin preserves the document, and nothing more.
+`documents_on_hold`) to a namespace admin only, and on no read narrowed to an audience. A
+writer's refused delete says a namespace admin preserves the document, and nothing more.
+A hold's counts cover every document it preserves, those an admin's labels hide from them
+included, so an admin whose labels may hide a document of the namespace reads the hold
+with every count null and `counts_withheld: true`, and its document list holds only the
+documents they read. A source's `documents_on_hold` counts the documents its caller reads
+([counts and labels](../../architecture/legal-holds.md#counts-and-labels)).
 
 ```bash
 loom holds list --namespace legal

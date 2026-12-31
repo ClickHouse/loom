@@ -128,7 +128,7 @@ The options each MCP listing of this op leaves out; a call that sends one is ser
 
 ## `knowledge.bulk_delete`
 
-Soft-delete multiple documents by source_uri, in one commit.
+Soft-delete multiple documents by source_uri, one commit per namespace they are stored in.
 
 `POST /v1/knowledge.bulk_delete` · MCP `loom_knowledge_bulk_delete` · role `writer` · idempotent · audited · not listed under the MCP `all` toolset · experimental
 
@@ -2163,11 +2163,12 @@ One document source: its items, sync state, documents and who reads its copies.
 | `notice` | `str` | Slack only, to a caller shown the items: the notice to post in each channel, as it reads for the source now; '' otherwise, and when it could not be built. |
 | `follow` | `KnowledgeSourceFollow \| None` | Slack only, to a caller shown the items: the follow item's patterns and its last resolution; null without a follow item. |
 | `propose` | `KnowledgeSourcePropose \| None` | Slack only, to a caller shown the items: the propose item's patterns, its last listing and, to an admin, its offers counted; null without a propose item. |
-| `on_hold` | `bool \| None` | Legal holds, answered to a namespace admin only: whether a hold names the source (its documents can't be deleted or moved), the holds that name it ("H-7"), how many of its documents any hold preserves (by the source or by address), and per… |
+| `on_hold` | `bool \| None` | Legal holds, answered to a namespace admin only: whether a hold names the source (its documents can't be deleted or moved), the holds that name it ("H-7"), how many of the documents you read of it any hold preserves (by the source or by… |
 | `hold_ids` | `list[str] \| None` |  |
 | `documents_on_hold` | `int \| None` |  |
 | `deferred_deletions` | `dict[str, int] \| None` |  |
-| `retirements` | `SourceRetirements \| None` | The source's retirements and removals over the last 30 days, by mechanism and cause, and its newest listing decision, for its namespace's admins; absent for other callers, for a mirrored source, and to an admin whose labels may hide a… |
+| `hold_counts_withheld` | `bool \| None` | True when your labels may hide a document of the namespace, so `deferred_deletions`, which counts every document's records, is left out; absent otherwise. |
+| `retirements` | `SourceRetirements \| None` | The source's retirements and removals over the last 30 days, by mechanism and cause, and its newest listing decision, for its namespace's admins; absent for other callers, and for a mirrored source. |
 | `retention_days` | `int` | Days after an item's own time its copy is deleted for good; 0: none. |
 | `retention_scope` | `str` | What retention reaches: discussions or all; '' for a source that takes no retention. |
 | `effective_retention` | `EffectiveRetention \| None` | The retention that deletes the source's documents first: its own, its namespace's or its org's; null: none. |
@@ -2701,7 +2702,7 @@ Add items to a registered document source or remove them, change a gdrive source
 | `config` | `dict[str, Any]` | The config in the form that names ids per kind, or {} when an item has no place in it. |
 | `added` | `list[dict[str, Any]]` | The items this call added, a Slack source's channel items as its channels are shown. |
 | `removed` | `list[dict[str, Any]]` | The items this call removed, as the source held them, a Slack source's channel items as its channels are shown. |
-| `confirmed` | `list[str]` | Slack only: the channels confirm_channels confirmed, each waiting for its notice read from the next sync pass, and each the propose item offered once a person adds the app; [] otherwise. |
+| `confirmed` | `list[str]` | Slack only, [] otherwise: the channels confirm_channels confirmed, on a request narrowed to an audience those of them its view shows. |
 | `proposed_channels` | `list[str]` | Slack only: the channels of `confirmed` the propose item offered; [] otherwise. |
 | `repo` | `str` | The repository id the source's documents are tagged `repo:<id>` with; '' none. |
 | `kind_options` | `KnowledgeSourceKindOptions \| None` | A shared source of a native kind's options, each as stored, null where the kind's default applies; None for a source that takes none (connected, crawl, a worker source) and for a caller not shown the items. |

@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import AsyncIterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import asyncpg
@@ -20,11 +20,13 @@ import pytest
 from server import boot
 from server.core import ch, ch_names, mode_steps, pg, pg_mirrors, pg_registry
 from server.core.ch import CHClient, query_tag
+from server.core.retention_stamps import EPOCH
 from server.erasure.domain.scopes import Unfinished
 from server.erasure.store import retention_backfill, retention_recalc, retention_restamp
 from server.identity.api.models_org_retention import OrgRetentionInput, OrgSetRetentionInput
-from server.identity.app import namespace, org_retention
+from server.identity.app import namespace, org_retention, registration
 from server.identity.app.directory import IdentityDirectory
+from server.identity.store import retention as retention_repo
 from server.knowledge.store import conversations
 from server.settings import settings
 from server.storage import retention_overrides, retention_state
@@ -238,3 +240,51 @@ async def test_a_sign_up_finds_an_org_of_its_retention_alone_and_reads_no_copied
         if step.startswith("table_copied:")
     }
     assert sent and not [r["query"] for r in sent if copied & set(r["tables"])]
+
+
+async def _no_recorded_defaults(ch: Any) -> dict[str, Any]:
+    return {}
+
+
+async def test_the_ledger_retention_reads_the_head_rows_and_the_orgs_default(
+    dsn: str, client: CHClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The retention read behind a viewer's compute bound, under Postgres: the shortest own
+    retention and the latest lengthening of the org's head rows in one statement, beside
+    the org's default from its Postgres row. A statement Postgres refuses fails every
+    viewer's compute summary; a dropped source moves the bound."""
+    org = unique_org("ledger-retention")
+    early = datetime(2026, 3, 4, 5, 6, 7, tzinfo=UTC)
+    late = datetime(2026, 3, 9, 1, 2, 3, tzinfo=UTC)
+    await pg_registry.write(
+        [
+            {
+                "org": org,
+                "namespace": name,
+                "owner_email": "agent-1",
+                "retention_days": days,
+                "retention_changed_at": at,
+                "retention_lengthened_at": at,
+            }
+            for name, days, at in (("short", 4, late), ("long", 30, early), ("inherits", 0, early))
+        ]
+    )
+    assert await pg_registry.retention_bounds(org) == (4, late)
+    assert await retention_repo.namespace_bounds(org) == (4, late.replace(tzinfo=None))
+    assert await retention_repo.namespace_bounds(unique_org("ledger-none")) == (0, EPOCH)
+
+    # The deployment's recorded ledger defaults are the shared ClickHouse's; the
+    # clickhouse-local case reads them (tests/unit/test_usage_measures.py).
+    monkeypatch.setattr(retention_state, "table_states", _no_recorded_defaults)
+    monkeypatch.setattr(retention_state, "eligibility_delay_s", lambda: 600)
+    monkeypatch.setattr(settings, "retention_agent_events_days", 0)
+    delay = timedelta(seconds=600)
+    # A default of 2 days is the shortest; lengthening it to 60 leaves the namespace's 4
+    # and is the org's latest lengthening.
+    for days, kept, latest in ((2, 2, False), (60, 4, True)):
+        await _set(org, days)
+        stored = await _row(dsn, org)
+        assert stored is not None
+        assert (stored["retention_lengthened_at"] > late) is latest
+        lengthened = max(late, stored["retention_lengthened_at"]).replace(tzinfo=None)
+        assert await registration.ledger_retention(org, ch=client) == (kept, lengthened + delay)

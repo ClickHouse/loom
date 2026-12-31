@@ -2572,7 +2572,7 @@ async def handle_knowledge_source_list(
     await _count_held(input.org, input.namespace, found, entries, counted=every_row)
     mail = await _mail_cards(found, viewer, synced, op="knowledge.source.list")
     await _fill_mailboxes(found, entries, states, viewer, mail, cards.contracts)
-    await legal_holds.fill_sources(input.org, input.namespace, entries, counted=every_row)
+    await legal_holds.fill_sources(input.org, input.namespace, entries)
     _fill_governance(found, entries, views)
     await _fill_disclosure(input.org, input.namespace, found, entries)
     await _fill_tiers(found, entries, viewer)
@@ -3379,7 +3379,7 @@ async def handle_knowledge_source_inspect(
             op="knowledge.source.inspect",
             every_copy=every_copy,
         )
-        await _fill_documents(plan, src, output, owned=owned, details=details, counted=every_row)
+        await _fill_documents(plan, src, output, owned=owned, details=details)
         if (
             src.credential_mode in ("shared", "crawl")
             and output.access_rule is not None
@@ -3522,14 +3522,12 @@ async def _fill_documents(
     *,
     owned: bool,
     details: bool,
-    counted: bool,
 ) -> None:
     """`output.documents` of `knowledge.source.inspect`: a mirrored source's titles the
     caller may read, with its permission evidence for an owner of a connected one, or the
     stored documents of a served source a read serves the caller (`_served_documents`),
-    with their item times and holds, and the source's hold counts where `counted`
-    (`_row_counts_served`). Each names the class its title is read by: a served document
-    the class its row is read by (`fenced_class`), a mirrored one `imported`."""
+    with their item times and holds. Each names the class its title is read by: a served
+    document the class its row is read by (`fenced_class`), a mirrored one `imported`."""
     if src.access == domain.MIRRORED_ACCESS and details:
         titles = await source_titles.collect(
             plan, src.namespace, limit=200, source_id=src.source_id
@@ -3557,7 +3555,7 @@ async def _fill_documents(
             output.permission_evidence = source_access.listing_state(plan, src)
     elif domain.served(src):
         docs = await _served_documents(src)
-        held = await legal_holds.fill_sources(src.org, src.namespace, [output], counted=counted)
+        held = await legal_holds.fill_sources(src.org, src.namespace, [output])
         uris = [str(d.get("source_uri") or "") for d in docs]
         precisions = await _fill_turn_times(src, output, uris) if details else {}
         output.documents = [

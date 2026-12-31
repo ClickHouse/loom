@@ -947,7 +947,10 @@ function MeasuresSection({ org, namespace }: { org: string; namespace: string })
       .catch(setError)
       .finally(() => setBusy(false));
   };
-  const windowStart = lastDays(MEASURE_DAYS).from_date;
+  const { from_date: windowStart, to_date: windowEnd } = lastDays(MEASURE_DAYS);
+  // The first day compute counts: past the window when the org's ledger retention lets no
+  // day of it count.
+  const computeFrom = answer?.compute_from ?? null;
   const estimated = answer?.estimated === true;
   // A server a release behind answers the ledger sums alone and names `measures` as ignored.
   const unsupported = !!answer && notApplied(answer, ["measures"]).length > 0;
@@ -975,9 +978,14 @@ function MeasuresSection({ org, namespace }: { org: string; namespace: string })
       {!busy && !error && answer && !unsupported && (
         <>
           {estimated && <p className="m-0 mb-2 text-xs text-text-muted">Estimated at this deployment's unit prices.</p>}
-          {!!answer.compute_from && answer.compute_from > windowStart && (
+          {!!computeFrom && computeFrom > windowEnd && (
             <p className="m-0 mb-2 text-xs text-text-muted">
-              The query log holds compute from {answer.compute_from}; earlier days count none.
+              No day of the last {MEASURE_DAYS} counts compute: compute counts from {computeFrom}.
+            </p>
+          )}
+          {!!computeFrom && computeFrom > windowStart && computeFrom <= windowEnd && (
+            <p className="m-0 mb-2 text-xs text-text-muted">
+              Compute counts from {computeFrom}; earlier days count none.
             </p>
           )}
           <Table

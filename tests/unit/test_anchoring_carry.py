@@ -201,6 +201,7 @@ def _record(tombstoned_at: datetime | None) -> dict[str, Any]:
         "namespace": NS,
         "source_uri": URI,
         "doc_version": 9,
+        "explicit_anchors": 0,
         "repo_ids": ["0123456789"],
         "tombstoned_at": tombstoned_at,
         "version": 200,
@@ -231,9 +232,11 @@ def _held(
     read, filled as they are."""
     marks_read: list[tuple[str, str]] = []
 
-    async def held(org: str, ns: str, uri: str, *, with_tombstones: bool) -> Any:
-        kept = [r for r in rows if with_tombstones or r["tombstoned_at"] is None]
-        return rec, kept
+    async def records(org: str, ns: str, uris: Sequence[str]) -> dict[str, Any]:
+        return {URI: rec} if rec is not None and ns == NS and URI in uris else {}
+
+    async def anchor_rows(record: Any, *, with_tombstones: bool) -> list[AnchorRow]:
+        return [r for r in rows if with_tombstones or r["tombstoned_at"] is None]
 
     async def open_of(org: str, docs: Sequence[tuple[str, str]]) -> dict[Any, list[Mark]]:
         marks_read.extend(docs)
@@ -258,7 +261,8 @@ def _held(
             e for e in edges if e["kind"] in kinds and (include_ended or e["tombstoned_at"] is None)
         ]
 
-    monkeypatch.setattr(anchoring, "_held_record", held)
+    monkeypatch.setattr(document_parses, "records", records)
+    monkeypatch.setattr(anchoring, "_anchor_rows", anchor_rows)
     monkeypatch.setattr(document_marks, "open_of_documents", open_of)
     monkeypatch.setattr(document_marks, "closed_by_delete", closed_by_delete)
     monkeypatch.setattr(document_links, "of_documents", of_documents)

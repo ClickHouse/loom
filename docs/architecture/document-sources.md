@@ -3737,10 +3737,18 @@ same code for any cause. The exceptions are these:
      The answer's `Server-Timing` header carries `app`, `handler` and `provider`, and
      neither store part (`ch`, `pg`).
      The stored argument map keeps only numeric statement/read/injection work fields,
-     a closed outcome status, and the MCP listing the request came from (`toolset`): a
-     label from a closed set, named by the caller's connection or header and never
-     derived from mirrored content. Result identifiers, document tags, argument digests
-     and error prose are omitted.
+     a closed outcome status, `store_parts_withheld` when the request held its store
+     parts back, and the MCP listing the request came from (`toolset`): a label from a
+     closed set, named by the caller's connection or header and never derived from
+     mirrored content. Result identifiers, document tags, argument digests and error
+     prose are omitted. `cost.summary` counts the CPU seconds of its statements
+     (compute) only for an org admin of the org on a token it uses itself, as it counts
+     those of a request that holds its store parts back
+     ([held rows](../guides/debugging.md#1-capture-the-requests-ids)), and its
+     namespace-day totals fold in none of them. That the org admin reads them is
+     accepted: they own the org's bill, so their compute totals must add up to what the
+     org spends, and a call's CPU seconds tell them no more than the response time of
+     their own call, the residual a held request already leaves.
    - Its live legs ([live broker](live-broker.md#private-work)) go further: a leg's
      `live.leg` audit row names its registration and operation alone, with no state,
      reason, count or duration for any reader, and its breaker's transitions leave no
@@ -3878,8 +3886,9 @@ so the read of the channel's members (`acl_state`: `ok`, `unread` or
 `members_over_limit`) reaches only a caller shown the channel in full. The follow item,
 and the follow block's patterns and channel names, of a source of private channels go to
 a namespace admin alone; a member of one of its channels gets the counts. The audit row
-of an add or an update, which every viewer of the namespace reads, names that follow item
-only by its type (`source_items_view.audit_items`).
+of an add or an update, which every viewer of the namespace reads, names that follow
+item, and each channel item of a mirrored source, only by its type
+(`source_items_view.audit_items`).
 
 A tracker source's team is a container too, judged by the same rule, its fields'
 allow-list `listing_visibility.TEAM_NAME_ONLY_FIELDS` (id, key, name, status, whether it
@@ -3892,7 +3901,9 @@ turn counted it. A team item is projected as its team is; on a source in the mir
 whose team no state names, before the first turn or when the mirror's state row cannot be
 read, is projected as a private team whose copies admit no one. The mirror's state rows of a
 page's tracker sources are read in one statement. The catalogue's team items take the same
-privacy and tags that reach their issues' copies.
+privacy and tags that reach their issues' copies. The audit row of an add or an update names
+each team item of a source in the mirror only by its type, and the row of an update that
+leaves a source with project items alone names the team items it removed the same way.
 
 The counts are the catalogue's count rows: a namespace-wide source's from the namespace, a
 mirrored source's from its mirror, read once per answer after the request's mirror plan is
@@ -3910,7 +3921,8 @@ channels as its administrator, as the update that confirms a waiting channel and
 list that names it do, and no caller is an administrator of a mirrored source (exception
 3), whose private channels are hidden. A request narrowed to an audience has no
 administrator: an update answers a chat source's channels and items as a list does, as to
-a reader who is no administrator
+a reader who is no administrator, a confirmation names in `confirmed` and
+`proposed_channels` the channels that view shows, and its audit row names no other channel
 ([reading for an audience](sharing.md#reading-for-an-audience)). An agent that calls these
 ops through `loom_op` gets the answer the same caller gets over HTTP: the handlers apply
 the view, and the transport adds and removes nothing.

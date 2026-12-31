@@ -517,6 +517,41 @@ async def test_a_failed_check_sends_nothing_inside_the_lease(monkeypatch, op) ->
     assert ch.events == [("take", _LEASE, 0.0), ("read", True, False), ("release",)]
 
 
+@pytest.mark.parametrize("option", ["error", "compact"])
+async def test_an_addition_over_the_default_limit_to_a_missing_block_is_refused_and_stores_nothing(
+    monkeypatch, option: str
+) -> None:
+    """Fails when an addition one character over the default `char_limit`, sent to a
+    missing block, is stored, or is refused with a `detail` other than the size
+    refusal's: a missing block has nothing to archive, so the message names no
+    `on_overflow` option, whatever the one sent. Fails too when one of exactly the
+    default limit is refused."""
+    limit = DEFAULT_CHAR_LIMIT
+    ch = StubCH()
+    _patch_ch(monkeypatch, ch)
+
+    def append(length: int) -> Any:
+        return wm_handlers.handle_working_memory_append(
+            WorkingMemoryAppendInput(**_IDENTITY, addition="y" * length, on_overflow=option),
+            label=UNLABELLED,
+        )
+
+    with pytest.raises(HTTPException) as over:
+        await append(limit + 1)
+    assert over.value.status_code == 422
+    assert over.value.detail == {
+        "code": "WORKING_MEMORY_LIMIT_EXCEEDED",
+        "message": f"working-memory content length {limit + 1} exceeds char_limit {limit}",
+        "value_length": limit + 1,
+        "char_limit": limit,
+    }
+    assert ch.insert_calls == []
+
+    await append(limit)
+    (row,) = ch.insert_calls[0][1]
+    assert (len(row["content"]), row["char_limit"]) == (limit, limit)
+
+
 async def test_a_set_over_its_own_limit_is_refused_before_the_lease(monkeypatch) -> None:
     ch = StubCH()
     _patch_ch(monkeypatch, ch)
