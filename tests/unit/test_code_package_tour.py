@@ -373,3 +373,40 @@ def test_doc_examples_and_unused_groups_cannot_supply_command_locations() -> Non
     assert package.resolved_scripts(commands, {"parcel/cli.py"}) == {
         "parcel/cli.py": {"parcel.cli::view": "pyproject.toml:7", "parcel.cli::run": "setup.py:2"}
     }
+
+
+@pytest.mark.parametrize(
+    "manifest",
+    [
+        {
+            "pyproject.toml": '[project.scripts]\nparcel = "parcel.cli:send"\n'
+            '[tool.pytest.ini_options]\npythonpath = ["doubles"]\n'
+            '[tool.setuptools]\npackage-dir = {"" = "."}'
+        },
+        {
+            "setup.cfg": "[tool:pytest]\npythonpath = doubles\n"
+            "[options.entry_points]\nconsole_scripts =\n    parcel = parcel.cli:send"
+        },
+    ],
+)
+def test_pytest_import_path_cannot_supply_the_installed_command(manifest: dict[str, str]) -> None:
+    scripts = package.python_scripts(manifest)
+    chosen = package.resolved_scripts(scripts, {"parcel/cli.py", "doubles/parcel/cli.py"})
+    assert list(chosen) == ["parcel/cli.py"]
+    assert not package.resolved_scripts(scripts, {"doubles/parcel/cli.py"})
+
+
+@pytest.mark.parametrize("suffix", [' + "_now"', ' "_now"'])
+def test_setup_script_expressions_are_not_literal_targets(suffix: str) -> None:
+    text = 'setup(entry_points={"console_scripts": ["parcel = parcel.cli:send"' + suffix + "]})"
+    assert not package.python_scripts({"setup.py": text})
+
+
+def test_setup_docstring_cannot_change_the_command_root() -> None:
+    text = (
+        "'''package_dir = {\"\": \"doubles\"}'''\n"
+        'setup(package_dir={"": "lib"}, entry_points={"console_scripts": ["parcel = parcel.cli:send"]})'
+    )
+    scripts = package.python_scripts({"setup.py": text})
+    chosen = package.resolved_scripts(scripts, {"lib/parcel/cli.py", "doubles/parcel/cli.py"})
+    assert list(chosen) == ["lib/parcel/cli.py"]
