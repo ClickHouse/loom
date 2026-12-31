@@ -29913,20 +29913,16 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       as well, even when it ran no statement; a `cost.summary` that reads compute is
       such a request on N and not on N-1, whose summary still shows its store figures
       and counts in a viewer's compute. For a caller who is no org admin of the
-      org on a token it uses itself, N's `cost.summary` compute read leaves out every
-      call (operation and request id) of which any row of the org is marked or carries
-      that key, from a day before the first day it counts to a day after the window, the
-      namespace-day totals included, and counts no day before the org's ledger retention
-      allows, which its `compute_from` names. N-1 leaves out the marked rows alone, and
-      none in the namespace-day totals, and counts from the query log's first day. A call
-      sent under the same request id as such a call, in any namespace, is left out with
-      it, since its statements carry the same tag. N-1 writes no such entry, so N counts
-      the compute of a held request N-1 served, as N-1 does, until the window passes it;
-      and N-1 reads no entry, so a summary N-1 answers counts the compute of a held
-      request N served, of a call sent under a marked call's id, and of marked calls in
-      the namespace-day totals. A viewer's compute figure can differ by the build that
-      answers while both serve. An org admin's figure is the same on both builds. A
-      rollback needs no step: the entry stays on the rows N wrote and N-1 ignores it.
+      org on a token it uses itself, N's `cost.summary` compute read joins no statement
+      to a row that is marked or carries that key, the namespace-day totals included.
+      N-1 leaves out the marked rows alone, and none in the namespace-day totals. N-1
+      writes no such entry and no call tag, so N counts no compute for a call N-1
+      served, held or not, for any caller (the call-tag rule below); and N-1 reads no
+      entry and joins by request id, so a summary N-1 answers counts the compute of a
+      held request N served, with every call sent under its request id, and of marked
+      calls in the namespace-day totals. A compute figure, a viewer's or an org admin's,
+      can differ by the build that answers while both serve. A rollback needs no step:
+      the entry stays on the rows N wrote and N-1 ignores it.
       `tests/unit/test_usage_measures.py`, `tests/unit/test_cost_summary_measures.py`,
       `tests/unit/test_request_ch_cost.py`, `tests/unit/test_server_timing.py` and
       `tests/unit/test_marked_request_event_writer.py` check N's side; the mixed-version
@@ -30501,30 +30497,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_blacklist_sweep.py` and `tests/unit/test_pg_authority.py` check N's
       side; the mixed-version gate does not check this rule.
 
-1164. **A held request's ledger row says it held its store parts back, and
-      `cost.summary` counts the compute of held and marked calls for an org admin
-      alone** (no migration, no wire field; one `args` entry more on a row): N writes
-      `store_parts_withheld = "true"` in the `args` of the row of a request that holds
-      its store parts back (`request_work.withhold_store_parts`), payload-free or marked
-      as well, even when it ran no statement; a `cost.summary` that reads compute is
-      such a request on N and not on N-1, whose summary still shows its store figures
-      and counts in a viewer's compute. For a caller who is no org admin of the
-      org on a token it uses itself, N's `cost.summary` compute read joins no statement
-      to a row that is marked or carries that key, the namespace-day totals included.
-      N-1 leaves out the marked rows alone, and none in the namespace-day totals. N-1
-      writes no such entry and no call tag, so N counts no compute for a call N-1
-      served, held or not, for any caller (the call-tag rule below); and N-1 reads no
-      entry and joins by request id, so a summary N-1 answers counts the compute of a
-      held request N served, with every call sent under its request id, and of marked
-      calls in the namespace-day totals. A compute figure, a viewer's or an org admin's,
-      can differ by the build that answers while both serve. A rollback needs no step:
-      the entry stays on the rows N wrote and N-1 ignores it.
-      `tests/unit/test_usage_measures.py`, `tests/unit/test_cost_summary_measures.py`,
-      `tests/unit/test_request_ch_cost.py`, `tests/unit/test_server_timing.py` and
-      `tests/unit/test_marked_request_event_writer.py` check N's side; the mixed-version
-      gate does not check this rule.
-
-1165. **`cost.summary` joins a call's compute by the call tag the server minted for it**
+1164. **`cost.summary` joins a call's compute by the call tag the server minted for it**
       (migration 542: `call_tag` on `loom.agent_events` and
       `loom.agent_events_private`, a `UUID` that reads the zero UUID where no tag was
       written; no wire field): N mints a call tag of 128 random bits for each call and
