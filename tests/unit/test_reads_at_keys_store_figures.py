@@ -78,6 +78,7 @@ from server.memory.app import (
     move,
     past_time_records,
     pr_block,
+    record_scope,
     working_memory,
 )
 from server.memory.app import past_time as past_time_app
@@ -170,6 +171,13 @@ async def _history_audience_cost(ch: RecordingCH) -> Any:
     """memory.record.history for an audience: the versions of the record it left out."""
     label = await label_scope.scope(ORG, [NS])
     return await record_query.history_audience_cost(ORG, MID, label, ch=ch)
+
+
+async def _active_record_tally(ch: RecordingCH) -> Any:
+    """The count of the namespace's records under the scope `records_scope` takes, which
+    holds the figures back before the count's statement."""
+    label = await record_scope.records_scope(ORG, NS)
+    return await record_query.active_record_tally(ORG, NS, label, ch=ch)
 
 
 async def _departed_states(ch: RecordingCH) -> Any:
@@ -277,7 +285,7 @@ SERVED: dict[str, Read] = {
         ORG, NS, RECORD_SCHEMA, [MID], ch=ch
     ),
     "record_query history_audience_cost": _history_audience_cost,
-    "record_query active_record_tally": lambda ch: record_query.active_record_tally(ORG, NS, ch=ch),
+    "record_query active_record_tally": _active_record_tally,
     "memory.record records by id": lambda ch: records_app._records_by_ids(
         ORG, NS, [MID], schema_name=RECORD_SCHEMA, memory_keys=["k"]
     ),

@@ -32,7 +32,7 @@ import time
 from contextlib import nullcontext
 from typing import Any
 
-from server.core import label_scope, pg, request_work
+from server.core import label_scope
 from server.core.ch import (
     caller_shaped,
     decision_reads,
@@ -59,6 +59,7 @@ from server.memory.api.models_records import (
 )
 from server.memory.app import past_time
 from server.memory.app.past_time import Fence, HistoryStart
+from server.memory.app.record_scope import records_scope
 from server.memory.domain.decision_people import served_record
 from server.memory.domain.provenance import fenced_class
 from server.memory.store.record_query import (
@@ -71,27 +72,6 @@ from server.memory.store.record_query import (
 )
 from server.memory.store.rows import version_time
 from server.settings import settings
-
-
-async def records_scope(org: str, namespace: str) -> label_scope.LabelScope:
-    """The request's label scope of `namespace` for a statement over its records that, while
-    the scope leaves out a removal of the namespace, judges each record by its writer's
-    memory row (`record_query.judges_writers`): memory.record.query's page statement, now,
-    for an audience and at a past time, with the history start after it, and the count of
-    the namespace's records. The request's store figures are held back by the scope first
-    (`request_work.withhold_store_parts_under`): the statement prunes by the names and
-    judges each record after the merge, whatever it finds. Under the Postgres authority
-    ClickHouse's copy of a writer's row trails its commit, so a scope that judges writers
-    then waits at the namespace's delivery barrier for memory rows, or answers 503
-    PROJECTION_BEHIND: a writer's row whose removal ClickHouse lacks would leave its
-    record counted."""
-    label = await label_scope.scope(org, [namespace])
-    await request_work.withhold_store_parts_under(org, label)
-    if pg.enabled() and judges_writers(label, namespace):
-        from server.memory.app.search import pg_validation
-
-        await pg_validation.admit_review_rows(org, [namespace])
-    return label
 
 
 def _withheld(row: dict[str, Any], fence: Fence, heads: dict[str, bool]) -> bool:

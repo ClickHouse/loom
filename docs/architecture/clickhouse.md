@@ -3448,7 +3448,12 @@ column outside the sort key (`status_skip`, `type_skip`) reads back every granul
 key range meets one the indexes kept (`use_skip_indexes_if_final_exact_mode`), which in a
 namespace of many sessions is nearly all of them, so the key's index narrows such a read
 little. The review queue's page statement, which ignores `memory_key_ngram`, keeps
-`memory_key_bloom`: its pass over 75,000 keys costs about 10 ms at most.
+`memory_key_bloom`: its pass over 75,000 keys costs about 10 ms at most. The statements
+that judge records by their writers' memory rows (`record_query.writers_hidden_and`)
+ignore both: up to 1,000 writers the primary index prunes their read to the writers' rows,
+and past that no index takes the set, so either index would only read its files over the
+namespace's range. Past it they read the namespace's key column, and the other columns only
+where a writer's key is.
 
 ### The word split
 

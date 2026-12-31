@@ -448,21 +448,26 @@ def _build_record_query_at(
     return label_scope.fill(sql, label, params), params
 
 
-# The most elements of a set a statement that judges the writers' rows hands the primary
-# index, as `sql.INDEX_SET_CAP` caps a key set, but lower. The setting caps each set of the
-# statement alike: the writer keys of the judged records, one a record (50 agents with 20
-# keys each make 1,000), the writers' rows among them that carry a removal, and the ids of
-# the records those rows wrote. Under FINAL each writer key's rows in `loom.memory`
-# (granularity 128) are a range of their own, and over 10,000,000 rows of a namespace,
-# 1,000 keys pruned read faster than all the rows, 2,000 took more CPU and 5,000 five
-# times the CPU. A set past the cap still filters, over the rows unpruned.
+# The most elements of a set a statement that judges the writers' rows hands an index, as
+# `sql.INDEX_SET_CAP` caps a key set, but lower. The setting caps each set of the statement
+# alike: the writers' sort keys of the judged records, one a record, their keys alone, the
+# writers' rows among them that carry a removal, and the ids of the records those rows
+# wrote. Under FINAL each writer's rows in `loom.memory` (granularity 128) are a range of
+# their own: over 5,000,000 memory rows of a namespace, 1,001 writers pruned read 148,000
+# rows in the CPU that reading every row by the keys alone takes (`writers_hidden_and`),
+# and 5,000 writers took nine times the CPU. A set past the cap still filters, over the rows
+# unpruned.
 # not a setting: follows the cost of ClickHouse's ranges under FINAL, not a deployment's load
 _WRITER_INDEX_MAX_KEYS = 1_000
 # The settings of a statement that judges the writers' rows (`writers_hidden_and`): a
-# decision statement's consistency, as `label_heads_by_identity_keys` reads those rows, and
-# each set the statement hands the primary index kept from it past `_WRITER_INDEX_MAX_KEYS`.
+# decision statement's consistency, as `label_heads_by_identity_keys` reads those rows; each
+# set the statement hands an index kept from it past `_WRITER_INDEX_MAX_KEYS`; and the two
+# skip indexes on `loom.memory`'s key left unread. Within the cap the primary index prunes
+# the read to the writers' rows, and those indexes would read their files over the
+# namespace's range to drop nothing more; past it no index takes the keys.
 _WRITER_SETTINGS = (
-    f"\n{_SEQUENTIAL}, use_index_for_in_with_subqueries_max_values = {_WRITER_INDEX_MAX_KEYS}"
+    f"\n{_SEQUENTIAL}, use_index_for_in_with_subqueries_max_values = {_WRITER_INDEX_MAX_KEYS}, "
+    "ignore_data_skipping_indices = 'memory_key_bloom,memory_key_ngram'"
 )
 
 
@@ -492,8 +497,12 @@ def writers_hidden_and(
     none of its shadows, where each writer's row at the key is, keeping each row in that
     set whose newest version, deleted or not, carries a removal the request does not hold
     (`label_scope.removals_and`); and reads the judged records again for the ids of those
-    the kept rows wrote. So it reads the namespace's memory rows at most, and every set it
-    builds is bound by the namespace's judged records. Each value is bound in `params`,
+    the kept rows wrote. The read of `loom.memory` is narrowed twice: by the writers' sort
+    keys, by which the primary index prunes it to their rows while the set holds at most
+    `_WRITER_INDEX_MAX_KEYS`, and by their keys alone, a test of one column that ClickHouse
+    makes first, so past the cap it reads the namespace's key column and the other columns
+    only where a key matches. So it reads the namespace's memory rows at most, and every
+    set it builds is bound by the namespace's judged records. Each value is bound in `params`,
     and the term is rendered whole; '' while `label` leaves out no removal of the namespace
     (`judges_writers`). A statement that takes the term is a decision statement and sends
     `_WRITER_SETTINGS`."""
@@ -518,6 +527,8 @@ def writers_hidden_and(
           AND (namespace, agent, user_id, session_id, memory_key) IN (
             SELECT w.namespace, w.identity_agent, w.user_id, w.session_id, w.memory_key
             FROM loom.memory_records AS w FINAL WHERE {written})
+          AND memory_key IN (
+            SELECT w.memory_key FROM loom.memory_records AS w FINAL WHERE {written})
           AND NOT (1{removals})))"""
     # The places left are the record tables', which name no writer column.
     return label_scope.fill(term, label, params, table="loom.memory_records")
@@ -540,8 +551,8 @@ async def record_history_start(
     (`writers_hidden_and`), as the read drops that record: the statement then judges those
     rows as `hidden_records` does, as a decision statement at sequential consistency, by
     the copy of them ClickHouse holds. Under the Postgres authority that copy trails the
-    rows' commits, so a caller first waits until ClickHouse holds every memory row the
-    namespace committed (`past_time_records.records_scope`). Then no version the request
+    rows' commits, so a caller first passes the namespace's delivery barrier for memory
+    rows (`record_scope.records_scope`). Then no version the request
     may not read says where the history it is served starts. It reads the namespace's whole
     range of the history, so a caller reads it only when its answer is needed.
     `fenced_users` are the users an erasure's fence holds, lowercased: their records are
@@ -699,21 +710,18 @@ async def history_audience_cost(
 
 
 async def active_record_tally(
-    org: str, namespace: str, *, ch: _CHClient | None = None
+    org: str, namespace: str, label: label_scope.LabelScope, *, ch: _CHClient | None = None
 ) -> tuple[int, datetime | None]:
-    """Active records of the namespace under the request's label scope (a rewritten
-    record's earlier version is a `superseded` row), and the newest write among them,
-    those a read drops by their writer's memory row left out (`writers_hidden_and`), as
-    the reads leave them out. The count reads the namespace's records by its names and
+    """Active records of the namespace under `label`, the request's label scope of it (a
+    rewritten record's earlier version is a `superseded` row), and the newest write among
+    them, those a read drops by their writer's memory row left out (`writers_hidden_and`),
+    as the reads leave them out. The count reads the namespace's records by its names and
     applies the condition after the merge, so the rows and bytes it reads grow with a
-    record the scope leaves out: it holds the request's store figures back by that scope
-    before its statement (`request_work.withhold_store_parts_under`). Under the Postgres
-    authority a caller first waits until ClickHouse holds the writers' rows
-    (`past_time_records.records_scope`)."""
+    record the scope leaves out: the caller takes `label` from `records_scope`, which
+    holds the request's store figures back by it and, under the Postgres authority, passes
+    the barrier for the writers' rows, before this statement."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org}
-    label = await label_scope.scope(org, [namespace])
-    await request_work.withhold_store_parts_under(org, label)
     names = label_scope.namespaces_sql(label, params)
     hidden = writers_hidden_and(label, namespace, params)
     sql = (

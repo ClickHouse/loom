@@ -278,6 +278,37 @@ async def _record_writers(ch: RecordingCH, c: dict[str, Any]) -> None:
 _RECORD_ID = "00000000-0000-4000-8000-000000000002"
 
 
+async def _record_pages(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """memory.record.query's page statement, now, for an audience, at a record time and
+    about a world time, each with no predicate and with a filter and a predicate, then the
+    count of the namespace's records. Under a scope that leaves rows out each leaves out
+    the records only their writers' memory rows hide (`record_query.writers_hidden_and`):
+    the term binds the alias `r` again in its subqueries, inside the predicates' JOIN,
+    GROUP BY and HAVING now and beside the field rows' pass at a past time."""
+    from server.auth import reach
+    from server.core.past_time import Instants
+    from server.memory.api.models_records import MemoryRecordQueryInput, RecordPredicate
+    from server.memory.app import past_time_records, records
+
+    plain = MemoryRecordQueryInput(org=ORG, namespace=NS, schema_name="vendor")
+    filtered = plain.model_copy(
+        update={
+            "filters": {"a": "x"},
+            "predicates": [RecordPredicate(field="n", op="gt", number=1)],
+        }
+    )
+    group = reach.Audience("group", name="g", sent="group:g")
+    record_ns = 1_700_000_000_000_000_000
+    for query in (plain, filtered):
+        await records.handle_memory_record_query(query)
+        with reach.bound(reach.Reach(org=ORG, audience=group), metered=False):
+            await records.handle_memory_record_query(query)
+        await past_time_records.query_at(query, Instants("record", record_ns))
+        world = datetime(2026, 1, 1, tzinfo=UTC)
+        await past_time_records.query_at(query, Instants("world", record_ns, world=world))
+    await records.record_tally(ORG, NS)
+
+
 async def _record_audience(ch: RecordingCH, c: dict[str, Any]) -> None:
     """memory.record.query, with no predicate and with one, and memory.record.history for
     an audience that narrows the read, under a scope whose shadow holds a set the audience
@@ -448,6 +479,14 @@ def cases() -> list[Case]:
             _under_forms(_record_writers),
             {"label": FORMS},
             _RECORD_WRITERS,
+        )
+    )
+    out.append(
+        Case(
+            "label.record_pages",
+            "server.memory.store.record_query",
+            _under_forms(_record_pages),
+            {"label": FORMS},
         )
     )
     out.append(Case("label.requested", "server.memory.store.reads", _requested, {}, _REQUEST_ROWS))

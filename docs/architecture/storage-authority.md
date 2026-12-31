@@ -1715,11 +1715,14 @@ confirming replica markers. Releasing a delivery makes it due for publication. A
 delivery published during the wait can leave a marker that the queue must confirm. A
 `memory.record.query`, now, for an audience or at a past time, and the count of a
 namespace's records (`namespace.inventory`, the counts of a `grants.create` to `public`
-and those of a label change that sets `working_for`) wait at the same barrier, and refuse
-the same way, before their first statement when the label scope leaves out a removal of
-the namespace: the page statement, where the record history starts and the count leave
-out each record whose writer's memory row the scope leaves out, judged by ClickHouse's copy
-of that row.
+and those of a label change that sets `working_for`) reach the same barrier before their
+first statement when the label scope leaves out a removal of the namespace: the page
+statement, where the record history starts and the count leave out each record whose
+writer's memory row the scope leaves out, judged by ClickHouse's copy of that row. The
+scope decides whether the request reaches the barrier, and the deliveries the namespace
+owes decide whether it waits there: with none owed it reads at once, and it answers 503
+`PROJECTION_BEHIND` while one is parked, or when one is still unpublished after
+`LOOM_PG_PROJECTION_WAIT_MS`.
 The graph's fences project a write's edges and facts only while the row holds its
 value (`graph_holders`):
 

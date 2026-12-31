@@ -78,8 +78,9 @@ async def admit_review_rows(
     """Wait for committed memory rows and return whether the read needs sequential reads,
     refusing while a delivery owing one is parked: for a read whose answer turns on a row
     ClickHouse lacks. A missing proposal or duplicate could otherwise look like an empty
-    queue, and a writer's row that took a removal could leave a past-time record query's
-    history start counting a record the reader may not read.
+    queue, and a writer's memory row that took a removal could leave a record the reader
+    may not read in a record query's page, its `truncated` or history start, or in the
+    count of a namespace's records (`record_scope.records_scope`).
     """
     listing = await unconfirmed.listing()
     owed = pg_memory.MEMORY_ROW

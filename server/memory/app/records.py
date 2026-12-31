@@ -59,8 +59,9 @@ from server.memory.api.models_records import (
 )
 from server.memory.app import labels, record_publish
 from server.memory.app.decisions import parse_record_json
-from server.memory.app.past_time_records import query_at, records_scope
+from server.memory.app.past_time_records import query_at
 from server.memory.app.read_coverage import present_read_coverage
+from server.memory.app.record_scope import records_scope
 from server.memory.domain import decision_schema, record_constraints
 from server.memory.domain.decision_people import served_conflicts, served_record
 from server.memory.domain.labels import LabelSet, Pair, column, labelled, row_label
@@ -2354,8 +2355,7 @@ async def record_tally(org: str, namespace: str) -> tuple[int, datetime | None]:
     """How many active records the namespace holds under the request's label scope, and
     the newest write, those the reads drop by their writer's memory row left out, under
     Postgres once ClickHouse holds those rows (`records_scope`)."""
-    await records_scope(org, namespace)
-    return await active_record_tally(org, namespace)
+    return await active_record_tally(org, namespace, await records_scope(org, namespace))
 
 
 async def shared_record_count(org: str, namespace: str) -> int:

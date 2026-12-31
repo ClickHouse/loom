@@ -270,7 +270,7 @@ leave it out for a reader that row hides: they check the head's writer's row too
 (`pg_records.heads_by_ids`, `pg_records.hidden_heads`). The page statement of
 `memory.record.query` and the count of a namespace's records leave it out by ClickHouse's
 copy of that row (`record_query.writers_hidden_and`), read once the namespace's delivery
-barrier holds every memory row it committed (`past_time_records.records_scope`), so neither
+barrier holds every memory row it committed (`record_scope.records_scope`), so neither
 the page's `truncated` nor the count takes it. The other reads of the projection (the
 search's records leg, the other counts, the history of a record no head holds) judge such a
 version by the label it carries, and the decision reads of the history that take no
@@ -1252,7 +1252,7 @@ finds; under any other scope it reads nothing. Under such a scope `memory.record
 page statement leaves out each record that only its writer's memory row hides
 (`record_query.writers_hidden_and`), so the rows it reads grow with such a record: the op
 holds the figures back by the request's scope before the page statement, now, for an
-audience and at a past time (`past_time_records.records_scope`), whatever it finds. Its
+audience and at a past time (`record_scope.records_scope`), whatever it finds. Its
 `truncated` compares the rows the page statement found with the limit, so it counts only
 records the read may serve, except at a past time a record the head check drops because the
 scope leaves its current row out (`past_time_records._withheld`). The count of a
@@ -1260,15 +1260,16 @@ namespace's active records (`record_query.active_record_tally`, which `namespace
 the counts of a `grants.create` to `public` and those of a label change that sets
 `working_for` read through `records.record_tally`) reads the namespace's records by its
 names, leaves out a record that only its writer's memory row hides as the page statement
-does, and applies the condition after the merge, so it holds them back by the scope before
-its statement. The namespaces a decision part's bare key is hinted in are found by an
-org-wide lookup (`records.namespaces_holding`) that holds nothing back: its statement
-counts, and the rows and bytes it reads grow with the active decision records at the key
-that the caller's labels admit in namespaces the caller does not read. By the same sort as
-above, a read under the plain filter at a key in a granule at the edge of its namespace's
-rows reads the rows there of a neighbouring namespace (`team-eu` beside `team`), which the
-caller may not reach. In an org that may hold a labelled row the org check holds the read's
-figures back anyway; in an org that holds none, nothing holds them back for those rows.
+does, and applies the condition after the merge, so `records.record_tally` holds them back
+by the scope it passes the count before its statement. The namespaces a decision part's
+bare key is hinted in are found by an org-wide lookup (`records.namespaces_holding`) that
+holds nothing back: its statement counts, and the rows and bytes it reads grow with the
+active decision records at the key that the caller's labels admit in namespaces the caller
+does not read. By the same sort as above, a read under the plain filter at a key in a
+granule at the edge of its namespace's rows reads the rows there of a neighbouring
+namespace (`team-eu` beside `team`), which the caller may not reach. In an org that may
+hold a labelled row the org check holds the read's figures back anyway; in an org that
+holds none, nothing holds them back for those rows.
 
 The scans of `memory.list`, of the counts of a namespace's rows and of `memory.search`,
 which have no key or id to find, read by the names alone too: the label condition sits in

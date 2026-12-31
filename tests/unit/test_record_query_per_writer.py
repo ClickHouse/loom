@@ -37,12 +37,13 @@ from server.memory.api.models_records import (
     MemoryRecordQueryInput,
     MemoryRecordWriteInput,
     RecordFieldInput,
+    RecordPredicate,
 )
 from server.memory.app import past_time, past_time_records
 from server.memory.app import records as h
 from server.memory.store import record_query, records
 from server.settings import settings
-from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, RecordedCH, ddl, view
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, RecordedCH, ddl, rows_read, view
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
@@ -236,11 +237,15 @@ _BY = {_A: ("agent-a", 0), _B: ("agent-b", 1)}
 
 
 def _setup(
-    records: dict[str, tuple[str, ...]], writers: dict[str, tuple[str, ...]] | None = None
+    records: dict[str, tuple[str, ...]],
+    writers: dict[str, tuple[str, ...]] | None = None,
+    *,
+    named: str | None = None,
 ) -> list[str]:
     """The record tables holding each of `records` (agent-a's `_A`, agent-b's `_B`) with
     the removals it carries: those of its writer's memory row when it was written. With
-    `writers`, `loom.memory` holds each agent's row at the key now, with its removals."""
+    `writers`, `loom.memory` holds each agent's row at the key now, with its removals.
+    With `named`, each record's field row `name` holds that value."""
     memory = [
         f"INSERT INTO loom.memory ({', '.join(row)}) "
         f"SELECT * FROM format(JSONEachRow, $${json.dumps(row)}$$)"
@@ -264,6 +269,19 @@ def _setup(
         f"INSERT INTO loom.memory_record_versions ({_RECORDS}) VALUES {values}",
         f"INSERT INTO loom.memory_records ({_RECORDS}) VALUES {values}",
         *memory,
+        *(
+            [
+                "INSERT INTO loom.memory_record_fields (org, namespace, schema_name, record_id,"
+                " field_name, field_type, value_string, version) VALUES "
+                + ", ".join(
+                    f"('{ORG}', '{NS}', '{SCHEMA}', '{rid}', 'name', 'string', '{named}',"
+                    f" {_STAMPS[_BY[rid][1]]})"
+                    for rid in records
+                )
+            ]
+            if named is not None
+            else []
+        ),
     ]
 
 
@@ -462,7 +480,10 @@ async def test_the_history_start_reads_the_writers_rows_of_its_namespace_alone()
         writers_read = sql.split("FROM loom.memory FINAL", 1)[1].split(" AND (", 1)[0]
         bound = re.findall(r"\bnamespace IN \{(\w+):Array\(String\)\}", writers_read)
         assert [params[name] for name in bound] == [[NS]]
-        assert sql.endswith("use_index_for_in_with_subqueries_max_values = 1000")
+        assert sql.endswith(
+            "use_index_for_in_with_subqueries_max_values = 1000, "
+            "ignore_data_skipping_indices = 'memory_key_bloom,memory_key_ngram'"
+        )
 
 
 async def test_the_history_start_judges_the_writers_rows_as_the_barrier_does() -> None:
@@ -511,11 +532,12 @@ def _reading(monkeypatch: pytest.MonkeyPatch, ch: Any, scope: LabelScope) -> Non
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
 
 
-async def _page(path: str, limit: int = 1) -> tuple[list[str], bool]:
+async def _page(path: str, limit: int = 1, **asked: Any) -> tuple[list[str], bool]:
     """The ids memory.record.query serves of the requirement schema along `path`, `limit`
-    a page, and whether it says records are left past the page (`truncated`)."""
+    a page, with any `filters` and `predicates` in `asked`, and whether it says records
+    are left past the page (`truncated`)."""
     query = MemoryRecordQueryInput(
-        org=ORG, namespace=NS, schema_name=SCHEMA, limit=limit, **_PATHS[path]
+        org=ORG, namespace=NS, schema_name=SCHEMA, limit=limit, **_PATHS[path], **asked
     )
     with mock.patch.object(reach, "narrowed", lambda: path == "for an audience"):
         out = await h.handle_memory_record_query(query)
@@ -543,6 +565,88 @@ async def test_a_page_counts_no_record_its_writers_row_hides(
     assert seen["beside"] == seen["without"] == (([_A], False), ([_A], False))
     _reading(monkeypatch, RecordedCH(*_setup({_A: (), _B: ()}, writers)), PLAIN)
     assert await _page(path) == ([_B], True)
+
+
+# A filter and a predicate a record whose field row `name` holds "x" passes.
+_PASSED: dict[str, Any] = {
+    "filters": {"name": "x"},
+    "predicates": [RecordPredicate(field="name", op="ne", string="y")],
+}
+# Where each path's page statement tests the field rows: joined, grouped and tested in
+# `HAVING` (`_matching_records`), or in a pass over them (`_FIELDS_PASS`).
+_FIELD_FORM = {
+    "now": "LEFT JOIN loom.memory_record_fields AS f FINAL",
+    "for an audience": "LEFT JOIN loom.memory_record_fields AS f FINAL",
+    "at a record time": "SELECT f.record_id FROM loom.memory_record_fields AS f FINAL",
+    "about a world time": "SELECT f.record_id FROM loom.memory_record_fields AS f FINAL",
+}
+
+
+@pytest.mark.parametrize("path", sorted(_PATHS))
+async def test_a_filtered_page_counts_no_record_its_writers_row_hides(
+    monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    """The page of `test_a_page_counts_no_record_its_writers_row_hides` asked with a filter
+    and a predicate both records pass, on clickhouse-local. Now and for an audience the
+    page statement takes the writer term beside its join of the field rows, grouped, with
+    the predicates in `HAVING`; at a past time beside the pass over the field rows, where
+    the source's alias `r` is bound again in the term's subqueries. Each answers as the
+    page without a predicate does, and a filter neither record passes answers an empty
+    page that says no record is left. Fails when the term does not run in either form, or
+    reads the outer `r` in its subqueries: agent-b's record then takes the page's place."""
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    writers = {"agent-a": (), "agent-b": (REMOVAL,)}
+    seen, pages = {}, []
+    for world, records_held in {"beside": {_A: (), _B: ()}, "without": {_A: ()}}.items():
+        ch = RecordedCH(*_setup(records_held, writers, named="x"))
+        _reading(monkeypatch, ch, LACKING)
+        seen[world] = (await _page(path, **_PASSED), await _page(path, limit=2, **_PASSED))
+        pages += [sql for sql, _, _ in ch.answers if _FIELD_FORM[path] in sql]
+    assert seen["beside"] == seen["without"] == (([_A], False), ([_A], False))
+    assert len(pages) == 4 and all("loom.memory FINAL" in sql for sql in pages)
+    assert await _page(path, filters={"name": "y"}) == ([], False)
+    _reading(monkeypatch, RecordedCH(*_setup({_A: (), _B: ()}, writers, named="x")), PLAIN)
+    assert await _page(path, **_PASSED) == ([_B], True)
+
+
+# Another schema's records beside the requirement's, each by a writer of its own, and
+# memory rows of other writers, all of the namespace.
+_OTHER_RECORDS, _OTHER_ROWS = 2_000, 20_000
+_BESIDE = [
+    f"INSERT INTO loom.memory_records ({_RECORDS}) SELECT generateUUIDv4(number), '{ORG}',"
+    f" '{NS}', toUUID('22222222-2222-2222-2222-222222222222'), 'vendor',"
+    " concat('v:', toString(number)), concat('w-', toString(number)), '-', '-', '{}',"
+    f" 'active', '2026-01-01 00:00:00', '2026-01-01 00:00:00', 1, [] FROM numbers({_OTHER_RECORDS})",
+    "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
+    f" memory_type, value, version, reach_removed) SELECT '{ORG}', '{NS}',"
+    f" concat('w-', toString(number)), '-', '-', concat('v:', toString(number)), 'vendor',"
+    f" 'x', 1, [] FROM numbers({_OTHER_ROWS})",
+    "OPTIMIZE TABLE loom.memory_records FINAL",
+    "OPTIMIZE TABLE loom.memory FINAL",
+]
+
+
+async def test_a_page_judges_the_writers_of_its_schemas_records_alone(tmp_path: Path) -> None:
+    """The page statement judges only its schema's records by their writers' rows
+    (`writers_hidden_and` with `of_schema`): beside another schema's 2,000 records and
+    20,000 memory rows of the namespace, it serves the same page, and the rows it reads
+    grow by less than the namespace's memory rows, since its set of writers holds the two
+    of its own records and the primary index prunes the read of `loom.memory` by it. Fails
+    when the term judges every record of the namespace: the set then holds 2,002 writers,
+    past `_WRITER_INDEX_MAX_KEYS`, and the read takes every memory row of the namespace."""
+    asked = MemoryRecordQueryInput(org=ORG, namespace=NS, schema_name=SCHEMA, limit=1)
+    sql, params = record_query._build_record_query(asked, LACKING)
+    writers = {"agent-a": (), "agent-b": (REMOVAL,)}
+    answers, read = {}, {}
+    for world, beside in {"alone": [], "beside": _BESIDE}.items():
+        answers[world], read[world] = rows_read(
+            sql,
+            params,
+            path=tmp_path / world,
+            setup=[*_setup({_A: (), _B: ()}, writers), *beside],
+        )
+    assert answers["alone"] == answers["beside"] == [{"record_id": _A, "memory_key": KEY}]
+    assert read["beside"] - read["alone"] < _OTHER_ROWS, read
 
 
 async def test_the_records_count_leaves_out_a_record_its_writers_row_hides(

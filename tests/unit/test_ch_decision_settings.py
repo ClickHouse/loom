@@ -3312,13 +3312,7 @@ async def _record_page_at(client: _SettingsRecorder) -> None:
 
 async def _record_tally(client: _SettingsRecorder) -> None:
     """The count of a namespace's active records, which leaves those records out too."""
-
-    async def removed(org: str, targets: tuple[str, ...] | None) -> LabelScope:
-        return dataclasses.replace(_REMOVED, targets=targets)
-
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(label_scope, "_loader", removed)
-        await record_query.active_record_tally("acme", "team", ch=client)  # type: ignore[arg-type]
+    await record_query.active_record_tally("acme", "team", _REMOVED, ch=client)  # type: ignore[arg-type]
 
 
 async def _accountable_reread(client: _SettingsRecorder) -> None:

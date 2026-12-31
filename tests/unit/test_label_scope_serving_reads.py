@@ -120,7 +120,7 @@ async def test_the_namespace_counts_take_its_readable_shadow_and_test_the_remova
 
     monkeypatch.setattr(label_scope, "_loader", load)
     ch = RecordingCH(strict=False)
-    await record_query.active_record_tally(ORG, NS, ch=ch)
+    await record_query.active_record_tally(ORG, NS, await label_scope.scope(ORG, [NS]), ch=ch)
     await memory_reads.live_row_counts_by_writer(ORG, NS, not_by=["process:sa:x"], ch=ch)
     await documents.current_document_counts_by_writer(ORG, NS, not_by=["process:sa:x"], ch=ch)
     assert len(ch.calls) == 3
