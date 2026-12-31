@@ -2350,6 +2350,37 @@ async def shared_scope(org: str, targets: Iterable[str]) -> LabelScope:
     return scope
 
 
+async def each_scope_apart(org: str, targets: Iterable[str]) -> dict[str, LabelScope]:
+    """The request's scope over each of `targets` alone (`label_scope.scope`), for a check
+    that keeps the rows each one admits and serves none of them, which rows the caller may
+    not read can bring into the request: the documents that declare the replaces edges
+    naming a write's documents (`link_targets.replacing`). The builds run in one
+    `judged_apart` block, so what they and their takes note stays there, a read of a
+    mirror their item checks make included. A target whose build raised
+    `LabelStateUnavailable`, heard a check it could not verify
+    (`fail_closed.noting_unverified`) or left label state unread (`shadows_unread`) has
+    no scope here, so its rows count as hidden, and the request is marked unverified once
+    the builds end, as it fails closed. That mark, and the time a cold build spends on
+    its label state and item checks, can depend on a target only a row the caller may not
+    read brought in. A request with no principal reads each target's plain filter."""
+    scopes: dict[str, LabelScope] = {}
+    unverified = False
+    with judged_apart():
+        for target in sorted(set(targets)):
+            try:
+                scope, heard = await fail_closed.noting_unverified(label_scope.scope(org, [target]))
+            except LabelStateUnavailable:
+                unverified = True
+                continue
+            if heard or scope.shadows_unread:
+                unverified = True
+                continue
+            scopes[target] = scope
+    if unverified:
+        fail_closed.note_answered_unverified()
+    return scopes
+
+
 @asynccontextmanager
 async def citing(
     org: str, namespace: str, cited: Sequence[Mapping[str, Any]]

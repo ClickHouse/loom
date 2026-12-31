@@ -55,7 +55,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, get_args
 import pydantic
 
 from server.auth import authz, machines, reach
-from server.auth.context import current_auth
+from server.auth.context import caller_in, current_auth
 from server.auth.directory import ClassificationUnavailable
 from server.auth.personal_namespace import is_own_namespace
 from server.auth.reader_identity import check_persons, refused_persons
@@ -1683,8 +1683,8 @@ def _own_assignment(
 ) -> KnowledgeSourceAssignment | None:
     """The assignment's fields inspect answers to the subject that assigned the source,
     which wrote them; None for any other caller and with sign-in off."""
-    auth = current_auth()
-    if config is None or auth is None or subject_in(auth, src.org) != src.registrant_subject:
+    caller = caller_in(src.org)
+    if config is None or not caller or caller != src.registrant_subject:
         return None
     return KnowledgeSourceAssignment(
         ref=config.ref,

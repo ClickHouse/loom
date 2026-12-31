@@ -62,8 +62,10 @@ labels are judged after the read (in `stewardship.assign`, `stewardship.review`,
 `knowledge.query`, `knowledge.source.inspect` or `knowledge.source.locate`, among others),
 under a label scope that can leave a row there out, for a list, a count, a search, a
 namespace snapshot, or a report or pass that scans a namespace (`memory.inspect`,
-`memory.outline`, `namespace.audit`, `namespace.validate`, `memory.sweep_expired` and
-`memory.reindex`) under a label scope that can leave a row out, and, in an org that may hold
+`memory.outline`, `namespace.audit`, `namespace.validate`, `memory.sweep_expired`,
+`memory.reindex`, and an `insights.query` report over `memory`, `documents`,
+`memory_usage_totals` or `memory_record_conflicts`) under a label scope that can leave a
+row out, and, in an org that may hold
 a labelled row, for every such read and scan, a write's read of a key's head or versions or
 of the documents it cites, a change request's settling, a dictionary facet's read of live
 versions, a links read's head read and a native withhold's check of an address included, a
