@@ -230,6 +230,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         w.target_edges = True
         return not w.edges_short
 
+    async def no_labelled_asks(*_a: Any, **_kw: Any) -> list[Any]:
+        return []  # no change request asks: `_carry_ask_labels` has no label to record
+
     async def ready() -> bool:
         return True
 
@@ -323,6 +326,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(m.store, "insert_proposals", insert_proposals)
     monkeypatch.setattr(m.store, "copy_rows", copy_rows)
     monkeypatch.setattr(m.store, "copy_edges", copy_edges)
+    monkeypatch.setattr(m.change_requests, "labelled_asks", no_labelled_asks)
     monkeypatch.setattr(m.decision_purge, "purge_keys", purge_keys)
     monkeypatch.setattr(m.purge_store, "incarnations", ids_of)
     monkeypatch.setattr(m.purge_store, "record_ids", record_ids)

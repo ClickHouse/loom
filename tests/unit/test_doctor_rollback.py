@@ -231,25 +231,27 @@ def test_a_target_that_reads_an_asks_label_checks_nothing_more() -> None:
 
 
 @pytest.mark.parametrize("target", [CAPTURE_TURNS_MIGRATION, CHANGE_LABELS_MIGRATION - 1])
-def test_below_the_ask_label_release_a_labelled_ask_that_waits_fails(target: int) -> None:
+def test_below_the_ask_label_release_a_labelled_ask_fails(target: int) -> None:
     """A build that reads no ask's label would show the asked text to every reader of the
-    memory and accept it under the deciding person's label alone."""
+    memory and accept a waiting one under the deciding person's label alone. A decision
+    keeps its asks, so the line sends the operator to roll forward."""
     ch = FakeCH(bots=[_bot("x")], per_item=1, turns=True, capture_turns=True, change_asks=True)
     lines = _lines(target, ch)
     assert list(lines) == ["rollback_target", "rollback_change_request_labels"]
     grade, detail = lines["rollback_change_request_labels"]
     assert grade == FAIL and f"below migration {CHANGE_LABELS_MIGRATION}" in detail
+    assert detail.endswith("roll forward instead.") and "Reject" not in detail
     assert ch.sent == [doctor_rollback._LABELLED_ASKS]
     assert _lines(target, FakeCH())["rollback_change_request_labels"] == (
         PASS,
-        "no change that waits carries a label",
+        "no change request ask carries a label",
     )
     unread = _lines(target, FakeCH(broken="FROM loom.memory_change_requests"))
     grade, detail = unread["rollback_change_request_labels"]
     assert grade == FAIL and detail.startswith("could not read")
 
 
-def _ask(fingerprint: str, requester: str, **cols: Any) -> str:
+def _ask(fingerprint: str, requester: str, version: int = 1, **cols: Any) -> str:
     """One row of a change of one memory, by its columns besides the key."""
     names = ", ".join(cols)
     values = ", ".join(repr(v) if not isinstance(v, list) else str(v) for v in cols.values())
@@ -257,7 +259,7 @@ def _ask(fingerprint: str, requester: str, **cols: Any) -> str:
         "INSERT INTO loom.memory_change_requests (org, namespace, memory_id, fingerprint, "
         f"requester, action, asked_at, version, {names}) VALUES ('acme', 'eng', "
         f"'00000000-0000-0000-0000-000000000001', '{fingerprint * 64}', '{requester}', "
-        f"'text', '2026-01-02 00:00:00', 1, {values})"
+        f"'text', '2026-01-02 00:00:00', {version}, {values})"
     )
 
 
@@ -274,14 +276,14 @@ def _ask(fingerprint: str, requester: str, **cols: Any) -> str:
                 _ask("a", "r1", label_set_id=7),
                 _ask("a", "", state="rejected", decided_at="2026-01-03 00:00:00"),
             ],
-            False,
+            True,
         ),
         (
             [
                 _ask("a", "r1", label_set_id=7),
                 _ask("a", "", state="accepted", decided_at="2026-01-03 00:00:00"),
             ],
-            False,
+            True,
         ),
         (
             [
@@ -291,6 +293,7 @@ def _ask(fingerprint: str, requester: str, **cols: Any) -> str:
             True,
         ),
         ([_ask("a", "r1", label_recorded=1), _ask("b", "r1", label_set_id=7)], True),
+        ([_ask("a", "r1", label_set_id=7), _ask("a", "r1", 2, label_recorded=1)], False),
     ],
     ids=[
         "set",
@@ -301,13 +304,15 @@ def _ask(fingerprint: str, requester: str, **cols: Any) -> str:
         "accepted-since",
         "asked-again",
         "another-change",
+        "replaced-unlabelled",
     ],
 )
-def test_the_change_asks_read_finds_a_labelled_ask_of_a_change_that_waits(
+def test_the_change_asks_read_finds_a_labelled_ask_waiting_or_decided(
     rows: list[str], found: bool
 ) -> None:
-    """Fails when the read misses a change that waits with an ask whose label names a set
-    or a removal, or counts an unlabelled change or one a decision closed since."""
+    """Fails when the read misses a stored ask whose label names a set or a removal, the
+    ask of a decided change too, or counts an unlabelled change or an ask a newer version
+    without a label replaced."""
     out = clickhouse_local.run(
         [ddl("memory_change_requests"), *rows], doctor_rollback._LABELLED_ASKS, {}
     )

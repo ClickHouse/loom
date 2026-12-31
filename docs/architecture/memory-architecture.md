@@ -4343,15 +4343,21 @@ person's own call, writes the memory from it.
   [user correction](#user-corrections) does: a text that was deleted is refused, and no row
   lands after an erasure of the memory's user, the asker, either session or the namespace.
   A text for a `high` memory, or one that reads as a secret, is refused before that.
-- **What the asker read.** Each ask carries the label columns of `loom.memory`: the label
-  the asker's own revision of the memory would take (`write.revision_label`), whose set,
-  removals and items are stored first as a write's are, and `label_recorded`, 0 on an ask
-  stored by a build that records no label. A reader is served a change, its counts and its
-  history only when its label scope admits every ask's label as it admits a row of that
-  label in the memory's namespace (`change_requests._served`); a decision on any other
-  answers as one on a change nobody asked for, and each decision notes the asks' labels on
-  its audit rows. A label erasure judges an ask as such a row too
-  ([erasure](labels.md#erasure)).
+- **What the asker read.** Each ask carries the label of what its asker read in the label
+  columns of `loom.memory` (`input_namespaces`, `label_set_id`, `reach_removed`): the
+  label the asker's own revision of the memory would take (`write.revision_label`),
+  refused as that revision is (`write.revised_label`), whose set, removals and items are
+  stored first as a write's are, and `label_recorded`, 0 on an ask stored by a build that
+  records no label. A reader is served a change, its counts and its history only when its
+  label scope admits every ask's label as it admits a row of that label in the memory's
+  namespace (`change_requests._served`); a decision on any other answers as one on a
+  change nobody asked for, and each decision notes the asks' labels on its audit rows. The
+  list, the worklist, a decision and a request read asks the caller may not be served, so
+  their answers leave the store parts out of `Server-Timing`
+  (`request_work.withhold_store_parts`). A label erasure judges an ask as such a row too
+  ([erasure](labels.md#erasure)), and a decision move that copies an ask into the other
+  store of its collection records the ask's label there first
+  (`decision_moves._carry_ask_labels`).
 - **One row a session.** The key is the memory, the change (`fingerprint`: a hash of the
   action and the text with its spacing normalized) and the asker (`requester`: a hash of the
   actor and the session, run or request). Two agents that ask at once insert two rows, so no

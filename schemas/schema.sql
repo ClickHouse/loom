@@ -5942,7 +5942,6 @@ CREATE TABLE IF NOT EXISTS loom.memory_change_requests
     `input_namespaces` Array(String) DEFAULT [],
     `label_set_id` UInt64 DEFAULT 0,
     `reach_removed` Array(String) DEFAULT [],
-    `derived_from_run` String DEFAULT '',
     `label_recorded` UInt8 DEFAULT 0
 )
 ENGINE = ReplacingMergeTree(version)

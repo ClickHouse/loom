@@ -27,8 +27,9 @@ from typing import Any
 
 import pytest
 
-from server.core import instances, label_scope, request_work
-from server.core.errors import OverloadedError, ValidationError
+from server.auth import namespace_labels
+from server.core import instances, label_scope, naming, request_work
+from server.core.errors import LabelTooWideError, OverloadedError, ValidationError
 from server.erasure.store import predicates, steps_labels, steps_memory
 from server.erasure.store.census import _CENSUS
 from server.memory import store as mr
@@ -38,11 +39,15 @@ from server.memory.api.models_change_requests import (
     SuggestChangeInput,
 )
 from server.memory.app import change_requests as app
+from server.memory.app import decision_moves, labels, write
 from server.memory.domain import change_requests as domain
 from server.memory.domain.labels import LabelSet
+from server.memory.domain.protection import RefusedChange
 from server.memory.store import change_requests as change_store
+from server.memory.store import decision_moves as move_store
 from server.memory.store import reads as memory_reads
 from server.observability import invocation
+from server.transport.http import server_timing_header
 from tests.unit.claims_fake import memory_claims
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 from tests.unit.memory_store import MemoryStore, heads_from
@@ -74,13 +79,17 @@ ASKED_FP = domain.fingerprint("text", REWRITTEN)
 HELD = "Deploys freeze on Friday."
 # The label columns of a request, as loom.memory stores them, and the mark of a build
 # that recorded them.
-LABEL_COLUMNS = (
-    "input_namespaces",
-    "label_set_id",
-    "reach_removed",
-    "derived_from_run",
-    "label_recorded",
-)
+LABEL_COLUMNS = ("input_namespaces", "label_set_id", "reach_removed", "label_recorded")
+
+
+class CountedCH(KeptCH):
+    """A `KeptCH` whose reads count into the request's work bag as a server's statements
+    do (`request_work.note_ch_summary`): one statement each, a byte per row it answers."""
+
+    async def query_all(self, sql: str, params: Any = None, **kw: Any) -> list[Any]:
+        rows = await super().query_all(sql, params, **kw)
+        request_work.note_ch_summary({"read_rows": len(rows), "read_bytes": len(rows)})
+        return rows
 
 
 @pytest.fixture
@@ -88,7 +97,7 @@ def table(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, store: MemoryStore) -
     """`loom.memory_change_requests` on clickhouse-local, as every statement of the store
     reads and writes it, with no refusal or erasure holding a row back; the memories'
     heads read from the in-process loom.memory; every live build at this one."""
-    ch = KeptCH(tmp_path, ddl("memory_change_requests"))
+    ch = CountedCH(tmp_path, ddl("memory_change_requests"))
 
     @asynccontextmanager
     async def published(_ch: Any, _rows: Any, *, content: bool) -> AsyncIterator[None]:
@@ -200,7 +209,6 @@ async def test_an_accepted_change_carries_the_label_of_what_its_asker_read(
         "input_namespaces": [READ_S],
         "label_set_id": ASKED_SET,
         "reach_removed": [],
-        "derived_from_run": "",
         "label_recorded": 1,
     }
     assert recorded.labels[0].entries == (READ_S,)
@@ -331,6 +339,164 @@ async def test_a_labelled_change_waits_for_every_build_to_record_labels(
     assert len(await _rows(table, "requester")) == 1
 
 
+async def test_a_decision_on_a_hidden_change_sends_the_store_figures_of_one_on_none(
+    store: MemoryStore, table: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the answer to a decision on a change the caller is not served differs in
+    `Server-Timing` from one on a memory nobody asked to change: the statements that read
+    its asks count rows the caller is not told of. Both answer as for no change and leave
+    the store parts out, and so do the list, the worklist and a request."""
+    _scope(monkeypatch, reads_asked=True)
+    asked = await _pinned(store)
+    other = await _set("Builds run nightly.", key="builds", label=None)
+    store.versions[-1]["pinned"] = 1
+    (nobody,) = _live(store, "builds").values()
+    _bot_reads(monkeypatch, READ_S)
+    assert (await _suggest(asked)).recorded
+    _accepting(monkeypatch)
+    _scope(monkeypatch, reads_asked=False)
+    memory_claims(monkeypatch)
+    timings = []
+    for memory_id, version in ((asked, _version(store)), (other, int(nobody["version"]))):
+        with request_work.bind(request_work.RequestWork()):
+            said = await app.decide(_decision(memory_id, version))
+            assert (said.decided, said.state) == (False, "")
+            timings.append(server_timing_header(5, narrowed=False))
+    assert timings == ["app;dur=5", "app;dur=5"]
+    for listed in (
+        app.list_cards(ChangeRequestsInput(org=ORG, namespace=NS)),
+        app.waiting_for_worklist(ORG, NS, 10, None),  # type: ignore[arg-type]
+    ):
+        with request_work.bind(request_work.RequestWork()):
+            await listed
+            assert request_work.store_parts_withheld()
+    _bot_reads(monkeypatch, READ_S)
+    with request_work.bind(request_work.RequestWork()):
+        await _suggest(asked)
+        assert request_work.store_parts_withheld()
+
+
+async def test_a_request_on_a_kind_row_its_askers_label_would_store_apart_is_refused(
+    store: MemoryStore, table: KeptCH, recorded: Recorded, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a bot whose run read a row whose label set names `s` files a request on a
+    protected decision stored in its namespace itself: its own memory.update_by_id of the
+    decision is refused, since a decision's record is kept only beside a row of its
+    namespace, so the request is refused as that write is, 422 `label_too_wide` with limit
+    0 and cause `record`, with no request or label set stored. One whose run read nothing
+    labelled is filed."""
+    _scope(monkeypatch, reads_asked=True)
+    memory_id = await _set(HELD, key=OLD, label=None, memory_type="decision")
+    store.versions[-1]["pinned"] = 1
+    _bot_reads(monkeypatch, READ_S)
+    recorded.labels.clear()
+    with pytest.raises(LabelTooWideError) as refused:
+        await _suggest(memory_id)
+    detail = refused.value.to_detail()
+    assert (refused.value.status_code, detail["reason"], detail["cause"], detail["limit"]) == (
+        422,
+        "label_too_wide",
+        "record",
+        0,
+    )
+    assert refused.value.message == write.REVISION_KIND_LABEL_TEXT.format(names="s")
+    assert (await _rows(table, "requester"), recorded.labels) == ([], [])
+    _bot_reads(monkeypatch)
+    assert (await _suggest(memory_id)).recorded
+
+
+async def test_a_change_rejected_after_a_labelled_ask_is_new_to_a_reader_its_label_leaves_out(
+    store: MemoryStore, table: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a reader the asker's label leaves out learns that a person rejected the
+    change: the refusal's offer names the day (`rejected_on`) in place of the call that
+    asks for it, or memory.suggest_change answers the rejection and files nothing. To that
+    reader the change is one nobody asked for: the offer is the call, and the request is
+    filed. A reader the label admits is told the day, and its request is not filed."""
+    _scope(monkeypatch, reads_asked=True)
+    memory_id = await _pinned(store)
+    _bot_reads(monkeypatch, READ_S)
+    assert (await _suggest(memory_id)).recorded
+    _accepting(monkeypatch)
+    memory_claims(monkeypatch)
+    said = await app.decide(_decision(memory_id, _version(store), "reject"))
+    assert (said.decided, said.state) == (True, "rejected")
+
+    async def unblocked(**_: Any) -> None:
+        return None
+
+    async def at_build(_migration: int) -> bool:
+        return True
+
+    monkeypatch.setattr(app.blacklist_guard, "find_match", unblocked)
+    monkeypatch.setattr(app, "fleet_at_cached", at_build)
+    change = RefusedChange(ORG, NS, memory_id, OLD, _version(store), "text", REWRITTEN)
+    _bot_reads(monkeypatch)
+    _signed_in(monkeypatch, dataclasses.replace(BOT, subject="sa:other", token_id="jti-o"))
+    _, served = await app.offer(change)
+    assert list(served) == ["rejected_on"]
+    told = await _suggest(memory_id)
+    assert (told.recorded, told.rejected_on is not None) == (False, True)
+    _scope(monkeypatch, reads_asked=False)
+    _, offered = await app.offer(change)
+    assert list(offered) == ["next"]
+    assert offered["next"]["op"] == "memory.suggest_change"
+    filed = await _suggest(memory_id)
+    assert (filed.recorded, filed.rejected_on) == (True, None)
+    assert len(await _rows(table, "requester")) == 2
+
+
+def _everyone_reads(monkeypatch: pytest.MonkeyPatch, namespace: str) -> None:
+    """Every member of the org is granted `namespace`, so a write's label drops its entry
+    and carries the removal in its place."""
+
+    async def grants(org: str, target: str, names: Any) -> label_scope.TargetGrants:
+        return label_scope.TargetGrants(
+            target=target, granted_everyone=frozenset(n for n in names if n == namespace)
+        )
+
+    monkeypatch.setattr(namespace_labels, "target_grants", grants)
+
+
+async def test_an_accepted_change_keeps_the_removals_its_asker_read_under(
+    store: MemoryStore, table: KeptCH, recorded: Recorded, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an accepted change drops the removal entry of what its asker read: the
+    bot's run read rows of `s`, which every member is granted, so its label names no
+    entry and carries the removal of `s`, recorded before the request. The accepted row
+    is stored in the namespace itself with that removal, so it lapses with the grant and
+    an erasure of `s` reaches the row."""
+    _scope(monkeypatch, reads_asked=True)
+    memory_id = await _pinned(store)
+    _bot_reads(monkeypatch, READ_S)
+    _everyone_reads(monkeypatch, "s")
+    recorded.labels.clear()
+    assert (await _suggest(memory_id)).recorded
+    (ask,) = await _rows(table, *LABEL_COLUMNS)
+    (removal,) = ask["reach_removed"]
+    assert removal.startswith(READ_S + ":")
+    assert ask == {
+        "input_namespaces": [],
+        "label_set_id": 0,
+        "reach_removed": [removal],
+        "label_recorded": 1,
+    }
+    assert [label.reach_removed for label in recorded.labels] == [(removal,)]
+    _accepting(monkeypatch)
+    _everyone_reads(monkeypatch, "s")
+    said = await app.decide(_decision(memory_id, _version(store)))
+    assert (said.decided, said.state) == (True, "accepted")
+    after = _live(store, OLD)
+    assert list(after) == [NS]
+    row = after[NS]
+    assert (row["value"], row["input_namespaces"], row["label_set_id"]) == (
+        json.dumps(REWRITTEN),
+        [],
+        0,
+    )
+    assert row["reach_removed"] == [removal]
+
+
 # ---- erasure ---------------------------------------------------------------------------
 
 _PERSON_ENTRY = "user:p1/sa:helper"
@@ -403,12 +569,93 @@ async def test_an_erasure_of_a_label_namespace_takes_the_requests_its_label_reac
 
 def test_a_request_stores_its_label_in_the_memory_rows_columns() -> None:
     """Fails when a request records its asker's label in other columns than a row of that
-    label stores it in, or drops its removals or its run."""
-    label = LabelSet((READ_S,), ("hr#3:declassified",), "bot", "agent", derived_from_run="r")
-    assert {c: change_store.label_columns(label)[c] for c in LABEL_COLUMNS} == {
+    label stores it in, or drops its removals."""
+    label = LabelSet((READ_S,), ("hr#3:declassified",), "bot", "agent")
+    assert change_store.label_columns(label) == {
         "input_namespaces": [READ_S],
         "label_set_id": ASKED_SET,
         "reach_removed": ["hr#3:declassified"],
-        "derived_from_run": "r",
         "label_recorded": 1,
     }
+
+
+class WrittenCH(KeptCH):
+    """A `KeptCH` whose `INSERT ... SELECT` answers that it wrote every row it selected,
+    as a server's summary does, so a decision move's copy reads as whole."""
+
+    async def execute(self, sql: str, params: Any = None, **kw: Any) -> int:
+        await super().execute(sql, params, **kw)
+        return 1 << 20
+
+
+# The tables a decision move's keyed copy reads and writes (`move_store.copy_rows`).
+_MOVED_TABLES = (
+    "memory_doc_stats",
+    "memory_reinforcement",
+    "decision_rederivations",
+    "memory_code_links",
+    "memory_event_refs",
+    "memory_instruction_refs",
+    "memory_change_requests",
+    "memory_belief_sources",
+    "decision_reviews",
+    "decision_sources",
+)
+COLLECTION = "c"
+MIRROR = "acl-" + "0" * 24
+
+
+async def test_a_moved_decisions_labelled_ask_is_erased_with_its_label_in_the_mirror(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a narrowing that moves a decision into its collection's mirror copies a
+    labelled ask there without recording its label under the mirror: an erasure of the
+    namespace the label names finds the label sets of each shadow that holds one, so it
+    would take the collection's ask and leave the mirror's copy. The label is recorded
+    under the mirror, with its set's items read in the collection's shadow, before the
+    copy, and the erasure then leaves no ask in either store."""
+    ch = WrittenCH(tmp_path, *(ddl(t) for t in _MOVED_TABLES))
+    monkeypatch.setattr(move_store, "_default_client", lambda: ch)
+    monkeypatch.setattr(change_store, "_default_client", lambda: ch)
+    asked = label_scope.label_identity(("r#5",), 0)
+    row = _ask(COLLECTION, "r1", input_namespaces=["r#5"], label_set_id=asked)
+    await ch.insert(domain.TABLE, [row, _ask(COLLECTION, "r2")])
+    read: list[tuple[str, int]] = []
+    carried: list[tuple[str, LabelSet]] = []
+
+    async def items_of_set(org: str, shadow: str, label_set: int) -> tuple[int, tuple[()]]:
+        read.append((shadow, label_set))
+        return 0, ()
+
+    async def record(org: str, target: str, label: LabelSet, *, actor: str) -> None:
+        carried.append((target, label))
+
+    monkeypatch.setattr(labels, "items_of_set", items_of_set)
+    monkeypatch.setattr(labels, "record_carried", record)
+    await decision_moves._copy_keyed(
+        ORG, OLD, [row["memory_id"]], from_store=COLLECTION, to_store=MIRROR, scope=""
+    )
+    assert read == [(naming.shadow_of(COLLECTION), asked)]
+    assert [(target, label.entries, label.label_set_id) for target, label in carried] == [
+        (MIRROR, ("r#5",), asked)
+    ]
+    copies = "SELECT namespace, requester FROM loom.memory_change_requests ORDER BY namespace"
+    assert len(await ch.query_all(copies)) == 4
+    # The erasure of `r`: each shadow's label sets that name it, the collection's from the
+    # ask's own write, the mirror's from the move.
+    sets = {naming.shadow_of(COLLECTION): {asked}}
+    for target, label in carried:
+        sets.setdefault(naming.shadow_of(target), set()).add(label.label_set_id)
+    for name in ("APPENDED", "FAMILIES", "_OUTSIDE_TABLES"):
+        monkeypatch.setattr(steps_labels, name, ())
+
+    async def untitled(*_: Any) -> int:
+        return 0
+
+    monkeypatch.setattr(steps_labels, "_untitle_threads", untitled)
+    for shadow, held in sets.items():
+        await steps_labels.erase_reached(ORG, shadow, sorted(held), [], None, ch=ch)
+    assert await ch.query_all(copies) == [
+        {"namespace": MIRROR, "requester": "r2"},
+        {"namespace": COLLECTION, "requester": "r2"},
+    ]

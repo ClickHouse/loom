@@ -47,11 +47,11 @@ OPEN_COLUMNS: Final = (
 )
 OPEN: Final = "asked > 0 AND (decision = '' OR (decision != 'rejected' AND last_asked > decided))"
 # The columns of an ask's label (`AskLabel`), in its field order.
-_LABEL: Final = "input_namespaces, label_set_id, reach_removed, label_recorded"
+_LABEL_FIELDS: Final = ("input_namespaces", "label_set_id", "reach_removed", "label_recorded")
+_LABEL: Final = ", ".join(_LABEL_FIELDS)
 # An ask whose label names a namespace, a removal or an item, which a reader of the memory
 # may not be served; every reader of it is served any other.
 LABELLED_ASK: Final = f"{_ASKED} AND (label_set_id != 0 OR notEmpty(reach_removed))"
-_LABEL_FIELDS: Final = tuple(_LABEL.split(", "))
 
 
 def _newest(column: str, name: str = "") -> str:
@@ -80,13 +80,12 @@ def _open_sql(*, one_memory: bool) -> str:
 
 
 def label_columns(label: LabelSet) -> dict[str, Any]:
-    """The columns an ask records `label`, the label of what its asker read, in: those a
-    row of `label` stores in `loom.memory`, and the mark that it was recorded."""
+    """The columns an ask records `label`, the label of what its asker read, in: those of
+    `loom.memory` that say who reads a row of `label`, and the mark that it was recorded."""
     return {
         "input_namespaces": list(label.entries),
         "label_set_id": label.label_set_id,
         "reach_removed": list(label.reach_removed),
-        "derived_from_run": label.derived_from_run,
         "label_recorded": 1,
     }
 
@@ -176,7 +175,6 @@ def decision_row(
         "input_namespaces": [],
         "label_set_id": 0,
         "reach_removed": [],
-        "derived_from_run": "",
         "label_recorded": 0,
     }
 
@@ -217,6 +215,24 @@ async def for_change(
         """,
         params={"org": org, "ns": namespace, "mid": memory_id, "fp": fingerprint},
     )
+
+
+async def labelled_asks(
+    org: str, namespace: str, memory_ids: Collection[str], *, ch: _CHClient | None = None
+) -> list[AskLabel]:
+    """The label of each ask of `memory_ids` that names a namespace, a removal or an item
+    (`LABELLED_ASK`), once each."""
+    if not memory_ids:
+        return []
+    rows = await (ch or _default_client()).query_all(
+        f"""
+        SELECT DISTINCT {_LABEL}
+        FROM loom.memory_change_requests FINAL
+        WHERE {_NS} AND memory_id IN {{ids:Array(UUID)}} AND {LABELLED_ASK}
+        """,
+        params={"org": org, "ns": namespace, "ids": sorted(memory_ids)},
+    )
+    return [AskLabel.of(r) for r in rows]
 
 
 def _group(r: Mapping[str, Any]) -> Group:

@@ -1840,8 +1840,8 @@ stored by a build that records no label is refused 422 `label_not_recorded`, and
 asks again. A reader is shown a change, its count and its history, in
 `memory.change_requests`, `namespace.worklist`, a decision and a refusal's advice, only
 when their label scope admits every ask's label as it admits a row of that label in the
-memory's namespace; any other answers as a change nobody asked for.
-`memory.apply_everywhere`, its undo included, writes the row's
+memory's namespace; any other reader is answered as for a change that nobody asked
+for. `memory.apply_everywhere`, its undo included, writes the row's
 tags less or plus its scope and adds no text of its own: as `memory.lock` does, it keeps
 the row's label where the row is stored and reads no run. The decision miner's tag writes
 (a `source-changed` flag, the repository's tag, a rolling copy's window tag) are revisions
@@ -5114,7 +5114,10 @@ goes whole, every version in its head, history and dependent tables
 would serve an older one again. A change request's ask goes as a row of its label
 (`steps_labels.requests_reached_where`): it is stored in its memory's namespace whatever
 its label, so a shadow's reach takes the target's asks whose label has a set, and a
-target's those whose label has none; a scoped plan counts those it leaves too. A skill, whose reads fold every act and hide the skill
+target's those whose label has none; a scoped plan counts those it leaves too. A decision
+move that copies an ask into the other store of its collection records the ask's label
+under that store first (`decision_moves._carry_ask_labels`), so the reach
+finds the copy as it finds the ask. A skill, whose reads fold every act and hide the skill
 while one act is hidden, goes whole once the plan admits one of its acts and leaves none
 of those the erasure reaches. A key whose latest version the plan leaves keeps it: its
 admitted older versions go from ClickHouse, while a Postgres head keeps every revision,
@@ -5188,7 +5191,8 @@ erasure deletes the label sets that hold a person entry of the user, plain, kept
 bot's form, in any case, under any spelling the directory ties to the user that their
 account alone holds (an entry declared under an address too), in both stores; a run's
 read of a person entry names that person among its `subjects`, and a change request's ask
-carries the label of what its agent read, so the same erasure reaches both. A run's item reads go with their mirror's namespace erasure, the user erasure
+carries the label of what its agent read, so the same erasure reaches both. A run's item
+reads go with their mirror's namespace erasure, the user erasure
 of a person they were read as or for, their session's erasure, and the person erasure of
 their namespace or mirror when they name its person by an address or chat member id that
 is no Loom account and name no Loom user (`speaker.receipts` for the item rows of
@@ -5351,8 +5355,9 @@ under the deciding person's label alone: an ask whose label names a namespace, a
 or an item is refused 503 `OVERLOADED`, reason `rollout_incomplete`, until every live
 process runs it, and nothing is filed. An ask that build stored records no label, and its
 accept is refused 422 `label_not_recorded` ([revisions](#revisions)).
-`loom doctor --rollback-to` refuses a rollback below it while a change that waits holds
-an ask whose label names something (`rollback_change_request_labels`).
+`loom doctor --rollback-to` refuses a rollback below it while a change request, waiting or
+decided, holds an ask whose label names something (`rollback_change_request_labels`): a
+decision keeps its asks, so only a roll-forward clears the check.
 
 `ops.capabilities` and `GET /v1/whoami` answer `write_labels: "enforced"` once every
 live build labels each write that computes a label, that is once each runs the

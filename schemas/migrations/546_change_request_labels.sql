@@ -16,5 +16,4 @@ ALTER TABLE loom.memory_change_requests
     ADD COLUMN IF NOT EXISTS `input_namespaces` Array(String) DEFAULT [],
     ADD COLUMN IF NOT EXISTS `label_set_id` UInt64 DEFAULT 0,
     ADD COLUMN IF NOT EXISTS `reach_removed` Array(String) DEFAULT [],
-    ADD COLUMN IF NOT EXISTS `derived_from_run` String DEFAULT '',
     ADD COLUMN IF NOT EXISTS `label_recorded` UInt8 DEFAULT 0;

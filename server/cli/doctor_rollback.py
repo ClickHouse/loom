@@ -58,8 +58,8 @@ row or a capture's raw-turn chunk is stored in a shadow. Below the release whose
 request asks carry the label of what their agent read
 (`change_requests.LABEL_MIGRATION`) a build shows an ask's text to every reader of its
 memory and accepts it under the deciding person's label alone, so the check refuses
-while a change that waits holds an ask whose label names a namespace, a removal or an
-item. Every line reads with the
+while any change request, waiting or decided, holds an ask whose label names a namespace,
+a removal or an item, which a decision does not clear. Every line reads with the
 deployment's credentials: ClickHouse, and the registered bots, the memory and document
 rows not yet delivered to ClickHouse, the working-memory blocks, the thread heads, the
 label sets, the item reads, the tasks, the unsent task events and the source registry
@@ -348,17 +348,12 @@ _SHADOW_TURNS = (
     f"SELECT 1 FROM loom.memory_chunks WHERE {naming.shadow_name_sql()}"
     f" AND startsWith(source_url, '{CAPTURE_SOURCE}') LIMIT 1"
 )
-# Whether a change that waits (`change_requests.OPEN`) holds an ask whose label names a
-# namespace, a removal or an item: row metadata alone. Both memory authorities keep the
-# requests in ClickHouse.
-_LABELLED_ASKS = f"""
-SELECT 1 FROM (
-  SELECT {change_requests.OPEN_COLUMNS},
-    countIf({change_requests.LABELLED_ASK}) AS labelled
-  FROM loom.memory_change_requests FINAL
-  GROUP BY org, namespace, memory_id, fingerprint)
-WHERE labelled > 0 AND {change_requests.OPEN}
-LIMIT 1"""
+# Whether a change request, waiting or decided, holds an ask whose label names a namespace,
+# a removal or an item: row metadata alone. Both memory authorities keep the requests in
+# ClickHouse.
+_LABELLED_ASKS = (
+    f"SELECT 1 FROM loom.memory_change_requests FINAL WHERE {change_requests.LABELLED_ASK} LIMIT 1"
+)
 # The same for the tasks the Postgres twin holds, and for the events its outbox has not
 # sent yet, whose line is a key of the event's JSON text (`pg_task_outbox.encode`) until
 # it reaches loom.task_events. The text is matched, not cast to jsonb, which refuses the
@@ -922,23 +917,24 @@ def _capture_turns_line(query: Query) -> Line:
 
 
 def _change_asks_line(query: Query) -> Line:
-    """FAIL while a change that waits holds an ask whose label names a namespace, a removal
-    or an item: a build below `CHANGE_LABELS_MIGRATION` reads no ask's label, so it shows
-    the asked text to every reader of the memory and accepts it under the deciding
-    person's label alone."""
+    """FAIL while a change request, waiting or decided, holds an ask whose label names a
+    namespace, a removal or an item: a build below `CHANGE_LABELS_MIGRATION` reads no
+    ask's label, so it shows the asked text to every reader of the memory and accepts a
+    waiting one under the deciding person's label alone. A decision keeps its asks, so
+    only a roll-forward clears the check."""
     try:
         held = bool(query(_LABELLED_ASKS, {}))
     except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
         return ("rollback_change_request_labels", FAIL, f"could not read the change requests: {e}")
     if not held:
-        return ("rollback_change_request_labels", PASS, "no change that waits carries a label")
+        return ("rollback_change_request_labels", PASS, "no change request ask carries a label")
     return (
         "rollback_change_request_labels",
         FAIL,
-        "a change that waits holds an ask whose agent read a namespace, a removal or an "
-        f"item, and a build below migration {CHANGE_LABELS_MIGRATION} shows its text to "
-        "every reader of the memory and accepts it under the deciding person's label alone. "
-        "Reject those changes first (memory.change_request_decide), or roll forward instead.",
+        "a change request holds an ask whose agent read a namespace, a removal or an item, "
+        f"and a build below migration {CHANGE_LABELS_MIGRATION} shows its text to every "
+        "reader of the memory and accepts a waiting one under the deciding person's label "
+        "alone. Deciding the change keeps the ask: roll forward instead.",
     )
 
 

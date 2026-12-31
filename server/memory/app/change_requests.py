@@ -22,7 +22,7 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
-from contextlib import nullcontext
+from contextlib import nullcontext, suppress
 from dataclasses import replace
 from datetime import date
 from typing import Any, Final
@@ -31,7 +31,7 @@ from server.auth.authz import row_reach
 from server.auth.machines import require_fleet_cached
 from server.auth.single_user import single_user_person
 from server.code.app.member_writes import admitted_as_code_member
-from server.core import audit_label, label_scope, leases
+from server.core import audit_label, label_scope, leases, request_work
 from server.core.background import create_deferred_task
 from server.core.ch import get_client, sequential_reads
 from server.core.cursors import decode_bound_cursor, encode_bound_cursor
@@ -269,13 +269,11 @@ def _ask_entry(namespace: str, label: AskLabel) -> dict[str, Any] | None:
     return audit_label.label_of({"namespace": namespace, **label.columns})
 
 
-def _note(org: str, namespace: str, memory_id: str, asks: Iterable[AskLabel]) -> None:
-    """Note each ask's label for the request's audit rows that name the memory
-    (`audit_label.note`), so a reader its label leaves out is not served them."""
-    for label in asks:
-        audit_label.note(
-            {"org": org, "namespace": namespace, "memory_id": memory_id, **label.columns}
-        )
+def _note(org: str, namespace: str, memory_id: str, labels: Iterable[Mapping[str, Any]]) -> None:
+    """Note each ask's label, by its label columns, for the request's audit rows that name
+    the memory (`audit_label.note`), so a reader its label leaves out is not served them."""
+    for columns in labels:
+        audit_label.note({"org": org, "namespace": namespace, "memory_id": memory_id, **columns})
 
 
 async def _head(org: str, namespace: str, memory_id: str) -> MemoryRow | None:
@@ -415,7 +413,10 @@ async def _history(org: str, namespace: str, memory_id: str, fingerprint: str) -
 
 
 async def suggest(input: SuggestChangeInput) -> SuggestChangeOutput:
-    """File an agent's request for a person. The memory is not changed."""
+    """File an agent's request for a person. The memory is not changed. Its statements
+    read asks the caller may not be served (`_history`, `open_total`), so the answer
+    leaves out what they cost (`request_work.withhold_store_parts`)."""
+    request_work.withhold_store_parts()
     await require_fleet_cached(CHANGE_REQUESTS_MIGRATION)
     if input.memory_id:
         head = await _head(input.org, input.namespace, input.memory_id)
@@ -472,26 +473,29 @@ async def suggest(input: SuggestChangeInput) -> SuggestChangeOutput:
             )
         ]
     )
-    _note(
-        input.org, input.namespace, str(head.memory_id), [AskLabel.of(store.label_columns(label))]
-    )
+    _note(input.org, input.namespace, str(head.memory_id), [store.label_columns(label)])
     askers = {**past.askers, asker: agent}
     return SuggestChangeOutput(recorded=True, asked=len(askers), agents=len(set(askers.values())))
 
 
 async def _asker_label(org: str, head: MemoryRow, actor: str) -> LabelSet:
     """The label the caller's own revision of `head` would take from what its runs read
-    (`write.revision_label`), refused as that label is: 503 `derivation_pending` when a run
-    record or the label state cannot be read, 422 `label_too_wide` or
-    `per_item_label_over_limit`. One that names a namespace, a removal or an item waits
-    for every live build to record labels (`LABEL_MIGRATION`, 503 `rollout_incomplete`),
-    and is stored before the request as memory.set stores a label before its row
-    (`labels.record_write`), so a reader's label scope holds its set and an accept reads
-    its items."""
+    (`write.revision_label`), refused as that revision is: 503 `derivation_pending` when a
+    run record or the label state cannot be read, 422 `label_too_wide` or
+    `per_item_label_over_limit`, and what its join with the row's label refuses
+    (`write.revised_label`): a kind row of the namespace stored apart, `renamed_readers`,
+    `person_entry_user` and the width limit. A join that only a row of the derived shadow
+    carries is accepted, as memory.update_by_id hands such a revision to memory.set. One
+    that names a namespace, a removal or an item waits for every live build to record
+    labels (`LABEL_MIGRATION`, 503 `rollout_incomplete`), and is stored before the request
+    as memory.set stores a label before its row (`labels.record_write`), so a reader's
+    label scope holds its set and an accept reads its items."""
     from server.memory.app import labels
-    from server.memory.app.write import revision_label
+    from server.memory.app.write import StoredApart, revised_label, revision_label
 
     label = await revision_label(org, head)
+    with suppress(StoredApart):
+        await revised_label(org, label, head)
     if label.stored_apart or label.reach_removed:
         await require_fleet_cached(LABEL_MIGRATION)
         await labels.record_write(org, target_of(head.namespace), label, actor=actor)
@@ -535,7 +539,10 @@ async def _refuse_text(input: SuggestChangeInput, head: MemoryRow) -> None:
 
 
 async def list_cards(input: ChangeRequestsInput) -> ChangeRequestsOutput:
-    """The cards the caller may read, a page of them with their texts."""
+    """The cards the caller may read, a page of them with their texts. Its statements read
+    asks the caller may not be served, so the answer leaves out what they cost
+    (`request_work.withhold_store_parts`)."""
+    request_work.withhold_store_parts()
     org, namespace = input.org, input.namespace
     scope = request_scope()
     bound = ("memory.change_requests", org, namespace, scope.user_id or "", scope.session_id or "")
@@ -618,7 +625,9 @@ async def waiting_for_worklist(
 ) -> tuple[int, bool, list[Entry]]:
     """The `change_request` kind of `namespace.worklist`: the cards as
     `memory.change_requests` counts them, and the first `limit` in its order. An entry
-    names the memory, the newest change asked for and when, and none of its text."""
+    names the memory, the newest change asked for and when, and none of its text. The
+    answer leaves out what its statements cost, as the list's does."""
+    request_work.withhold_store_parts()
     waiting = await _cards(org, namespace)
     return len(waiting), False, [_entry(c) for c in waiting[:limit]]
 
@@ -652,7 +661,10 @@ async def decide(input: ChangeRequestDecideInput) -> ChangeRequestDecideOutput:
     a memory that moved since they read it is left as it is (409 MEMORY_MOVED). A change
     that does not wait answers its state whichever version the call names, so a decision
     sent again after it landed, an accept that revised the memory included, answers what
-    the first call left, and so does a reject in flight beside another one."""
+    the first call left, and so does a reject in flight beside another one. Its statements
+    read a change the caller may not be served as they read one it is, so the answer
+    leaves out what they cost (`request_work.withhold_store_parts`)."""
+    request_work.withhold_store_parts()
     if not _decides():
         raise AuthInsufficientError(_PERSON_ONLY, reason="person_only")
     await require_fleet_cached(CHANGE_REQUESTS_MIGRATION)
@@ -686,7 +698,7 @@ async def decide(input: ChangeRequestDecideInput) -> ChangeRequestDecideOutput:
         except Exception as e:  # noqa: BLE001 — the text is written, which settles the change
             log.warning("an accepted change request was not recorded: %s", type(e).__name__)
     _TOTALS.pop((org, namespace))
-    _note(org, namespace, group.memory_id, group.labels)
+    _note(org, namespace, group.memory_id, [a.columns for a in group.labels])
     await audit.emit(
         "memory.change_request",
         org=org,
@@ -799,7 +811,7 @@ async def _accept(
             head,
             op="memory.change_request_decide",
             labelled=True,
-            drawn_from=() if drawn is None else (drawn,),
+            drawn_from=drawn,
         )
     except PreconditionFailedError as e:
         raise await _moved_now(input) from e

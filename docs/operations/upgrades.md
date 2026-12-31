@@ -4992,11 +4992,11 @@ Follow its lines:
   passes its census. Its read waits up to `LOOM_DOCTOR_ROLLBACK_SCAN_TIMEOUT_S` too. Erase
   those sessions first, which deletes both, or roll forward instead.
 - `rollback_change_request_labels`, below the release whose change request asks carry the
-  label of what their agent read (migration 546), fails while a change that waits holds an
-  ask whose label names a namespace, a removal or an item: the older build reads no ask's
-  label, so it shows the asked text to every reader of the memory and accepts it under
-  the deciding person's label alone. Its read waits up to
-  `LOOM_DOCTOR_ROLLBACK_SCAN_TIMEOUT_S` too. Reject those changes first, or roll forward
+  label of what their agent read (migration 546), fails while any change request, waiting
+  or decided, holds an ask whose label names a namespace, a removal or an item: the older
+  build reads no ask's label, so it shows the asked text to every reader of the memory and
+  accepts a waiting one under the deciding person's label alone. Its read waits up to
+  `LOOM_DOCTOR_ROLLBACK_SCAN_TIMEOUT_S` too. A decision keeps its asks, so roll forward
   instead.
 
 Ledger rows for private namespaces may be absent; the audit rows of `memory.set`,
