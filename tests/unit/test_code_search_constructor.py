@@ -190,6 +190,8 @@ def test_only_a_contained_implementation_with_both_matches_can_move(
     ("index", "fields"),
     [
         (0, {"path": "src/other.py"}),
+        (0, {"kind": "function"}),
+        (2, {"kind": "symbol"}),
         (2, {"start_line": 10, "end_line": 14}),
         (2, {"symbol": _OWNER + "::__new__"}),
     ],

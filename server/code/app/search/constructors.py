@@ -74,12 +74,16 @@ def _initializer(ranked: list[CodeUnit], owner: CodeUnit) -> int | None:
     target = owner.symbol + suffix
     selected = None
     for i, unit in enumerate(ranked):
-        if unit.kind != "function" or unit.path != owner.path:
+        if unit.path != owner.path:
             continue
+        # The window deduplicates by path and symbol, even when a factory
+        # and a class share a name. Neither position can have a second claim.
+        if unit is not owner and unit.symbol == owner.symbol:
+            return None
         if suffix == "::__init__" and unit.symbol == owner.symbol + "::__new__":
             return None
         if unit.symbol == target:
-            if selected is not None:
+            if selected is not None or unit.kind != "function":
                 return None
             selected = i
     return selected
