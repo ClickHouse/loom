@@ -415,7 +415,7 @@ class World:
         ):
             monkeypatch.setattr(store, name, fn)
         monkeypatch.setattr(item_links_read, "scope_for", scope_for)
-        monkeypatch.setattr(link_targets, "readable", readable)
+        monkeypatch.setattr(link_targets, "readable_rows", readable)
         monkeypatch.setattr(item_links_read, "resolve", resolve)
         monkeypatch.setattr(documents_store, "head_columns", head_columns)
         monkeypatch.setattr(documents_store, "get_many_by_uris", get_many_by_uris)

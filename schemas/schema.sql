@@ -112,7 +112,8 @@ CREATE TABLE IF NOT EXISTS loom.agent_cost_rollup_daily
     `marked_tokens_state` AggregateFunction(sum, UInt64),
     `marked_embed_tokens_state` AggregateFunction(sum, UInt64),
     `marked_ops_state` AggregateFunction(count),
-    `ingested_hwm` SimpleAggregateFunction(max, DateTime64(3)) DEFAULT toDateTime64(0, 3)
+    `ingested_hwm` SimpleAggregateFunction(max, DateTime64(3)) DEFAULT toDateTime64(0, 3),
+    INDEX reserved_namespace_minmax match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived|_org)$') TYPE minmax GRANULARITY 1
 )
 ENGINE = AggregatingMergeTree
 PARTITION BY toYYYYMM(day)
@@ -182,6 +183,7 @@ CREATE TABLE IF NOT EXISTS loom.agent_events
     INDEX prompt_id_bloom_idx prompt_id TYPE bloom_filter(0.01) GRANULARITY 1,
     INDEX unpriced_calls_idx unpriced_calls TYPE minmax GRANULARITY 1,
     INDEX session_id_bloom_idx session_id TYPE bloom_filter(0.01) GRANULARITY 1,
+    INDEX reserved_namespace_minmax match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived|_org)$') TYPE minmax GRANULARITY 1,
     CONSTRAINT ordinary_events_only CHECK (mirror_marked = 0) AND (NOT match(namespace, '^acl-[0-9a-f]{24}$'))
 )
 ENGINE = MergeTree
@@ -251,7 +253,8 @@ CREATE TABLE IF NOT EXISTS loom.agent_events_private
     INDEX ingested_at_idx ingested_at TYPE minmax GRANULARITY 1,
     INDEX prompt_id_bloom_idx prompt_id TYPE bloom_filter(0.01) GRANULARITY 1,
     INDEX unpriced_calls_idx unpriced_calls TYPE minmax GRANULARITY 1,
-    INDEX session_id_bloom_idx session_id TYPE bloom_filter(0.01) GRANULARITY 1
+    INDEX session_id_bloom_idx session_id TYPE bloom_filter(0.01) GRANULARITY 1,
+    INDEX reserved_namespace_minmax match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived|_org)$') TYPE minmax GRANULARITY 1
 )
 ENGINE = MergeTree
 PARTITION BY toYYYYMM(ts)
@@ -359,7 +362,8 @@ CREATE TABLE IF NOT EXISTS loom.agent_turn_usage
     `plugin_version` LowCardinality(String) DEFAULT '',
     `recall_mode` LowCardinality(String) DEFAULT '',
     `recall_arm` LowCardinality(String) DEFAULT '',
-    `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9)))
+    `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9))),
+    INDEX reserved_namespace_minmax match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived|_org)$') TYPE minmax GRANULARITY 1
 )
 ENGINE = ReplacingMergeTree(version)
 PARTITION BY toYYYYMM(turn_at)

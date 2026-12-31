@@ -1636,8 +1636,9 @@ _TERM_DF_INSERT = re.compile(
 def test_every_term_df_insert_goes_through_shard_writes() -> None:
     """Fails on a `term_df` insert, a statement or a call naming the table as a literal,
     that does not go through `shard_writes.insert`, which pins the view's deduplication, and
-    on a site this test does not know: a new one is added here once it does. A table name
-    held in a constant is not found."""
+    on a site this test does not know: a new one is added here once it does, or once it
+    sends the same settings, as a move's summed copy does. A table name held in a constant
+    is not found."""
     root = Path(__file__).resolve().parents[2]
     sites = {
         path.relative_to(root).as_posix(): found
@@ -1646,7 +1647,12 @@ def test_every_term_df_insert_goes_through_shard_writes() -> None:
     }
     assert {path: len(found) for path, found in sites.items()} == {
         "server/knowledge/app/content_writer.py": 1,
+        "server/knowledge/store/content_moves.py": 1,
         "server/knowledge/store/content_postings.py": 1,
     }
+    # A move's copy is an INSERT … SELECT, which sends the same settings itself.
+    moves = "server/knowledge/store/content_moves.py"
+    assert sites.pop(moves) == ["INSERT INTO term_df"]
+    assert "settings=mirrored_insert_settings()" in (root / moves).read_text()
     for found in sites.values():
         assert all(f.startswith("shard_writes.insert(") for f in found), found

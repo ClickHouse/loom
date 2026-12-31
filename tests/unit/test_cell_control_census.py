@@ -334,6 +334,12 @@ GENERIC_SQL_EXCLUSIONS = {
         ("delete_sql", "DELETE FROM", "{table}"): 1,
         ("copy_sql", "INSERT INTO", "{table}"): 1,
     },
+    # A namespace's move between content shards: the copy of its rows into the table of
+    # the same name on the target shard's own database.
+    "server/knowledge/store/content_moves.py": {
+        ("copy_sql", "INSERT INTO", "{name}"): 1,
+        ("whole_sql", "INSERT INTO", "{quote_identifier(table)}"): 1,
+    },
     # `loom deployment move`: its staging copies and the target's partitions of the copied
     # Loom tables, on the target's own ClickHouse (`create_staging`'s drop is also each
     # `loom instance absorb` pass's); a cell refuses both commands.

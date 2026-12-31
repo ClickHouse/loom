@@ -2569,6 +2569,7 @@ jobs:
           tests/integration/test_org_delete_content_pg.py
           tests/integration/test_content_backups_pg.py
           tests/integration/test_content_restore_pg.py
+          tests/integration/test_content_move_pg.py
           tests/integration/test_content_metering_pg.py
           tests/integration/test_permission_feeds_pg.py
           tests/integration/test_vector_training_pg.py

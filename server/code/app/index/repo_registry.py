@@ -42,6 +42,7 @@ from server.code.domain.index.repos import (
 )
 from server.code.domain.index.repos import reset_for_tests as reset_snapshot_for_tests
 from server.core import governance_journal, pg, readiness
+from server.core.ch import uncounted_in_request
 from server.core.diagnostics import public_diagnostics
 from server.core.listed_names import quoted_name
 from server.core.logging_config import log_value
@@ -344,18 +345,22 @@ async def read_registry(ch: Any | None = None, *, whole: bool = False) -> bool:
     """Read loom.code_repos into the snapshot now; under the Postgres authority every org's
     rows with `whole`, not only those changed since the last read (a token that did not
     open then may open now). False when that read failed and the last snapshot was kept,
-    noted; True with self-service off."""
+    noted; True with self-service off. The read is of every org's rows, so it is the
+    request's private work (`ch.uncounted_in_request`)."""
     global _LOADED_AT
     if not settings.code_self_service_enabled:
         return True
     try:
         if pg.enabled():
-            await _read_changes(whole=whole)
+            with uncounted_in_request():
+                await _read_changes(whole=whole)
         else:
             from server.code.store.index import CodeRepo
 
             async with _one_read():
-                set_registry_repos(*_snapshot(await CodeRepo(ch).registry_rows()))
+                with uncounted_in_request():
+                    rows = await CodeRepo(ch).registry_rows()
+                set_registry_repos(*_snapshot(rows))
         _LOADED_AT = time.monotonic()
         return True
     except Exception as e:  # noqa: BLE001 — keep the last snapshot, which answers stale
