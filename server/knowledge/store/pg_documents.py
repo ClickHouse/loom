@@ -262,7 +262,7 @@ async def commit(
         # After the namespace lock, which the erasure's knowledge step takes alone: a
         # source with no head, or a row with a new id, is none that step saw, and a commit
         # this read lets through commits before the step deletes (`erasure_hold`).
-        await erasure_hold.hold(org, namespace, what="A document write", conn=conn)
+        await erasure_hold.hold(org, namespace, what=erasure_hold.DOCUMENT_WRITE, conn=conn)
         for uri in uris:
             # A head past what the writer read moved since; one behind it is older than
             # a row the writer read from ClickHouse (a build that commits no heads

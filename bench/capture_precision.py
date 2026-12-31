@@ -2041,9 +2041,14 @@ def require_priced(
 
 def job_models(settings: Mapping[str, Any]) -> list[tuple[str, str]]:
     """Each model the run's writes may call besides the server's own, with its setting: the
-    extraction verifiers, LOOM_LLM_FALLBACK_MODEL, the conflict resolver's model and, while
-    link suggestions are on, their model."""
-    keys = ["memory_extract_verify_models", "llm_fallback_model", "conflict_resolver_model"]
+    extractor and its verifiers, LOOM_LLM_FALLBACK_MODEL, the conflict resolver's model
+    and, while link suggestions are on, their model."""
+    keys = [
+        "memory_extract_model",
+        "memory_extract_verify_models",
+        "llm_fallback_model",
+        "conflict_resolver_model",
+    ]
     if settings.get("memory_link_suggestions_enabled"):
         keys.append("memory_link_suggestions_model")
     named = []

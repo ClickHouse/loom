@@ -830,7 +830,9 @@ move) the hash is `""`. After a copy or a move, read the row the request named w
 write that stores no new text is never held: a delete, a pin of the same value, a tag,
 a lock, an expiry. `namespace.rollback` and `namespace.restore` check everything they
 would write before their first write: one held key answers the 409 for the whole call
-and nothing is written, and a rollback's dry run lists the held keys
+and nothing is written, and a rollback's dry run lists the held keys. A rollback's key
+whose head the caller does not read is checked when it is written, after the call
+answered, and left as it is if held
 ([rolling a namespace back](memory/history-and-provenance.md#rolling-a-namespace-back-namespacerollback)).
 When the suites cannot be read, a write of new text answers 503 `BACKEND_UNAVAILABLE`
 and a write that stores none still goes through.

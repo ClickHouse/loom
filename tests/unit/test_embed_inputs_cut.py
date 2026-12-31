@@ -17,9 +17,11 @@ from server.embedding import _provider
 from server.embedding.documents import document_vectors, embed_shrinking, fit_inputs
 from server.embedding.fake import FakeNGramEmbedder
 from server.knowledge.app import knowledge_search
+from server.llm.embedding_route import Stored
 from tests.unit.embedder_tokens import TokenEmbedder, count_embed_inputs
 
 _ROOT = Path(__file__).resolve().parents[2]
+_STORED = Stored("o", "ns")
 
 
 @pytest.fixture
@@ -60,7 +62,7 @@ async def test_document_vectors_send_the_cut_texts(
     counted: dict[str, list[dict[str, str]]],
 ) -> None:
     e = TokenEmbedder(limit=64)
-    vectors = await document_vectors(e, [_words(5), _words(100)], path="memory")
+    vectors = await document_vectors(e, [_words(5), _words(100)], path="memory", stored=_STORED)
     assert len(vectors) == 2
     ((first, second),) = e.calls
     assert first == _words(5) and second.endswith(TRUNCATION_MARK)
@@ -116,7 +118,7 @@ async def test_embed_shrinking_counts_each_halving(
             return await super().embed_many(texts)
 
     e = _Refusing(limit=10_000)
-    await embed_shrinking(e, "x" * 3_000, path="code")
+    await embed_shrinking(e, "x" * 3_000, path="code", stored=_STORED)
     assert [len(c[0]) for c in e.calls[:-1]] == [3_000, 1_500 + len(TRUNCATION_MARK)]
     assert counted["cut"] == [{"path": "code"}] * 2
 
@@ -125,7 +127,7 @@ async def test_embed_shrinking_first_cuts_to_the_embedders_limit(
     counted: dict[str, list[dict[str, str]]],
 ) -> None:
     e = TokenEmbedder(limit=64)
-    await embed_shrinking(e, _words(1_000), path="memory")
+    await embed_shrinking(e, _words(1_000), path="memory", stored=_STORED)
     ((sent,),) = e.calls
     assert sent.endswith(TRUNCATION_MARK) and counted["cut"] == [{"path": "memory"}]
 

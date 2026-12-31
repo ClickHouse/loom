@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from server.core import request_work
 from server.core.errors import AuthInsufficientError
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, row_in_read_scope
 from server.memory.app import decision_targets as dt
@@ -19,6 +20,8 @@ from server.memory.domain.upstream import Version
 from server.memory.store import records, upstream_reads
 from server.memory.store.past_time import KeyId
 from server.memory.store.records import DecisionRecord, RecordHistory, ScopedRow
+from server.observability.event_args import request_work_columns
+from server.transport.http import server_timing_header
 
 T0 = datetime(2026, 3, 1, 12, 0, tzinfo=UTC)
 NOW = T0 + timedelta(days=1)
@@ -75,13 +78,14 @@ class Store:
 
     def __init__(self) -> None:
         self.versions: dict[str, list[Version]] = {}
-        self.heads: dict[str, dict[KeyId, tuple[str, int]]] = {}
+        self.heads: dict[str, dict[tuple[str, KeyId], tuple[str, int]]] = {}
         self.active: dict[str, list[DecisionRecord]] = {}
         self.history: dict[str, dict[str, RecordHistory]] = {}
         self.ids: dict[str, str] = {}
         self.rows: dict[str, dict[str, list[ScopedRow]]] = {}
         self.holders: dict[str, list[str]] = {}
         self.viewer: set[str] = {NS}
+        self.id_reads: list[list[str]] = []
 
     async def read_keys(
         self, org: str, namespace: str, keys: list[str], *, scope: ReadFilters
@@ -92,16 +96,34 @@ class Store:
             if row_in_read_scope(scope, v.user_id, v.session_id)
         ]
         versions = {k: [v for v in held if v.memory_key == k] for k in keys}
+        # Counted as the real read is: the ladder's rows and bytes grow with the versions it
+        # reads, and a moved row sends the moves read.
+        counted(sum(map(len, versions.values())))
+        if any(v.moved_from for vs in versions.values() for v in vs):
+            counted(1)
         return upstream.KeysRead(versions, set(), dict(self.heads.get(namespace, {})))
 
     async def record_history(self, org: str, namespace: str, keys: list[str], **_: Any):
         return {k: h for k, h in self.history.get(namespace, {}).items() if k in keys}
 
     async def active_records(self, org: str, namespace: str, keys: list[str], **_: Any):
-        return [r for r in self.active.get(namespace, []) if r.memory_key in keys]
+        found = [r for r in self.active.get(namespace, []) if r.memory_key in keys]
+        # Read whoever wrote them: the rows grow with every record at the keys.
+        counted(len(found))
+        return found
 
-    async def keys_of_ids(self, org: str, namespace: str, ids: list[str], **_: Any):
-        return {i: self.ids[i] for i in ids if i in self.ids}
+    async def keys_of_ids(
+        self, org: str, namespace: str, ids: list[str], *, scope: ReadFilters, **_: Any
+    ) -> dict[str, str]:
+        """The key of each of `ids` whose row lies in `scope`, judged by the row's versions;
+        any id `ids` maps, under the whole namespace."""
+        self.id_reads.append(list(ids))
+        held = {
+            v.memory_id
+            for v in self.versions.get(namespace, [])
+            if row_in_read_scope(scope, v.user_id, v.session_id)
+        }
+        return {i: self.ids[i] for i in ids if i in self.ids and (not scope.narrowed or i in held)}
 
     async def rows_in_scope(
         self, org: str, namespace: str, keys: list[str], *, scope: ReadFilters, **_: Any
@@ -118,6 +140,20 @@ class Store:
 
     async def row_in_scope(self, org: str, namespace: str, *_: Any, **__: Any) -> bool:
         return namespace in self.viewer
+
+
+def counted(rows: int) -> None:
+    """One statement of the fake store, noted on the request's bag as `ch.py` notes one."""
+    request_work.note_ch_summary(
+        {"read_rows": rows, "read_bytes": 100 * rows, "elapsed_ns": 1_000_000 * (rows + 1)}
+    )
+
+
+def store_figures(bag: request_work.RequestWork) -> tuple[dict[str, str], str]:
+    """The ledger row's request columns and the `Server-Timing` a request that reads the
+    whole namespace would carry, from `bag`."""
+    with request_work.bind(bag):
+        return request_work_columns(bag), server_timing_header(1, narrowed=False)
 
 
 @pytest.fixture
@@ -181,7 +217,7 @@ async def test_a_key_never_live_has_no_departure(store: Store) -> None:
 
 
 async def test_a_postgres_head_counts_live_and_lagging(store: Store) -> None:
-    store.heads[NS] = {("a", "u1", "-", D): ("m9", 99)}
+    store.heads[NS] = {(NS, ("a", "u1", "-", D)): ("m9", 99)}
     found = await state()
     assert (found.exists, found.live, found.lagging) == (True, True, True)
     assert (found.last_user_id, found.team_live, found.departure) == ("u1", False, None)
@@ -189,11 +225,14 @@ async def test_a_postgres_head_counts_live_and_lagging(store: Store) -> None:
 
 async def test_the_newest_lagging_head_names_the_last_user(store: Store) -> None:
     # Two heads the history lacks: u2's is the newer, whatever the identities' order.
-    store.heads[NS] = {("a", "u1", "-", D): ("m1", 50), ("a", "u2", "-", D): ("m2", 90)}
+    store.heads[NS] = {
+        (NS, ("a", "u1", "-", D)): ("m1", 50),
+        (NS, ("a", "u2", "-", D)): ("m2", 90),
+    }
     assert (await state()).last_user_id == "u2"
     # A head newer than the newest live row the history holds names its own user.
     store.versions[NS] = [ver(D, "m3", 0, user="u3")]
-    store.heads[NS] = {("a", "u4", "-", D): ("m4", ver(D, "m3", 5).version)}
+    store.heads[NS] = {(NS, ("a", "u4", "-", D)): ("m4", ver(D, "m3", 5).version)}
     found = await state()
     assert (found.live, found.lagging, found.last_user_id) == (True, True, "u4")
 
@@ -364,9 +403,36 @@ async def test_a_refused_read_scope_reads_nothing(
         return True
 
     assert await dt.reader_view("o", [(NS, D)]) == {(NS, D): dt.ReaderView(False)}
+    assert await dt.reader_states("o", [(NS, D)]) == {}
     found = await dt.resolve_refs("o", [(NS, D)], home_ns=NS, may_read_ns=reads, bare=[(NS, D)])
     assert found == {(NS, D): dt.Resolution("unknown")}
     assert await dt.namespace_hints("o", [D], home_ns=NS, may_read_ns=reads) == {D: ()}
+
+
+async def test_reader_states_read_the_callers_rows_where_it_holds_the_grant(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A's own row at D was withdrawn while B's stands: for A the key left. A namespace A
+    may not read is not read at all, so no statement there depends on its rows."""
+    monkeypatch.setattr(dt, "request_scope", lambda: OWN_A)
+    at = T0 + timedelta(minutes=10)
+    store.versions[NS] = [
+        ver(D, "mA", 0, user="A"),
+        ver(D, "mA", 10, user="A", tombstoned_at=at),
+        ver(D, "mB", 0, user="B"),
+    ]
+    store.versions["other"] = [ver(D, "m1", 0), ver(D, "m1", 10, tombstoned_at=at)]
+    asked: list[tuple[str, ReadFilters]] = []
+    read_keys = store.read_keys
+
+    async def counted(org: str, namespace: str, keys: list[str], *, scope: ReadFilters) -> Any:
+        asked.append((namespace, scope))
+        return await read_keys(org, namespace, keys, scope=scope)
+
+    monkeypatch.setattr(upstream, "read_keys", counted)
+    found = await dt.reader_states("o", [(NS, D), ("other", D), (NS, "fact/x"), (NS, D)])
+    assert set(found) == {(NS, D)} and asked == [(NS, OWN_A)]
+    assert (found[(NS, D)].live, found[(NS, D)].departure) == (False, "retired")
 
 
 async def test_resolve_refs_codes(store: Store) -> None:
@@ -389,8 +455,8 @@ async def test_resolve_refs_codes(store: Store) -> None:
     )
     assert found[(NS, D)].code == "linkable"
     gone = found[(NS, D2)]
-    assert (gone.code, gone.successor) == ("not_live", f"{NS}/{D}")
-    assert gone.state is not None and gone.state.departure == "superseded"
+    assert gone.code == "not_live" and gone.state is not None
+    assert (gone.state.departure, gone.state.successor_key) == ("superseded", D)
     assert found[("other", D3)] == dt.Resolution("unknown")
     assert found[(NS, D3)] == dt.Resolution("unknown")
 
@@ -403,7 +469,7 @@ async def test_resolve_refs_judges_the_writers_rows_inside_its_scope(store: Stor
         ver(D2, "mT", 5),
     ]
     store.ids = {"mT": D2}
-    store.heads[NS] = {("a", "A", "-", D3): ("m9", 9)}
+    store.heads[NS] = {(NS, ("a", "A", "-", D3)): ("m9", 9)}
 
     async def reads(ns: str) -> bool:
         return True
@@ -411,9 +477,12 @@ async def test_resolve_refs_judges_the_writers_rows_inside_its_scope(store: Stor
     found = await dt.resolve_refs(
         "o", [(NS, D), (NS, D2), (NS, D3)], home_ns=NS, may_read_ns=reads, scope=OWN_A
     )
-    # B's live row is outside A's scope: A's own row at D left. The key stays live, so its
-    # state has no departure and names no successor.
-    assert (found[(NS, D)].code, found[(NS, D)].successor) == ("not_live", "")
+    # B's live row is outside A's scope: A's own row at D left, superseded by a team row
+    # A cannot read. The key's state is A's: how A's row left, naming no successor.
+    assert found[(NS, D)].code == "not_live"
+    left = found[(NS, D)].state
+    assert left is not None and (left.live, left.departure) == (False, "superseded")
+    assert left.successor_key == ""
     assert found[(NS, D2)] == dt.Resolution("unknown")
     # A head the history does not hold yet is live for its writer.
     assert found[(NS, D3)].code == "linkable"
@@ -423,6 +492,8 @@ async def test_resolve_refs_judges_the_writers_rows_inside_its_scope(store: Stor
 async def test_resolve_refs_names_a_successor_only_inside_the_writers_scope(
     store: Store,
 ) -> None:
+    """A writer's `not_live` state names the decision that superseded its row only when
+    the row that superseded it lies in the writer's scope."""
     store.versions[NS] = [
         ver(D, "mA", 0, user="A"),
         ver(D, "mA", 5, user="A", status="superseded", superseded_by="mT"),
@@ -433,18 +504,165 @@ async def test_resolve_refs_names_a_successor_only_inside_the_writers_scope(
     async def reads(ns: str) -> bool:
         return True
 
-    async def resolved(scope: ReadFilters) -> dt.Resolution:
+    async def successor(scope: ReadFilters) -> str:
         found = await dt.resolve_refs("o", [(NS, D)], home_ns=NS, may_read_ns=reads, scope=scope)
-        return found[(NS, D)]
+        state = found[(NS, D)].state
+        assert found[(NS, D)].code == "not_live" and state is not None
+        return state.successor_key
 
     # The successor is a team row, outside A's scope.
-    withheld = await resolved(OWN_A)
-    assert (withheld.code, withheld.successor) == ("not_live", "")
-    assert withheld.state is not None and withheld.state.successor_key == D2
-    assert (await resolved(WHOLE_NAMESPACE)).successor == f"{NS}/{D2}"
-    # Once A holds a row of the successor, A is shown it too.
-    store.rows[NS] = {D2: [ScopedRow("A", "-", "human:a", 6, True)]}
-    assert (await resolved(OWN_A)).successor == f"{NS}/{D2}"
+    assert await successor(OWN_A) == ""
+    assert await successor(WHOLE_NAMESPACE) == D2
+    # Once the row that superseded A's is A's own, A is told of it.
+    store.versions[NS][-1] = ver(D2, "mT", 5, user="A")
+    assert await successor(OWN_A) == D2
+
+
+async def test_a_narrowed_writer_reads_no_successor_of_rows_outside_its_scope(
+    store: Store,
+) -> None:
+    """A's own row at D was withdrawn; B's was superseded later by a decision of theirs.
+    A's write looks up no successor: the namespace's read names none under a narrowed
+    scope, and A's own row was superseded by none."""
+    store.versions[NS] = [
+        ver(D, "mA", 0, user="A"),
+        ver(D, "mA", 10, user="A", tombstoned_at=T0 + timedelta(minutes=10)),
+        ver(D, "mB", 0, user="B"),
+        ver(D, "mB", 20, user="B", status="superseded", superseded_by="mS"),
+        ver(D3, "mS", 20, user="B"),
+    ]
+    store.ids = {"mS": D3}
+
+    async def reads(ns: str) -> bool:
+        return True
+
+    found = await dt.resolve_refs("o", [(NS, D)], home_ns=NS, may_read_ns=reads, scope=OWN_A)
+    left = found[(NS, D)].state
+    assert found[(NS, D)].code == "not_live" and left is not None
+    assert (left.departure, left.successor_key) == ("retired", "")
+    assert store.id_reads == []
+
+
+async def test_a_narrowed_writers_store_figures_are_the_same_whatever_rows_outside_its_scope_hold(
+    store: Store,
+) -> None:
+    """A's own row at D was withdrawn and its row at D2 stands. The second world adds B's
+    rows at both keys, one moved in from another key. The write reads the namespace's
+    rows whoever wrote them, so its ladder's rows and bytes and the moves read follow
+    B's rows: A's answer, its ledger row's store figures and `Server-Timing` must be the
+    same in both worlds. A writer that reads the whole namespace keeps its figures."""
+    own = [
+        ver(D, "mA", 0, user="A"),
+        ver(D, "mA", 10, user="A", tombstoned_at=T0 + timedelta(minutes=10)),
+        ver(D2, "mA2", 0, user="A"),
+    ]
+    others = [
+        ver(D, "mB", 0, user="B"),
+        ver(D, "mB", 20, user="B", status="superseded", superseded_by="mS"),
+        ver(D3, "mS", 20, user="B"),
+        ver(D2, "mB2", 5, user="B", moved_from=("mX", D4)),
+    ]
+
+    async def reads(ns: str) -> bool:
+        return True
+
+    async def written(rows: list[Version], scope: ReadFilters) -> tuple[Any, ...]:
+        store.versions[NS] = rows
+        bag = request_work.RequestWork()
+        with request_work.bind(bag):
+            found = await dt.resolve_refs(
+                "o", [(NS, D), (NS, D2)], home_ns=NS, may_read_ns=reads, scope=scope
+            )
+        codes = {r: (f.code, f.state.departure if f.state else None) for r, f in found.items()}
+        return (codes, *store_figures(bag))
+
+    alone, beside = await written(own, OWN_A), await written(own + others, OWN_A)
+    assert alone == beside
+    assert alone[0] == {(NS, D): ("not_live", "retired"), (NS, D2): ("linkable", None)}
+    assert "out_ch_statements" not in alone[1] and "ch;" not in alone[2]
+    whole = await written(own, WHOLE_NAMESPACE)
+    assert whole[1]["out_ch_statements"] == "2" and "ch;" in whole[2]
+
+
+async def test_a_narrowed_readers_store_figures_are_the_same_whatever_records_outside_its_scope_hold(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A's own rows at D and D2, and A's records there; D's row was withdrawn. The second
+    world adds B's rows at both keys and B's older records there, which A cannot read. The
+    views and states read the key's records whoever wrote them, so their rows and bytes
+    follow B's records: A's answer, its ledger row's store figures and `Server-Timing`
+    must be the same in both worlds. A reader of the whole namespace keeps its figures."""
+    gone = T0 + timedelta(minutes=10)
+    own_versions = [
+        ver(D, "mA", 0, user="A"),
+        ver(D, "mA", 10, user="A", tombstoned_at=gone),
+        ver(D2, "mA2", 0, user="A"),
+    ]
+    own_rows = {
+        D: [ScopedRow("A", "-", "human:a", 2, False)],
+        D2: [ScopedRow("A", "-", "human:a", 1, True)],
+    }
+    own_records = [
+        record(D, PAYLOAD, user="A", record_id="rA"),
+        record(D2, PAYLOAD, user="A", record_id="rA2"),
+    ]
+    earlier = T0.replace(tzinfo=None) - timedelta(days=1)
+    other_records = [
+        record(D, PAYLOAD | {"outcome": "Canary"}, user="B", record_id="rB", created_at=earlier),
+        record(D2, PAYLOAD, user="B", record_id="rB2", created_at=earlier),
+    ]
+    other_versions = [ver(D, "mB", 0, user="B"), ver(D2, "mB2", 5, user="B")]
+    other_rows = {k: [ScopedRow("B", "-", "human:b", 1, True)] for k in (D, D2)}
+
+    async def read(scope: ReadFilters, *, others: bool) -> tuple[Any, ...]:
+        store.versions[NS] = own_versions + (other_versions if others else [])
+        store.rows[NS] = {k: own_rows[k] + (other_rows[k] if others else []) for k in own_rows}
+        store.active[NS] = own_records + (other_records if others else [])
+        monkeypatch.setattr(dt, "request_scope", lambda: scope)
+        bag = request_work.RequestWork()
+        with request_work.bind(bag):
+            views = await dt.reader_view("o", [(NS, D), (NS, D2)])
+            states = await dt.reader_states("o", [(NS, D)])
+        left = {r: (s.live, s.departure, s.claims) for r, s in states.items()}
+        return (views, left, *store_figures(bag))
+
+    alone, beside = await read(OWN_A, others=False), await read(OWN_A, others=True)
+    assert alone == beside
+    assert alone[0][(NS, D2)].readable and alone[1] == {
+        (NS, D): (False, "retired", claims_digest(PAYLOAD))
+    }
+    assert "out_ch_statements" not in alone[2] and "ch;" not in alone[3]
+    whole = await read(WHOLE_NAMESPACE, others=False)
+    assert whole[2]["out_ch_statements"] == "3" and "ch;" in whole[3]
+
+
+@pytest.mark.parametrize("read", ["write", "view", "state"])
+async def test_a_narrowed_callers_figures_are_held_before_the_first_read(
+    store: Store, monkeypatch: pytest.MonkeyPatch, read: str
+) -> None:
+    """The hold comes before the namespace's reads, not after them: a read that counts and
+    then fails leaves the request's store figures held back."""
+    monkeypatch.setattr(dt, "request_scope", lambda: OWN_A)
+
+    async def fails(*_: Any, **__: Any) -> Any:
+        counted(1)
+        raise RuntimeError("read failed")
+
+    monkeypatch.setattr(upstream, "read_keys", fails)
+    monkeypatch.setattr(records, "decision_rows_in_scope", fails)
+
+    async def reads(ns: str) -> bool:
+        return True
+
+    bag = request_work.RequestWork()
+    with request_work.bind(bag), pytest.raises(RuntimeError):
+        if read == "write":
+            await dt.resolve_refs("o", [(NS, D)], home_ns=NS, may_read_ns=reads)
+        elif read == "view":
+            await dt.reader_view("o", [(NS, D)])
+        else:
+            await dt.reader_states("o", [(NS, D)])
+    assert bag.ch_statements >= 1 and bag.store_parts_withheld
 
 
 async def test_unknown_bare_key_names_three_readable_namespaces(store: Store) -> None:

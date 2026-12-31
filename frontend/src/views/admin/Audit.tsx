@@ -587,11 +587,10 @@ export function Audit() {
   }, []);
   const noticeShows = useProblemsNoticeShows(AUDIT_WRITES_DROPPED);
 
-  // Org-wide for platform/org admin (they want the full audit trail
-  // without per-tab navigation); per-namespace for everyone else.
-  // namespace=undefined → handler self-scopes via resolve_org_scope, which
-  // widens to the whole org only at ORG_ADMIN.
-  const isPlatformAdmin = hasOrgAdminClaim(whoami);
+  // Org-wide for an org admin, who wants the full audit trail without per-tab navigation;
+  // per-namespace for everyone else, a platform admin included, since platform_admin reads
+  // no org whole. namespace=undefined → the handler self-scopes via resolve_org_scope.
+  const orgWide = hasOrgAdminClaim(whoami);
   // Exposure is this namespace's, so it shows for every role: a role that cannot read it sees
   // what it needs in the tab, and nothing is read for it.
   const roleRead = useNamespaceRoleRead(identity.namespace);
@@ -601,7 +600,7 @@ export function Audit() {
   const exposureReason = identity.namespace
     ? callReason("memory.exposure_summary", roleRead, whoami, identity.namespace)
     : NO_NAMESPACE_PICKED;
-  const scope = isPlatformAdmin ? { org: identity.org } : { org: identity.org, namespace: identity.namespace };
+  const scope = orgWide ? { org: identity.org } : { org: identity.org, namespace: identity.namespace };
 
   const me = whoami?.subject || "";
   // The actors a read asks for: the chip's, else both spellings of the caller while "Only
@@ -618,16 +617,7 @@ export function Audit() {
   // One string per first read: its scope, its filters and Retry's count. When it changes,
   // the rows, cursor, error and note of the read before it leave in the same render, so
   // nothing is drawn under filters it was not read with.
-  const readKey = [
-    identity.org,
-    identity.namespace,
-    isPlatformAdmin,
-    reload,
-    period,
-    eventChip,
-    actorKey,
-    termKey,
-  ].join("\n");
+  const readKey = [identity.org, identity.namespace, orgWide, reload, period, eventChip, actorKey, termKey].join("\n");
   const [readFor, setReadFor] = useState(readKey);
   if (readFor !== readKey) {
     setReadFor(readKey);
@@ -938,7 +928,7 @@ export function Audit() {
         >
           {/* What the tab lists: an org-wide reader's events are the org's, Exposure is the
               namespace's for every reader, and Reads the org's namespaces the reader administers. */}
-          {(shownTab === "events" && isPlatformAdmin) || shownTab === "reads" || shownTab === "evidence" ? (
+          {(shownTab === "events" && orgWide) || shownTab === "reads" || shownTab === "evidence" ? (
             <ScopeBadge kind="org" value={identity.org} />
           ) : (
             <ScopeBadge kind="namespace" value={identity.namespace} />
@@ -1059,7 +1049,7 @@ export function Audit() {
               items={[]}
               kinds={kinds}
               loading
-              orgWide={isPlatformAdmin}
+              orgWide={orgWide}
               actor={actorChip}
               event={eventChip}
               onActor={onlyActor}
@@ -1086,7 +1076,7 @@ export function Audit() {
             ) : term ? (
               <ListState kind="empty" icon="history" title={words.noEventsFor(term.name)}>
                 {/* The registry is the namespace's: an org-wide read names no one namespace. */}
-                {!isPlatformAdmin && <TermUpdated org={identity.org} namespace={identity.namespace} {...term} />}
+                {!orgWide && <TermUpdated org={identity.org} namespace={identity.namespace} {...term} />}
               </ListState>
             ) : (
               <ListState
@@ -1110,7 +1100,7 @@ export function Audit() {
               tableRef={eventsTable}
               items={tableItems}
               kinds={kinds}
-              orgWide={isPlatformAdmin}
+              orgWide={orgWide}
               actor={actorChip}
               event={eventChip}
               onActor={onlyActor}

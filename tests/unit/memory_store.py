@@ -25,7 +25,7 @@ import pytest
 
 from server.core import label_scope
 from server.core.datetimes import to_naive_utc
-from server.core.naming import is_shadow, named, shadow_of, target_of
+from server.core.naming import is_shadow, key_names, named, shadow_of, target_of
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory import store as mr
 from server.memory.domain.temporal_sql import SERVED_STATUSES
@@ -499,6 +499,28 @@ def wire_memory_store(monkeypatch: pytest.MonkeyPatch, store: MemoryStore) -> Re
     return recorded
 
 
+def read_both_names(monkeypatch: pytest.MonkeyPatch, store: MemoryStore) -> None:
+    """Route the key read (`get_by_key`, memory.move's source read among its callers) over
+    the target and the shadow rows the request's label scope admits, the live row first and
+    then the newest version, as the server reads both names. `get_by_key_for_write` stays
+    on the one name it is given."""
+    read = store.get_by_key
+
+    async def get_by_key(identity: mr.Identity, memory_key: str, **kw: Any) -> Any:
+        held = await label_scope.scope(identity.org, [target_of(identity.namespace)])
+        found = [
+            row
+            for name in key_names(identity.namespace)
+            if (
+                row := await read(identity.model_copy(update={"namespace": name}), memory_key, **kw)
+            )
+            and label_scope.admits(row, held)
+        ]
+        return max(found, key=lambda r: (r.tombstoned_at is None, r.version), default=None)
+
+    monkeypatch.setattr(mr, "get_by_key", get_by_key)
+
+
 def heads_from(
     get_by_id: Callable[..., Awaitable[Any]],
 ) -> Callable[..., Awaitable[dict[str, Any]]]:
@@ -569,6 +591,21 @@ def stub_status_before(monkeypatch: pytest.MonkeyPatch, status: str = "") -> lis
         return status
 
     monkeypatch.setattr(mr, "status_before", before)
+    return asked
+
+
+def stub_key_heads(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
+    """Replaces the read of a key's live heads under both of its names that a restore
+    makes to supersede the other name's (`live_heads_of_key`): each (namespace, key) it
+    asks about is recorded, and the key holds no live version under either name, so the
+    restore tombstones nothing."""
+    asked: list[tuple[str, str]] = []
+
+    async def heads(identity: mr.Identity, memory_key: str, **_: Any) -> list[mr.MemoryRow]:
+        asked.append((identity.namespace, memory_key))
+        return []
+
+    monkeypatch.setattr(mr, "live_heads_of_key", heads)
     return asked
 
 

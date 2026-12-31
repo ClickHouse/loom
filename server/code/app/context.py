@@ -245,9 +245,15 @@ async def _with_repo_docs(org: str, ns: str, text: str, token_budget: int) -> st
 
     listing = await list_repo_docs(org, ns)
     section = docs_section(listing.namespace, listing.docs, room)
-    if section:
-        source_publication.retain(listing.proof)
-    return f"{text}\n\n{section}" if section and text else (section or text)
+    if not section:
+        return text
+    joined = f"{text}\n\n{section}" if text else section
+    # A notice for the remaining documents also takes space. Don't let a
+    # final cut remove files from the map to make room for the notice.
+    if token_budget and estimate_tokens(joined) > token_budget:
+        return text
+    source_publication.retain(listing.proof)
+    return joined
 
 
 async def handle_code_map(input: CodeMapInput) -> CodeMapOutput:
@@ -344,7 +350,8 @@ async def _build_map_text(
             lines.extend(await reading_list(repo, org, ns, model, room))
         except Exception as exc:  # noqa: BLE001 — weekly symbol stats can still answer
             degradations.partial("code_index", "entry_modules_dropped", exc)
-    for entry in blend_map_entries(rows, callers, cards):
+    entries = blend_map_entries(rows, callers, cards)
+    for entry in entries:
         lines.append(entry)
         text = "\n".join(lines)
         if token_budget and estimate_tokens(text) > token_budget:
@@ -368,8 +375,65 @@ async def _build_map_text(
             if token_budget and estimate_tokens("\n".join(lines)) > token_budget:
                 lines.pop()
                 break
-    text, _ = fit_pack_budget("\n".join(lines), token_budget)
+    text, cut = fit_pack_budget("\n".join(lines), token_budget)
+    end = 1 + len(entries)
+    if (
+        model
+        and not module_prefix
+        and entries
+        and not cut
+        and lines[1:end] == entries
+        and degradations.keepable()
+    ):
+        example = await _map_example(repo, org, ns, model, entries, rows, callers, cards)
+        if example:
+            return "\n".join([lines[0], *example, *lines[end:]])
     return text
+
+
+async def _map_example(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    model: str,
+    entries: list[str],
+    rows: list[dict[str, Any]],
+    callers: list[dict[str, Any]],
+    cards: dict[str, str],
+) -> list[str]:
+    """Spend only the space saved by shorter count labels on an indexed example."""
+    if any(str(r.get("summary") or "").strip() for r in rows) or any(
+        s.strip() for s in cards.values()
+    ):
+        return []
+
+    from server.code.app.orientation import reading_list
+    from server.code.domain.orientation import ranked_entries
+    from server.code.domain.units import reply_chars
+
+    roots = ranked_entries(_include_hubs(rows, callers), callers)
+    if not roots:
+        return []
+    compact = [
+        "## Incoming includes and calling files",
+        *blend_map_entries(rows, callers, cards, compact=True),
+    ]
+    original = "\n".join(entries)
+    # Skip the graph read when there is little room even for the paths and test.
+    if len(original) - len("\n".join(compact)) < 160:
+        return []
+    try:
+        example = await reading_list(repo, org, ns, model, 0, ranked=roots)
+    except Exception as exc:  # noqa: BLE001 — the ranked files still answer
+        degradations.partial("code_index", "entry_modules_dropped", exc)
+        return []
+    if not example or not degradations.keepable():
+        return []
+    combined = [*example, *compact]
+    text = "\n".join(combined)
+    if len(text) > len(original) or reply_chars(text) > reply_chars(original):
+        return []
+    return combined
 
 
 async def _call_graph_hubs(
@@ -388,54 +452,59 @@ async def _call_graph_hubs(
     return callers, cards
 
 
+def _include_hubs(
+    rows: list[dict[str, Any]], callers: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    if not callers:
+        return rows
+    return [
+        r for r in rows if float(r.get("pagerank") or 0.0) > 0.0 or int(r.get("in_degree") or 0) > 0
+    ]
+
+
 def blend_map_entries(
     pagerank_rows: list[dict[str, Any]],
     caller_rows: list[dict[str, Any]],
     cards: dict[str, str],
+    *,
+    compact: bool = False,
 ) -> list[str]:
     """The map's file lines, alternating the include graph's hubs (pagerank) with the call
     graph's (files called from the most other files). A language whose imports the include
     graph does not carry — a Python tree scores pagerank 0 on every file — still gets a map
     instead of losing it to the frontend's includes. A file on both lists shows once, first
     where it ranks higher; a pagerank-0 card is not an include hub."""
-    ranked = [
-        r
-        for r in pagerank_rows
-        if float(r.get("pagerank") or 0.0) > 0.0 or int(r.get("in_degree") or 0) > 0
-    ]
+    from server.code.domain.draft_doc import code
+
     by_include = [
         (
             str(r["scope_path"]),
-            f"(included by {int(r.get('in_degree') or 0)})",
+            int(r.get("in_degree") or 0),
             str(r.get("summary") or "").strip(),
         )
-        for r in ranked
+        for r in _include_hubs(pagerank_rows, caller_rows)
     ]
     by_calls = [
         (
             str(r["path"]),
-            f"(called from {int(r.get('callers') or 0)} files)",
+            int(r.get("callers") or 0),
             cards.get(str(r["path"]), "").strip(),
         )
         for r in caller_rows
     ]
-    if not by_calls:  # no stats: the include-graph map, pagerank-0 cards included
-        by_include = [
-            (
-                str(r["scope_path"]),
-                f"(included by {int(r.get('in_degree') or 0)})",
-                str(r.get("summary") or "").strip(),
-            )
-            for r in pagerank_rows
-        ]
     out: list[str] = []
     seen: set[str] = set()
     for i in range(max(len(by_include), len(by_calls))):
         for lane in (by_include, by_calls):
             if i >= len(lane) or lane[i][0] in seen:
                 continue
-            path, why, summary = lane[i]
+            path, count, summary = lane[i]
             seen.add(path)
+            if compact and not summary:
+                noun = "include" if lane is by_include else "caller"
+                out.append(f"- {code(path)} {count} {noun}{'' if count == 1 else 's'}")
+                continue
+            why = f"(included by {count})" if lane is by_include else f"(called from {count} files)"
             out.append(f"- **{path}** {why}" + (f" — {summary}" if summary else ""))
     return out
 

@@ -512,7 +512,7 @@ async def test_an_embed_timeout_serves_exact_names_alone_with_no_vector_read(
     """Fails when a query that could not be embedded binds or compares a vector, or
     serves a card it does not name; the leg is then partial with the embed's code."""
 
-    async def timeout(*_args: Any) -> Any:
+    async def timeout(*_args: Any, **_kw: Any) -> Any:
         raise EmbedTimeoutError("the embedding provider did not answer")
 
     monkeypatch.setattr(catalog_section, "bounded_embed", timeout)
@@ -533,7 +533,7 @@ async def test_a_word_of_a_longer_query_names_a_source_but_no_item(
     the statement's exact match does, from its bound names: an item by the whole query, a
     source's card by the whole query or one of its words."""
 
-    async def embedded(*_args: Any) -> list[float]:
+    async def embedded(*_args: Any, **_kw: Any) -> list[float]:
         return [1.0, 0.0]
 
     monkeypatch.setattr(catalog_section, "bounded_embed", embedded)
@@ -570,7 +570,7 @@ async def test_a_failed_embed_keeps_the_namespaces_the_fanout_left_unread(
     """Fails when the partial leg of a query that could not be embedded drops the names
     the fan-out's limit left unread, which the section did not read either."""
 
-    async def timeout(*_args: Any) -> Any:
+    async def timeout(*_args: Any, **_kw: Any) -> Any:
         raise EmbedTimeoutError("the embedding provider did not answer")
 
     monkeypatch.setattr(catalog_section, "bounded_embed", timeout)
@@ -614,7 +614,7 @@ def _lines_held(index: RecordingCH, held: dict[str, int]) -> None:
     index.on("count() AS lines", counted)
 
 
-async def _embedded(*_args: Any) -> list[float]:
+async def _embedded(*_args: Any, **_kw: Any) -> list[float]:
     return [1.0, 0.0]
 
 
@@ -643,7 +643,7 @@ async def test_the_section_reads_the_collections_the_knowledge_fanout_reaches(
     held.clear()  # no namespace holds a line: nothing to embed or read
     asked: list[str] = []
 
-    async def embedding(_embedder: Any, query: str) -> list[float]:
+    async def embedding(_embedder: Any, query: str, **_kw: Any) -> list[float]:
         asked.append(query)
         return [1.0, 0.0]
 
@@ -762,7 +762,7 @@ async def test_the_similarity_floor_is_the_live_setting(
     `mcp_loom_search_catalog_min_similarity` as it stands at the call."""
     from server.settings import settings
 
-    async def embedded(*_args: Any) -> list[float]:
+    async def embedded(*_args: Any, **_kw: Any) -> list[float]:
         return [1.0, 0.0]
 
     monkeypatch.setattr(catalog_section, "bounded_embed", embedded)
@@ -788,7 +788,7 @@ def _labelled(monkeypatch: pytest.MonkeyPatch, label: str) -> list[set[str]]:
 async def test_a_hit_carries_its_cards_text_and_the_call_that_fetches_it(
     world: _World, index: RecordingCH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    async def embedded(*_args: Any) -> list[float]:
+    async def embedded(*_args: Any, **_kw: Any) -> list[float]:
         return [1.0, 0.0]
 
     monkeypatch.setattr(catalog_section, "bounded_embed", embedded)
@@ -876,7 +876,7 @@ async def test_a_providers_hit_fetches_the_card_of_its_type(
         async def index_lines(self, org: str, namespace: str) -> list[catalog.IndexLine]:
             return []
 
-    async def embedded(*_args: Any) -> list[float]:
+    async def embedded(*_args: Any, **_kw: Any) -> list[float]:
         return [1.0, 0.0]
 
     monkeypatch.setattr(catalog_section, "bounded_embed", embedded)
@@ -912,7 +912,7 @@ async def test_a_provider_builds_only_the_cards_its_ranked_lines_name(
             asked.append(sorted(names))
             return await super().cards(org, namespaces, names=names)
 
-    async def embedded(*_args: Any) -> list[float]:
+    async def embedded(*_args: Any, **_kw: Any) -> list[float]:
         return [1.0, 0.0]
 
     monkeypatch.setattr(catalog_section, "bounded_embed", embedded)
@@ -968,7 +968,7 @@ async def test_an_operations_hit_calls_it_and_no_exclude_of_a_card_leaves_it_out
     operation's hit out, or keeps the source's, or when an `exclude` of the operation's
     ref keeps it."""
 
-    async def embedded(*_args: Any) -> list[float]:
+    async def embedded(*_args: Any, **_kw: Any) -> list[float]:
         return [1.0, 0.0]
 
     monkeypatch.setattr(catalog_section, "bounded_embed", embedded)
@@ -1113,7 +1113,7 @@ async def test_an_item_shown_by_name_alone_carries_no_text_and_a_hidden_one_noth
     """Fails when an item its reader sees by name alone carries its description or mode,
     or one the reader may not see is served or counted."""
 
-    async def embedded(*_args: Any) -> list[float]:
+    async def embedded(*_args: Any, **_kw: Any) -> list[float]:
         return [1.0]
 
     monkeypatch.setattr(catalog_section, "bounded_embed", embedded)
@@ -1140,7 +1140,7 @@ async def test_an_item_shown_by_name_alone_carries_no_text_and_a_hidden_one_noth
 async def test_a_line_of_a_card_gone_since_is_not_served(
     world: _World, index: RecordingCH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    async def embedded(*_args: Any) -> list[float]:
+    async def embedded(*_args: Any, **_kw: Any) -> list[float]:
         return [1.0]
 
     monkeypatch.setattr(catalog_section, "bounded_embed", embedded)
@@ -1213,7 +1213,7 @@ class _Reads:
 
 @pytest.fixture
 def embedded(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def vector(*_args: Any) -> list[float]:
+    async def vector(*_args: Any, **_kw: Any) -> list[float]:
         return [1.0]
 
     monkeypatch.setattr(catalog_section, "bounded_embed", vector)

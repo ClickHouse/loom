@@ -64,7 +64,7 @@ When one developer on one machine does not want a server, when the memory lives 
       "name": "How do I detect stale memories in my coding agent after the code changes?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "Index the repository. Save the lesson with its repo tag, or in the repository's code namespace. After the index and the memory_code_links worker process a commit on the indexed trunk, a lesson on a code read carries code_state: fresh, moved, changed, unresolved or missing. For changed, unresolved or missing, use_guidance.next_step is recheck_source, and changed_since names the commit when one is known. Call namespace.validate and read the code_links_stale findings. The namespace policy code_change_policy is retire_removed (the default), flag or revise. None of them rewrites the memory. An uncommitted edit is not in the index."
+        "text": "Index the repository. Save the lesson with its repo tag, or in the repository's code namespace. After the index and the memory_code_links worker process a commit on the indexed trunk, a lesson on a code read carries code_state: fresh, moved, changed, unresolved or missing. For changed, unresolved or missing, use_guidance.next_step is recheck_source, and changed_since names the commit when one is known. Call namespace.validate and read the code_links_stale findings. The namespace policy code_change_policy is retire_removed (the default), flag or revise. None of the three policies rewrites the memory. A separate link pass can swap a certain rename in the repository's code namespace. An uncommitted edit is not in the index."
       }
     },
     {
@@ -73,6 +73,14 @@ When one developer on one machine does not want a server, when the memory lives 
       "acceptedAnswer": {
         "@type": "Answer",
         "text": "Point Claude Code, Codex and Cursor at one self-hosted ClickHouse Loom server. Each client uses the same Streamable HTTP MCP endpoint, the server's /mcp path, with a Bearer token scoped to the shared namespace. They then read one code index of that repository. A lesson saved with the repository's tag, or in its code namespace, comes back flagged changed, moved or missing when the code it names changes."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "What happens to a memory that becomes outdated?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "A code change flags the memory, or hides it from search, and does not delete it. A memory has no default lifetime. memory.get still returns a memory that search left out because its code is gone. Review it with memory.verify, correct it, replace it, reject it or delete it. Expiry, loom memory prune and erasure are separate endings."
       }
     },
     {
@@ -165,7 +173,11 @@ A rules file picks up lines that repeat another instruction file, and lines that
 
 ### How do I detect stale memories in my coding agent after the code changes?
 
-Index the repository. Save the lesson with its `repo:<id>` tag, or in the repository's code namespace. After the index and the `memory_code_links` worker process a commit on the indexed trunk, a lesson on a code read carries `code_state`: `fresh`, `moved`, `changed`, `unresolved` or `missing`. For `changed`, `unresolved` or `missing`, `use_guidance.next_step` is `recheck_source`, and `changed_since` names the commit when one is known. Call `namespace.validate` and read the `code_links_stale` findings. The namespace policy `code_change_policy` is `retire_removed` (the default), `flag` or `revise`. None of them rewrites the memory. An uncommitted edit is not in the index. [Memory linked to code](use-cases/memory-linked-to-code.md#what-a-refactor-does-to-a-lesson).
+Index the repository. Save the lesson with its `repo:<id>` tag, or in the repository's code namespace. After the index and the `memory_code_links` worker process a commit on the indexed trunk, a lesson on a code read carries `code_state`: `fresh`, `moved`, `changed`, `unresolved` or `missing`. For `changed`, `unresolved` or `missing`, `use_guidance.next_step` is `recheck_source`, and `changed_since` names the commit when one is known. Call `namespace.validate` and read the `code_links_stale` findings. The namespace policy `code_change_policy` is `retire_removed` (the default), `flag` or `revise`. None of the three policies rewrites the memory. A separate link pass can swap a certain rename in the repository's code namespace. An uncommitted edit is not in the index. [Memory linked to code](use-cases/memory-linked-to-code.md#what-a-refactor-does-to-a-lesson).
+
+### What happens to a memory that becomes outdated?
+
+A code change flags the memory, or hides it from search, and does not delete it. A memory has no default lifetime. `memory.get` still returns a memory that search left out because its code is gone. Review it with `memory.verify`, correct it, replace it, reject it or delete it. Expiry, `loom memory prune` and erasure are separate endings. [Memory lifecycle](features/memory/lifecycle.md).
 
 ### Is Loom free, and does it need a model API key?
 

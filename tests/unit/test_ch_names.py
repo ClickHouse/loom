@@ -83,6 +83,124 @@ def test_ddl_read_back_names_the_aliases_again() -> None:
     )
 
 
+_COLUMNS = {("x", "s", "k"), ("x", "keyed", "k"), ("x", "keyed", "keys")} | {
+    ("x", db, "k") for db in ("loom", "acme_loom")
+}
+
+
+# A view of another database, by what its `TO` table and query name; `{db}` is the schema's
+# database. The queries are spelled as `system.tables` holds them. None: the DDL and the columns
+# of the sources do not tell. The sources are `_COLUMNS`.
+@pytest.mark.parametrize(
+    ("ddl", "names"),
+    [
+        ("TO {db}.memory (`k` String) AS SELECT 1 AS k", True),
+        ("TO x.t AS SELECT k FROM {db}.memory", True),
+        ("TO x.t AS SELECT k FROM `{db}`.memory", True),
+        ("TO x.t AS SELECT {db}.k FROM {db}.memory AS {db}", True),
+        ("TO x.t AS SELECT a.k FROM x.s AS a, {db}.memory AS b WHERE a.k = b.k", True),
+        ("TO x.t AS SELECT a.k FROM x.s AS a LEFT JOIN {db}.memory AS b ON a.k = b.k", True),
+        ("TO x.t AS SELECT v FROM x.s ARRAY JOIN a AS v LEFT JOIN {db}.memory AS b ON 1", True),
+        ("TO x.t AS SELECT k FROM x.s UNION ALL SELECT k FROM {db}.memory", True),
+        ("TO x.t AS SELECT k FROM x.s WHERE k = (SELECT max(k) FROM {db}.memory)", True),
+        ("TO x.t AS WITH c AS (SELECT k FROM {db}.keys) SELECT k FROM x.s WHERE k IN (c)", True),
+        ("TO x.t AS SELECT k FROM x.s WHERE k NOT IN ({db}.keys)", True),
+        ("TO x.t AS SELECT k FROM x.s WHERE in(k, {db}.keys)", True),
+        # The name is given in another query than the one that holds the `IN`.
+        (
+            "TO x.t AS SELECT k FROM x.s WHERE k IN (SELECT {db}.k FROM x.s AS {db}) "
+            "AND k IN ({db}.keys)",
+            True,
+        ),
+        (
+            "TO x.t AS SELECT {db}.k FROM x.s AS {db} WHERE k IN (SELECT k FROM x.u WHERE "
+            "k IN ({db}.keys))",
+            True,
+        ),
+        (
+            "TO x.t AS SELECT {db}.k FROM x.s AS {db} UNION ALL SELECT k FROM x.s WHERE "
+            "k IN ({db}.keys)",
+            True,
+        ),
+        (
+            "TO x.t AS WITH c AS (SELECT {db}.k FROM x.s AS {db}) SELECT k FROM c WHERE "
+            "k IN ({db}.keys)",
+            True,
+        ),
+        ("TO x.{db} AS SELECT k FROM x.s WHERE k IN ({db}.keys)", True),
+        (
+            "TO x.t AS SELECT a.k FROM x.s AS a INNER JOIN x.u AS b ON a.{db} = b.k WHERE "
+            "a.k IN ({db}.keys)",
+            True,
+        ),
+        (
+            "TO x.t (`{db}` String) DEFINER = {db} SQL SECURITY DEFINER AS SELECT k FROM x.s "
+            "WHERE k IN ({db}.keys)",
+            True,
+        ),
+        # The name is an alias, a table or a query of the view's own, and qualifies a column.
+        ("TO x.t AS SELECT {db}.k FROM x.s AS {db}", False),
+        ("TO x.t AS SELECT n, {db}.k FROM x.s AS {db}", False),
+        ("TO x.t AS SELECT x.{db}.k FROM x.{db}", False),
+        ("TO x.t AS WITH {db} AS (SELECT k FROM x.s) SELECT {db}.k FROM {db}", False),
+        ("TO x.t AS SELECT {db}.k FROM x.s AS {db} LEFT JOIN x.u AS b ON {db}.k = b.k", False),
+        ("TO x.t AS SELECT v FROM x.s AS {db} ARRAY JOIN a AS w, {db}.a AS v", False),
+        ("TO x.t AS SELECT {db}.k FROM x.s AS {db} WHERE k IS DISTINCT FROM {db}.k", False),
+        ("TO x.t AS SELECT {db}.k FROM x.s AS {db} WHERE k IN ({db}.k)", False),
+        ("TO x.t AS SELECT k FROM x.{db} WHERE k IN ({db}.k)", False),
+        (
+            "TO x.t AS SELECT a.k FROM x.s AS a INNER JOIN x.u AS b ON a.k = b.k, x.{db} "
+            "WHERE a.k IN ({db}.k)",
+            False,
+        ),
+        (
+            "TO x.t AS SELECT k FROM x.s WHERE k IN (SELECT k FROM x.s AS {db} WHERE "
+            "k IN ({db}.k))",
+            False,
+        ),
+        ("TO x.t AS SELECT {db}.k FROM x.s AS {db} GROUP BY k, {db}.k", False),
+        # The same alias over a source with a column `keys`, and over one without it, where
+        # ClickHouse reads the table.
+        ("TO x.t AS SELECT k FROM x.keyed AS {db} WHERE k IN ({db}.keys)", False),
+        ("TO x.t AS SELECT k FROM x.keyed AS {db} WHERE k IN ({db}.`keys`)", False),
+        ("TO x.t AS SELECT k FROM x.s AS {db} WHERE k IN ({db}.keys)", None),
+        ("TO x.t AS SELECT k FROM x.{db} WHERE k IN ({db}.keys)", None),
+        ("TO x.t AS SELECT k FROM x.s AS {db} WHERE k IN ({db}.k) AND k IN ({db}.keys)", None),
+        ("TO x.t AS SELECT k FROM x.keyed AS {db} WHERE k IN ({db}.keys.k)", None),
+        # The name is given to another thing than one table.
+        ("TO x.t AS SELECT k FROM (SELECT k FROM x.s) AS {db} WHERE k IN ({db}.k)", None),
+        ("TO x.t AS WITH {db} AS (SELECT k FROM x.s) SELECT k FROM {db} WHERE k IN ({db}.k)", None),
+        ("TO x.t AS SELECT k, 1 AS {db} FROM x.s WHERE k IN ({db}.k)", None),
+        ("TO x.t AS SELECT k, 1 AS {db} FROM x.s AS {db} WHERE k IN ({db}.k)", None),
+        ("TO x.t AS SELECT k FROM x.{db} AS a WHERE k IN ({db}.k)", None),
+        # Another query of the view reads a table of the database.
+        (
+            "TO x.t AS SELECT k FROM x.s AS {db} WHERE k IN ({db}.keys) UNION ALL SELECT k "
+            "FROM {db}.memory",
+            True,
+        ),
+        # Another database, and a string.
+        ("TO x.t AS SELECT k FROM {db}_damaged.memory", False),
+        ("TO x.t AS SELECT '{db}.memory' AS k FROM x.s", False),
+    ],
+)
+@pytest.mark.parametrize("db", ["loom", "acme_loom"])
+def test_a_view_names_the_schema_only_by_a_table_of_it(
+    monkeypatch: pytest.MonkeyPatch, db: str, ddl: str, names: bool | None
+) -> None:
+    monkeypatch.setattr(settings, "ch_database", db)
+    # The view's own name changes nothing, also when it is the database's.
+    for view in ("v", db):
+        sql = f"CREATE MATERIALIZED VIEW x.{view} {ddl.format(db=db)}"
+        assert ch_names.names_schema(sql, lambda *c: c in _COLUMNS) is names
+
+
+def test_ddl_names_the_configured_schema(renamed: None) -> None:
+    db = ch_names.quote(ch_names.database())
+    assert ch_names.names_schema(f"SELECT 1 FROM {db}.memory", lambda *_: False) is True
+    assert ch_names.names_schema("SELECT 1 FROM loom.memory", lambda *_: False) is False
+
+
 def test_only_the_telemetry_database_moves(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "ch_telemetry_database", "acme_telemetry")
     sql = "INSERT INTO loom_telemetry.t SELECT * FROM loom.memory; KeeperMap('/loom/x')"

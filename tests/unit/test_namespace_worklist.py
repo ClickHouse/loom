@@ -242,6 +242,7 @@ FIXED_ORDER = [
     "entity_suggestion",
     "stale_section",
     "stale_term",
+    "skill_evidence_changed",
     "report",
     "answer_report",
     "stale_verification",
@@ -1381,6 +1382,7 @@ def test_a_waiting_item_with_no_time_leaves_the_review_kind_unavailable(
         "entity_suggestion",
         "stale_section",
         "stale_term",
+        "skill_evidence_changed",
         "report",
         "answer_report",
         "stale_verification",
@@ -1505,6 +1507,7 @@ def test_a_stewardship_read_that_raises_makes_the_review_kind_unavailable(
         ("entity_suggestion", 0),
         ("stale_section", 0),
         ("stale_term", 0),
+        ("skill_evidence_changed", 0),
         ("report", 0),
         ("answer_report", 0),
         ("stale_verification", 0),
@@ -1757,6 +1760,7 @@ def test_a_dispute_read_that_raises_makes_the_kind_unavailable_and_the_rest_answ
         ("entity_suggestion", 0),
         ("stale_section", 0),
         ("stale_term", 0),
+        ("skill_evidence_changed", 0),
         ("report", 0),
         ("answer_report", 0),
         ("stale_verification", 0),
@@ -2283,6 +2287,73 @@ def test_a_stale_sections_whole_text_keeps_a_word_that_begins_a_hidden_value(
     assert [items for items, _pairs, _limit in world.reads] == [whole]
 
 
+def test_a_stale_sections_label_masks_a_value_inside_a_longer_word_of_a_cleaned_heading(
+    monkeypatch: pytest.MonkeyPatch, stale_marks: _StaleMarks, waiting_drafts: _WaitingDrafts
+) -> None:
+    """A heading is cleaned of markup that stands between a value and a letter. Fails when
+    the label of a stale section, whole or cut inside the word that holds the value by
+    `LABEL_CHARS`, or a section address an open draft clears, holds a value of a field
+    class the request does not read inside a longer word and does not read `masked` in
+    place of that word; or when the change note listed beside the address is read by
+    another rule than the address."""
+    path = detect_sections("# Plans\n\n## ACME Corp<sup>TM</sup> renewal\n\nText.\n")[-1].path
+    assert path == ("Plans", "ACME CorpTM renewal")
+    # The second address is cut inside the value, which a letter stands before.
+    filler = "a" * (knowledge_worklist.LABEL_CHARS - len("Plans >  xACME Co"))
+    stale_marks.rows = [
+        {
+            "source_uri": f"guides/{n}.md",
+            "mark_id": f"m-{n}",
+            "worst_state": "changed",
+            "section_key": "k",
+            "section_path": ["Plans", title],
+            "since": AT,
+        }
+        for n, title in enumerate((path[1], f"{filler} xACME Corp renewal"), 1)
+    ]
+    monkeypatch.setattr(knowledge_worklist.document_parses, "section_index", _no_index)
+    world = classed_world(
+        monkeypatch, [Declaration("n", "customer", "customer_id", "facet:plans/customer")]
+    )
+    for n in (1, 2):
+        world.value(f"guides/{n}.md", "ACME Corp", ns="n")
+    waiting_drafts.open_drafts = {
+        ("n", "guides/1.md"): [
+            OpenDraft(
+                namespace="n",
+                source_uri="guides/1.md",
+                draft_id=str(uuid.UUID(int=1)),
+                author="process:ci-bot",
+                drafted_from="",
+                session_id="s-1",
+                age_s=7200,
+                base_revision=6,
+                change_note="ACME Corporation moved; ACME Corp did not",
+                bytes_delta=312,
+                clears=(("m-1", "Plans > ACME CorpTM renewal"),),
+            )
+        ]
+    }
+    _ch([]).install(monkeypatch)
+    _as(monkeypatch, "writer")
+
+    served = [
+        (e.label, [(d.change_note, d.clears_marks) for d in e.open_drafts or []])
+        for e in _run().entries
+        if e.kind == "stale_section"
+    ]
+
+    assert served == [
+        (
+            "Plans > masked renewal",
+            [("masked moved; masked did not", ["Plans > masked renewal"])],
+        ),
+        (f"Plans > {filler} masked", []),
+    ]
+    # The cut label and the whole texts are masked in a read each.
+    assert world.counted == [("customer_id", "outline", 1), ("customer_id", "outline", 3)]
+
+
 def test_skill_drafts_are_listed_oldest_first_then_by_name(
     monkeypatch: pytest.MonkeyPatch, skill_acts: list[dict[str, Any]]
 ) -> None:
@@ -2510,12 +2581,18 @@ def test_a_viewer_never_reaches_the_skill_lister(monkeypatch: pytest.MonkeyPatch
     monkeypatch.setattr(skills_store, "namespace_acts", namespace_acts)
     _ch([]).install(monkeypatch)
     _as(monkeypatch, "viewer")
-    for asked in (None, ["skill_draft"], []):
+    for asked in (None, ["skill_draft"], ["skill_evidence_changed"], []):
         out = _run(kinds=asked)
-        assert all(k.kind != "skill_draft" for k in out.kinds)
+        assert all(k.kind not in ("skill_draft", "skill_evidence_changed") for k in out.kinds)
         assert [n.model_dump() for n in out.not_listed] == [
             {"kind": "entity_suggestion", "cause": "role", "listing_role": "admin", "code": ""},
             {"kind": "stale_term", "cause": "role", "listing_role": "admin", "code": ""},
+            {
+                "kind": "skill_evidence_changed",
+                "cause": "role",
+                "listing_role": "writer",
+                "code": "",
+            },
             {"kind": "report", "cause": "role", "listing_role": "admin", "code": ""},
             {"kind": "answer_report", "cause": "role", "listing_role": "admin", "code": ""},
             {"kind": "decision_orphaned", "cause": "role", "listing_role": "admin", "code": ""},
@@ -2580,7 +2657,9 @@ def test_a_viewer_never_reaches_the_skill_lister(monkeypatch: pytest.MonkeyPatch
         out = _run()
         assert [e.target_key for e in out.entries] == ["deploy-notes"]
         assert [n.kind for n in out.not_listed] == withheld
-    assert len(reads) == 2
+    # Each of writer and admin runs both writer skill listers (`skill_draft` and
+    # `skill_evidence_changed`).
+    assert len(reads) == 4
 
 
 def test_the_kinds_are_answered_in_the_fixed_order(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2683,6 +2762,8 @@ def test_every_kind_names_a_registered_settling_op_a_listing_role_and_a_rule_ver
         "review": ("viewer", "stewardship.review", "writer", 1),
         # A draft is its writers' to read and an admin's to decide.
         "skill_draft": ("writer", "skill.decide", "admin", 1),
+        # A published skill whose cited evidence changed is its writers' to list and revise.
+        "skill_evidence_changed": ("writer", "skill.save", "writer", 1),
         # A suite and its draft cases are its admins' to read, and a draft leaves the
         # wait when an admin publishes a case under its id.
         "suite_draft": ("admin", "knowledge.suites.publish", "admin", 1),
@@ -3349,6 +3430,7 @@ def test_a_lister_whose_read_every_caller_shares_never_reads_its_caller(
         "report": 1,
         "review": 1,
         "skill_draft": 1,
+        "skill_evidence_changed": 0,
         "stale_section": 0,
         "stale_term": 1,
         "suite_draft": 1,
@@ -3760,6 +3842,7 @@ def test_an_unknown_kind_name_is_skipped_and_returned(monkeypatch: pytest.Monkey
         ("entity_suggestion", 0),
         ("stale_section", 0),
         ("stale_term", 0),
+        ("skill_evidence_changed", 0),
         ("report", 0),
         ("answer_report", 0),
         ("stale_verification", 0),
@@ -3945,6 +4028,7 @@ def test_sections_follow_the_kind_table_and_a_row_is_listed_once_per_kind(
         "entity_suggestion",
         "stale_section",
         "stale_term",
+        "skill_evidence_changed",
         "report",
         "answer_report",
         "stale_verification",

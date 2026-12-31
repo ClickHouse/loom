@@ -29,7 +29,7 @@ Refuse future memory writes whose value matches a pattern.
 | --- | --- | --- |
 | `pattern_id` | `str` | The new pattern's id, for `blacklist.sweep` and `blacklist.remove`. |
 | `created_at` | `datetime` | When the pattern was stored (UTC). |
-| `swept` | `int` | Rows the sweep tombstoned; 0 without `sweep`. |
+| `swept` | `int` | Rows the sweep tombstoned that the caller reads; 0 without `sweep`. |
 | `swept_truncated` | `bool` | True when more rows matched than one sweep takes; call `blacklist.sweep`. |
 | `sweep_error` | `str` | "" when the sweep finished, else why not (the pattern is stored either way): `<code>: <message>` (rerun with blacklist.sweep), the reason the write path refuses the regex (no query ran), or the kind of error the match query failed with. |
 | `skipped_protected` | `int` | Matched rows the sweep left: a person pinned or verified them, and the namespace's `memory_protection` lets only a person's own call delete one. |
@@ -91,8 +91,8 @@ Tombstone the live rows an existing pattern matches.
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `pattern_id` | `str` | The pattern swept with, echoed. |
-| `matched` | `int` | Live rows the pattern matched in this call: at most 5,000 in ClickHouse, plus, under the Postgres authority, the parked heads this call tombstoned or left protected. |
-| `tombstoned` | `int` | Rows this call tombstoned. |
+| `matched` | `int` | Live rows the caller reads that the pattern matched in this call, at most 5,000: ClickHouse's rows, or under the Postgres authority the authority's live heads. |
+| `tombstoned` | `int` | Of those rows, the ones this call tombstoned. |
 | `truncated` | `bool` | True when more rows matched than one call takes; call again. |
 | `error` | `str` | "" when the sweep finished, else `<code>: <message>` once rows may have landed (call again), the reason the write path refuses the regex (no query ran), or the kind of error the match query failed with; a failure before that is the call's. |
 | `skipped_protected` | `int` | Matched rows this call left: a person pinned or verified them, and the namespace's `memory_protection` lets only a person's own call delete one. |

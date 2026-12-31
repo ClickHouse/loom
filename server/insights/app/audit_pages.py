@@ -127,7 +127,8 @@ async def decided[T](work: Coroutine[Any, Any, T]) -> T:
     it could not verify marks the answer the server's (`note_answered_unverified`), since
     the row left out for it may be one the caller is served, a count that failed marks the
     per-item entry, and the records it logged are logged. A links read holds some of the
-    same notes apart while it resolves the ends of rows its owner check may drop
+    same notes apart while it resolves the owners of rows its owner check may drop and the
+    version of a decision owner its row names, and the ends of the rows it keeps
     (`item_links_read._unnoted`); a note a read comes to leave on the request is held apart
     in both. `work` is an unstarted coroutine, as for `unseen`."""
     with (
@@ -263,21 +264,14 @@ async def filled(
     return page, after
 
 
-def caller(org: str) -> str:
-    """Who the current request is in `org`, as a cursor's scope names it; '' with no
-    caller."""
-    from server.auth.context import current_auth
-    from server.core.principals import subject_in
-
-    auth = current_auth()
-    return subject_in(auth, org) if auth is not None else ""
-
-
 def scope(op: str, org: str, filters: Any) -> list[str]:
-    """What a page cursor of `op` is bound to: the op, the caller, the org and the digest of
-    `filters` (every argument that decides the rows), so it pages no other listing."""
+    """What a page cursor of `op` is bound to: the op, the caller as it is in `org`
+    (`context.caller_in`), the org and the digest of `filters` (every argument that
+    decides the rows), so it pages no other listing."""
+    from server.auth.context import caller_in
+
     digest = sha256_text(json.dumps(filters, sort_keys=True, separators=(",", ":"), default=str))
-    return [op, caller(org), org, digest]
+    return [op, caller_in(org), org, digest]
 
 
 def seal(bound: Sequence[str], at: Position) -> str:
