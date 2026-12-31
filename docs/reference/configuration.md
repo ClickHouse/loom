@@ -2023,7 +2023,7 @@ The memory plane outside search/ask/extraction: writes, conflicts, lifecycle, wo
 
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
-| `LOOM_CURATOR_ENABLED` | `bool \| Literal['findings']` | `'findings'` |  | Scheduled Curator passes. `findings` runs model-free reviews only. True also permits namespaces in `assist` mode to run and call a model. False stops all passes. |
+| `LOOM_CURATOR_ENABLED` | `Union[bool, Literal['findings']]` | `'findings'` |  | Scheduled Curator passes. `findings` runs model-free reviews only. True also permits namespaces in `assist` mode to run and call a model. False stops all passes. |
 | `LOOM_CURATOR_CADENCE_SECONDS` | `int` | `86400` | live | Seconds between two passes of one namespace (at least 3600). The worker checks every 300 s which namespaces are due. |
 | `LOOM_CURATOR_CAP_SHARE` | `float` | `0.25` | live | The share of a namespace's daily LLM cost cap the curator may spend on the model calls of a pass in `assist` mode, counted over its own calls; the rest stays for the requests. |
 
