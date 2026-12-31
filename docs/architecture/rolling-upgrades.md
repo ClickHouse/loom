@@ -30304,8 +30304,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       only if an own edge was retired within the last 14 days when the pass runs, so a
       restore in the window's last pass interval, or one made while
       `decision_cascade_enabled` is off, can leave it retired; it is not deleted, and a
-      writer of its namespace can restore it with `memory.restore` within 14 days of its
-      retirement. A rollback needs no step.
+      writer of its namespace whose label scope admits its row can restore it with
+      `memory.restore` within 14 days of its retirement. A rollback needs no step.
       `tests/unit/test_decision_counts_served_rows.py` checks N's side; the mixed-version
       gate does not check this rule.
 

@@ -220,16 +220,16 @@ async def test_a_scope_that_cannot_be_built_counts_and_restores_nothing(
     )
     served = _served()
     fake = _Restore(monkeypatch, [_retired(served)], [served])
-    with pytest.raises(RuntimeError):
+    with pytest.raises(RuntimeError, match="label state unread"):
         await decision_lineage.restorable_counts("o", "docs", {"a.md": datetime.now(UTC)})
-    with pytest.raises(RuntimeError):
+    with pytest.raises(RuntimeError, match="label state unread"):
         await decision_lineage.restore_for_document("o", "docs", "a.md")
     doc = SimpleNamespace(org="o", namespace="docs", source_uri="a.md")
     assert await knowledge_restore._restore_decisions(doc) == (0, 0, 0)  # type: ignore[arg-type]
     assert noted == ["decisions_deferred"]
     assert (fake.restored, fake.written, fake.audited) == ([], [], [])
     _Removal(monkeypatch)
-    with pytest.raises(RuntimeError):
+    with pytest.raises(RuntimeError, match="label state unread"):
         await decision_lineage.removal_effects("o", "docs", ["a.md"])
 
 

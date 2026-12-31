@@ -761,21 +761,21 @@ RestoreOutcome = Literal["restored", "replaced", "expired", "deferred"]
 async def restore_for_document(
     org: str, doc_namespace: str, source_uri: str
 ) -> tuple[int, int, int]:
-    """(restored, replaced, expired) of the decisions the cascade retired for this
-    document whose row the caller is served (`_served_heads`), at most
-    RESTORE_DECISIONS_MAX of them in key order: those it restores and counts. A retired
-    decision the caller is not served, in a namespace it may not read or left out by its
-    label scope, is neither restored nor counted, and no audit row names it: memory.restore
-    restores no row its caller is not served, and the cascade's next pass revives it only
-    while an own edge's retirement is within MEMORY_RESTORE_WINDOW (R3). Reads only
+    """(restored, replaced, expired) of the decisions the cascade retired for this document
+    whose row the caller is served (`_served_heads`), at most RESTORE_DECISIONS_MAX of them
+    in key order: those it restores and counts. A retired decision the caller is not served,
+    in a namespace it may not read or left out by its label scope, is neither restored nor
+    counted, and no audit row names it: memory.restore restores no row its caller is not
+    served, and the cascade's next pass revives it only while an own edge's retirement is
+    within MEMORY_RESTORE_WINDOW and `decision_cascade_enabled` is on (R3). Reads only
     `retired` edges (never a refused one) and skips those with their own privacy cause,
-    which the cascade purges. An earlier incarnation's edge
-    counts `replaced`: memory.restore restores the key's head, a later row mined from
-    another document. An edge whose row is gone counts in none, as in `restorable_counts`,
-    and so does a restore that failed: its edge stays `retired` and the cascade revives the
-    row (R3). With a caller, the request's store figures are held back before the first
-    read (`_hold_figures`). A label scope that cannot be built raises before any decision
-    is restored: `knowledge.restore` then answers no decision restored, notes
+    which the cascade purges. An earlier incarnation's edge counts `replaced`:
+    memory.restore restores the key's head, a later row mined from another document. An edge
+    whose row is gone counts in none, as in `restorable_counts`, and so does a restore that
+    failed: its edge stays `retired`, and the cascade's next pass revives the row under the
+    same conditions (R3). With a caller, the request's store figures are held back before
+    the first read (`_hold_figures`). A label scope that cannot be built raises before any
+    decision is restored: `knowledge.restore` then answers no decision restored, notes
     `decisions_deferred` and leaves them to the cascade
     (`knowledge.app.restore._restore_decisions`). The scope is built only when a retired
     edge's key has a head in a namespace the caller reads, so whether that failure shows

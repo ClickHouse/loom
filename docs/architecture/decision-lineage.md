@@ -743,10 +743,12 @@ goes on.
 cascade retired from it alone within 14 days (`decision_lineage.restore_for_document`)
 whose row the caller is served (below), at most 200 in key order: `decisions_restored`
 counts them, and
-`decisions_not_restored` says why the others stay (`expired`: retired more than 14 days
-ago; `replaced`: a newer row or another writer's holds the key, or a person deleted,
-blacklisted or redacted its text since). A restore that fails counts in neither, notes
-the degradation `decisions_deferred`, and the worker revives the row within the window
+`decisions_not_restored` says why the others whose row the caller is served stay
+(`expired`: retired more than 14 days ago; `replaced`: a newer row or another writer's
+holds the key, or a person deleted, blacklisted or redacted its text since). A restore
+that fails counts in neither and notes the degradation `decisions_deferred`; the
+worker's next pass revives the row only within the window and while
+`decision_cascade_enabled` is on
 (R3). An earlier incarnation's edge restores nothing, and a privacy-marked edge is
 never restored. A decision restored on its own (`memory.restore`) while its document is
 gone is kept with `kept_by = restored`.
@@ -774,8 +776,9 @@ such a decision either, as `memory.restore` restores no row its caller is not se
 stays retired and no `decision.cascade` row names it. The cascade's next pass revives it
 (R3) only if an own edge was retired within the last 14 days when the pass runs, so a
 restore in the window's last pass interval, or one made while `decision_cascade_enabled`
-is off, can leave it retired; it is not deleted, and a writer of its namespace can
-restore it with `memory.restore` within 14 days of its retirement. A label scope that
+is off, can leave it retired; it is not deleted, and a writer of its namespace whose
+label scope admits its row can restore it with `memory.restore` within 14 days of its
+retirement. A label scope that
 cannot be built fails a count; in a restore it fails before any decision is restored,
 and `knowledge.restore` answers no decision restored with the degradation
 `decisions_deferred`, the document restored. The scope is built only when an edge's key

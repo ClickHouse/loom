@@ -6732,7 +6732,6 @@ async def test_decisions_mined_into_a_namespace_the_caller_cannot_read_stay_out_
         return (await lineage.rows(org, trunk))[key]["tombstoned_at"] is None, edge["state"]
 
     assert await trunk_state() == (False, "retired")
-    await lineage.projected(org, trunk)
     revived: Counter[str] = Counter()
     await decision_cascade.cascade_namespace(org, trunk, [ns], revived)
     assert revived["restored"] == 1, revived
