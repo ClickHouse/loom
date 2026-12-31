@@ -380,7 +380,8 @@ out first, then the channels read from offers (`follow_capped`, their copies kep
 before any channel the follow item reads; a later sync reads a channel read from an
 offer again once a place is free, ahead of the follow item's waiting ones. Removing the
 propose item drops its offers. The `knowledge.source.update` audit row names the
-confirmed offers by id in `proposed_channels`, beside `confirmed_channels`.
+confirmed offers its answer names by id in `proposed_channels`, beside
+`confirmed_channels`.
 
 ## Change how far back a source reads
 

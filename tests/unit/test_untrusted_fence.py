@@ -3753,7 +3753,7 @@ def test_an_earlier_version_names_the_anonymize_marker_alone_on_its_history() ->
     now = datetime(2026, 2, 1)
     plan = expiry.plan(copied, now=now, cfg=expiry.ExpiryConfig())
     marker = build_memory_version_row(copied, version=2, updated_at=now, **plan)
-    key = ("a", "-", "-", "deploy/order")
+    key = ("n", ("a", "-", "-", "deploy/order"))
     guard = HistoryGuard("deploy/order", frozenset(), {key: (2, now)}, frozenset())
     rows = [
         history_row(HistoryVersion.from_row(r), guard, set()).model_dump(mode="json")

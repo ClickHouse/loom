@@ -421,7 +421,8 @@ def test_a_confirmation_on_a_mirrored_source_narrowed_to_an_audience_marks_its_r
 ) -> None:
     """A confirmation on a mirrored source of private channels marks its request when it
     is narrowed to an audience, as one for the caller alone does: its audit row names the
-    source and no channel, and its answer shows no channel and no item."""
+    source and no channel, and its answer shows no channel and no item and names no
+    channel in `confirmed`, while the confirmation is stored."""
 
     async def read_by(org: str, audience: reach.Audience) -> frozenset[str]:
         return frozenset({NS})
@@ -444,9 +445,11 @@ def test_a_confirmation_on_a_mirrored_source_narrowed_to_an_audience_marks_its_r
             return out, request_work.mirror_marked(), subject
 
     out, marked, subject = asyncio.run(narrowed())
-    assert out.confirmed == [CONFIRMED] and marked is True
+    assert (out.confirmed, out.proposed_channels) == ([], []) and marked is True
     assert (out.channels, out.items) == ([], [])
     assert subject == {"org": ORG, "namespace": NS, "name": "eng-slack"}
+    detail = json.loads(world.store.states[_stored(world).source_id]["detail"])
+    assert list(detail["follow_confirmed"]) == [CONFIRMED]
 
 
 def test_an_update_narrowed_to_an_audience_names_and_counts_the_channels_its_view_shows(
@@ -644,6 +647,62 @@ def test_the_audit_row_of_a_dry_run_of_an_add_names_the_follow_item_by_its_type(
     assert subject["dry_run"] is True
     assert subject["items"][-1] == {"type": "follow"}
     assert "plans-" not in json.dumps(subject)
+
+
+@pytest.mark.parametrize(
+    ("options", "dry_run"),
+    [(MEMBERS, False), (MEMBERS, True), (NAMESPACE, False)],
+    ids=["members", "members_dry_run", "namespace"],
+)
+def test_the_audit_row_of_an_add_names_each_channel_item_of_a_source_with_member_access_by_its_type(
+    world: _World, seen: dict[str, Any], options: dict[str, Any], dry_run: bool
+) -> None:
+    """The audit row of the add of a source with member access, a dry run's included,
+    names each channel item by its type, built from the handler's answer and from the
+    transport's dump of it alike, and holds as many items as the answer. The row of a
+    source of private channels the whole namespace reads names its channel item as the
+    answer does."""
+    items = [{"type": "channel", "id": SECRET}, PLANS]
+    body = _private_add(options, items=items, dry_run=dry_run)
+    out = asyncio.run(app.handle_knowledge_source_add(body))
+    assert out.items[0]["id"] == SECRET
+    subject = app.source_add_audit_subject(body, out.model_dump())
+    if options is MEMBERS:
+        assert subject["items"] == [{"type": "channel"}, {"type": "follow"}]
+        assert SECRET not in json.dumps(subject)
+        assert subject["access"] == "mirrored"
+    else:
+        assert subject["items"] == [out.items[0], {"type": "follow"}]
+    assert len(subject["items"]) == len(out.items)
+    assert subject["dry_run"] is dry_run
+    assert app.source_add_audit_subject(body, arg_check.served(out)[1]) == subject
+
+
+def test_the_audit_row_of_an_update_names_a_channel_item_of_a_source_with_member_access_by_its_type(
+    world: _World, seen: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The audit row of an update that removes a channel item of a source with member
+    access names that item by its type, on a request the update does not mark: the row of
+    a marked request names no item."""
+    world.slack.channel(OTHER_SECRET, "secret-two", private=True)
+    both = [{"type": "channel", "id": SECRET}, {"type": "channel", "id": OTHER_SECRET}]
+    _added(world, MEMBERS, items=both)
+    seen["lists"] = (MEMBER,)
+    monkeypatch.setattr(source_access, "admin_reads_listing", lambda auth, src: False)
+    body = _update(remove_items=[{"type": "channel", "id": SECRET}])
+
+    async def updated() -> tuple[Any, bool, dict[str, Any]]:
+        """The answer, whether the request is marked, and the audit row's subject."""
+        with request_work.bind(request_work.RequestWork()):
+            out = await app.handle_knowledge_source_update(body)
+            subject = app.source_update_audit_subject(body, out.model_dump())
+            return out, request_work.mirror_marked(), subject
+
+    out, marked, subject = asyncio.run(updated())
+    assert marked is False
+    assert out.removed[0]["id"] == SECRET
+    assert (subject["added"], subject["removed"]) == ([], [{"type": "channel"}])
+    assert SECRET not in json.dumps(subject)
 
 
 def test_the_list_says_whether_private_channels_may_be_added(

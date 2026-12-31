@@ -3,8 +3,8 @@
 Selecting `value` under FINAL with a filter outside the sort key
 (`status = 'conflicted'`) would make ClickHouse read every value in the
 namespace to keep the few conflicted rows. The listing locates the page on
-the key columns under FINAL and fetches the values by (memory_id, version)
-pairs without FINAL, the bulk-fetch shape. The wire shape does not change.
+the key columns under FINAL and fetches the values by (namespace, memory_id,
+version) without FINAL, the bulk-fetch shape. The wire shape does not change.
 """
 
 from __future__ import annotations
@@ -35,6 +35,7 @@ _T = datetime(2026, 9, 19, 10, 0, 0)
 async def test_the_locate_statement_reads_no_value_and_the_fetch_reads_no_final() -> None:
     located = [
         {
+            "namespace": "n",
             "memory_id": "a",
             "memory_key": "k1",
             "memory_type": "fact",
@@ -45,6 +46,7 @@ async def test_the_locate_statement_reads_no_value_and_the_fetch_reads_no_final(
             "sensitivity": "",
         },
         {
+            "namespace": "n",
             "memory_id": "c",
             "memory_key": "k2",
             "memory_type": "fact",
@@ -56,8 +58,8 @@ async def test_the_locate_statement_reads_no_value_and_the_fetch_reads_no_final(
         },
     ]
     values = [
-        {"memory_id": "c", "version": 10, "value": '"two"'},
-        {"memory_id": "a", "version": 20, "value": '"one"'},
+        {"namespace": "n", "memory_id": "c", "version": 10, "value": '"two"'},
+        {"namespace": "n", "memory_id": "a", "version": 20, "value": '"one"'},
     ]
     ch = _CH(located, values)
     rows = await conflicts_repo.list_conflicted(
@@ -73,7 +75,7 @@ async def test_the_locate_statement_reads_no_value_and_the_fetch_reads_no_final(
     assert locate_params["limit"] == 50 and locate_params["bv"] == 99
     assert "FINAL" not in fetch_sql
     assert "(memory_id, version) IN {pairs:Array(Tuple(UUID, UInt64))}" in fetch_sql
-    assert "LIMIT 1 BY memory_id, version" in fetch_sql
+    assert "LIMIT 1 BY namespace, memory_id, version" in fetch_sql
     assert fetch_params["pairs"] == [("a", 20), ("c", 10)]
     # the page keeps its order and every column the wire shape needs
     assert [r["memory_key"] for r in rows] == ["k1", "k2"]
@@ -95,6 +97,7 @@ async def test_a_located_row_the_fetch_did_not_return_keeps_its_place_with_no_va
     located page's, and that row has the value None; a stored empty value is `''`."""
     located = [
         {
+            "namespace": "n",
             "memory_id": mid,
             "memory_key": key,
             "memory_type": "fact",
@@ -107,8 +110,8 @@ async def test_a_located_row_the_fetch_did_not_return_keeps_its_place_with_no_va
         for mid, key, version in (("a", "k1", 30), ("b", "k2", 20), ("c", "k3", 10))
     ]
     values = [
-        {"memory_id": "a", "version": 30, "value": '"one"'},
-        {"memory_id": "c", "version": 10, "value": ""},
+        {"namespace": "n", "memory_id": "a", "version": 30, "value": '"one"'},
+        {"namespace": "n", "memory_id": "c", "version": 10, "value": ""},
     ]
     ch = _CH(located, values)
     rows = await conflicts_repo.list_conflicted("o", "n", ch=ch, scope=WHOLE_NAMESPACE)
@@ -127,6 +130,7 @@ async def test_two_identities_sharing_a_key_and_version_each_get_their_own_value
     other's value."""
     located = [
         {
+            "namespace": "n",
             "memory_id": mid,
             "memory_key": "k",
             "memory_type": "fact",
@@ -139,10 +143,43 @@ async def test_two_identities_sharing_a_key_and_version_each_get_their_own_value
         for mid in ("m-a", "m-b")
     ]
     values = [
-        {"memory_id": "m-b", "version": 7, "value": '"b"'},
-        {"memory_id": "m-a", "version": 7, "value": '"a"'},
+        {"namespace": "n", "memory_id": "m-b", "version": 7, "value": '"b"'},
+        {"namespace": "n", "memory_id": "m-a", "version": 7, "value": '"a"'},
     ]
     ch = _CH(located, values)
     rows = await conflicts_repo.list_conflicted("o", "n", ch=ch, scope=WHOLE_NAMESPACE)
     assert ch.calls[1][1]["pairs"] == [("m-a", 7), ("m-b", 7)]
     assert [(r["memory_id"], r["value"]) for r in rows] == [("m-a", '"a"'), ("m-b", '"b"')]
+
+
+@pytest.mark.asyncio
+async def test_a_kept_version_and_the_shared_row_at_one_version_each_get_their_own_value() -> None:
+    """A person's kept version in the derived shadow shares the shared row's id, and a
+    batch write can stamp one version on both. The fetch keeps a row per name, and each
+    value is matched by the name its row is stored in too, so neither borrows the other's
+    value, and each keeps its name."""
+    located = [
+        {
+            "namespace": namespace,
+            "memory_id": "m",
+            "memory_key": "k",
+            "memory_type": "fact",
+            "version": 7,
+            "pinned": False,
+            "created_at": _T,
+            "conflict_with": [],
+            "sensitivity": "",
+        }
+        for namespace in ("n", "n~derived")
+    ]
+    values = [
+        {"namespace": "n~derived", "memory_id": "m", "version": 7, "value": '"kept"'},
+        {"namespace": "n", "memory_id": "m", "version": 7, "value": '"shared"'},
+    ]
+    ch = _CH(located, values)
+    rows = await conflicts_repo.list_conflicted("o", "n", ch=ch, scope=WHOLE_NAMESPACE)
+    assert ch.calls[1][1]["pairs"] == [("m", 7)]
+    assert [(r["namespace"], r["value"]) for r in rows] == [
+        ("n", '"shared"'),
+        ("n~derived", '"kept"'),
+    ]

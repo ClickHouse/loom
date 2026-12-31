@@ -307,6 +307,17 @@ async def test_a_tour_does_not_turn_an_empty_search_into_a_match(packages: _Pack
     assert packages.manifest_reads == 0
 
 
+async def test_a_ci_observation_does_not_fetch_package_entries(packages: _Packages) -> None:
+    packages.rows = (chunk_row("a", "src/parse.ts", "main::parse", 1, lex_score=9.0, distance=0.1),)
+    query = "Parsing works locally but fails in CI. Which formats can I use?"
+    assert await _tour(packages, query=query, bodies="preview") == ["src/parse.ts"]
+    assert packages.manifest_reads == 0
+    assert await _tour(packages, query="Which formats can I use?", bodies="preview") == [
+        "src/parse.ts"
+    ]
+    assert packages.manifest_reads == 1
+
+
 async def test_preview_can_keep_a_matching_test_for_the_second_behavior(
     packages: _Packages,
 ) -> None:

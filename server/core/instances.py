@@ -33,7 +33,8 @@ requests never ages a row out of the live window. The leader deletes both tables
 hour past their last beat, but the newest instance row of each schema version. Under the
 ClickHouse authority no cell can run and no process writes a cell row. A workers child,
 which writes no instance row, runs only that cell heartbeat, pooled, in its own loop
-(`start_cell_heartbeat`), under the Postgres authority whatever `LOOM_CELL` says: the
+(`start_cell_heartbeat`), under the Postgres authority whatever `LOOM_CELL` says, and
+under either authority reads the live rows every interval (`start_live_reads`): the
 commands judge heartbeats by instance row, and read a child's row only for the provider
 participant id it carries (`read_carried_participants`), which counts the child as writing
 from this Postgres.
@@ -69,7 +70,13 @@ from server.core import (
 )
 from server.core.background import create_deferred_task
 from server.core.cell_ch import WHOLE_SQL
-from server.core.ch import get_client, heartbeat_slot, query_tag, set_query_tag
+from server.core.ch import (
+    get_client,
+    heartbeat_slot,
+    query_tag,
+    set_query_tag,
+    uncounted_in_request,
+)
 from server.core.datetimes import as_aware_utc, parse_iso_dt
 from server.core.election_fence import Term
 from server.core.ttl_cache import TtlCache
@@ -314,6 +321,33 @@ async def start_cell_heartbeat(*, required: bool) -> asyncio.Task[None]:
     return asyncio.create_task(_cell_loop(), name="loom-worker-cell-heartbeat")
 
 
+async def _logged_live_read(ch: Any) -> None:
+    try:
+        if pg.enabled():  # pooled, as the child's cell heartbeat is
+            await read_live(ch)
+        else:
+            with heartbeat_slot():
+                await read_live(ch)
+    except Exception as e:  # noqa: BLE001 — a missed read must not stop the loop
+        log.warning("live replicas not read: %s: %s", type(e).__name__, e)
+
+
+async def _live_loop(ch: Any) -> None:
+    set_query_tag(QUERY_TAG)
+    while True:
+        await asyncio.sleep(float(settings.instance_heartbeat_seconds))
+        await _logged_live_read(ch)
+
+
+async def start_live_reads(ch: Any) -> asyncio.Task[None]:
+    """Read the live replicas once and then every interval, as a serving process's beat
+    does, in a process that writes no instance row: the workers child, whose passes ask
+    `every_live_replica_at`."""
+    with query_tag(QUERY_TAG):
+        await _logged_live_read(ch)
+    return asyncio.create_task(_live_loop(ch), name="loom-live-replica-reads")
+
+
 async def read_cell_rows(ids: list[str], conn: Any = None) -> dict[str, dict[str, Any]]:
     """The cell rows of these processes by instance id (`cell`, `tenancy_mode`,
     `fingerprint`), on `conn` or else the pool."""
@@ -499,11 +533,14 @@ _fleet: TtlCache[str, int] = TtlCache(FLEET_CACHE_S, name="core.fleet_at", maxsi
 async def fleet_state_cached(migration: int) -> bool | None:
     """`fleet_state`'s answer from the fleet's lowest schema version, which this process
     keeps `FLEET_CACHE_S` and answers every migration from; None, a fleet that cannot be
-    read, is kept for no later call."""
+    read, is kept for no later call. The read is of every process sharing the store, made
+    by whichever request finds no version kept, so it is that request's private work
+    (`ch.uncounted_in_request`)."""
     lowest = _fleet.get("lowest")
     if lowest is None:
         started = time.monotonic()
-        lowest = await fleet_schema_version(get_client())
+        with uncounted_in_request():
+            lowest = await fleet_schema_version(get_client())
         if lowest is None:
             return None
         # from the read's start: no answer outlives the period, and an older read that
@@ -550,8 +587,8 @@ def build_started_s() -> float | None:
     """Unix seconds of the first start of this build (`settings.build_commit`) among the
     live processes of this deployment as of the last read. It moves later when the build's
     oldest live process leaves, so a restart can read as a build change. None without such
-    a read: a process that writes no instance row (the workers child), one before its first
-    beat, or one whose read is older than the live window, whose own start is no change.
+    a read: a process before its first one, or one whose read is older than the live
+    window, whose own start is no change.
     Reads no store."""
     starts = [_started_s(r) for r in live_rows() if r.get("build_commit") == settings.build_commit]
     return min((s for s in starts if s is not None), default=None)
@@ -570,7 +607,7 @@ def every_live_replica_at(migration: int, live: Sequence[Mapping[str, Any]] | No
     the last read, or of `live`, a caller's own read. A table that migration adds is
     written only then: an older replica's erasure has no step for it, so a row written
     while one serves could outlive an erasure it runs. Unknown (no recent heartbeat
-    read) counts as no."""
+    read) counts as no: a process with no beat reads them in `start_live_reads`."""
     live = live_rows() if live is None else live
     return bool(live) and every_row_at(live, migration)
 
@@ -815,6 +852,7 @@ __all__ = [
     "schema_version",
     "start",
     "start_cell_heartbeat",
+    "start_live_reads",
     "stop",
     "tick",
 ]
