@@ -22,12 +22,9 @@ from server.cli import cell_move_fence as fence
 from server.core import ch
 from server.core.ch import ExternalCHClient
 from server.core.ch_errors import TIMEOUT_EXCEEDED_CODE, error_code
-from tests.integration._resources import ch_target
+from tests.integration._resources import REPLICA_DOWN, ch_target, replica_down_since
 
 MOVE_ID, OWNER, LATER = "c" * 32, "d" * 32, "e" * 32
-# A cluster of this server and a replica that never answers, which CI's ClickHouse lists.
-_REPLICA_DOWN = "loom_replica_down"
-_REPLICA_DOWN_XML = "dev/clickhouse-ci/replica_down_cluster.xml"
 
 
 def _client(database: str) -> ExternalCHClient:
@@ -116,12 +113,7 @@ async def test_a_sync_with_a_replica_down_fails_once_within_its_bound() -> None:
     finished, then the timeout mid-body, which the client takes for a dropped connection, so
     it sends the sync again and fails as unavailable after twice its bound."""
     async with _source() as (client, db):
-        [found] = await client.query_all(
-            "SELECT count() AS n, now64(3) AS at FROM system.clusters WHERE cluster = {c:String}",
-            {"c": _REPLICA_DOWN},
-        )
-        if not found["n"]:
-            pytest.skip(f"this ClickHouse has no {_REPLICA_DOWN} cluster ({_REPLICA_DOWN_XML})")
+        since = await replica_down_since(client)
         await client.execute(
             f"CREATE TABLE {db}.synced (org String, id UInt64) ENGINE = "
             f"ReplicatedMergeTree('/loom_it/{db}/synced', 'r1') ORDER BY (org, id)"
@@ -129,7 +121,7 @@ async def test_a_sync_with_a_replica_down_fails_once_within_its_bound() -> None:
         synced = fence.Fenced(db, "synced", "ReplicatedMergeTree")
         started = time.monotonic()
         with pytest.raises(Exception) as failed:
-            await fence.sync(fence.Side(client, _REPLICA_DOWN, 2), [synced], 3)
+            await fence.sync(fence.Side(client, REPLICA_DOWN, 2), [synced], 3)
         took = time.monotonic() - started
         await client.execute("SYSTEM FLUSH LOGS query_log")
         [sent] = await client.query_all(
@@ -138,7 +130,7 @@ async def test_a_sync_with_a_replica_down_fails_once_within_its_bound() -> None:
             " AND type != 'QueryStart' AND is_initial_query"
             " AND position(query, 'SYSTEM SYNC REPLICA') > 0"
             " AND position(query, {t:String}) > 0",
-            {"at": found["at"], "t": synced.physical},
+            {"at": since, "t": synced.physical},
         )
     assert error_code(failed.value) == TIMEOUT_EXCEEDED_CODE, failed.value
     assert sent["n"] == 1

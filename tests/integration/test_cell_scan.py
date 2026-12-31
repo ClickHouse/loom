@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import time
 import uuid
 from collections.abc import AsyncIterator
 from typing import Any
@@ -27,7 +28,7 @@ from server.core.ch import get_client
 from server.insights.store import cell_catalog
 from server.settings import settings
 from tests.integration._pg_database import own_database
-from tests.integration._resources import unique_org
+from tests.integration._resources import REPLICA_DOWN, replica_down_since, unique_org
 from tests.log_tables import LOGGED, closure
 
 pytestmark = pytest.mark.lite_differs(
@@ -74,11 +75,6 @@ async def own_pg(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
             yield conn
         finally:
             await conn.close()
-
-
-# A cluster of this server and a replica that never answers, which CI's ClickHouse lists.
-_REPLICA_DOWN = "loom_replica_down"
-_REPLICA_DOWN_XML = "dev/clickhouse-ci/replica_down_cluster.xml"
 
 
 def _mergetree(table: str, org_type: str = "String") -> str:
@@ -572,24 +568,24 @@ async def test_a_detached_table_refuses_the_listing(
 async def test_a_sync_with_a_replica_down_names_the_host_that_did_not_finish(ch: Any) -> None:
     """Fails when the sync sends 'throw' with the DDL bound at the statement's: the client
     asks for the whole body, so the timeout comes with no host's row as the budget runs out,
-    and the refusal blames the budget, or names both hosts, the finished one included."""
-    [found] = await ch.query_all(
-        "SELECT count() AS n, now64(3) AS at FROM system.clusters WHERE cluster = {c:String}",
-        {"c": _REPLICA_DOWN},
-    )
-    if not found["n"]:
-        pytest.skip(f"this ClickHouse has no {_REPLICA_DOWN} cluster ({_REPLICA_DOWN_XML})")
-    topology = Topology(_REPLICA_DOWN, 1, (("localhost", 9000), ("127.0.0.1", 1)))
-    sql = f"SYSTEM FLUSH ASYNC INSERT QUEUE ON CLUSTER {ch_names.quote(_REPLICA_DOWN)}"
+    and the refusal blames the budget, or names both hosts, the finished one included.
+    Fails too when it waits its whole DDL bound (26 s here) for the replica that is down,
+    which `--scan-budget`'s default puts at about two hours."""
+    since = await replica_down_since(ch)
+    topology = Topology(REPLICA_DOWN, 1, (("localhost", 9000), ("127.0.0.1", 1)))
+    sql = f"SYSTEM FLUSH ASYNC INSERT QUEUE ON CLUSTER {ch_names.quote(REPLICA_DOWN)}"
+    started = time.monotonic()
     with pytest.raises(Refused) as refused:
-        await cell_sync._system(ch, sql, topology, Budget(8), "the flush")
+        await cell_sync._system(ch, sql, topology, Budget(30), "the flush")
+    took = time.monotonic() - started
     await ch.execute("SYSTEM FLUSH LOGS query_log")
     [sent] = await ch.query_all(
         "SELECT count() AS n FROM system.query_log"
         " WHERE event_time_microseconds >= {at:DateTime64(3)}"
         " AND type != 'QueryStart' AND is_initial_query AND position(query, {q:String}) > 0",
-        {"at": found["at"], "q": sql},
+        {"at": since, "q": sql},
     )
     (refusal,) = refused.value.refusals
     assert refusal.reason == "SYSTEM FLUSH ASYNC INSERT QUEUE did not finish on 127.0.0.1"
     assert sent["n"] == 1
+    assert took < 10  # a replica with no active DDL worker reads NULL at once

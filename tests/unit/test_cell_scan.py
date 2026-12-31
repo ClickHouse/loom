@@ -17,7 +17,7 @@ import pytest
 
 from server.cli import cell_scan
 from server.cli.cell_scan import ScanResult, Table, TableList
-from server.core import cell, cell_ch, pg
+from server.core import cell, cell_ch, cell_sync, pg
 from server.core.cell_ch import Refused, Topology
 from server.core.cell_sync import Budget
 from server.insights.store import cell_catalog
@@ -453,7 +453,7 @@ async def test_a_cluster_syncs_every_replica_and_reads_the_scans_host() -> None:
     for kind, _, settings in ch.calls:
         if kind == "raw_bytes":
             # Query-level settings: SYSTEM … ON CLUSTER takes no SETTINGS clause.
-            assert settings["distributed_ddl_output_mode"] == "null_status_on_timeout"
+            assert settings["distributed_ddl_output_mode"] == "null_status_on_timeout_only_active"
             assert settings["distributed_ddl_task_timeout"] == settings["receive_timeout"] - 3
     assert "WHERE cluster = {c:String} AND is_local" in ch.sql("raw_stream")[0]
 
@@ -766,7 +766,7 @@ async def test_a_sync_that_does_not_finish_names_its_hosts_not_the_budget() -> N
     (refusal,) = refused.value.refusals
     assert refusal.reason == "SYSTEM SYNC REPLICA did not finish on ch-1"
     sent = [s for k, sql, s in ch.calls if k == "raw_bytes" and "SYNC REPLICA" in sql][0]
-    assert sent["distributed_ddl_output_mode"] == "null_status_on_timeout"
+    assert sent["distributed_ddl_output_mode"] == "null_status_on_timeout_only_active"
     assert sent["distributed_ddl_task_timeout"] == sent["max_execution_time"] - 3
     # With the budget spent by the time it answers, the budget refuses.
     clock = _Clock()
@@ -785,6 +785,26 @@ async def test_a_sync_that_does_not_finish_names_its_hosts_not_the_budget() -> N
         Refused, match="SYSTEM FLUSH ASYNC INSERT QUEUE did not finish on localhost"
     ):
         await cell_scan.scan(ch, tables, ONE, Budget(600))
+    # On a cluster, a statement its own bound cuts comes with no host's row: every host.
+    ch = FakeCH().on("SYSTEM", _DatabaseError("Code: 159. DB::Exception: Timeout exceeded"))
+    with pytest.raises(Refused, match="QUEUE did not finish on ch-0, ch-1: Code: 159"):
+        await cell_scan.scan(ch, tables, TWO, Budget(600))
+
+
+@pytest.mark.parametrize(
+    ("left", "bound", "ddl"), [(600, 600, 597), (5, 5, 2), (4, 4, 1), (3, 3, 1), (0.5, 1, 1)]
+)
+async def test_a_syncs_ddl_wait_ends_three_seconds_inside_its_bound_and_lasts_a_second(
+    left: float, bound: int, ddl: int
+) -> None:
+    """The DDL wait ends three seconds inside the statement's bound, and with under four
+    seconds of budget left it still lasts a second."""
+    ch = FakeCH().on("SYSTEM", _cluster_status("ch-0", "ch-1"))
+    sql = "SYSTEM FLUSH ASYNC INSERT QUEUE ON CLUSTER `main`"
+    await cell_sync._system(ch, sql, TWO, Budget(left, _Clock()), "the flush")
+    [(_, _, sent)] = ch.calls
+    assert sent["max_execution_time"] == bound
+    assert sent["distributed_ddl_task_timeout"] == ddl
 
 
 async def test_two_servers_under_one_host_name_refuse_before_any_read() -> None:

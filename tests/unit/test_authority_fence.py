@@ -492,7 +492,7 @@ class _UserCH:
         on = f" ON CLUSTER `{self.cluster}`" if self.cluster else ""
         assert sql.startswith(f"ALTER USER `u`{on} HOST "), sql
         # On a cluster, 'none': no status rows before an error, which the client would take
-        # for a dropped connection and send the statement again. On one server, none.
+        # for a dropped connection and send the statement again. On one server, no settings.
         assert settings == ({"distributed_ddl_output_mode": "none"} if self.cluster else None)
         if self.refuse is not None and not self.landed:
             raise self.refuse

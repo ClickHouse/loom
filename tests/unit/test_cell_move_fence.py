@@ -9,7 +9,6 @@ from typing import Any
 import pytest
 
 from server.cli import cell_move_fence as fence
-from server.cli.cell_move_fence import Fenced, Side
 
 
 class _Recorder:
@@ -20,8 +19,11 @@ class _Recorder:
         self.sent.append((sql, settings))
         return 0
 
+    async def query_all(self, sql: str, params: Any = None, *, settings: Any = None) -> list[Any]:
+        return []  # no insert runs
 
-_TABLES = [Fenced("db", "t", "ReplicatedMergeTree"), Fenced("db", "u", "MergeTree")]
+
+_TABLES = [fence.Fenced("db", "t", "ReplicatedMergeTree"), fence.Fenced("db", "u", "MergeTree")]
 
 
 @pytest.mark.asyncio
@@ -30,7 +32,7 @@ async def test_a_sync_on_a_cluster_sends_no_status_rows() -> None:
     replica that did not finish, which then comes mid-body, and the client takes it for a
     dropped connection and sends the sync again, spending its time twice."""
     client = _Recorder()
-    await fence.sync(Side(client, "c", 2), _TABLES, 7.9)
+    await fence.sync(fence.Side(client, "c", 2), _TABLES, 7.9)
     assert client.sent == [
         (
             "SYSTEM SYNC REPLICA ON CLUSTER c db.t LIGHTWEIGHT",
@@ -44,5 +46,19 @@ async def test_a_sync_on_a_cluster_sends_no_status_rows() -> None:
     ]
     # One server has no replica to sync.
     alone = _Recorder()
-    await fence.sync(Side(alone), _TABLES, 7.9)
+    await fence.sync(fence.Side(alone), _TABLES, 7.9)
     assert alone.sent == []
+
+
+@pytest.mark.asyncio
+async def test_a_settle_sends_its_flush_with_no_status_rows() -> None:
+    """Fails when the flush takes the server's default 'throw': a replica whose DDL queue is
+    held (an earlier sync still running there) answers no status while the others do, so
+    the error comes mid-body and the client sends the flush again."""
+    client = _Recorder()
+    await fence.settle(fence.Side(client, "c", 2), 7.9)
+    bounded = {"max_execution_time": 7, "distributed_ddl_output_mode": "none"}
+    assert client.sent == [("SYSTEM FLUSH ASYNC INSERT QUEUE ON CLUSTER c", bounded)]
+    alone = _Recorder()
+    await fence.settle(fence.Side(alone), 7.9)
+    assert alone.sent == [("SYSTEM FLUSH ASYNC INSERT QUEUE", bounded)]
