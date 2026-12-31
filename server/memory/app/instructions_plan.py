@@ -47,11 +47,12 @@ from server.core.ifc import copied_class
 from server.core.listed_names import quoted_name
 from server.core.naming import is_shadow, shadow_of, target_of
 from server.core.per_item_scope import Rows
-from server.embedding.documents import fit_inputs
-from server.embedding.embedder import get_embedder, no_semantic_embedder
+from server.embedding.documents import document_vectors
+from server.embedding.embedder import Embedder, get_embedder, no_semantic_embedder
 from server.identity.app.namespace import namespace_is_own
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import row_in_read_scope
+from server.llm.embedding_route import Stored
 from server.memory.api.models_instructions import (
     MAX_FILE_BYTES,
     RESTRICTED_MAX,
@@ -1222,7 +1223,7 @@ class _Planner:
         unnamed = [r for r in batch if not r.named]
         if not unnamed or not self.start_lines:
             return batch
-        vectors = await self._embed([r.text for r in unnamed] + [f.text for f in self.start_lines])
+        vectors = await self._embed(unnamed)
         if vectors is None:
             return batch
         rules = _unit(np.asarray(vectors[: len(unnamed)], dtype=np.float32))
@@ -1247,8 +1248,9 @@ class _Planner:
                 close_ids.add(rule.memory.memory_id)
         return [r for r in batch if r.memory.memory_id not in close_ids]
 
-    async def _embed(self, texts: list[str]) -> list[list[float]] | None:
-        """One vector per text, or None with the X3 line that says why."""
+    async def _embed(self, rules: list[_Rule]) -> list[list[float]] | None:
+        """One vector per rule, then one per startup line (`_vectors`), or None with the X3
+        line that says why."""
         if no_semantic_embedder():
             self.out.unavailable.append(
                 _gap(
@@ -1263,8 +1265,7 @@ class _Planner:
             with traced("instructions.embed"):
                 embedder = get_embedder()
                 return await asyncio.wait_for(
-                    embedder.embed_many(await fit_inputs(embedder, texts, path="memory")),
-                    timeout=EMBED_TIMEOUT_S,
+                    self._vectors(embedder, rules), timeout=EMBED_TIMEOUT_S
                 )
         except Exception as e:  # noqa: BLE001 — the close-match check is additive; lexical tiers stand
             degradations.partial(_PLAN, "close_match_unavailable", e)
@@ -1276,6 +1277,34 @@ class _Planner:
                 )
             )
             return None
+
+    async def _vectors(self, embedder: Embedder, rules: list[_Rule]) -> list[list[float]]:
+        """The rules' vectors, then the startup lines': one call per namespace the rules are
+        stored in, which an org's embedding route judges by that namespace and its rows'
+        label removals, as it judged their writes (`document_vectors`). The startup lines,
+        the client's own text, are judged as text of the first rule's namespace (its target,
+        for a rule stored in a derived shadow) and go in that namespace's call, alone when
+        no rule is stored there. The calls run together, within one timeout."""
+        first = target_of(rules[0].memory.namespace)
+        stored: dict[str, list[int]] = {first: []}
+        for i, rule in enumerate(rules):
+            stored.setdefault(rule.memory.namespace, []).append(i)
+        calls = []
+        for namespace, positions in stored.items():
+            mine = [rules[i] for i in positions]
+            removals = {e for r in mine for e in self.heads[r.memory.identity].reach_removed}
+            texts = [r.text for r in mine]
+            if namespace == first:
+                texts += [f.text for f in self.start_lines]
+            where = Stored(self.org, namespace, sorted(removals))
+            calls.append(document_vectors(embedder, texts, path="memory", stored=where))
+        found = await gather_or_cancel(*calls)
+        vectors: list[list[float]] = [[] for _ in rules]
+        for positions, answer in zip(stored.values(), found, strict=True):
+            for n, i in enumerate(positions):
+                vectors[i] = answer[n]
+        # The first call's answer ends with the startup lines'.
+        return vectors + found[0][len(stored[first]) :]
 
     async def _threshold(self, rule: _Rule) -> float:
         """The close cut for the rule, read once per plan for its namespace and type: the

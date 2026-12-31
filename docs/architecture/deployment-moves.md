@@ -403,13 +403,14 @@ instead of replacing:
   `system.columns`, as an org's erasure reads them, except `NOT_CARRIED`: the moves' and
   absorbs' own records, leases and claims of the source's processes, caches, request
   replays, sign-in sessions, the governance outbox, the grants to SQL users and the term
-  statistics of the source's content shards. A grant names a ClickHouse user, which this
-  deployment's ClickHouse may hold under the same name for someone else, so the operator grants each again here. The outbox's records of
-  removals serve restores of the source's own backups and are read in its commit order: a
-  back-dated row would land behind this deployment's reads, and a restore here holds none
-  of the orgs' rows from before the absorb. The term statistics are keyed by the numeric
-  org ids of the source's content directory, which stays behind, and the same id can be
-  another org's here. A KeeperMap table holds only leases and is skipped.
+  statistics, org lists and batch logs of the source's content shards. A grant names a
+  ClickHouse user, which this deployment's ClickHouse may hold under the same name for
+  someone else, so the operator grants each again here. The outbox's records of removals
+  serve restores of the source's own backups and are read in its commit order: a back-dated
+  row would land behind this deployment's reads, and a restore here holds none of the orgs'
+  rows from before the absorb. The content shards' tables are keyed by the numeric org ids
+  of the source's content directory, which stays behind, and the same id can be another
+  org's here. A KeeperMap table holds only leases and is skipped.
 - **Embedding routes.** The source's host approvals apply only there. An absorb leaves
   `org_embedding_endpoints` behind in both ClickHouse and Postgres. An org admin sets
   the [embedding route](embedding-routes.md) again here, subject to this deployment's

@@ -23,7 +23,7 @@ from collections.abc import Iterable, Sequence
 from typing import Any, Final
 
 from server.auth import machines
-from server.core import ch, governance_journal
+from server.core import ch, governance_journal, request_work
 from server.core.cursor_envelope import filters_digest, is_text, pack, unpack
 from server.core.datetimes import naive_utc_now
 from server.core.errors import (
@@ -329,9 +329,15 @@ async def _admitted_item(
     answered beside the row, None on a namespace source: a refusal that names the
     document is checked before it is sent, and a call that goes on to write discards the
     proof and keeps its stored answer; a release or a purge a legal hold refuses after
-    that admits the copy again (`_admitted_again`)."""
+    that admits the copy again (`_admitted_again`). The held row is read by its id whatever
+    the caller may read of its document, and a withheld document's address answers before
+    the admission check, so the request holds its store figures back first where the org
+    may hold a labelled row (`request_work.withhold_store_parts_in`)."""
     home = _home(src)
-    row = await held_items.item(src.org, home, src.name, item_id) if home else None
+    row = None
+    if home:
+        await request_work.withhold_store_parts_in(src.org)
+        row = await held_items.item(src.org, home, src.name, item_id)
     missing = NotFoundError(f"No held item {item_id} in source {domain.shown(src.name)}.")
     if row is None or await copy_freshness.hidden(src.org, home, str(row["source_uri"])):
         raise missing
