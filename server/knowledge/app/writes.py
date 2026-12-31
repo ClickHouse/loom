@@ -4839,6 +4839,7 @@ async def _reindex(input: KnowledgeUpdateMetadataInput, edit: _Edit) -> Knowledg
             f" reindex=true again in {left} s",
             retry_after_s=left,
             reason="source_busy",
+            committed=True,
         )
     upsert_in = KnowledgeUpsertInput(
         org=input.org,

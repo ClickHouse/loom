@@ -39,7 +39,7 @@ from fastapi import HTTPException
 
 import server.memory.store as memory_repo
 from server.auth.authz import row_in_scope
-from server.auth.context import current_auth
+from server.auth.context import caller_in, current_auth
 from server.auth.machines import fleet_at
 from server.auth.own_namespace import person_behind
 from server.auth.single_user import acting_subject, single_user_subject
@@ -432,13 +432,13 @@ async def handle_copy_rule_list(input: MemoryCopyRuleListInput) -> MemoryCopyRul
         op="memory.copy_rule.list",
         transport="copy_rule",
     )
-    caller = current_auth()
+    caller = caller_in(input.org)
     rules = []
     for row, run in zip(rows, runs, strict=True):
         source = str(row["from_namespace"])
         # A reason can say that the source is restricted or what the owner can no
         # longer reach: it is the owner's and the source's readers' to read.
-        own = caller is not None and row["owner"] == subject_in(caller, input.org)
+        own = bool(caller) and row["owner"] == caller
         rule = _listed(row, run, reason_served=own or source in named)
         if source not in named:
             rule.from_namespace = ""
@@ -495,8 +495,8 @@ async def handle_copy_rule_delete(input: MemoryCopyRuleDeleteInput) -> MemoryCop
             raise NotFoundError(f"no copy rule {input.rule_id!r} in this namespace")
         if stored["tombstoned_at"] is not None:
             return MemoryCopyRuleDeleteOutput(rule_id=input.rule_id, deleted=False)
-        caller = current_auth()
-        owns = caller is not None and subject_in(caller, input.org) == stored["owner"]
+        caller = caller_in(input.org)
+        owns = bool(caller) and caller == stored["owner"]
         if not owns and not await row_in_scope(input.org, input.namespace, Role.ADMIN):
             raise AuthInsufficientError(
                 "a copy rule is deleted by its owner or an administrator of the namespace"

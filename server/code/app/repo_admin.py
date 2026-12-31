@@ -35,7 +35,7 @@ from functools import partial
 from typing import Any, NotRequired, TypedDict
 
 from server.auth import authz, machines, namespace_rows
-from server.auth.context import current_auth, current_caller
+from server.auth.context import caller_in, current_auth, current_caller
 from server.auth.directory import ClassificationUnavailable
 from server.auth.grant_claims import (
     NotClaimed,
@@ -653,8 +653,7 @@ async def _register(
     from server.core.ch import get_client
     from server.identity.app.registration import refuse_platform_creator
 
-    auth = current_auth()
-    subject = subject_in(auth, org) if auth is not None and auth.subject else auth_off_subject()
+    subject = caller_in(org) or auth_off_subject()
     # Its creator administers the entry (`_store_entry`).
     refuse_platform_creator(subject)
     async with _branch_claimed(org, repo, git_remote, branch, by_path, trunk=trunk):

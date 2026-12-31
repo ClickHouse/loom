@@ -21,6 +21,7 @@ import server.identity.app.namespace_classification as nc
 import server.tracker.app.registry as tracker_registry
 from server.core.errors import BackendUnavailableError, ValidationError
 from tests.unit.code_fixtures import repo_config
+from tests.unit.principals import acting_as, principal
 
 LATER = datetime.now(UTC).replace(microsecond=0, tzinfo=None) + timedelta(days=30)
 KEPT = {
@@ -179,11 +180,6 @@ def _stub_code_add(monkeypatch: pytest.MonkeyPatch) -> dict[str, AsyncMock]:
         "server.erasure.app.ledger_reads.unfinished_reaching", AsyncMock(return_value=[])
     )
     monkeypatch.setattr(repo_admin, "_empty_tracker_links", AsyncMock())
-    monkeypatch.setattr(
-        repo_admin,
-        "current_auth",
-        lambda: SimpleNamespace(subject="alice", org="acme", wields_platform_admin=False),
-    )
     monkeypatch.setattr("server.identity.app.registration.grant_self_admin", AsyncMock())
     # The registry reads, and lists no index of acme/p @ master.
     monkeypatch.setattr(repo_admin.reg, "read_registry", AsyncMock(return_value=True))
@@ -197,24 +193,26 @@ def _stub_code_add(monkeypatch: pytest.MonkeyPatch) -> dict[str, AsyncMock]:
 
 
 async def _code_add(join_policy: str = "open") -> Any:
+    """`alice` of acme adds acme/p."""
     from server.code.app import repo_admin
 
-    return await repo_admin._register(
-        org="acme",
-        namespace="code-p",
-        repo="acme/p",
-        git_remote="https://github.com/acme/p",
-        provider="github",
-        branch="master",
-        remote_head="abc",
-        entry=repo_admin.EntryKeywords(
-            classification="standard",
-            join_policy=join_policy,
-            github_token="",
-            path_prefixes=[],
-            exclude=[],
-        ),
-    )
+    with acting_as(principal(org="acme", subject="alice", service_account=False)):
+        return await repo_admin._register(
+            org="acme",
+            namespace="code-p",
+            repo="acme/p",
+            git_remote="https://github.com/acme/p",
+            provider="github",
+            branch="master",
+            remote_head="abc",
+            entry=repo_admin.EntryKeywords(
+                classification="standard",
+                join_policy=join_policy,
+                github_token="",
+                path_prefixes=[],
+                exclude=[],
+            ),
+        )
 
 
 @pytest.mark.asyncio

@@ -2489,7 +2489,10 @@ class OverloadedError(LoomServerError):
     (`retry_after_s` 30); a `conversation.delete`
     while the caller has three session deletes unfinished (`retry_after_s` 60); a write of a
     knowledge document whose source's claim another write held past its 10 s wait (`reason:
-    "source_busy"`, `retry_after_s` 2; nothing was written); a `knowledge.grep` call while
+    "source_busy"`, `retry_after_s` 2; nothing was written); the reindex of a
+    `knowledge.update_metadata` that committed its metadata and whose own write, not
+    answered yet, keeps that claim (`reason: "source_busy"`, `committed: true`,
+    `retry_after_s` up to 60: send `reindex: true` again then); a `knowledge.grep` call while
     every grep slot of the process stayed busy past `ch_pool_wait_ms` (`reason:
     "grep_busy"`); an agent's document change while its namespace's review rules cannot be
     read (`reason: "rules_unread"`, `retry_after_s` 5; nothing was written); turning
