@@ -744,6 +744,14 @@ The response counts links by scope, so a check can tell a cited fact from a loos
 one. For a conversation's exact wording, `memory.recall` searches the stored turns
 ([extraction](./extraction.md)).
 
+`loom.memory_belief_sources` keeps one row per namespace, key and turn, with no memory id
+in its key: another user's row can share the key, so a later link of another memory with
+the same key replaces a memory's link to a turn, and a later live link ends a tombstone.
+`memory.evidence` reads each link by its latest row, the one a merge keeps, a tombstone
+winning a tie of one second, and lists the links whose latest row names the memory and is
+live, before a merge as after it. A turn linked under both the namespace and its derived
+shadow is listed once, with the span of its latest link.
+
 An item also names the recorded turn it came from. A capture may send each message's
 `msg_id`, its id in the conversation recorded under the request's `session_id`; the Claude
 Code and Codex plugins send the transcript row's id, or the turn journal's, which their

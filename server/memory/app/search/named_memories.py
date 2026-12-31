@@ -1,7 +1,8 @@
-"""The memories of `loom.memory` that search hits name, and the condition that keeps the
-evidence links of those memories alone. A key repeats across users, agents and sessions, and
+"""The memories of `loom.memory` that search hits name, by which a read keeps the evidence
+links of those memories alone. A key repeats across users, agents and sessions, and
 `loom.memory_belief_sources` has no identity or label columns, so a read by key alone answers
-for other rows too: the deep pass of memory.ask and `bodies="source"` read links through it."""
+for other rows too: the deep pass of memory.ask, `bodies="source"` and the evidence support
+count read links through them."""
 
 from __future__ import annotations
 
@@ -177,18 +178,6 @@ def memories_sql(
         for term in terms
         for more in [(f", {term.name} AS name" if named else "") + probation]
     )
-
-
-def links_of(terms: Sequence[MemoryTerm], in_scope: str, *, held: bool = False) -> str:
-    """The condition that a link belongs to a memory `terms` read, under that memory's key;
-    with `held`, to one of them that memory.ask's probation holds (`memories_sql`)."""
-    if not terms:
-        return "false"
-    only = " WHERE held" if held else ""
-    return f"""(memory_key, memory_id) IN (
-                SELECT memory_key, mid FROM ({memories_sql(terms, in_scope, held=held)}
-                ){only}
-              )"""
 
 
 def terms_names(scope: label_scope.LabelScope) -> list[str]:

@@ -32,7 +32,6 @@ from server.memory.app.search.named_memories import (
     fill_terms,
     link_names,
     link_turns,
-    links_of,
     memories_sql,
     memory_name,
     memory_terms,
@@ -883,40 +882,61 @@ class _Passage(NamedTuple):
 
 def _source_links_sql(terms: Sequence[MemoryTerm], in_scope: str) -> str:
     """The live links of the memories `terms` read, oldest first, each with the `name` a hit
-    has for its memory and the `namespace` the link is stored in: the condition selects them
-    by the primary key, which a join does not use, and the join names them, since a link
-    holds its memory's id and no identity. A link joins a memory by its id, stored under a
-    name `homes` pairs with the link's (`named_memories.link_names`). The join also says
-    whether the newest version of that memory is an `external` row no attestation covers
-    (`memory_held`): a record's class is its own, not that of the memory it cites or of the
-    writer's row it stands for."""
+    has for its memory and the `namespace` the link is stored in. `memory_belief_sources` is
+    a ReplacingMergeTree(created_at) keyed (org, namespace, memory_key, evidence_id), with no
+    memory id in its key, and a capture links every row of a key it wrote or adopted to the
+    same turns, so a later row of another memory of the key replaces a memory's link to a
+    turn, and a later live row ends a tombstone. The innermost query is the merge: the
+    latest row of each key and turn, by `LIMIT 1 BY` after `ORDER BY created_at DESC`, on
+    the granules the memories' keys select, with its span and second. `created_at` is whole
+    seconds: a tombstone wins a tie, as in the evidence support count, and of two live rows
+    of one second the read keeps the first it meets until a merge keeps the one written
+    last. The middle query keeps a link whose latest row is live and names a memory the
+    terms read, before the outer one names it, so the names are copied for those links
+    alone. The memories are read once, into `memories`: each memory's key and newest id,
+    then each with its `name` and whether its newest version is an `external` row no
+    attestation covers (`memory_held`), since a record's class is its own, not that of the
+    memory it cites or of the writer's row it stands for. A link opens for each name of its
+    memory stored under a name `homes` pairs with the link's (`named_memories.link_names`),
+    since a link holds its memory's id and no identity."""
     return f"""
-        SELECT named.name AS name, named.held AS memory_held, link.namespace AS namespace,
+        WITH (
+            SELECT (groupUniqArray((memory_key, mid)),
+                    groupUniqArray((memory_key, mid, name, held)))
+            FROM ({memories_sql(terms, in_scope, named=True, held=True)}
+            )
+        ) AS memories,
+        memories.1 AS read_memories, memories.2 AS memory_names
+        SELECT named.3 AS name, named.4 AS memory_held, link.namespace AS namespace,
                toString(link.evidence_id) AS evidence_id,
                link.char_start AS char_start, link.char_end AS char_end
         FROM (
-            SELECT namespace, memory_key, memory_id, evidence_id,
-                   min(created_at) AS first_at,
-                   argMin(char_start, created_at) AS char_start,
-                   argMin(char_end, created_at) AS char_end,
-                   argMax(tombstoned_at, created_at) AS tomb_latest
-            FROM loom.memory_belief_sources
-            WHERE org = {{org:String}} AND namespace IN {{linked:Array(String)}}
-              AND {links_of(terms, in_scope)}
-            GROUP BY namespace, memory_key, memory_id, evidence_id
-            HAVING tomb_latest IS NULL
+            SELECT namespace, memory_key, link_memory, evidence_id, char_start, char_end,
+                   created_at
+            FROM (
+                SELECT namespace, memory_key, memory_id AS link_memory, evidence_id,
+                       char_start, char_end, created_at, tombstoned_at
+                FROM loom.memory_belief_sources
+                WHERE org = {{org:String}} AND namespace IN {{linked:Array(String)}}
+                  AND memory_key IN (SELECT arrayJoin(arrayMap(m -> m.1, read_memories)))
+                ORDER BY namespace, memory_key, evidence_id, created_at DESC,
+                         tombstoned_at IS NOT NULL DESC
+                LIMIT 1 BY namespace, memory_key, evidence_id
+            )
+            WHERE tombstoned_at IS NULL AND has(read_memories, (memory_key, link_memory))
         ) AS link
-        INNER JOIN ({memories_sql(terms, in_scope, named=True, held=True)}
+        ARRAY JOIN arrayFilter(
+            m -> m.1 = link.memory_key AND m.2 = link.link_memory, memory_names
         ) AS named
-          ON named.memory_key = link.memory_key AND named.mid = link.memory_id
-        WHERE (link.namespace, named.name[1]) IN {{homes:Array(Tuple(String, String))}}
-        ORDER BY link.first_at, link.evidence_id
+        WHERE (link.namespace, named.3[1]) IN {{homes:Array(Tuple(String, String))}}
+        ORDER BY link.created_at, link.evidence_id
     """
 
 
 async def _source_passages(hits: list[Any], input: Any) -> dict[tuple[str, ...], _Passage]:
     """The passage of each memory `hits` name, by that name (`memory_name`): the text of its
-    oldest link whose evidence row the request's scope admits, with the class that row
+    oldest link whose evidence row the request's scope admits, a link dated and judged by
+    its latest row, as a merge keeps it (`_source_links_sql`), with the class that row
     stores and whether probation holds the memory. A memory is read under the name it is
     stored in, under its target's label scope, and its links and turns under that name
     and, for a shadow, its target's (`named_memories.fill_terms`, `link_names`), the turns
@@ -933,12 +953,12 @@ async def _source_passages(hits: list[Any], input: Any) -> dict[tuple[str, ...],
     in_scope = scope_and(request_scope(), params)
     by_key, by_id, _ = memory_terms(hits, input, params)
     labels = await label_scope.scope(input.org, sorted({target_of(ns) for ns in namespaces}))
-    # No FINAL on either read. A link is written once per (memory_key, evidence_id) and an
-    # evidence row's id is minted per insert, so there is nothing for FINAL to collapse except
-    # a tombstone re-insert; FINAL still merges every selected granule across parts and reads
-    # the extra key columns (ClickHouse, SELECT … FINAL). Measured over the same 8 granules:
-    # 20.28 MiB → 2.71 MiB for the evidence read, 161 KiB → 69 KiB for the links. GROUP BY
-    # does the collapse; the latest version (created_at) decides the tombstone.
+    # No FINAL on either read: FINAL merges every selected granule across parts and reads the
+    # extra key columns (ClickHouse, SELECT … FINAL). The link read picks the latest row of
+    # each key and turn itself (`_source_links_sql`). An evidence row's id is minted per
+    # insert, so GROUP BY over it collapses only a tombstone re-insert, which hides the row;
+    # measured over the same 8 granules, the evidence read takes 20.28 MiB under FINAL and
+    # 2.71 MiB without.
     links_sql = fill_terms(_source_links_sql([*by_key, *by_id], in_scope), labels, params)
     links = await ch.query_all(links_sql, params)
     if not links:

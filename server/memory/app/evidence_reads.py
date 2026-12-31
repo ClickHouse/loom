@@ -120,10 +120,14 @@ async def _belief_links(
     ch: Any, input: MemoryEvidenceInput, memory_id: str, stored_in: str
 ) -> list[dict[str, Any]]:
     """The belief-source links of the row the read resolved, `memory_id` stored in
-    `stored_in`. Versioned, not FINAL: one row per link, latest wins. Keyed on the key,
-    which another user's row can share, so the read keeps the links of `memory_id` alone,
-    under the namespace the row is in (a labelled row's derived shadow) and under its
-    target, where a consolidation links a summary's sources."""
+    `stored_in`, under that namespace (a labelled row's derived shadow) and under its
+    target, where a consolidation links a summary's sources. Not FINAL: the link table
+    keeps one row per name, key and turn, with no memory id in its key, which another
+    user's row of the key can share, so a later row of another memory replaces a link and a
+    later live row ends a tombstone. The inner query is the merge: the latest row of each
+    name and turn, a tombstone winning a tie of one second, as `payload._source_links_sql`
+    reads it. The read then keeps the live links whose latest row names `memory_id`, a turn
+    linked under both names once, with its latest span."""
     params: dict[str, Any] = {
         "o": input.org,
         "ns": sorted({stored_in, input.namespace}),
@@ -133,11 +137,16 @@ async def _belief_links(
     links: list[dict[str, Any]] = await ch.query_all(
         "SELECT toString(evidence_id) AS eid, argMax(support_type, created_at) AS support_type, "
         "argMax(char_start, created_at) AS char_start, argMax(char_end, created_at) AS char_end, "
-        "min(created_at) AS first_seen, argMax(tombstoned_at, created_at) AS tomb_latest "
-        "FROM loom.memory_belief_sources "
-        "WHERE org = {o:String} AND namespace IN {ns:Array(String)} AND memory_key = {k:String} "
-        "AND memory_id = {mid:UUID} "
-        "GROUP BY evidence_id HAVING tomb_latest IS NULL "
+        "min(created_at) AS first_seen "
+        "FROM ("
+        " SELECT namespace, evidence_id, memory_id, support_type, char_start, char_end,"
+        " created_at, tombstoned_at"
+        " FROM loom.memory_belief_sources"
+        " WHERE org = {o:String} AND namespace IN {ns:Array(String)} AND memory_key = {k:String}"
+        " ORDER BY namespace, evidence_id, created_at DESC, tombstoned_at IS NOT NULL DESC"
+        " LIMIT 1 BY namespace, evidence_id"
+        ") WHERE memory_id = {mid:UUID} AND tombstoned_at IS NULL "
+        "GROUP BY evidence_id "
         "ORDER BY first_seen, evidence_id LIMIT 1000",
         params,
     )
