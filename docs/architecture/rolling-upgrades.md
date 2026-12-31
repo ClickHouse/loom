@@ -33604,7 +33604,62 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_hidden_head_draft_publish.py` checks N's side; the mixed-version
       gate does not check this rule.
 
-1278. **`memory.list`, `memory.proposals` and `memory.history` serve a `high` decision
+1278. **A check of a page's reads that could not verify inside private work marks the
+      answer the server's** (no migration, no setting, no stored form, no wire field;
+      `decision_targets.reader_view`, `reader_states`, `profile._refused_sets`,
+      `id_namespace._live_holders`). On N, the reader's check of a decision's namespace
+      in a page's marks read, a profile render's failed read of the collection limits and
+      a read by id's failed read of the soft-deleted namespaces keep their mark through
+      the private work around them (`fail_closed.keeping_unverified`). So
+      `knowledge.list`, `knowledge.synthesize`, `knowledge.inspect`, a parked page and a
+      search's page whose plan binds a mirror, `memory.stack` and `context.pack` whose
+      plan marks the request,
+      and `decision_mirror.collection_of_id`, which runs as private work in a read by id
+      of a per-item decision, count such a request as the server's failure in its ledger
+      row's `status_class` (the deployment's event views), where N-1 drops the mark and
+      counts it as answered. Both builds answer the same body and write the same data
+      rows: the mentor section of a `context.pack` reads the request's mark outside
+      private work alone, where both builds note it the same, so it does not differ. A
+      rollback needs no step. `tests/unit/test_decision_mark_reads.py`,
+      `tests/unit/test_profile_render_per_item.py` and
+      `tests/unit/test_per_item_decision_reads.py` check N's side; the mixed-version gate
+      does not check this rule.
+
+1279. **A completed namespace or namespace-list erasure tells an org admin the counts of
+      the erased namespaces' own rows where the state its run recorded shows none could be
+      hidden** (no migration, no setting, no wire field; `count_readers.cut_for`,
+      `count_readers.NAMESPACE_STEPS`, `count_readers.NAMESPACE_STORES`,
+      `count_state.with_recorded`, `count_state.recorded_again`,
+      `namespace_labels.may_hold_labelled_rows_now`; the key `count_state` of the ledger
+      row's `detail`). N records, before a namespace or namespace-list erasure's steps,
+      whether the org may hold a labelled row, read from the store, and the erased names
+      an org admin's own reach does not open by itself, and the run of N that completes the
+      saga records them again, stamped with its completion time. For a completed saga
+      whose state that run stamped, naming no labelled row, N answers `erasure.status` and
+      `erasure.request` to an org admin on its own token with no narrowed audience who
+      reads each recorded name with the rows and residue of the steps and stores of reach
+      `scope` (and `platform` for one who also wields `platform_admin`), the held documents
+      and the owner notices' documents; every other step `rows_affected` 0 with the note
+      `withheld`, every other store no `residue` or `rows`, the conversation step and
+      stores among them, `census` and `derived_outside_scope` null, and `counts_withheld`
+      true. Its `erasure.list` row keeps the residue, reversals and held documents and
+      answers `counts_withheld` false. A saga N-1 registered holds no state, and one a run
+      of N-1 completed holds none stamped with its completion time, since N-1 keeps the
+      `detail` it read: N answers both without counts, as rule 1265 says, for as long as
+      their rows are kept, and does the same for a state it could not record. While both
+      builds serve, N-1 ignores the key and answers such a receipt by its own rules: a
+      build without rule 1265 tells every caller the counts, and a build with rule 1265
+      tells a caller with a principal none. N's dashboard and `loom` CLI show each count N
+      tells, a hold's waiting documents included, and each store left out as withheld. A
+      dashboard N-1 served shows such a store as not counted without rule 1265 and as
+      withheld with it, where it also names a hold N counts beside withheld counts without
+      its documents. A rollback needs no step: N-1 ignores the key, and a saga it completes
+      tells N's org admin no count.
+      `tests/unit/test_erasure_admin_counts.py` and
+      `tests/unit/test_erasure_count_readers.py` check N's side; the mixed-version gate
+      does not check this rule.
+
+1280. **`memory.list`, `memory.proposals` and `memory.history` serve a `high` decision
       without its people tags, and the filters, tag counts and reports named here keep it
       under no person** (`549_sql_views_high_row_tags.sql`, which replaces two views and
       stores nothing; no setting; no wire field added or removed; no stored row changes
