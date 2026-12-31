@@ -3123,8 +3123,9 @@ org](#suspending-an-org), [deleting an org](#deleting-an-org)).
   actor `operator:<os user>`. On a cell the command runs with the cell's configuration and
   takes `--subject` alone, since the claim is in the router's directory. A Postgres
   deployment with no router keeps no org admin rows, and the command refuses there: an org
-  admin there holds `org_admin` on a token the host mints
-  (`loom mint-token --org <org> --subject <subject> --roles org_admin`), audited in the org.
+  admin holds `org_admin` on a token the host mints
+  (`loom mint-token --org <org> --subject <subject> --namespaces '*' --roles org_admin`),
+  audited in the org.
 - Moving to a router leaves both tables behind: the cell's owner claims start from the
   router's directory, and a platform admin reissues a claim for an org whose admins should
   carry over.

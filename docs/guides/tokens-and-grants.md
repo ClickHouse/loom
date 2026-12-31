@@ -265,14 +265,16 @@ An account becomes an org admin, from its next sign-in, when:
 
 Every way but the connection's admin group writes a row of `loom.org_admins`, which a cell
 keeps, or, with no router, a deployment under the ClickHouse authority. A Postgres-authority
-deployment with no router keeps none: there every change to them and the mint below refuse,
-and only a connection's admin group or a gateway's `roles` claim gives the role.
+deployment with no router keeps none: there every change to them refuses, and the role comes
+from a connection's admin group, a gateway's `roles` claim or the host's mint below.
 
 On a deployment where nobody signs in, the operator mints an org admin's token with
-`loom mint-token --org <org> --subject <account> --roles org_admin`, which refuses a
-subject that is not an org admin of that org, and a token of org `*`, which administers no
-org. A token with `admin` on every namespace (`--namespaces '*' --roles admin`) is not an
-org admin: an org's own ops refuse it and say how to make one.
+`loom mint-token --org <org> --subject <account> --namespaces '*' --roles org_admin`, which
+refuses a subject that is not an org admin of that org, and a token of org `*`, which
+administers no org. With Postgres and no router, where no row is kept, the host mints it for
+any subject, audited in the org. A token with `admin` on every namespace
+(`--namespaces '*' --roles admin`) is not an org admin: an org's own ops refuse it and say
+how to make one.
 
 The account must already exist in the org. Removing one (**Remove org admin**,
 `org.admin.remove`, or a platform admin's `org.update` with `remove_org_admin`) ends its

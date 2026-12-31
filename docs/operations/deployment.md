@@ -417,7 +417,8 @@ back.
   - **With a router:** `org.create` of the first org answers its claim.
   - **Postgres with no router:** it keeps no org admin rows. An org admin holds `org_admin`
     on a token the host mints for them,
-    `loom mint-token --org <org> --subject <subject> --roles org_admin`, audited in the org.
+    `loom mint-token --org <org> --subject <subject> --namespaces '*' --roles org_admin`,
+    audited in the org.
 
 ### Public URL and clients
 
