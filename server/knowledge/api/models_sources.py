@@ -2609,8 +2609,8 @@ class KnowledgeSourceSync(BaseModel):
         "to its end, for one written by a build without the field, and for a source whose "
         "copies are in a mirror.",
     )
-    # The mining counts, from `pending_extract` to `extract_error`: of a source assigned to
-    # a worker subject, none (zero or '') to a caller shown none of its turn's counts.
+    # The mining counts, from `pending_extract` to `extract_error`: none (zero or '') to a
+    # caller shown none of the source's turn counts, said by `mining.counts_withheld`.
     # Documents whose stored revision is not yet mined for decisions: waiting to be mined,
     # a thread's quiet period included, and not held for their chat channel's notice.
     pending_extract: int = 0
@@ -3488,9 +3488,12 @@ class KnowledgeSourceMiningView(BaseModel):
     counts_withheld: bool = Field(
         default=False,
         exclude_if=lambda value: not value,
-        description="Whether `pending`, `queued`, `spent_today_usd` and `discovering` are "
-        "withheld at their zero values: of a source assigned to a worker subject whose copies "
-        "are in a mirror, or whose copies the caller's labels may hide; left out when not.",
+        description="Whether the source's mining counts are withheld at their zero values: "
+        "`pending`, `queued`, `spent_today_usd` and `discovering` here, and the sync block's "
+        "`pending_extract`, `mining_queued`, `last_extracted_at`, `extracted`, `unextracted` "
+        "and `extract_error`, whose '' then does not mean never mined. Of a source that may "
+        "be mined whose copies are in a mirror, or an assignment whose copies the caller's "
+        "labels may hide; left out when not.",
     )
 
 

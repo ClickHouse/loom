@@ -14,10 +14,10 @@ at their zero values; a source under a window says so (`rolling`), since its dec
 are removed with the window, and its switch reads on only once an admin turned it on
 (`mining.switch_of`): a worker-fed source's window is its terms in force, which the
 caller reads (`source_windows.window`). The worker counts a source's documents once, for
-every copy, as a sync turn counts them: a source assigned to a worker subject whose turn
-counts the caller is not shown (its copies in a mirror, or carrying labels the caller's
-scope may hide) answers none of its counts, spend or discovery state, said withheld
-(`counts_withheld`), and costs no read of them.
+every copy, as a sync turn counts them: a source whose turn counts the caller is not shown
+(its copies in a mirror, or an assignment's carrying labels the caller's scope may hide)
+answers none of its counts, spend or discovery state, said withheld (`counts_withheld`),
+and costs no read of them.
 """
 
 from __future__ import annotations
@@ -62,7 +62,7 @@ async def views(
     waiting: Mapping[str, KnowledgeSourceMiningNotice],
     *,
     windows: Mapping[str, rolling.Rolling | None],
-    withheld: Collection[str] = (),
+    withheld: Collection[str],
     op: str,
 ) -> dict[str, KnowledgeSourceMiningView]:
     """source name -> its view, for each of `sources` (a source with its stored mining

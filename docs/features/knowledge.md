@@ -3135,8 +3135,8 @@ it to choose where to search.
   worker subject with namespace access stores each copy under its upload's label, and its
   counts are of every copy: a reader whose labels may hide one of them, a namespace admin
   included, is answered `documents` and its items' counts and dates as null with
-  `documents_withheld: true`, which the Catalogue and `loom sources catalog` show as
-  withheld. A namespace admin's card
+  `documents_withheld: true` (left out when false), which the Catalogue and
+  `loom sources catalog` show as withheld. A namespace admin's card
   also holds the source's `rate`, its [upstream budget](#a-sources-upstream-rate) as the
   Library row shows it, except a connected source's, and `cost_30d`, its spend over the
   last 30 days (`window_days`) in dollars: `embedding_usd`, the embedding spend, and
@@ -6417,11 +6417,12 @@ is on, what it spent in the current UTC day, the documents queued for
 the next day's budget and pending, and whether its stored documents are still being
 found (`discovering`); a source whose switch is off answers 0 and false for them, and
 costs no read. The worker counts a source's documents once, for every copy, so a source
-assigned to a worker subject answers them, with the sync block's mining counts, only to a
-caller shown its turn's counts: none of a mirrored assignment, and of one with namespace
-access none to a caller whose labels may hide one of its copies, a namespace admin
-included. Such a caller is answered 0 and false, `counts_withheld: true`, and costs no
-read of them. A Slack source that mines also answers `pending_notice` while some of its
+answers them, with the sync block's mining counts, only to a caller shown its turn's
+counts. A mirrored source, whose copies are each read by the readers its list admits,
+answers them to no caller, and a source assigned to a worker subject with namespace access
+answers none to a caller whose labels may hide one of its copies, a namespace admin
+included. Such a caller is answered 0, `''` and false, with `counts_withheld: true`, and
+costs no read of them; a source never mined has none to withhold. A Slack source that mines also answers `pending_notice` while some of its
 read channels wait for a notice that says a language model reads them: how many
 (`count`), their ids (`channels`, each listed in the source's `channels` with status
 `mining_pending_notice`) and the SHA-256 of the source's `notice`, the one to post in

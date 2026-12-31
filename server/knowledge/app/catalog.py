@@ -793,10 +793,10 @@ class _Seen:
     admitted: frozenset[AccessSet]
     viewer: Viewer
     admin: bool
-    sets_modes: bool = False
     # Whether the reader's scope of the namespace serves every copy stored there under
-    # its upload's label (`source_passes.every_copy_served`).
-    every_copy: bool = True
+    # its upload's label (`source_passes.every_copy_served`); true where no copy is counted.
+    every_copy: bool
+    sets_modes: bool = False
 
     def count(self, row: ShownStat, mirrored: bool) -> bool:
         """Whether the reader may see a count row (`may_count`)."""
@@ -1059,8 +1059,11 @@ async def _namespace_cards(
     mirrored = await _mirrored(
         auth, org, namespace, [s for s in srcs if s.access != NAMESPACE_ACCESS], viewer, want, pin
     )
-    # Decided by the reader's scope, read only where a source stores labelled copies.
-    every_copy = await source_passes.every_copy_served(org, namespace, srcs)
+    # Decided by the reader's scope, read only where copies are counted and a source
+    # stores labelled ones.
+    every_copy = (
+        await source_passes.every_copy_served(org, namespace, srcs) if want.counts else True
+    )
     if mirrored.unread:
         out.left("reach_unverified", namespace)
     if rows.cut or mirrored.cut:

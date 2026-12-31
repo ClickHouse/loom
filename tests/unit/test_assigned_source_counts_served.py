@@ -6,8 +6,9 @@ once for every copy (the mining worker's counts in the sync block and the mining
 the day's spend and the discovery state, and the catalogue card's copy counts) go only to a
 caller whose scope of the namespace leaves no row out, a namespace admin included, and the
 count a request makes again (the copies a consolidation's offered grant opens) counts only
-the copies the caller is served. A mirrored assignment's mining counts, like its turn
-counts, go to no reader: its copies are each read by the readers its list admits.
+the copies the caller is served. A mirrored source's mining counts, an assignment's or a
+shared one's, like its turn counts, go to no reader: its copies are each read by the
+readers its list admits.
 
 Each case runs two worlds that differ only in a copy the caller cannot read: the stored
 counts differ between them, and the answers do not. A defect these fail on: a count, a
@@ -17,6 +18,7 @@ without it.
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import json
 from datetime import UTC, datetime
@@ -26,6 +28,10 @@ import pytest
 
 from server.core import label_scope
 from server.core.label_scope import LabelScope
+from server.knowledge.api.models_sources import (
+    KnowledgeSourceInspectInput,
+    KnowledgeSourceListInput,
+)
 from server.knowledge.app import decision_mining, mining_view
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import mining
@@ -41,9 +47,14 @@ from server.knowledge.store import decision_mining as mining_store
 from server.knowledge.store import sources as source_store
 from tests.unit import test_catalog_cards as cards
 from tests.unit import test_consolidate as consolidation
+from tests.unit import test_knowledge_sources as native
+from tests.unit.principals import acting_as, principal
 from tests.unit.test_assigned_source import _assign, _Registry
 from tests.unit.test_assigned_source import registry as registry  # the fixture
 from tests.unit.test_consolidate import world as world  # the fixture
+from tests.unit.test_knowledge_sources import fake as fake  # the fixture
+from tests.unit.test_knowledge_sources import governed as governed  # the fixture
+from tests.unit.test_source_mining_switch import _stored_native
 from tests.unit.test_source_turn_counts_labels import (
     ADMIN,
     ENTRY,
@@ -158,6 +169,7 @@ def test_the_mining_counts_go_only_to_a_reader_every_copy_is_served(
             assert counts == (3, 1, 5, 1, MINED_AT.isoformat(), "budget")
             assert view == (True, 1, 2, 0.5, False)
         assert entry.mining.counts_withheld is hidden
+        assert ("counts_withheld" in entry.mining.model_dump(mode="json")) is hidden
         # What the admin set is every reader's in both worlds.
         assert (entry.mine_decisions, entry.mining.daily_budget_usd) == (True, 25.0)
 
@@ -192,6 +204,47 @@ def test_a_mirrored_assignments_mining_counts_go_to_no_reader(
         for entry in _shown(registry, caller):
             assert _mining_shown(entry) == (NO_SYNC_COUNTS, NO_VIEW_COUNTS)
             assert entry.mining.counts_withheld is True
+
+
+@pytest.mark.usefixtures("governed")
+def test_a_mirrored_shared_sources_mining_counts_go_to_no_reader(
+    fake: native._Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when list or inspect answers a reader, or a namespace admin, the mining
+    counts of a mirrored source holding a shared credential: every reader is shown its
+    sync block and none its turn counts, since its copies are each read by the readers
+    its list admits, and the worker kept these once, over every copy."""
+    src = dataclasses.replace(_stored_native(), access=domain.MIRRORED_ACCESS)
+    fake.rows[(native.ORG, native.NS, src.name)] = src
+    _mining_on(monkeypatch, src.source_id, _mined(False))
+    callers = [
+        principal("viewer", org=native.ORG, subject="sa:reader", namespaces=(native.NS,)),
+        principal("admin", org=native.ORG, subject="user:ns-admin", namespaces=(native.NS,)),
+    ]
+
+    async def read() -> list[Any]:
+        out: list[Any] = []
+        for caller in callers:
+            with acting_as(caller):
+                listed = await source_ops.handle_knowledge_source_list(
+                    KnowledgeSourceListInput(org=native.ORG, namespace=native.NS)
+                )
+                out += [e for e in listed.sources if e.name == src.name]
+                out.append(
+                    await source_ops.handle_knowledge_source_inspect(
+                        KnowledgeSourceInspectInput(
+                            org=native.ORG, namespace=native.NS, name=src.name
+                        )
+                    )
+                )
+        return out
+
+    entries = asyncio.run(read())
+    assert len(entries) == 4
+    for entry in entries:
+        assert entry.sync is not None and entry.mining is not None
+        assert _mining_shown(entry) == (NO_SYNC_COUNTS, NO_VIEW_COUNTS)
+        assert entry.mining.counts_withheld is True
 
 
 # A source assigned with namespace access under the collection a consolidation's offered
@@ -307,9 +360,23 @@ def test_a_catalogue_card_counts_no_copy_where_one_may_be_hidden(
     assert card.documents_withheld is True
     chat = cards._card(out, "chat")
     assert (chat.documents, chat.documents_withheld) == (12, False)
+    # The marker is on the wire only where it is set.
+    assert "documents_withheld" in card.model_dump(mode="json")
+    assert "documents_withheld" not in chat.model_dump(mode="json")
     _scoped(monkeypatch, LabelScope(targets=(cards.NS,)))
     card = cards._card(cards._ask(), "docs")
     assert (card.documents, card.documents_withheld) == (2 if copy == "hidden" else 1, False)
+    assert "documents_withheld" not in card.model_dump(mode="json")
+
+
+def test_a_catalogue_that_counts_no_copy_reads_no_scope(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a catalogue request whose `fields` leave the items out, so that it counts
+    no copy, reads the caller's label scope for an assigned source's card: it has no
+    count to withhold."""
+    _catalogue(monkeypatch, 1)
+    loads = _scoped(monkeypatch, LabelScope(targets=(cards.NS,), unheld={cards.NS: (ENTRY,)}))
+    card = cards._card(cards._ask(fields=["mode"]), "docs")
+    assert (card.documents, card.documents_withheld, loads) == (None, False, [])
 
 
 def test_a_catalogue_without_an_assigned_source_reads_no_scope(
@@ -322,9 +389,10 @@ def test_a_catalogue_without_an_assigned_source_reads_no_scope(
 
 
 def test_overlaps_never_name_an_assigned_source() -> None:
-    """An overlap is counted only between central registrations of a tenant: a source
-    holding its own credential of a kind that reports one. An assigned source holds none
-    and is of neither, so its copies are never counted against another's."""
+    """An overlap is counted after a turn of a source of a kind that reports a tenant,
+    against the tenant's central registrations, each a source holding its own shared
+    credential. An assigned source is of no such kind and holds a worker subject's
+    credential, so it is counted on neither side."""
     from server.knowledge.app import source_covering
 
     src = _assigned(cards.NS, "docs")

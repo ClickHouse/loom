@@ -689,7 +689,7 @@ class CatalogCard(BaseModel):
     documents: int | None = None
     # Whether `documents` and its items' counts and dates are withheld (null): of a source
     # assigned to a worker subject whose copies in the namespace the caller's labels may
-    # hide, since its counts are of every copy.
+    # hide, since its counts are of every copy; left out when false.
     documents_withheld: bool = False
     # The tag prefixes the source's copies carry, the facets a search filters on, such as
     # created: and author:; [] for a worker source.
@@ -762,8 +762,10 @@ class CatalogCard(BaseModel):
     continued: bool = False
 
     @model_serializer(mode="wrap")
-    def _continued_when_set(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+    def _flags_when_set(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         out: dict[str, Any] = handler(self)
+        if not self.documents_withheld:
+            out.pop("documents_withheld", None)
         if not self.continued:
             out.pop("continued", None)
         return out
