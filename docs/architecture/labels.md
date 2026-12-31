@@ -290,9 +290,12 @@ label, whose versions carry the defaults, until the record is written again, the
 relabel below reaches its head, or a `loom reconcile` after a restore covers its key (one
 written since the restore point) and sends it again. While the record's head stands,
 `memory.record.query`, at present and at a past time, and `memory.record.history` still
-leave it out for a reader that row hides: they check the head's writer's row too
-(`pg_records.heads_by_ids`, `pg_records.hidden_heads`). A decision version read by key and
-id (`records.decision_record_versions`) is read from the head when one holds it, judged by
+leave it out for a reader that row hides: a query at present hydrates its page from the
+heads, which judge each by its writer's row (`pg_records.heads_by_ids`), a record history
+checks the head's writer's row (`pg_records.hidden_heads`), and a query at a past time
+judges the record in its statement by ClickHouse's copy of that row, after the barrier
+(`record_query._read_now`, `_HIDDEN_BY_WRITER`). A decision version read by key and id
+(`records.decision_record_versions`) is read from the head when one holds it, judged by
 that row (`pg_records.heads_of_pairs`), and the history read of the versions no head
 serves leaves out each one whose head that row hides, which the history holds active too.
 A decision's view in a knowledge read (`decision_targets.reader_view`) reads no text from
@@ -382,7 +385,7 @@ by that row too, as the Postgres reads judge a head: they serve no version of a 
 whose writer's row, its newest version at the key, deleted or not, the request's label
 scope leaves out. `memory.record.history` reads the writer and key of the record asked,
 then that row's label columns (`record_query.hidden_records`). `memory.record.query`
-judges in its one statement, before its `LIMIT` (`record_query._HIDDEN_BY_WRITER`), so its
+judges in its statement, before its `LIMIT` (`record_query._HIDDEN_BY_WRITER`), so its
 page is that of a namespace that never held the record; the statement then reads the
 schema's records and the namespace's writers' rows. Each reads them only for a request
 whose scope leaves out rows of the namespace. It covers whichever

@@ -201,12 +201,18 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Build]:
     yield build
 
 
-async def _write(agent: str, key: str) -> str:
-    """memory.record.write of `key` by `agent`: its record id."""
+async def _write(agent: str, key: str, user_id: str = "-") -> str:
+    """memory.record.write of `key` by `agent`, filed under `user_id`: its record id."""
     fields = {"name": RecordFieldInput(value="Ana"), "city": RecordFieldInput(value="Lima")}
     out = await h.handle_memory_record_write(
         MemoryRecordWriteInput(
-            org=ORG, namespace=NS, schema_name=SCHEMA, memory_key=key, agent=agent, fields=fields
+            org=ORG,
+            namespace=NS,
+            schema_name=SCHEMA,
+            memory_key=key,
+            agent=agent,
+            user_id=user_id,
+            fields=fields,
         )
     )
     return str(out.record_id)
@@ -343,6 +349,40 @@ async def test_a_plain_reader_in_an_org_that_may_hold_labelled_rows_holds_its_fi
     assert await _query(read, 2) == (["b:3", "b:2"], True, True)
     possible[0] = False
     assert await _query(read, 2) == (["b:3", "b:2"], True, False)
+
+
+# A user an unfinished user erasure names, and the key of the record filed under them.
+ERASED, ERASED_KEY = "u-erased", "c:erased"
+
+
+@pytest.mark.parametrize("read", ("known_as_of", "as_of"))
+async def test_under_an_erasure_a_past_time_page_beside_the_hidden_record_is_full(
+    world: Build, read: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """While a user erasure is unfinished, a reader who lacks the removal agent-a's
+    writer's row took is served at a past time the shown records alone: the erasure's
+    user's record, written last, is left out when the statement is sent again
+    (`record_query._unfenced`, `past_time.unfenced_read`), and the hidden record in both
+    readings (`_read_now`), so the page is full and `truncated` set while more follow.
+    The second reading carries the fence term beside the writers' judgement and its
+    settings (`_WRITER_SETTINGS`), and the store runs it. Fails when the fenced statement
+    drops either term, or when ClickHouse cannot parse the three together."""
+    store, reader = await world("fenced", hidden="writer's row")
+    await _write("agent-c", ERASED_KEY, user_id=ERASED)
+    reader[0] = LACKING
+
+    async def fenced(*_: Any) -> past_time.Fence:
+        return past_time.Fence(users=frozenset({ERASED}))
+
+    monkeypatch.setattr(past_time, "_fence", fenced)
+    store.sent.clear()
+    assert await _query(read, 2) == (["b:3", "b:2"], True, True)
+    pages = [sql for sql, _ in store.sent if "AS valid_basis" in sql]
+    assert len(pages) == 2
+    first, again = pages
+    assert "lowerUTF8(user_id)" not in first
+    for term in ("lowerUTF8(user_id)", "record_id IN (", "use_index_for_in_with_subqueries"):
+        assert term in again
 
 
 async def _first_version(store: _Sent, keys: tuple[str, ...]) -> int:
