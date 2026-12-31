@@ -32234,7 +32234,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_decision_narrowing.py` checks N's side; the mixed-version gate does
       not check this rule.
 
-1225. **A decision count names no decision whose row its caller is not served, a restore
+1227. **A decision count names no decision whose row its caller is not served, a restore
       restores none, and both hold the request's store figures back** (no migration, no
       setting, no stored form, no wire field; `decision_lineage._admitted_heads` and
       `_hold_figures`). N counts, in `knowledge.restore`'s `decisions_restored` and
