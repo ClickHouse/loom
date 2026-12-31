@@ -144,6 +144,7 @@ class _Records:
 
     def __init__(self) -> None:
         self.rows: list[dict[str, Any]] = []
+        self.fields: list[dict[str, Any]] = []
         self.conflicts: list[dict[str, Any]] = []
 
     async def active(
@@ -172,6 +173,7 @@ class _Records:
                 version=r["version"],
                 source_class=r["source_class"],
                 valid_to=r["valid_to"],
+                user_id=r["user_id"],
             )
             for r in newest.values()
         ]
@@ -189,13 +191,19 @@ class _Records:
     async def insert(self, table: str, rows: list[dict[str, Any]], **_kw: Any) -> None:
         if table == "loom.memory_records":
             self.rows.extend(dict(r) for r in rows)
+        if table == "loom.memory_record_fields":
+            self.fields.extend(dict(r) for r in rows)
         if table == "loom.memory_record_conflicts":
             self.conflicts.extend(dict(r) for r in rows)
 
     async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
-        """The superseded record's field rows a fold keeps: none, as the kept value rides
-        the record's JSON."""
-        return []
+        """The superseded record's field rows a fold keeps, by record id and field name."""
+        params = params or {}
+        return [
+            f
+            for f in self.fields
+            if f["record_id"] == params.get("rid") and f["field_name"] in params.get("names", ())
+        ]
 
     def active_records(self) -> list[dict[str, Any]]:
         return [r for r in self.rows if r["status"] == "active"]
@@ -331,6 +339,7 @@ async def test_under_postgres_the_version_is_checked_in_the_commit(
             "record_json": "{}",
             "created_at": datetime(2030, 1, 1),
             "source_class": "asserted",
+            "user_id": "-",
             "valid_to": None,
         }
         written = build(pg_records.Prior(head, []), 13, label_scope.head_defaults())
@@ -369,10 +378,11 @@ def _under_postgres(
     monkeypatch: pytest.MonkeyPatch,
     label: dict[str, Any] | None = None,
     valid_to: datetime | None = None,
+    user_id: str = "-",
 ) -> list[Any]:
     """Postgres record writes over one head of a `contact` record holding a copied name and
-    an email, written by `_HEAD_WRITER`, whose memory row carries `label` and which ends at
-    `valid_to`; what each commits."""
+    an email, with the email's field row, written by `_HEAD_WRITER` for `user_id`, whose
+    memory row carries `label` and which ends at `valid_to`; what each commits."""
     from server.memory.app import record_publish
     from server.memory.store import pg_records
 
@@ -388,13 +398,15 @@ def _under_postgres(
             "created_at": datetime(2030, 1, 1),
             "source_class": "external",
             "identity_agent": _HEAD_WRITER,
-            "user_id": "-",
+            "user_id": user_id,
             "session_id": "-",
             "valid_to": valid_to,
         }
+        email = {"field_name": "email", "field_type": "string", "value_string": "a"}
         # The writer's own row at the key: the head's writer's, or none.
         own = label if label and kw["writer"][0] == _HEAD_WRITER else None
-        written = build(pg_records.Prior(head, [], label), 13, own or label_scope.head_defaults())
+        prior = pg_records.Prior(head, [email], label)
+        written = build(prior, 13, own or label_scope.head_defaults())
         committed.append(written)
         return None, written, False
 
@@ -430,6 +442,32 @@ async def test_under_postgres_a_fold_over_a_copied_head_takes_its_class(
     assert out.fold["filled_from_prior"] == ["email"]
     assert (written.record["source_class"], out.source_class) == ("external", "external")
     assert [c["source_class"] for c in written.conflicts] == ([] if removals else ["external"])
+
+
+@pytest.mark.parametrize("writer", ["ana", "bo"])
+async def test_under_postgres_a_head_keeps_its_values_for_its_own_user_alone(
+    monkeypatch: pytest.MonkeyPatch, writer: str
+) -> None:
+    """Fails when a Postgres write keeps a value of a head another user wrote: the head the
+    write commits is filed under its own user, so the first user's erasure, which deletes
+    heads by their user, leaves that value in it and in its field rows. A write over its
+    own user's head keeps the email it leaves out."""
+    committed = _under_postgres(monkeypatch, user_id="ana")
+    out = await records.write_record(
+        _input(agent=_HEAD_WRITER, user_id=writer, fields={"name": {"value": "Grace"}})
+    )
+    [written] = committed
+    stored = json.loads(written.record["record_json"])
+    emails = [f["value_string"] for f in written.fields if f["field_name"] == "email"]
+    # The first user's erasure deletes the heads filed under that user alone.
+    if written.record["user_id"] != "ana":
+        assert ("email" in stored, emails) == (False, [])
+    kept = writer == "ana"
+    assert out.superseded_record_id == "22222222-2222-2222-2222-222222222222"
+    assert out.fold["filled_from_prior"] == (["email"] if kept else [])
+    assert stored == ({"name": "Grace", "email": "a"} if kept else {"name": "Grace"})
+    assert emails == (["a"] if kept else [])
+    assert written.record["source_class"] == ("external" if kept else "asserted")
 
 
 async def test_under_postgres_a_head_past_its_valid_to_reads_as_none(
@@ -556,6 +594,35 @@ async def test_a_write_that_keeps_a_derived_value_stores_it_derived(table: _Reco
     assert [c["source_class"] for c in table.conflicts] == ["derived"]
 
 
+def _erase_user(table: _Records, user_id: str) -> None:
+    """A `user_id` erasure of `table`, as `delete_records_by_user` reaches it: the records
+    the user wrote by `user_id`, and their field rows by those records' ids."""
+    gone = {r["record_id"] for r in table.rows if r["user_id"] == user_id}
+    table.rows = [r for r in table.rows if r["record_id"] not in gone]
+    table.fields = [f for f in table.fields if f["record_id"] not in gone]
+
+
+@pytest.mark.parametrize("writer", ["ana", "bo"])
+async def test_a_record_keeps_no_value_of_another_users_record(
+    table: _Records, writer: str
+) -> None:
+    """Fails when a record write keeps a value of the record it folds onto that another
+    user wrote: the value is stored under the new record's user, so the first user's
+    erasure, which finds records by their user, leaves it in the new record and its field
+    rows. A write over its own user's record still keeps the value its writer left empty."""
+    await records.write_record(_input(user_id="ana", fields={"name": {"value": "Ada"}}))
+    out = await records.write_record(_input(user_id=writer, fields={"name": {"value": ""}}))
+    (active,) = table.active_records()
+    assert active["record_id"] == out.record_id
+    stored = json.loads(active["record_json"])
+    _erase_user(table, "ana")
+    left = [r["record_json"] for r in table.rows] + [f["value_string"] for f in table.fields]
+    assert [v for v in left if "Ada" in str(v)] == []
+    kept = writer == "ana"
+    assert out.fold["filled_from_prior"] == (["name"] if kept else [])
+    assert stored == {"name": "Ada" if kept else ""}
+
+
 async def test_a_record_written_with_removals_records_no_conflict(table: _Records) -> None:
     """Fails when a rewrite whose writer's row carries removals (a decision's, from its
     namespace's default label) records a conflict row: the row quotes both values in a
@@ -614,7 +681,13 @@ def test_a_fold_over_a_record_that_names_no_class_reads_it_as_copied(
     import json
     from datetime import datetime
 
-    held = ActiveRecord("11111111-1111-1111-1111-111111111111", None, json.dumps(prior), None)  # type: ignore[arg-type]
+    held = ActiveRecord(
+        "11111111-1111-1111-1111-111111111111",
+        None,
+        json.dumps(prior),
+        None,  # type: ignore[arg-type]
+        user_id="-",
+    )
     fold = records._fold_onto_active_record(
         _input(fields={"name": {"value": "Grace"}}),
         "k",

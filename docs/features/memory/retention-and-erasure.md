@@ -671,6 +671,12 @@ was derived from them: their version history, their verbatim chunks and entity v
 the graph rows extracted from them and the namespace-wide copies promoted from them. It
 deletes the cached `memory.ask` answers and precedents that quoted them too.
 
+A `user_id` erasure deletes the typed records filed under the user, with their field rows,
+their versions and the conflicts that quote them. A record another user wrote over one of
+theirs holds none of their values: a record write keeps values of the record it supersedes
+only when that record is filed under the same user
+([typed records](writing.md#typed-records)).
+
 A `user_id` erasure deletes the cached `memory.ask` answers and precedents that list one
 of the user's memory keys, the key of a summary built from them, or a current-state
 observation of either (`observation:<key>`). Each step that deletes a row an answer lists
