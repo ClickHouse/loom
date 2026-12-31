@@ -30453,7 +30453,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_source_profile.py` checks N's side; the mixed-version gate does not
       check this rule.
 
-1161. **A skip index a `FINAL` read without exact mode must not use lands one release
+1162. **A skip index a `FINAL` read without exact mode must not use lands one release
       after that read ignores it.** A statement that sends
       `use_skip_indexes_if_final_exact_mode = 0` reads, under `FINAL`, only the granules
       each skip index of the tables it reads keeps, part by part. Every version of a key
