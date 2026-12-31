@@ -229,9 +229,14 @@ async def run(org: str, org_id: int) -> None:
         return
     if lease is None:
         return
+
+    def held() -> bool:
+        # A move that fences the org stops the check: the cell that serves the org next
+        # checks it. So does a shut cell gate, when this process may not have read the fence.
+        return lease.held and not org_registry.gate_shut() and not org_registry.fenced(org)
+
     try:
-        # A move that fences the org stops it: the cell that serves the org next checks it.
-        await check(org, org_id, held=lambda: lease.held and not org_registry.fenced(org))
+        await check(org, org_id, held=held)
     except Exception as e:  # noqa: BLE001 — a failed check must not fail the writer
         log.warning("content org lists of %s failed: %s: %s", org, type(e).__name__, e)
     finally:
@@ -239,7 +244,7 @@ async def run(org: str, org_id: int) -> None:
 
 
 class Stopped(Exception):
-    """The check's lease was lost."""
+    """The check's lease was lost, a move fenced its org, or the cell gate shut."""
 
 
 def _slices(entries: Sequence[Entry], model: str) -> dict[int, list[Entry]]:
@@ -253,12 +258,14 @@ def _slices(entries: Sequence[Entry], model: str) -> dict[int, list[Entry]]:
 
 
 async def check(org: str, org_id: int, *, held: Callable[[], bool] = lambda: True) -> None:
-    """One check of the org's sets (the module docstring), under its lease (`held`)."""
+    """One check of the org's sets (the module docstring), under its lease (`held`), which
+    it asks before its first write and before each model's step."""
 
     def stop() -> None:
         if not held():
             raise Stopped()
 
+    stop()
     entries = [e for e in await content_directory.org_entries(org) if e.state == "active"]
     state = await store.state(org_id)
     await _count(org, org_id, entries, state.counts)

@@ -1789,12 +1789,12 @@ def test_the_cells_rows_are_the_levels_the_state_reads() -> None:
     assert CENTRE not in store._STATE_LEVELS
 
 
-@pytest.mark.parametrize("fenced", [False, True])
-async def test_a_check_stops_once_a_move_fences_its_org(
-    monkeypatch: pytest.MonkeyPatch, fenced: bool
+@pytest.mark.parametrize("stop", ["", "fenced", "gate shut"])
+async def test_a_check_stops_once_a_move_fences_its_org_or_the_cell_gate_shuts(
+    monkeypatch: pytest.MonkeyPatch, stop: str
 ) -> None:
     # Both cells of a move between them reach the org's shards: only the one that serves the
-    # org checks its lists.
+    # org checks its lists, and a process whose gate is shut may not have read the fence.
     class _Lease:
         held = True
 
@@ -1810,7 +1810,20 @@ async def test_a_check_stops_once_a_move_fences_its_org(
         seen.append(held())
 
     monkeypatch.setattr(leases, "take", take)
-    monkeypatch.setattr(org_registry, "fenced", lambda org: fenced and org == "o")
+    monkeypatch.setattr(org_registry, "fenced", lambda org: stop == "fenced" and org == "o")
+    monkeypatch.setattr(org_registry, "gate_shut", lambda: stop == "gate shut")
     monkeypatch.setattr(app, "check", check)
     await app.run("o", ORG)
-    assert seen == [not fenced]
+    assert seen == [not stop]
+
+
+async def test_a_check_stopped_before_it_begins_writes_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The counts and a dropped model's deletes come before the first model's step.
+    async def org_entries(org: str) -> list[Entry]:
+        raise AssertionError("a stopped check reads no namespace")
+
+    monkeypatch.setattr(content_directory, "org_entries", org_entries)
+    with pytest.raises(app.Stopped):
+        await app.check("o", ORG, held=lambda: False)
