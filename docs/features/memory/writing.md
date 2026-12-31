@@ -419,6 +419,19 @@ If the read fails, the server stores nothing and returns 503 `OVERLOADED` with
 `namespace.tune_apply` marks the guide draft `failed` with `code: "OVERLOADED"` and
 the message in `detail`.
 
+### When a proposal cannot enter the queue
+
+Loom can refuse a proposal if the reviewers might lack access to its sources.
+Look for HTTP 403 with code `AUTH_INSUFFICIENT`, reason `review_required` and
+a message about source access. The proposal never reached the queue. This can
+happen when you ask for review with `proposed: true` or when a namespace rule
+requires review. A dry run reports the same refusal.
+
+Keep the draft private with all its source references. Ask a namespace admin to
+check which sources the reviewers can read. An agent’s run may include other
+reads besides the source it cited. Leave the review request and the source
+restrictions in place.
+
 ## Racing writers: `if_match_sha256`
 
 `memory.set`, `memory.get` and `memory.get_by_id` return `content_sha256`. Pass it back as
@@ -2171,6 +2184,11 @@ They answer predicate questions without parsing text.
   their other characters share one key. Any other field with no letter or digit
   (punctuation, symbols or marks alone) is refused with 400 `MISSING_IDENTITY_FIELD`.
 - Each field value carries a `state` (`value`, `unknown`, `rejected`, `absent`).
+- A `number` or `integer` value is a finite number: an infinity, a NaN and an integer past
+  a float's range are refused (400 `BAD_FIELD_VALUE`), sent as a number or as its text. A
+  `string` field stores an infinity or a NaN as its text (`inf`, `-inf`, `nan`), in the
+  record's JSON too, and refuses a text UTF-8 cannot encode, half of a surrogate pair,
+  with the same code.
 - A `memory.record.write` that a field's type, enum or constraint refuses stores no record
   and supersedes none.
 - A record holds until its `valid_to`. For state a workflow keeps only for a while, such

@@ -43,6 +43,7 @@ from server.memory.api.models_user_corrections import (
     UserCorrectionsUndeclineOutput,
 )
 from server.memory.app.get_output import set_input_from_row
+from server.memory.app.labels import is_kind_row
 from server.memory.app.provenance import session_owner, writer_actor
 from server.memory.app.search import pg_validation, user_contradicted
 from server.memory.app.user_corrections import blank_forgotten, counts_now
@@ -53,7 +54,7 @@ from server.memory.domain.temporal_sql import served_statuses
 from server.memory.domain.trust import row_content_sha256
 from server.memory.store import reads
 from server.memory.store import user_corrections as store
-from server.memory.store.rows import MemoryRow, version_time
+from server.memory.store.rows import KeyInNamespace, MemoryRow, version_time
 from server.observability import degradations
 from server.operations.base import Role
 from server.tasks.app.run import run_goals
@@ -453,17 +454,28 @@ async def _settled(
 async def _stated_row(input: UserCorrectionsAcceptInput, key: str, owner: str) -> MemoryRow | None:
     """The one live row at the stated key the caller may read (`_readable_row`); None
     when the key is gone or live under several identities."""
-    from server.memory.app.update import live_rows_for_key
+    from server.memory.app.update import candidate_key, live_rows_for_key
 
     live = await live_rows_for_key(
         MemoryUpdateInput(org=input.org, namespace=input.namespace, memory_key=key),
         get_client(),
     )
-    return await _readable_row(input, str(live[0]["memory_id"]), owner) if len(live) == 1 else None
+    if len(live) != 1:
+        return None
+    return await _readable_row(
+        input,
+        str(live[0]["memory_id"]),
+        owner,
+        selected=(str(live[0]["namespace"]), candidate_key(live[0], key)),
+    )
 
 
 async def _readable_row(
-    input: UserCorrectionsAcceptInput, memory_id: str, owner: str
+    input: UserCorrectionsAcceptInput,
+    memory_id: str,
+    owner: str,
+    *,
+    selected: tuple[str, KeyInNamespace] | None = None,
 ) -> MemoryRow | None:
     """The live row `memory_id` the caller may read; None for any other id and for
     another person's person row, whose words are never copied or pinned."""
@@ -471,7 +483,8 @@ async def _readable_row(
         memory_id,
         scope=request_scope(),
         org=input.org,
-        namespace=input.namespace,
+        namespace=selected[0] if selected is not None else input.namespace,
+        at_key=selected[1] if selected is not None else None,
         fresh=True,
         strong=True,
     )
@@ -485,16 +498,16 @@ async def _pin(row: MemoryRow) -> MemorySetOutput:
     """Pin the row at its own identity, refused when it changed since it was read."""
     from server.memory.app.handlers import handle_memory_pin
 
-    return await handle_memory_pin(
-        set_input_from_row(row, pinned=True, if_match_sha256=row_content_sha256(row))
-    )
+    pin = set_input_from_row(row, pinned=True, if_match_sha256=row_content_sha256(row))
+    pin._kind_row = is_kind_row(pin.memory_type, pin.tags)
+    return await handle_memory_pin(pin)
 
 
 def _accepted_set(input: UserCorrectionsAcceptInput, copied: str, **fields: Any) -> MemorySetInput:
     """A pinned `memory.set` at the caller's identity, derived from the offer: of the
     class `copied` names when the words it writes were copied from outside Loom, else
-    `derived`."""
-    return MemorySetInput(
+    `derived`. A kind's row is refused a label stored apart, as memory.set refuses it."""
+    accepted = MemorySetInput(
         org=input.org,
         namespace=input.namespace,
         agent=input.agent,
@@ -505,6 +518,8 @@ def _accepted_set(input: UserCorrectionsAcceptInput, copied: str, **fields: Any)
         source_class=copied or "derived",
         **fields,
     )
+    accepted._kind_row = is_kind_row(accepted.memory_type, accepted.tags)
+    return accepted
 
 
 async def _write_me(

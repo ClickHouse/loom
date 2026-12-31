@@ -6164,12 +6164,13 @@ type ConflictBulkResult struct {
 
 // ConflictCandidateMemory is a model used by Loom operations.
 type ConflictCandidateMemory struct {
-	LocalID   int64           `json:"local_id"`
-	MemoryID  string          `json:"memory_id"`
-	MemoryKey string          `json:"memory_key"`
-	Value     json.RawMessage `json:"value"`
-	Pinned    bool            `json:"pinned"`
-	CreatedAt string          `json:"created_at"`
+	LocalID     int64           `json:"local_id"`
+	MemoryID    string          `json:"memory_id"`
+	MemoryKey   string          `json:"memory_key"`
+	Value       json.RawMessage `json:"value"`
+	Pinned      bool            `json:"pinned"`
+	CreatedAt   string          `json:"created_at"`
+	SourceClass *string         `json:"source_class,omitempty"`
 }
 
 // ConflictRevisionSuggestion is a model used by Loom operations.
@@ -8102,6 +8103,9 @@ type CuratorEstimate struct {
 type CuratorFinding struct {
 	MemoryID   string                          `json:"memory_id"`
 	MemoryKey  string                          `json:"memory_key"`
+	Agent      Optional[string]                `json:"agent,omitempty"`
+	UserID     Optional[string]                `json:"user_id,omitempty"`
+	SessionID  Optional[string]                `json:"session_id,omitempty"`
 	Code       string                          `json:"code"`
 	Title      string                          `json:"title"`
 	Count      *int64                          `json:"count,omitempty"`
@@ -9011,6 +9015,7 @@ type DedupCluster struct {
 	CanonicalAgent     *string           `json:"canonical_agent,omitempty"`
 	CanonicalCreatedAt Optional[string]  `json:"canonical_created_at,omitempty"`
 	BulkRevision       *string           `json:"bulk_revision,omitempty"`
+	AmbiguousIds       *[]string         `json:"ambiguous_ids,omitempty"`
 	DupCount           int64             `json:"dup_count"`
 	Duplicates         *[]DedupDuplicate `json:"duplicates,omitempty"`
 }
@@ -9023,10 +9028,11 @@ type DedupCollapsePair struct {
 
 // DedupDuplicate is a model used by Loom operations.
 type DedupDuplicate struct {
-	MemoryID  string           `json:"memory_id"`
-	MemoryKey string           `json:"memory_key"`
-	Agent     string           `json:"agent"`
-	CreatedAt Optional[string] `json:"created_at,omitempty"`
+	MemoryID     string           `json:"memory_id"`
+	MemoryKey    string           `json:"memory_key"`
+	Agent        string           `json:"agent"`
+	CreatedAt    Optional[string] `json:"created_at,omitempty"`
+	PairRevision *string          `json:"pair_revision,omitempty"`
 }
 
 // DefaultExtractor is a model used by Loom operations.
@@ -19741,6 +19747,7 @@ type MemoryDedupResolveInput struct {
 	DuplicateID         string  `json:"duplicate_id"`
 	Decision            string  `json:"decision"`
 	ConfirmCanonicalKey string  `json:"confirm_canonical_key"`
+	IfMatchPair         *string `json:"if_match_pair,omitempty"`
 	CanonicalKey        *string `json:"canonical_key,omitempty"`
 	DuplicateKey        *string `json:"duplicate_key,omitempty"`
 }
@@ -25592,6 +25599,37 @@ type OrgDuplicateRow struct {
 	Hidden          *int64               `json:"hidden,omitempty"`
 }
 
+// OrgEmbeddingEndpointInput is the request to org.embedding_endpoint.
+type OrgEmbeddingEndpointInput struct {
+	Audience       Optional[string] `json:"audience,omitempty"`
+	Org            string           `json:"org"`
+	Role           *string          `json:"role,omitempty"`
+	IncludePerItem json.RawMessage  `json:"include_per_item,omitempty"`
+}
+
+// OrgEmbeddingEndpointOutput is the response from org.embedding_endpoint.
+type OrgEmbeddingEndpointOutput struct {
+	IgnoredArgs          *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean           *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored             *bool              `json:"mirrored,omitempty"`
+	Degraded             *[]string          `json:"degraded,omitempty"`
+	Audience             Optional[string]   `json:"audience,omitempty"`
+	Org                  string             `json:"org"`
+	Role                 *string            `json:"role,omitempty"`
+	BaseURL              *string            `json:"base_url,omitempty"`
+	HasKey               *bool              `json:"has_key,omitempty"`
+	FallbackToDeployment *bool              `json:"fallback_to_deployment,omitempty"`
+	Concurrency          *int64             `json:"concurrency,omitempty"`
+	Spaces               *[]VerifiedSpace   `json:"spaces,omitempty"`
+	State                *string            `json:"state,omitempty"`
+	LastError            *string            `json:"last_error,omitempty"`
+	AdmittedHost         *string            `json:"admitted_host,omitempty"`
+	AdmittedPrivate      *bool              `json:"admitted_private,omitempty"`
+	Note                 *string            `json:"note,omitempty"`
+	UpdatedBy            *string            `json:"updated_by,omitempty"`
+	UpdatedAt            Optional[string]   `json:"updated_at,omitempty"`
+}
+
 // OrgExportOntologyInput is the request to org.export_ontology.
 type OrgExportOntologyInput struct {
 	Audience        Optional[string] `json:"audience,omitempty"`
@@ -26087,6 +26125,21 @@ type OrgScimRevokeOutput struct {
 	Degraded    *[]string          `json:"degraded,omitempty"`
 	Revoked     int64              `json:"revoked"`
 }
+
+// OrgSetEmbeddingEndpointInput is the request to org.set_embedding_endpoint.
+type OrgSetEmbeddingEndpointInput struct {
+	Audience             Optional[string] `json:"audience,omitempty"`
+	Org                  string           `json:"org"`
+	Role                 *string          `json:"role,omitempty"`
+	BaseURL              *string          `json:"base_url,omitempty"`
+	APIKey               Optional[string] `json:"api_key,omitempty"`
+	FallbackToDeployment *bool            `json:"fallback_to_deployment,omitempty"`
+	Concurrency          *int64           `json:"concurrency,omitempty"`
+	IncludePerItem       json.RawMessage  `json:"include_per_item,omitempty"`
+}
+
+// OrgSetEmbeddingEndpointOutput is the response from org.set_embedding_endpoint.
+type OrgSetEmbeddingEndpointOutput = OrgEmbeddingEndpointOutput
 
 // OrgSetIdentitySourceInput is the request to org.set_identity_source.
 type OrgSetIdentitySourceInput struct {
@@ -34610,6 +34663,13 @@ type VectorSearchStatusOutput struct {
 	Classes           *[]ClassStatus      `json:"classes,omitempty"`
 	CanChangeDefaults *bool               `json:"can_change_defaults,omitempty"`
 	OrgBudget         Optional[OrgBudget] `json:"org_budget,omitempty"`
+}
+
+// VerifiedSpace is a model used by Loom operations.
+type VerifiedSpace struct {
+	Model      string           `json:"model"`
+	Dims       int64            `json:"dims"`
+	VerifiedAt Optional[string] `json:"verified_at,omitempty"`
 }
 
 // VisibleTo is a model used by Loom operations.

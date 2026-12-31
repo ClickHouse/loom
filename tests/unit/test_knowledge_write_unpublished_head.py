@@ -140,8 +140,14 @@ async def _bulk_delete() -> Any:
     return await kh.handle_knowledge_bulk_delete(body)
 
 
+async def _bulk_delete_op() -> Any:
+    """knowledge.bulk_delete as its op's handler runs it, under the caller's label scope."""
+    body = KnowledgeBulkDeleteInput(org="org-a", namespace="a", source_uris=[ONE, TWO])
+    return await kh.handle_knowledge_bulk_delete_op(body)
+
+
 WRITES = pytest.mark.parametrize("write", [_upsert, _add])
-DELETES = pytest.mark.parametrize("delete", [_delete, _bulk_delete])
+DELETES = pytest.mark.parametrize("delete", [_delete, _bulk_delete, _bulk_delete_op])
 OLDER = pytest.mark.parametrize("older", [False, True], ids=["no row", "an older live row"])
 
 
@@ -426,7 +432,7 @@ async def _list_add() -> Any:
     return await _bulk_add(_entry(ONE, "text of one"), _entry(TWO, "text of two"))
 
 
-@pytest.mark.parametrize("call", [_upsert, _add, _list_add, _delete, _bulk_delete])
+@pytest.mark.parametrize("call", [_upsert, _add, _list_add, _delete, _bulk_delete, _bulk_delete_op])
 def test_a_head_read_that_fails_raises_out_of_the_call_and_nothing_is_stored(
     store: _Kept, monkeypatch: pytest.MonkeyPatch, records: list[dict[str, Any]], call: Op
 ) -> None:
@@ -649,7 +655,7 @@ def test_a_bulk_add_not_yet_published_carries_its_answer_and_rebuilds_the_unchan
         (TWO, "published"),
     ]
     assert [w.source_uri for w in out.written] == [TWO]
-    assert effects == [[ONE]]
+    assert effects == [[TWO, ONE]]
     assert len(store.own_retirements) == retired and store.documents[TWO].content == "text of two"
 
 

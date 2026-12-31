@@ -295,7 +295,8 @@ class ConversationDeleteInput(BaseModel):
     Name the session by `thread_id` or by a search hit's `ref`. An admin of the namespace
     may delete any session; anyone else only a session every row of which they wrote (as
     themselves, or through a token they made that acts as them). A caller who wrote none of
-    it gets 404; one who wrote part of it gets 403, and an admin can delete it.
+    it gets 404, or the answer of their own unfinished erasure of it; one who wrote part of
+    it gets 403, and an admin can delete it.
 
     The delete runs as an erasure saga: `erasure.status` follows one that has not finished,
     and a second delete of the same session while it runs answers that saga.

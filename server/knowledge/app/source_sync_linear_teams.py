@@ -127,7 +127,7 @@ from server.code.app.index.pass_budget import PassBudget
 from server.core import instances
 from server.core.ch import sequential_reads
 from server.core.datetimes import parse_iso_aware, utc_now
-from server.core.errors import ChecksRequiredError, ValidationError
+from server.core.errors import ChecksRequiredError, EmbeddingRouteHeld, ValidationError
 from server.identity.app import namespace_classification
 from server.knowledge.app import (
     document_removals,
@@ -138,7 +138,7 @@ from server.knowledge.app import (
     source_sync_mirror,
 )
 from server.knowledge.app import source_sync as sync
-from server.knowledge.domain import access_list, kinds, source_fields
+from server.knowledge.domain import access_list, failures, kinds, source_fields
 from server.knowledge.domain.discussion import DOCUMENT_MAX_BYTES, ItemMeta
 from server.knowledge.domain.kinds import linear as kind
 from server.knowledge.domain.kinds.issues import EVENT_FIELDS_KEY, NO_HISTORY, IssueHistory
@@ -921,6 +921,8 @@ async def _write(
         out = await native_write.write_native(t.src, doc, extra_metadata=extra)
     except ChecksRequiredError as e:
         return sync.hold_for_checks(f, t.result, e)
+    except EmbeddingRouteHeld as e:
+        return sync.route_held(t.result, e)
     except mirror_readiness.NotServing:
         raise  # a wait for mirror readiness, which the commit guard read (`sync._sync_turn`)
     except ValidationError as e:
@@ -929,7 +931,7 @@ async def _write(
         return sync.give_up(f, t.result, f"write_refused:{code}")
     except Exception as e:  # noqa: BLE001 — one document's write must not stop the others
         log.warning("knowledge_source_sync: writing %s failed: %s", f["id"], type(e).__name__)
-        return sync.wait(f, t.result, f"write_failed:{type(e).__name__}", type(e).__name__)
+        return sync.wait(f, t.result, failures.failed_reason("write_failed", e), type(e).__name__)
     if out == "written":
         t.written += 1
         t.wrote.setdefault(str(extra[source_fields.SOURCE_CONTAINER]), set()).add(str(f["id"]))

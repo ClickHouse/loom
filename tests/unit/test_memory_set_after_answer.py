@@ -49,6 +49,7 @@ from tests.unit.test_memory_set_verdict import (
     _Embedder,
     _existing_row,
     _input,
+    _kept_version,
     _peer,
     _wire,
 )
@@ -499,6 +500,24 @@ async def test_a_failure_after_the_insert_still_judges_the_stored_row(
     assert _tables(ch) == ["loom.memory", "loom.memory_embeddings"]
     assert len(calls.check) == 1
     assert outcomes == ["error"]
+
+
+@pytest.mark.asyncio
+async def test_a_late_merge_bumps_the_shared_row_when_the_writer_holds_a_kept_version_of_it(
+    monkeypatch,
+) -> None:
+    """The row, stored in the namespace, merged into the shared row after the answer, and
+    the read of its canonical answers the writer's kept version of it. Fails when the
+    evidence takes the name of that read: the kept version would be reinforced by a write
+    that restated the shared row."""
+    ch, calls = _wire(monkeypatch, _duplicate("merge"))
+    _heads(monkeypatch, ch, _kept_version())
+    marks = _judged(monkeypatch)
+    await write_mod.handle_memory_set(_new())
+    await _steps_ran()
+    assert len(marks) == 1
+    bumps = [(u["namespace"], u["memory_id"], u["event_type"]) for u in calls.usage]
+    assert bumps == [("personal", _PEER_ID, "evidence")]
 
 
 @pytest.mark.asyncio
@@ -1009,7 +1028,7 @@ def _stored_beside_a_peer(monkeypatch, ch: Any) -> Any:
         return row
 
     async def query_all(sql: str, params: Any = None, **kw: Any) -> list[dict[str, Any]]:
-        if "SELECT DISTINCT agent, user_id, session_id, memory_key" in sql:
+        if "SELECT DISTINCT namespace, agent, user_id, session_id, memory_key" in sql:
             return [row for row in ch.heads.values() if row["memory_id"] in params["ids"]]
         if "FROM loom.memory_embeddings FINAL" in sql:
             newest = {identity_key(d): d for d in sorted(_documents(ch), key=_version)}
@@ -1184,6 +1203,53 @@ async def test_a_step_that_fails_before_its_document_queues_the_row_for_the_work
     assert _tables(ch) == ["loom.memory"] and calls.check == []
     assert outcomes == ["created"]
     assert drops == [("test", "personal", "set.verdict", "step_failed")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("served", [True, False], ids=["served", "held"])
+async def test_an_org_whose_route_holds_its_text_embeds_before_it_answers(
+    monkeypatch, served: bool
+) -> None:
+    """An org whose embedding route keeps its text from the deployment's provider
+    (fallback off) embeds a new key before the answer: a held embed refuses the write with
+    nothing stored, and a served one answers its verdict as a write that waits does. An
+    org whose route falls back answers first (`test_a_new_key_answers_pending_once...`)."""
+    from server.core.errors import EmbeddingRouteHeld
+    from server.llm.embedding_route import Route
+    from tests.unit.switch_state import routes_read_now
+
+    route = Route(
+        org="test",
+        base_url="https://embed.test.example/v1",
+        key="k",
+        key_lost=False,
+        fallback=False,
+        concurrency=4,
+        spaces=frozenset(),
+        generation=1,
+        held=False,
+        admitted_host="",
+        admitted_private=False,
+        admitted_ranges=(),
+    )
+    routes_read_now({"test": route})
+    ch, calls = _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
+    if not served:
+
+        class _Held(_Embedder):
+            async def embed(self, _text: str) -> list[float]:
+                raise EmbeddingRouteHeld("the org's embedding route is held", hold_s=30)
+
+        monkeypatch.setattr("server.memory.app.write.get_embedder", lambda: _Held())
+        with pytest.raises(EmbeddingRouteHeld):
+            await write_mod.handle_memory_set(_new())
+        await _steps_ran()
+        assert ch.inserts == [] and calls.check == []
+        return
+    out = await write_mod.handle_memory_set(_new())
+    assert (out.conflict_verdict, out.status) == ("clear", "active")
+    assert _tables(ch) == ["loom.memory", "loom.memory_embeddings"]
+    assert len(calls.check) == 1
 
 
 @pytest.mark.asyncio

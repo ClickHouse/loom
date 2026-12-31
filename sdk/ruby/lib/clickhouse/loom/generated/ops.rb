@@ -377,7 +377,7 @@ module ClickHouse
         "memory.cross_promote" => OpSpec.new("memory.cross_promote", "memory", "cross_promote", false, false, "viewer", "experimental", %w[from_org from_namespace from_memory_id to_namespace target_key target_agent rationale].freeze, %w[from_org from_namespace from_memory_id to_namespace].freeze),
         "memory.dedup_collapse" => OpSpec.new("memory.dedup_collapse", "memory", "dedup_collapse", true, false, "writer", "experimental", %w[org namespace prefix dry_run limit sample].freeze, %w[org namespace].freeze),
         "memory.dedup_list" => OpSpec.new("memory.dedup_list", "memory", "dedup_list", true, false, "admin", "stable", %w[org namespace limit].freeze, %w[org namespace].freeze),
-        "memory.dedup_resolve" => OpSpec.new("memory.dedup_resolve", "memory", "dedup_resolve", true, false, "admin", "stable", %w[org namespace canonical_id duplicate_id decision confirm_canonical_key canonical_key duplicate_key].freeze, %w[org namespace canonical_id duplicate_id decision confirm_canonical_key].freeze),
+        "memory.dedup_resolve" => OpSpec.new("memory.dedup_resolve", "memory", "dedup_resolve", true, false, "admin", "stable", %w[org namespace canonical_id duplicate_id decision confirm_canonical_key if_match_pair canonical_key duplicate_key].freeze, %w[org namespace canonical_id duplicate_id decision confirm_canonical_key].freeze),
         "memory.definitions.disputes" => OpSpec.new("memory.definitions.disputes", "memory", "definitions_disputes", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace term include_per_item].freeze, %w[org namespace].freeze),
         "memory.definitions.list" => OpSpec.new("memory.definitions.list", "memory", "definitions_list", true, false, "admin", "experimental", %w[audience org namespace known_as_of include_per_item].freeze, %w[org namespace].freeze),
         "memory.delete" => OpSpec.new("memory.delete", "memory", "delete", true, false, "writer", "stable", %w[org namespace agent user_id session_id run_id memory_key].freeze, %w[org namespace agent memory_key].freeze),
@@ -520,6 +520,7 @@ module ClickHouse
         "org.domain.list" => OpSpec.new("org.domain.list", "org", "domain_list", true, false, "org_admin", "experimental", %w[org].freeze, %w[org].freeze),
         "org.domain.remove" => OpSpec.new("org.domain.remove", "org", "domain_remove", true, false, "org_admin", "experimental", %w[org domain].freeze, %w[org domain].freeze),
         "org.domain.verify" => OpSpec.new("org.domain.verify", "org", "domain_verify", true, false, "org_admin", "experimental", %w[org domain].freeze, %w[org domain].freeze),
+        "org.embedding_endpoint" => OpSpec.new("org.embedding_endpoint", "org", "embedding_endpoint", true, false, "org_admin", "experimental", %w[audience org role include_per_item].freeze, %w[org].freeze),
         "org.export_ontology" => OpSpec.new("org.export_ontology", "org", "export_ontology", true, false, "org_admin", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org format with_meta include_per_item].freeze, %w[org].freeze),
         "org.get" => OpSpec.new("org.get", "org", "get", true, false, "platform_admin", "experimental", %w[name].freeze, %w[name].freeze),
         "org.identity_source" => OpSpec.new("org.identity_source", "org", "identity_source", true, false, "org_admin", "experimental", %w[org].freeze, %w[org].freeze),
@@ -538,6 +539,7 @@ module ClickHouse
         "org.retention" => OpSpec.new("org.retention", "org", "retention", true, false, "org_admin", "experimental", %w[org].freeze, %w[org].freeze),
         "org.scim.issue" => OpSpec.new("org.scim.issue", "org", "scim_issue", false, false, "org_admin", "experimental", %w[org].freeze, %w[org].freeze, false),
         "org.scim.revoke" => OpSpec.new("org.scim.revoke", "org", "scim_revoke", true, false, "org_admin", "experimental", %w[org token_id].freeze, %w[org].freeze),
+        "org.set_embedding_endpoint" => OpSpec.new("org.set_embedding_endpoint", "org", "set_embedding_endpoint", true, false, "org_admin", "experimental", %w[audience org role base_url api_key fallback_to_deployment concurrency include_per_item].freeze, %w[org].freeze),
         "org.set_identity_source" => OpSpec.new("org.set_identity_source", "org", "set_identity_source", true, false, "org_admin", "experimental", %w[org namespace name clear].freeze, %w[org].freeze),
         "org.set_inherited_ontology" => OpSpec.new("org.set_inherited_ontology", "org", "set_inherited_ontology", true, false, "org_admin", "experimental", %w[audience org kind name action if_match_sha256 dry_run include_per_item].freeze, %w[org kind name action].freeze),
         "org.set_model_calls" => OpSpec.new("org.set_model_calls", "org", "set_model_calls", true, false, "org_admin", "experimental", %w[audience org enabled reason include_per_item].freeze, %w[org enabled].freeze),
@@ -2605,7 +2607,7 @@ module ClickHouse
         end
 
         # `knowledge.bulk_delete` (writer, Idempotency-Key, experimental).
-        # Soft-delete multiple documents by source_uri, in one commit.
+        # Soft-delete multiple documents by source_uri, one commit per namespace they are stored in.
         # Required: org, namespace, source_uris.
         def bulk_delete(body = nil, request_options: nil, **fields)
           call_op("knowledge.bulk_delete", body, fields, request_options)
@@ -4660,6 +4662,12 @@ module ClickHouse
           call_op("org.domain.verify", body, fields, request_options)
         end
 
+        # `org.embedding_endpoint` (org_admin, Idempotency-Key, experimental).
+        # Required: org.
+        def embedding_endpoint(body = nil, request_options: nil, **fields)
+          call_op("org.embedding_endpoint", body, fields, request_options)
+        end
+
         # `org.export_ontology` (org_admin, Idempotency-Key, experimental).
         # Export the org's vocabulary as a loom-ontology/1 YAML or JSON file. Org admins
         # Required: org.
@@ -4773,6 +4781,12 @@ module ClickHouse
         # Required: org.
         def scim_revoke(body = nil, request_options: nil, **fields)
           call_op("org.scim.revoke", body, fields, request_options)
+        end
+
+        # `org.set_embedding_endpoint` (org_admin, Idempotency-Key, experimental).
+        # Required: org.
+        def set_embedding_endpoint(body = nil, request_options: nil, **fields)
+          call_op("org.set_embedding_endpoint", body, fields, request_options)
         end
 
         # `org.set_identity_source` (org_admin, Idempotency-Key, experimental).

@@ -23,6 +23,7 @@ from loom.file_selection import (
     _context_only,
     _file_match,
     _locations,
+    _ordered_anchors,
     _requested_count,
 )
 from loom.file_sources import SourceCatalog, _claimed, _digest
@@ -279,6 +280,16 @@ def _pair(request: Assessment) -> LinkedPair | None:
     if len(ranked) > 1 and ranked[1][0] >= top:
         return None
     if pair.basis == "unique_name":
+        # A class name alone cannot confirm a second question about a named
+        # operand inside its initializer. Check both bodies in inspect_preview.
+        if (
+            pair.caller in preview
+            and pair.target.endswith(".py")
+            and preview.get(pair.target, "").endswith(".__init__")
+            and query.count("?") == 2
+            and _ordered_anchors(parts[1])
+        ):
+            return None
         if (pair.caller not in preview or pair.target not in preview) and top < 1:
             return None
         # An unverified call spelling cannot add a weaker target when

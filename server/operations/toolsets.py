@@ -27,6 +27,7 @@ CREDENTIAL_INPUT_OPS: frozenset[str] = frozenset(
         "knowledge.source.rotate",
         "live.source.add",
         "live.source.rotate",
+        "org.set_embedding_endpoint",
         "org.sso.set",
         "tracker.source.add",
         "tracker.source.inspect",
@@ -193,10 +194,8 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         # Only a person decides what an agent asks to change; the agent reads what waits
         # (memory.change_requests) and asks (memory.suggest_change).
         "memory.change_request_decide",
-        # The Review queue's own views: the suggestions it renders and the allowlist.
-        # conflicts.list and conflicts.resolve stay callable, so an agent with nobody
-        # at a dashboard settles the namespace it administers or owns.
-        "conflicts.propose_revision",
+        # An agent can ask for conflict advice. Managing the queue's exceptions stays
+        # in the dashboard, CLI and SDKs.
         "conflicts.allowlist_list",
         "conflicts.allowlist_remove",
         # Privacy filter config. blacklist.add stays visible (the in-band
@@ -231,6 +230,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         # Its SCIM token: the issue answers a credential.
         "org.scim.issue",
         "org.scim.revoke",
+        # Where its embedding calls run: the read of its route; setting one,
+        # org.set_embedding_endpoint, is in CREDENTIAL_INPUT_OPS.
+        "org.embedding_endpoint",
         # Its sign-in connection, whose admin group makes org admins; org.sso.set is in
         # CREDENTIAL_INPUT_OPS.
         "org.sso.get",

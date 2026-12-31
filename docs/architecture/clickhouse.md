@@ -450,6 +450,27 @@ an older version of that key, so a condition on ids is tested again after `FINAL
 keeps one `FINAL` read (`final_sql`) for its own few rows: two steps measured slower for
 them in a small namespace, the chain read included.
 
+An org-wide scope leaves mirrors, code stores, derived shadows and the org layer out by the
+form of their names (`naming.not_reserved_sql`). The sort key cannot narrow to that term: a
+reserved name sorts among the names a scope admits, such as `acl-team` beside a mirror's
+`acl-<24 hex>`. So the ledger tables (`agent_events`, `agent_events_private`,
+`agent_cost_rollup_daily`, `agent_turn_usage`) carry the minmax skip index
+`reserved_namespace_minmax` on the term's expression (migration 537), and an org admin's
+ledger read skips the granules that hold only reserved namespaces' rows, so the rows it
+counts do not grow with theirs. ClickHouse matches an index to a condition on its own
+expression, or to a column of it compared with a constant, on which it evaluates the
+expression: the roll-up's sentinel branch (`namespace = ''`) keeps the skip that way.
+`tests/unit/test_reserved_namespace_index.py` checks that each table's index is the one
+`naming.reserved_name_sql` renders, and measures the reads. The turn ledger's read runs
+under `FINAL` and sends `use_skip_indexes_if_final = 1`, without which `FINAL` reads no skip
+index. Range terms over the `acl-` and `crs-` prefixes would also leave out names such as
+`acl-team`, and no range holds the `~derived` shadows. A part written before migration 537
+has no index until a merge rewrites it, and a past month's parts, already merged, may never
+be merged again, so a window over those months reads their reserved rows.
+`ALTER TABLE loom.<table> MATERIALIZE INDEX reserved_namespace_minmax` on each of the four
+tables builds the index into every part; it is a mutation, which no migration runs, so an
+operator runs it at a quiet time.
+
 Sort and partition keys are `CREATE`-only. A migration that changes one declares
 `-- loom: rebuild-if-empty <table>` above the full `CREATE TABLE`. The runner swaps an
 empty table for its twin and refuses a table with rows, naming
@@ -4038,6 +4059,20 @@ adapter, with their memory links, that `facts.expire_by_adapter` expires.
   find the version without a chunk. The `chunk_terms.erase` step waits out a fill
   statement that started less than 130 s before it.
 
+- **An org's rows of `loom.namespaces`** leave by `ALTER TABLE … DROP PARTITION` at the
+  org's deletion (`org_scope.delete_orgs`) where the table is replicated and its partition
+  key is `org` itself, as the ClickHouse authority's migrations make it. The partition holds no other
+  org's rows. A delete there could leave Keeper naming a part the table no longer has, and
+  the table's sequentially consistent reads failing with code 289
+  (`server/core/schema/quorum_parts.py` says why); a drop takes the name out. Before 26.12
+  ClickHouse does that only after its wait for the replicas (`cleanLastPartNode`, read in its
+  source and not measured), so a wait that fails would leave the name, and the drop is sent
+  with `alter_sync = 0`. The deletion sends one drop
+  an org, each in its share of the pass's time, the client's retries included. One that
+  does not end holds its own org alone and is sent again at the next pass
+  ([the rounds it counts](cells.md#deleting-an-org)). Any other engine or partition key
+  takes the mutation.
+
 - **The coded copy** (`chunk_ivf`) loses its rows by lightweight deletes beside the
   chunks they copy, never by a partition drop: a partition holds the rows of other
   namespaces. `chunks.delete_versions` and the two purges delete a version's copy rows
@@ -4712,9 +4747,13 @@ one run as the analyst, gets the hash alone. A new background loop calls
 `server.core.ch.set_query_tag(...)`; work scheduled from a request keeps the request's tag.
 Private work inside a request (`diagnostics.private_work`), which counts in none of the
 request's work, sends no request id: its `log_comment` is empty, or the first word of the
-tag alone under `ch.op_named` (`<op>` for an audit page's reads and for a derived shadow's
-document heads read by address, `ch.uncounted_in_request`), it sends no `query_id` of
-Loom's (ClickHouse assigns one), and it records no span.
+tag alone under `ch.op_named` (`<op>` for an audit page's reads, the measure, source-name
+and grouped `idp_group` reads of `cost.summary` and a derived shadow's document heads read
+by address, `ch.uncounted_in_request`; for a links read's pages and the reads that find its
+starting items, `knowledge.links.read`, `knowledge.links.expand`, `knowledge.links.filter`,
+`knowledge.links.derived` or `code.bisect.causes`, and the op itself for a tracker's edges,
+the decision chain and the code plane's closing read), it sends no `query_id` of Loom's
+(ClickHouse assigns one), and it records no span.
 A readiness check is the exception: its answer is cached for every probe and op, so its
 statements carry `readiness.<name>` and no request's `query_id`, also when an op such as
 `ops.incidents` evaluates it, and `cost.summary` counts them on no call.
@@ -5019,9 +5058,11 @@ take these inserts (`server/core/schema/quorum_parts.py`): the empty part stays 
 merge takes it in. A table partitioned by org keeps the default, since its empty part would
 hold a deleted org's name. That is `loom.namespaces` where the ClickHouse authority's
 migrations made it, and it takes no such insert under that authority. A deployment that
-changed to the Postgres authority over that table takes them: there the deletion of an org
-whose rows were written since leaves the table's sequentially consistent reads failing, and
-an operator repairs it as [troubleshooting](../operations/troubleshooting.md#reads-fail-with-code-289-replica_is_not_in_quorum)
+changed to the Postgres authority over that table takes them. Under either authority, the
+deletion of an org drops the org's partition of a replicated table partitioned so, which
+removes the part's name from Keeper too ([Deletes and mutations](#deletes-and-mutations)).
+A table already in this state is repaired as
+[troubleshooting](../operations/troubleshooting.md#reads-fail-with-code-289-replica_is_not_in_quorum)
 says. SharedMergeTree and a single server need no change and get none.
 
 **Keeper reads.** The Keeper keys that carry state between replicas (the namespace write
@@ -5192,11 +5233,13 @@ Postgres authority), each a decision statement in the hold read that asks it, so
 caller, the check under a tombstone write and the read by address beside a rewrite or a
 version purge of a source's pass among them (`server/knowledge/store/legal_holds.py`), the
 statements a purge or a hold release picks its rows by where the statement reads the legal
-holds itself (the documents the retired-version purge may purge, a page of the
-old-tombstone purge, a page of the deferred removal records and the waiting erasure rows no
-active hold covers), each a decision statement at sequential consistency in the store
-function that sends it (the two purge statements also when the statement reads none, with
-no active hold to read), and the head tags a document purge reads for its hold check, the
+holds itself (a page of the old-tombstone purge, a page of the deferred removal records and
+the waiting erasure rows no active hold covers), each a decision statement at sequential
+consistency in the store function that sends it (the page of the old-tombstone purge also
+when the statement reads none, with no active hold to read), the read of the documents the
+retired-version purge may purge, a decision statement at sequential consistency in the
+store function that sends it, whose purge reads the holds of a held namespace by address
+beside its deletes, and the head tags a document purge reads for its hold check, the
 statements a hold update or release counts what it lets run by (the deferred removal
 records and the waiting erasure rows that the targets it lets go cover and no target or
 hold left covers, each a decision statement at sequential consistency in the store function

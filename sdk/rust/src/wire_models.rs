@@ -1967,6 +1967,8 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
     ("org.admin.remove", true, false, &["org"], &[]),
     ("org.set_model_calls", true, false, &["org"], &[]),
     ("org.model_calls", true, false, &["org"], &[]),
+    ("org.set_embedding_endpoint", true, false, &["org"], &[]),
+    ("org.embedding_endpoint", true, false, &["org"], &[]),
     ("org.set_public_grants", true, false, &["org"], &[]),
     ("org.public_grants", true, false, &["org"], &[]),
     ("org.register_ontology", true, false, &["org"], &[]),
@@ -42869,6 +42871,8 @@ pub struct ConflictCandidateMemory {
     pub value: Value,
     pub pinned: bool,
     pub created_at: String,
+    #[serde(default = "default_conflict_candidate_memory_source_class")]
+    pub source_class: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -48354,6 +48358,8 @@ pub enum CredentialEntryKind {
     ServiceSecret,
     #[serde(rename = "audit_key")]
     AuditKey,
+    #[serde(rename = "embedding_route")]
+    EmbeddingRoute,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -48575,6 +48581,8 @@ pub enum CredentialsListInputKindsItem {
     ServiceSecret,
     #[serde(rename = "audit_key")]
     AuditKey,
+    #[serde(rename = "embedding_route")]
+    EmbeddingRoute,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -48973,6 +48981,12 @@ pub struct CuratorCorrectionLink {
 pub struct CuratorFinding {
     pub memory_id: String,
     pub memory_key: String,
+    #[serde(default = "default_curator_finding_agent")]
+    pub agent: Option<String>,
+    #[serde(default = "default_curator_finding_user_id")]
+    pub user_id: Option<String>,
+    #[serde(default = "default_curator_finding_session_id")]
+    pub session_id: Option<String>,
     pub code: String,
     pub title: String,
     #[serde(default = "default_curator_finding_count")]
@@ -111509,6 +111523,8 @@ pub struct DedupDuplicate {
     pub agent: String,
     #[serde(default = "default_dedup_duplicate_created_at")]
     pub created_at: Option<String>,
+    #[serde(default = "default_dedup_duplicate_pair_revision")]
+    pub pair_revision: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -111523,6 +111539,8 @@ pub struct DedupCluster {
     pub canonical_created_at: Option<String>,
     #[serde(default = "default_dedup_cluster_bulk_revision")]
     pub bulk_revision: String,
+    #[serde(default = "default_dedup_cluster_ambiguous_ids")]
+    pub ambiguous_ids: Vec<String>,
     pub dup_count: Integer,
     #[serde(default = "default_dedup_cluster_duplicates")]
     pub duplicates: Vec<DedupDuplicate>,
@@ -111639,6 +111657,12 @@ pub struct MemoryDedupResolveInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub if_match_pair: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub canonical_key: Option<String>,
     #[serde(
         default,
@@ -111661,6 +111685,7 @@ impl MemoryDedupResolveInput {
             duplicate_id: duplicate_id.into(),
             decision,
             confirm_canonical_key: confirm_canonical_key.into(),
+            if_match_pair: None,
             canonical_key: None,
             duplicate_key: None,
         }
@@ -111671,6 +111696,10 @@ impl MemoryDedupResolveInput {
     }
     pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
         self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn if_match_pair(mut self, if_match_pair: impl Into<String>) -> Self {
+        self.if_match_pair = Some(if_match_pair.into());
         self
     }
     pub fn canonical_key(mut self, canonical_key: impl Into<String>) -> Self {
@@ -147299,6 +147328,155 @@ impl OrgDomainVerifyInput {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum OrgEmbeddingEndpointOutputRole {
+    #[serde(rename = "served")]
+    Served,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct VerifiedSpace {
+    pub model: String,
+    pub dims: Integer,
+    #[serde(default = "default_verified_space_verified_at")]
+    pub verified_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum OrgEmbeddingEndpointOutputState {
+    #[serde(rename = "none")]
+    None,
+    #[serde(rename = "verified")]
+    Verified,
+    #[serde(rename = "not_verified")]
+    NotVerified,
+    #[serde(rename = "failing")]
+    Failing,
+    #[serde(rename = "held")]
+    Held,
+    #[serde(rename = "gateway_required")]
+    GatewayRequired,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgEmbeddingEndpointOutput {
+    #[serde(default = "default_org_embedding_endpoint_output_audience")]
+    pub audience: Option<String>,
+    pub org: String,
+    #[serde(default = "default_org_embedding_endpoint_output_role")]
+    pub role: OrgEmbeddingEndpointOutputRole,
+    #[serde(default = "default_org_embedding_endpoint_output_base_url")]
+    pub base_url: String,
+    #[serde(default = "default_org_embedding_endpoint_output_has_key")]
+    pub has_key: bool,
+    #[serde(default = "default_org_embedding_endpoint_output_fallback_to_deployment")]
+    pub fallback_to_deployment: bool,
+    #[serde(default = "default_org_embedding_endpoint_output_concurrency")]
+    pub concurrency: Integer,
+    #[serde(default = "default_org_embedding_endpoint_output_spaces")]
+    pub spaces: Vec<VerifiedSpace>,
+    #[serde(default = "default_org_embedding_endpoint_output_state")]
+    pub state: OrgEmbeddingEndpointOutputState,
+    #[serde(default = "default_org_embedding_endpoint_output_last_error")]
+    pub last_error: String,
+    #[serde(default = "default_org_embedding_endpoint_output_admitted_host")]
+    pub admitted_host: String,
+    #[serde(default = "default_org_embedding_endpoint_output_admitted_private")]
+    pub admitted_private: bool,
+    #[serde(default = "default_org_embedding_endpoint_output_note")]
+    pub note: String,
+    #[serde(default = "default_org_embedding_endpoint_output_updated_by")]
+    pub updated_by: String,
+    #[serde(default = "default_org_embedding_endpoint_output_updated_at")]
+    pub updated_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum OrgEmbeddingEndpointInputRole {
+    #[serde(rename = "served")]
+    Served,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgEmbeddingEndpointInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub audience: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub role: Option<OrgEmbeddingEndpointInputRole>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
+}
+impl Default for OrgEmbeddingEndpointInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl OrgEmbeddingEndpointInput {
+    pub fn new() -> Self {
+        Self {
+            audience: None,
+            org: None,
+            role: None,
+            include_per_item: None,
+        }
+    }
+    pub fn audience(mut self, audience: impl Into<String>) -> Self {
+        self.audience = Some(Some(audience.into()));
+        self
+    }
+    pub fn audience_null(mut self) -> Self {
+        self.audience = Some(None);
+        self
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn role(mut self, role: OrgEmbeddingEndpointInputRole) -> Self {
+        self.role = Some(role);
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<OrgEmbeddingEndpointOutput>, crate::CallFailure> {
+        client.call("org.embedding_endpoint", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum OrgExportOntologyInputFormat {
     #[serde(rename = "yaml")]
     Yaml,
@@ -149714,6 +149892,138 @@ impl OrgScimRevokeInput {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<OrgScimRevokeOutput>, crate::CallFailure> {
         client.call("org.scim.revoke", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum OrgSetEmbeddingEndpointInputRole {
+    #[serde(rename = "served")]
+    Served,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgSetEmbeddingEndpointInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub audience: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub role: Option<OrgSetEmbeddingEndpointInputRole>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub base_url: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub api_key: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub fallback_to_deployment: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub concurrency: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
+}
+impl Default for OrgSetEmbeddingEndpointInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl OrgSetEmbeddingEndpointInput {
+    pub fn new() -> Self {
+        Self {
+            audience: None,
+            org: None,
+            role: None,
+            base_url: None,
+            api_key: None,
+            fallback_to_deployment: None,
+            concurrency: None,
+            include_per_item: None,
+        }
+    }
+    pub fn audience(mut self, audience: impl Into<String>) -> Self {
+        self.audience = Some(Some(audience.into()));
+        self
+    }
+    pub fn audience_null(mut self) -> Self {
+        self.audience = Some(None);
+        self
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn role(mut self, role: OrgSetEmbeddingEndpointInputRole) -> Self {
+        self.role = Some(role);
+        self
+    }
+    pub fn base_url(mut self, base_url: impl Into<String>) -> Self {
+        self.base_url = Some(base_url.into());
+        self
+    }
+    pub fn api_key(mut self, api_key: impl Into<String>) -> Self {
+        self.api_key = Some(Some(api_key.into()));
+        self
+    }
+    pub fn api_key_null(mut self) -> Self {
+        self.api_key = Some(None);
+        self
+    }
+    pub fn fallback_to_deployment(mut self, fallback_to_deployment: bool) -> Self {
+        self.fallback_to_deployment = Some(fallback_to_deployment);
+        self
+    }
+    pub fn concurrency(mut self, concurrency: impl Into<Integer>) -> Self {
+        self.concurrency = Some(concurrency.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<OrgEmbeddingEndpointOutput>, crate::CallFailure> {
+        client
+            .call("org.set_embedding_endpoint", &self, options)
+            .await
     }
 }
 

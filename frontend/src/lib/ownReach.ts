@@ -1,16 +1,44 @@
-import { ApiError, getNamespace, listOrgNamespaces, type MyNamespaceEntry, type OrgNamespace } from "../api";
-import { readsOrg } from "./role";
+import {
+  ApiError,
+  getNamespace,
+  listOrgNamespaces,
+  type MineRows,
+  type MyNamespaceEntry,
+  type OrgNamespace,
+  type WhoAmI,
+} from "../api";
+import { isCollectionName, landableClaims, reachableNamespaces, sameAnswer } from "./namespace";
+import { hasOwnReach, readsOrg, rolePerRow, rowRole } from "./role";
 import { shared } from "./sharedReads";
 import { useStore } from "./state";
+
+/** A confirmed standard namespace can use the renewed claim alone or
+ *  needs a live grant. An unknown classification lifts no prior limit. */
+export function standardMemoryAccess(org: string, who: WhoAmI, row: MyNamespaceEntry): "claim" | "grant" | undefined {
+  if (
+    !who.authenticated ||
+    rolePerRow(who) ||
+    row.restricted !== false ||
+    (row.kind ?? "memory") !== "memory" ||
+    isCollectionName(row.namespace)
+  )
+    return;
+  if (hasOwnReach(who)) return "claim";
+  if (who.org !== org) return;
+  if (!readsOrg(who)) return "grant";
+  // A token-only row answers the wildcard role only outside named claims.
+  return row.added && rowRole(who, row, []) !== null ? "claim" : "grant";
+}
 
 /** namespace.get's answer for `namespace` as a token row (`reachedNamespaces` in the store),
  *  marked as one list_mine did not answer (`added`); null when not found, deleted or refused
  *  (403/404); any other failure rejects. */
-async function reachRow(org: string, namespace: string): Promise<MyNamespaceEntry | null> {
+export async function reachRow(org: string, namespace: string): Promise<MyNamespaceEntry | null> {
   try {
     const info = await getNamespace({ org, namespace });
     if (!info?.active) return null;
     return {
+      restricted: info.classification === "restricted" ? true : info.classification === "standard" ? false : undefined,
       namespace,
       role: "jwt",
       kind: info.kind,
@@ -33,18 +61,28 @@ async function reachRow(org: string, namespace: string): Promise<MyNamespaceEntr
 export async function reachAtBoot(org: string, linked: string | null, saved: string | null): Promise<boolean> {
   let readable = false;
   // The reach can go while namespace.get is out (another tab's sign-in): then nothing opens.
-  const stillReaches = () => readsOrg(useStore.getState().whoami);
+  const { whoami } = useStore.getState();
+  const stillReaches = () => useStore.getState().whoami === whoami && readsOrg(whoami);
   const opens = async (ns: string) => {
     const row = await reachRow(org, ns);
-    if (row) useStore.getState().addReachedNamespace(row);
+    if (row && stillReaches()) useStore.getState().addReachedNamespace(row);
     return row !== null && stillReaches();
   };
   if (linked !== null) {
     // fail-quiet: the server answers each read of the link
     readable = await opens(linked).catch(stillReaches);
-    if (!readable) useStore.getState().setReachRefused(linked);
+    if (!readable && stillReaches()) useStore.getState().setReachRefused(linked);
   }
-  if (!readable && saved && saved !== linked && stillReaches()) {
+  const mine = useStore.getState().myNamespaces;
+  if (
+    !readable &&
+    saved &&
+    saved !== linked &&
+    stillReaches() &&
+    mine &&
+    !isCollectionName(saved) &&
+    !reachableNamespaces(landableClaims(whoami?.namespaces ?? [], mine), mine).has(saved)
+  ) {
     await opens(saved).catch(() => undefined); // a saved pick without a row is passed over
   }
   return readable;
@@ -70,11 +108,26 @@ export function sharedOrgNamespaces(org: string): Promise<{ rows: OrgNamespace[]
  *  picker lists, each marked as one list_mine did not answer (`added`). Fail-quiet: without
  *  the list, links still open through `reachAtBoot`. */
 export async function reachOrg(org: string): Promise<void> {
+  const { whoami } = useStore.getState();
   const listed = await sharedOrgNamespaces(org).catch(() => null);
-  if (!listed) return;
-  useStore.getState().setOrgNamespaces(
+  const now = useStore.getState();
+  if (!listed || now.whoami !== whoami || !hasOwnReach(whoami)) return;
+  // A previously restricted grant stays capped until we know this namespace is standard.
+  const rows: MineRows | null = now.myNamespaces;
+  if (now.identity?.org === org && !now.sessionExpired && rows?.grantOnly?.size) {
+    const grantOnly = new Set(rows.grantOnly);
+    for (const n of listed.rows) {
+      if (n.classification === "standard" && n.namespace !== now.reachRefused) grantOnly.delete(n.namespace);
+    }
+    // Only the role limit changed. A picker or retry can still be waiting for this membership list.
+    if (grantOnly.size !== rows.grantOnly.size)
+      useStore.setState({ myNamespaces: Object.assign(sameAnswer(rows, [...rows]), { grantOnly }) });
+  }
+  now.setOrgNamespaces(
     listed.rows.map((n) => ({
       namespace: n.namespace,
+      // A picker retry may read this sign-in's direct grants after the org list arrives.
+      restricted: n.classification === "standard" ? false : undefined,
       role: "jwt",
       kind: "memory",
       visibility: n.visibility,

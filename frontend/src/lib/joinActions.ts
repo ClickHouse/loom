@@ -2,7 +2,6 @@ import type { JoinResponse } from "../api";
 import { joinMembership, leaveMembership, withdrawRequest } from "./membership";
 import { toast, toastError } from "../components/Toast";
 import { confirmAction } from "../components/ConfirmDialog";
-import { invalidateShared } from "./sharedReads";
 
 /**
  * One join, one wording.
@@ -76,7 +75,6 @@ export type JoinRole = "viewer" | "admin";
 export async function joinTarget(t: JoinTarget, role: JoinRole = "viewer"): Promise<JoinResponse | null> {
   try {
     const res = await joinMembership(t.org, t.namespace, { role });
-    invalidateShared("mine:");
     if (res.status === "pending") {
       const n = (res.pending_admins || []).length;
       const what = role === "admin" ? "Maintainer role requested" : "Access requested";
@@ -103,7 +101,6 @@ export async function withdrawTarget(t: JoinTarget): Promise<boolean> {
     return false;
   try {
     await withdrawRequest(t.org, t.namespace);
-    invalidateShared("mine:");
     toast(`Request withdrawn for ${t.label}`, "ok");
     return true;
   } catch (e) {
@@ -130,7 +127,6 @@ export async function leaveTarget(t: JoinTarget, held = false): Promise<boolean>
     return false;
   try {
     await leaveMembership(t.org, t.namespace);
-    invalidateShared("mine:");
     toast(`Left ${t.label}`, "ok");
     return true;
   } catch (e) {

@@ -2,23 +2,28 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
+from unittest.mock import AsyncMock
 
 import pytest
 
 from server.code.app.search import entries, search
-from server.code.app.search.entries import _repo_name, lead_manifest_paths, lead_units
+from server.code.app.search.entries import lead_manifest_paths, lead_units, repository_name
 from server.code.app.search.priors import (
     _apply_fusion_signals,
     _noise_path,
     is_orientation_query,
 )
+from server.code.domain import deadline
 from server.code.domain.index.package_entries import (
     grouped_entry_candidates,
     ordered_lead_groups,
 )
 from server.code.domain.units import CodeUnit
+from server.observability import degradations
 from server.settings import settings
 from tests.unit.code_search_world import ChunkRepo, Embedder, chunk_row
 
@@ -186,8 +191,8 @@ def test_the_lead_uses_the_repository_of_the_searched_namespace(
         ]
 
     monkeypatch.setattr(repos, "configured_repos", entries)
-    assert _repo_name("acme", "code-zod") == "zod"
-    assert _repo_name("acme", "missing") == ""
+    assert repository_name("acme", "code-zod") == "zod"
+    assert repository_name("acme", "missing") == ""
 
 
 def test_an_orientation_lead_puts_the_entry_ahead_of_a_higher_score() -> None:
@@ -302,6 +307,17 @@ async def test_a_tour_does_not_turn_an_empty_search_into_a_match(packages: _Pack
     assert packages.manifest_reads == 0
 
 
+async def test_a_ci_observation_does_not_fetch_package_entries(packages: _Packages) -> None:
+    packages.rows = (chunk_row("a", "src/parse.ts", "main::parse", 1, lex_score=9.0, distance=0.1),)
+    query = "Parsing works locally but fails in CI. Which formats can I use?"
+    assert await _tour(packages, query=query, bodies="preview") == ["src/parse.ts"]
+    assert packages.manifest_reads == 0
+    assert await _tour(packages, query="Which formats can I use?", bodies="preview") == [
+        "src/parse.ts"
+    ]
+    assert packages.manifest_reads == 1
+
+
 async def test_preview_can_keep_a_matching_test_for_the_second_behavior(
     packages: _Packages,
 ) -> None:
@@ -397,7 +413,49 @@ async def test_entry_lead_uses_the_selected_model_and_batches_manifests(
     packages.head = "second"
     assert (await _tour(packages))[0] == "src/second.ts"
     packages.failed = True
+    degradations.begin()
     assert (await _tour(packages))[0] == "src/a.py"
+    assert "code_index: entry_prior_dropped (RuntimeError)" in degradations.current()
+
+
+@pytest.mark.parametrize(
+    ("left_ms", "cut"),
+    [(100, "package entries cut at the deadline"), (20, "package entries skipped")],
+)
+async def test_entries_the_deadline_cuts_are_named_as_a_cut(
+    packages: _Packages, monkeypatch: pytest.MonkeyPatch, left_ms: int, cut: str
+) -> None:
+    async def stalled(*_a: Any) -> str:
+        await asyncio.sleep(30)
+        return ""
+
+    monkeypatch.setattr(packages, "get_state", stalled)
+    budget = deadline.Budget(ms=left_ms)
+    st = SimpleNamespace(result=SimpleNamespace(partial=False, budget=budget), model="twin")
+    degradations.begin()
+    prior = await entries.entry_prior(
+        cast(Any, packages), "acme", "code-entry", cast(Any, st), "where does this repo start?", []
+    )
+    assert prior == entries.EntryPrior()
+    assert st.entries_cut == cut
+    assert budget.cut == []  # the search names it once it has ranked
+    assert degradations.current() == []
+
+
+async def test_a_store_timeout_within_the_deadline_is_a_failed_read(
+    packages: _Packages, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(packages, "get_state", AsyncMock(side_effect=TimeoutError("store")))
+    budget = deadline.Budget(ms=60_000)
+    st = SimpleNamespace(
+        result=SimpleNamespace(partial=False, budget=budget), model="twin", entries_cut=""
+    )
+    degradations.begin()
+    await entries.entry_prior(
+        cast(Any, packages), "acme", "code-entry", cast(Any, st), "where does this repo start?", []
+    )
+    assert st.entries_cut == ""
+    assert degradations.current() == ["code_index: entry_prior_dropped (TimeoutError)"]
 
 
 @pytest.mark.parametrize(
