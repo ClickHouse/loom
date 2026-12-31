@@ -105,6 +105,27 @@ async def test_bulk_get_serves_sensitivity_and_usage_and_audits_high_rows(served
 
 
 @pytest.mark.asyncio
+async def test_bulk_get_serves_the_people_tags_of_a_high_row_with_its_value(
+    served, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A read by key serves a `high` row's value in a read that is audited, so it serves
+    the row's tags whole, a decision's people tags among them. Fails when the read drops
+    a people tag of the row, or serves the row without its audit row."""
+    tags = ["deploy", "decision:owner:ka", "decision:maker:kb"]
+    rows = [_row("secret", sensitivity="high", tags=tags)]
+
+    async def _rows(*_a: Any, **_k: Any) -> list[Any]:
+        return rows
+
+    monkeypatch.setattr(memory_repo, "get_many_by_keys", _rows)
+    out = await query.handle_memory_bulk_get(
+        MemoryBulkGetInput(org="o", namespace="n", agent="a", memory_keys=["secret"])
+    )
+    assert (out.results["secret"].value, out.results["secret"].tags) == ("v", tags)
+    assert served["audits"] == [("memory.sensitive_read", ["secret"])]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(("key", "shape"), [("secret", "audited"), ("plain", "")])
 async def test_bulk_get_is_held_to_the_audited_budget_only_when_it_audits(
     served, key: str, shape: str
@@ -124,6 +145,41 @@ async def test_bulk_get_reads_usage_only_when_the_projection_serves_it(served) -
         )
     )
     assert served["overlaid"] == 0
+
+
+@pytest.mark.asyncio
+async def test_bulk_get_names_no_successor_id_the_caller_may_not_read(
+    served, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when memory.bulk_get, on a read that is not narrowed, names the id of a
+    successor the caller's labels hide: it names a successor's id only when the read
+    resolves that row, live or deleted, inside its scope and label scope, as a search
+    does, so a hidden successor reads as one no row holds. One read for every row."""
+    from server.memory.app import served_superseded
+
+    read, hidden = (f"00000000-0000-0000-0000-0000000000{n}" for n in (21, 22))
+    rows = [
+        _row("old", status="superseded", superseded_by=read),
+        _row("older", status="superseded", superseded_by=hidden),
+    ]
+    asked: list[list[str]] = []
+
+    async def _rows(*_a: Any, **_k: Any) -> list[Any]:
+        return rows
+
+    async def read_ids_in_scope(org: str, nss: Any, ids: Any, **_k: Any) -> set[str]:
+        asked.append(sorted(ids))
+        return {read}
+
+    monkeypatch.setattr(memory_repo, "get_many_by_keys", _rows)
+    monkeypatch.setattr(memory_repo, "read_ids_in_scope", read_ids_in_scope)
+    monkeypatch.setattr(query, "shown_successors", served_superseded.shown_successors)
+    out = await query.handle_memory_bulk_get(
+        MemoryBulkGetInput(org="o", namespace="n", agent="a", memory_keys=["old", "older"])
+    )
+    assert out.results["old"].superseded_by == read
+    assert out.results["older"].superseded_by == ""
+    assert asked == [sorted([read, hidden])]
 
 
 @pytest.mark.asyncio

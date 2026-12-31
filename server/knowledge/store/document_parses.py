@@ -15,6 +15,7 @@ from datetime import datetime
 from typing import Any, Final, NamedTuple, NotRequired, TypedDict, cast
 
 from server.core import label_scope
+from server.core.ch import decision_reads, sequential_reads
 from server.core.key_range import after_key_params, after_key_sql
 from server.core.repo_base import _CHClient, _default_client, _Reads, query_all_sliced
 from server.knowledge.domain.anchor_rows import version_after
@@ -359,6 +360,38 @@ _NAMES_DECISIONS = (
 )
 
 
+async def text_stamps(
+    org: str, keys: Sequence[tuple[str, str]], *, ch: _CHClient | None = None
+) -> dict[tuple[str, str], TextStamp]:
+    """(namespace, source_uri) -> which text the record of each of `keys` that has one was
+    parsed from, tombstones included, the keys bound a slice at a time. A decision
+    statement read sequentially consistent: it decides whether a new mark episode of a
+    document stored in a derived shadow takes its head's label (`mark_writes.write_wave`),
+    and a replica behind reads the record of the document the head replaced."""
+    wanted = sorted(set(keys))
+    with decision_reads(), sequential_reads():
+        rows = await query_all_sliced(
+            ch or _default_client(),
+            f"""
+            SELECT namespace, source_uri, content_sha256, doc_version, tombstoned_at
+            FROM {TABLE} FINAL
+            WHERE org = {{org:String}}
+              AND (namespace, source_uri) IN {{keys:Array(Tuple(String, String))}}
+            LIMIT {{n:UInt32}}
+            """,
+            {"org": org, "keys": wanted, "n": len(wanted)},
+            "keys",
+        )
+    return {
+        (str(r["namespace"]), str(r["source_uri"])): TextStamp(
+            content_sha256=str(r["content_sha256"]),
+            doc_version=int(r["doc_version"]),
+            tombstoned_at=r["tombstoned_at"],
+        )
+        for r in rows
+    }
+
+
 class Currency(TypedDict):
     """What decides whether a record is behind its document, read narrowly."""
 
@@ -438,10 +471,13 @@ async def decisions_behind_page(
 ) -> list[tuple[str, str]]:
     """Up to `batch` (namespace, source_uri) keys after `after`, in key order, whose live
     record has `parse_version = version` and names decisions (`_NAMES_DECISIONS`): the
-    records the opening of the decision links gate re-parses. The PREWHERE is explicit, as
-    ClickHouse does not move a FINAL read's conditions there: `org` and `parse_version`
-    are read first, the other columns only for the rows at `version`. A key whose newest
-    version is later but an older one matches may come back; the caller re-reads it."""
+    records the opening of the decision links gate re-parses. The PREWHERE is explicit so
+    that `org` and `parse_version` are read first and the other columns only for the rows at
+    `version`: under FINAL the planner moves only sort-key conditions there, and only where
+    `optimize_move_to_prewhere_if_final` is on (not the default on every supported release);
+    `parse_version` is not in the sort key. As `parse_version` is checked ahead of FINAL, a
+    key whose newest version is later but an older one matches may come back; the caller
+    re-reads it."""
     since = (
         f" AND {after_key_sql(('namespace', 'source_uri'), ('String', 'String'))}" if after else ""
     )

@@ -1480,7 +1480,8 @@ def _init_run_instruments(meter: Any) -> None:
     )
     # Writes stored as content from outside Loom (`labels: []`, or a declaration that adds
     # no namespace to a run that read nothing), by op and declaration: `external`, or
-    # `implicit` for an ingest write whose runs recorded no read.
+    # `implicit` for an ingest write, or a memory.move with a value, whose runs recorded
+    # no read.
     _write_label_declared_empty = meter.create_counter(
         name="loom.write.label_declared_empty",
         description="Writes stored as content from outside Loom, by op and declaration",
@@ -5309,9 +5310,9 @@ def _init_org_delete_instruments(meter: Any) -> None:
     _org_delete_waiting = meter.create_gauge(
         name="loom.org_delete.waiting_orgs",
         description="Orgs left for the org_delete job's next pass: due for its ClickHouse delete "
-        "past the 1,000 a pass names, whose content key step ran out of its time, whose content "
-        "shard step waits, or that a partition drop or the batch logs held at the ClickHouse "
-        "delete with no round counted",
+        "past the 1,000 a pass names, whose content key or content shard step ran out of its "
+        "time, whose content shard step waits, or that a partition drop or the batch logs held "
+        "at the ClickHouse delete with no round counted",
         unit="1",
     )
     _org_delete_stuck = meter.create_gauge(

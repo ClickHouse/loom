@@ -14,7 +14,10 @@ anchored again where the code is now, one whose code is missing or no longer res
 muted (until its declaration changes, which makes a new anchor). The entries that name a source or a
 built-from mark go to `link_confirm`, those that name a decision or a decision mark to
 `decision_confirm`, checked in the same plan. `apply` writes marks, then anchors and
-edges, in one wave.
+edges, in one wave. The plan reads the open marks the caller's page serves
+(`document_marks.open_reads`): at a derived shadow address an open mark whose episode the
+caller's label condition does not admit, one another document left there or one raised
+from another text's parse, answers as no open mark (`not_open`) and stays open.
 """
 
 from __future__ import annotations
@@ -271,7 +274,8 @@ async def plan_confirm(
     _refuse_combined(entries)
     page = (doc.namespace, doc.source_uri)
     with sequential_reads():
-        held = (await document_marks.open_of_documents(doc.org, [page])).get(page, [])
+        served = (await document_marks.open_reads(doc.org, [page])).get(page, [])
+    held = [r.mark for r in served]
     held_by_id = {m.mark_id: m for m in held}
     code = [e for e in entries if e.form(held_by_id) == "code"]
     built = [

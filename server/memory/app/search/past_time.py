@@ -42,7 +42,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
-from server.core import label_scope, tenant_slots
+from server.core import label_scope, request_work, tenant_slots
 from server.core.background import gather_or_cancel
 from server.core.ch import caller_shaped, get_client, sequential_reads
 from server.core.datetimes import as_aware_utc
@@ -265,6 +265,7 @@ async def _legs(
     from server.erasure.app.ledger_reads import LEDGER_CLOCK_MARGIN_S
 
     label = await label_scope.scope(input.org, [input.namespace])
+    await request_work.withhold_store_parts_under(input.org, label)
     as_of = store.as_of_set(
         search,
         instants.record_ns,
@@ -481,6 +482,7 @@ async def _shared_legs(
         if vector is None:
             return []
         label = await label_scope.scope(org, [namespace])
+        await request_work.withhold_store_parts_under(org, label)
         sql, params = store.shared_vector_leg(
             org, namespace, model, vector, limit, *types, label=label
         )
@@ -694,7 +696,9 @@ async def _private_hits(
     hits in rank order. The legs rank rows of the history the request may read, so a key
     whose history holds none of those is no candidate: the read counts each key of the
     search's scope with a head it may read whose name's history holds none of those
-    among those left out (`past_time.heads_behind`)."""
+    among those left out (`past_time.heads_behind`), unless the guards judged the
+    candidate and the read accounts for its answer (`RankedRead.judged`): a kept candidate
+    the search did not reach counts as a key it never ranked."""
     scores = {c.key: c.score for c in ranked.judged}
     # The cap of a search with no time field: none for a query that reads every row of
     # a key. It runs on the candidates the rule kept, before any text is read.
@@ -718,7 +722,12 @@ async def _private_hits(
         choose=choose,
     )
     behind = await past_time.heads_behind(
-        search.query, instants, window=read.window, started_s=started_s, narrow=NARROW_SEARCH
+        search.query,
+        instants,
+        window=read.window,
+        started_s=started_s,
+        narrow=NARROW_SEARCH,
+        judged=read.judged,
     )
     read = replace(read, left_out=read.left_out + behind)
     served: list[_Served] = []

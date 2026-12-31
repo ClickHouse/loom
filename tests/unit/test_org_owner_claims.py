@@ -2566,11 +2566,15 @@ def test_a_cell_refuses_a_cross_site_claim_post_whichever_cell_it_is(
 
 class _AdminTable:
     """ClickHouse's `loom.org_admins`: every insert kept, FINAL answering the row of the
-    highest version, and the leases held at each insert."""
+    highest version, and the leases held at each insert. `absorbing` holds the absorbs
+    begun here and not landed (record key -> orgs), and `held_at_absorb_read` the leases
+    held at each read of them."""
 
     def __init__(self, claims: Any) -> None:
         self.claims = claims
         self.rows: list[dict[str, Any]] = []
+        self.absorbing: dict[str, list[str]] = {}
+        self.held_at_absorb_read: list[set[str]] = []
         self.held_at_insert: list[set[str]] = []
         self.sequential_reads: list[bool] = []
         self.settled: list[tuple[str, bool]] = []  # each lease taken, with settle_writes
@@ -2586,9 +2590,15 @@ class _AdminTable:
         mine = [r for r in self.rows if (r["org"], r["subject"]) == key]
         return max(mine, key=lambda r: r["version"], default=None)
 
-    async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None, **_: Any) -> Any:
         from server.core.ch import sequential_reads_active
 
+        if "loom.move_partitions" in sql:  # `absorbs_here.unlanded`
+            self.held_at_absorb_read.append(set(self.claims.held))
+            return [
+                {"move_id": key, "orgs": json.dumps(orgs), "source": "http://b"}
+                for key, orgs in self.absorbing.items()
+            ]
         assert "loom.org_admins FINAL" in sql and "revoked_at IS NULL" in sql and params
         self.sequential_reads.append(sequential_reads_active())
         heads: dict[str, dict[str, Any]] = {}
@@ -2718,6 +2728,38 @@ async def test_with_no_router_a_removal_keeping_one_refuses_the_last_live_row_un
     # Without keep_one, the org's last row is revoked.
     assert await org_admins.revoke("acme", "bob") is True
     assert await org_admins.admins("acme") == set()
+
+
+async def test_with_no_router_a_grant_in_an_org_an_absorb_claims_once_it_began_writes_nothing(
+    admin_table: _AdminTable, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An absorb begun here and not landed claims acme once the grant began: each of its
+    passes deletes acme's rows here as its own copies. The grant reads the claims under the
+    org's lease, which the pass takes to delete a start's row, so the row lands before the
+    pass reads acme's rows again, which refuses acme, or the grant reads the claim and
+    refuses. Fails when the grant reads no claim. A live row is left as it is, unread, and
+    another org's grant writes as before."""
+    assert await org_admins.grant("acme", "cy") is True
+    take = leases.take
+
+    async def claimed_meanwhile(name: str, **kw: Any) -> Any:
+        admin_table.absorbing["absorb:d2:acme"] = ["acme"]
+        return await take(name, **kw)
+
+    monkeypatch.setattr(leases, "take", claimed_meanwhile)
+    with pytest.raises(OrgExistsError) as refused:
+        await org_admins.grant("acme", "ann")
+    assert refused.value.message == (
+        "org 'acme' exists: an absorb from deployment d2 brings it here and has not landed"
+    )
+    assert [r["subject"] for r in admin_table.rows] == ["cy"]
+    assert await org_admins.grant("acme", "cy") is False
+    assert await org_admins.grant("globex", "ann") is True
+    assert admin_table.held_at_absorb_read == [
+        {"org-directory:acme"},
+        {"org-directory:acme"},
+        {"org-directory:globex"},
+    ]
 
 
 async def test_with_no_router_an_admin_write_that_has_not_the_lease_writes_nothing(
@@ -2873,7 +2915,7 @@ async def test_with_no_router_the_org_directory_takes_the_lease_the_admin_rows_t
             return None
 
     monkeypatch.setattr(local_orgs, "get_client", lambda: _NoRow())
-    async with local_orgs._changing("acme") as row:
+    async with local_orgs._changing("acme") as (row, _):
         assert row is None and admin_table.claims.held == {org_admins.lease_name("acme")}
     monkeypatch.setattr(org_admins, "LEASE_WAIT_S", 0.0)
     admin_table.claims.held.add(org_admins.lease_name("acme"))

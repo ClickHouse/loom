@@ -437,5 +437,6 @@ async def test_an_export_leaves_out_a_mirror(entity: str) -> None:
         local_ddl("agent_events_private"),
         *rows,
     )
-    out = await ch.query_all(ENTITIES[entity], {"day": day})
+    # As shipped, with the settings that pin the read, the skip settings among them.
+    out = await ch.query_all(f"{ENTITIES[entity]} {STATEMENT_SETTINGS}", {"day": day})
     assert {r["namespace"] for r in out} == {"team"}

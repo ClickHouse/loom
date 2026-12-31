@@ -17,8 +17,13 @@ class _CH:
         self.used: set[str] = set()
         self.inserts: list[str] = []
         self.grant_reads: list[list[str]] = []
+        # The rows of `absorbs_here.unlanded`'s read: absorbs begun here and not landed.
+        self.absorbs: list[dict[str, Any]] = []
+        self.claim_reads = 0
+        self.census_reads = 0
 
     async def query_one(self, sql: str, params: Any = None) -> Any:
+        self.census_reads += "AS in_use" in sql
         if "namespace_grants" in sql and "subs" in params:
             self.grant_reads.append(params["subs"])
         if "AS in_use" in sql:
@@ -27,8 +32,11 @@ class _CH:
             return {"x": 1} if set(params["subs"]) & self.owners else None
         return None
 
-    async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
-        return []
+    async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
+        if "loom.move_partitions" not in sql:
+            return []
+        self.claim_reads += 1
+        return self.absorbs
 
     async def insert(self, table: str, rows: list[dict[str, Any]], **k: Any) -> None:
         if table == "loom.namespaces":
@@ -117,6 +125,49 @@ def test_the_auto_claim_writes_the_shared_account_shape(ch: _CH) -> None:
         "admin",
         "personal-bob",
     )
+
+
+@pytest.mark.parametrize("local", [True, False])
+def test_no_personal_namespace_is_made_in_an_org_an_unlanded_absorb_brings(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch, local: bool
+) -> None:
+    """With no router under the ClickHouse authority: one read of the claims, before any
+    name's claim or the census, nothing written and nothing cached, so the first request
+    once the absorb lands provisions. A cell or the Postgres authority reads no claim."""
+    from server.core import leases, org_admins
+
+    held: list[str] = []
+    holding = leases.holding
+
+    def recorded(name: str, **k: Any) -> Any:
+        held.append(name)
+        return holding(name, **k)
+
+    monkeypatch.setattr(leases, "holding", recorded)
+    monkeypatch.setattr(org_admins, "local", lambda: local)
+    ch.absorbs = [{"move_id": "absorb:d2:o", "orgs": '["o"]', "source": ""}]
+    _ensure("bob@x.io")
+    if local:
+        assert ch.inserts == [] and pn.provisioning_pending("o", "bob@x.io")
+        assert (ch.claim_reads, held, ch.census_reads) == (1, [], 0)
+        ch.absorbs = []  # landed
+        _ensure("bob@x.io")
+    assert ch.inserts == ["personal-bob"] and ch.claim_reads == (2 if local else 0)
+    assert held == ["personal-ns:o:personal-bob"]
+
+
+def test_an_absorb_of_another_org_does_not_hold_the_namespace(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only the orgs an absorb brings wait for it."""
+    from server.core import org_admins
+
+    monkeypatch.setattr(org_admins, "local", lambda: True)
+    ch.absorbs = [{"move_id": "absorb:d2:o", "orgs": '["o"]', "source": ""}]
+    with pytest.raises(pn.AbsorbUnlanded):
+        asyncio.run(pn.ensure_personal_namespace(ch, "o", "bob@x.io"))
+    ch.absorbs = [{"move_id": "absorb:d2:p", "orgs": '["p"]', "source": ""}]
+    assert asyncio.run(pn.ensure_personal_namespace(ch, "o", "bob@x.io")) == "personal-bob"
 
 
 def test_a_pending_join_request_is_not_an_owned_namespace(ch: _CH) -> None:

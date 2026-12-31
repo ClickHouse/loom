@@ -38,6 +38,7 @@ from tests.integration.test_read_receipts import (  # noqa: E402
     _receipts,
     _receipts_deleted,
     _request_id,
+    _residue_stores,
     _run_id,
     _token_id,
 )
@@ -176,7 +177,7 @@ async def test_a_narrowed_token_whose_scope_resolves_is_filed_as_before(
     assert (row["actor"], row["user_id"], row["session_id"]) == (SUBJECT, USER, "-")
 
 
-async def _erased(admin: Any, user: str) -> dict[str, Any]:
+async def _erased(admin: Any, ch_client: Any, user: str) -> dict[str, Any]:
     """A user erasure's result once it completes: a run that finds a receipt behind its
     step names the table as its only residue and is run again."""
 
@@ -184,7 +185,7 @@ async def _erased(admin: Any, user: str) -> dict[str, Any]:
         result = await admin.erasure.request_user_id(user, requester="ops@example.com")
         if result["status"] == "completed":
             return dict(result)
-        assert set(result["residue"]) == {"loom.read_receipts"}, result
+        assert _residue_stores(ch_client, result) == {"loom.read_receipts"}, result
         return None
 
     return await eventually(
@@ -206,11 +207,11 @@ async def test_a_users_erasure_neither_deletes_nor_counts_such_a_receipt(
         await _landed(ch_client, desk.ns, desk.org, request_id=rid)
 
     async with desk.admin() as admin:
-        result = await _erased(admin, USER)
+        result = await _erased(admin, ch_client, USER)
 
-    assert result["residue_count"] == 0
+    assert _residue_stores(ch_client, result) == set()
     # the one receipt that names the user, whichever run of the erasure deleted it
-    assert _receipts_deleted(result) <= 1
+    assert _receipts_deleted(ch_client, result) <= 1
     assert _receipts(ch_client, desk.ns, desk.org, request_id=as_user) == []
     [kept] = _receipts(ch_client, desk.ns, desk.org, request_id=under_subject)
     assert (kept["actor"], kept["user_id"]) == (SUBJECT, "-")
@@ -223,9 +224,9 @@ async def test_the_subjects_erasure_deletes_it(desk: _Desk, ch_client: Any) -> N
     assert (row["actor"], row["user_id"]) == (SUBJECT, "-")
 
     async with desk.admin() as admin:
-        result = await _erased(admin, SUBJECT)
+        result = await _erased(admin, ch_client, SUBJECT)
 
-    assert result["residue_count"] == 0
+    assert _residue_stores(ch_client, result) == set()
     assert _receipts(ch_client, desk.ns, desk.org, request_id=rid) == []
 
 

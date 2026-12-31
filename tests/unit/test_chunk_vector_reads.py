@@ -9,7 +9,8 @@ revision's vectors from the copy rows of the chunk rows it picks, into the copy 
 index, or out of a derived shadow from those chunk rows, the clear pass's count of the
 vectors the chunks still hold, the upgrade's fill of the copy rows a namespace's chunks
 lack, which completes before migration 441 is applied, or the fill of those a derived
-shadow's chunks lack. The guard finds every string of the server, an f-string's text with
+shadow's chunks lack. The cutover to content shards copies those vectors and counts
+them to verify the copy. The guard finds every string of the server, an f-string's text with
 each placeholder as `{}`, that names `FROM loom.chunks` and the `embedding` column, and
 every module-level string whose value, as its module renders it, names both: a statement
 composed of fragments, each of which names one. In a module that calls a keyed read
@@ -78,8 +79,18 @@ _FILL_FROM = (
     "migration 441 and a derived shadow's"
 )
 
+_CUTOVER = "the cutover picks the chunk keys whose vectors it copies or counts from chunk_ivf"
+_CUTOVER_SHADOW = (
+    "the cutover copies or counts a derived shadow's own vectors, which chunk_ivf may lack"
+)
+
 # (module path, function or module-level name): why it reads the chunks' vectors.
 ALLOWED: dict[tuple[str, str], str] = {
+    ("server/knowledge/store/content_cutover.py", "_VECTORS"): _CUTOVER,
+    ("server/knowledge/store/content_cutover.py", "_EMBEDDED"): _CUTOVER,
+    ("server/knowledge/store/content_cutover.py", "_OWN_VECTORS"): _CUTOVER_SHADOW,
+    ("server/knowledge/store/content_cutover.py", "_OWN_EMBEDDED"): _CUTOVER_SHADOW,
+    ("server/knowledge/store/content_cutover.py", "_PICK_OWN"): _CUTOVER_SHADOW,
     # Access mirrors keep their vectors in the chunks.
     ("server/knowledge/store/source_candidates.py", "statement"): "the mirror read",
     # The rewrite leg's distance from the query: a column of the mirror read and of the
