@@ -1579,8 +1579,10 @@ class PreconditionFailedError(LoomServerError):
     "cluster_too_large"` when the names' clusters are larger than one identity read
     gathers, which no retry changes.
     `knowledge.draft_decide` answers it with `reason: "draft_decided"` and the `state` of
-    a draft already decided the other way, and with `reason: "draft_live"` for a draft
-    whose text the live revision already holds: reject it with a note.
+    a draft already decided the other way, with `reason: "draft_live"` for a draft
+    whose text the live revision already holds: reject it with a note, and with `reason:
+    "draft_label_unknown"` for a draft that does not record the label of what its author
+    read: reject it, or ask its author to send the same text again.
     `knowledge.legal_hold.place`, and `update` with `add_targets`, answer it from a
     server of an older release that cannot place holds (`reason:
     "holds_not_in_release"`): it reads and releases holds; a later release places them.
