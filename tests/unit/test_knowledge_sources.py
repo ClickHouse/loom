@@ -811,7 +811,9 @@ def test_a_withheld_revocation_count_is_left_out_on_both_transports(
         via: {"removed", "purged", "deferred"} & set(revoked[(via, "withheld")]) for via in sent
     }
     assert withheld == {"http": set(), "mcp": set()}
-    assert all(revoked[(via, "counted")] == _PURGE_TIMES | _PURGE_COUNTED for via in sent)
+    assert {via: revoked[(via, "counted")] for via in sent} == dict.fromkeys(
+        sent, _PURGE_TIMES | _PURGE_COUNTED
+    )
 
 
 # Fails when a list reads the namespace's sources or their sync states from a replica
