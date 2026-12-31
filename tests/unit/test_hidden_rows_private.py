@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from contextlib import asynccontextmanager
 from typing import Any
 
 import pytest
@@ -207,6 +208,101 @@ async def test_a_document_delete_over_a_hidden_document_counts_as_one_over_none(
     none = await _call(running, delete, caplog)
     assert hidden.answer == none.answer and hidden.answer["deleted"] is served
     _same_request(hidden, none)
+
+
+@pytest.mark.parametrize("labelled", [True, False], ids=["labelled org", "org with no labels"])
+@pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
+@pytest.mark.parametrize("head", ["live", "deleted"])
+async def test_a_document_delete_over_a_hidden_target_head_counts_as_one_over_none(
+    world: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    head: str,
+    authority: str,
+    labelled: bool,
+) -> None:
+    """Fails when knowledge.delete served no document, at an address whose head under the
+    namespace the call names is one the caller is not served (it carries a removal the
+    caller does not hold), live or deleted, counts other statements than the same delete
+    at an address with no document. That delete counts the chunk count and the head read
+    of a missing document's steps, and under Postgres its check of the head; it counts no
+    governance removal and no tombstone. Fails too when the delete answers otherwise,
+    holds the store figures back by anything but the org, or notes a label for its audit
+    rows. A live head is removed as private work once the delete's own steps answered; a
+    deleted one is left as it is."""
+    from server.core import pg
+    from server.knowledge.store import chunks as knowledge_repo
+    from server.knowledge.store import documents as documents_repo
+    from tests.unit import test_hidden_removals_private as removals
+    from tests.unit import test_label_one_document as docs
+
+    caplog.set_level(logging.WARNING)
+    docs._scope(monkeypatch, served=False, unheld="r9")
+    removals._org_labelled(monkeypatch, labelled)
+    running = _Running()
+    delete_found = docs.writes._delete_found
+    removal = docs.writes.governance_journal.removal
+
+    async def noted_get_one(
+        org: str, namespace: str, uri: str, *, include_superseded: bool = False, **_: Any
+    ) -> Any:
+        running.note(f"read {namespace}")
+        doc = world.live.get(namespace)
+        return None if doc is None or (doc.superseded_at and not include_superseded) else doc
+
+    async def noted_count(org: str, namespace: str, uri: str) -> int:
+        """The address's active chunks under `namespace`, whichever document holds them."""
+        running.note(f"count {namespace}")
+        return world.chunks.get(namespace, 0)
+
+    async def noted_heads(org: str, namespace: str, uris: list[str], **_: Any) -> Any:
+        running.note(f"heads {namespace}")
+        doc = world.live.get(namespace)
+        if doc is None:
+            return {}
+        deleted = doc.superseded_at is not None
+        return {doc.source_uri: documents_repo.DocumentHead(doc.version, "", "-", 2, deleted)}
+
+    async def noted_delete(input: Any, namespace: str, *a: Any, **kw: Any) -> Any:
+        running.note(f"tombstone {namespace}")
+        return await delete_found(input, namespace, *a, **kw)
+
+    @asynccontextmanager
+    async def noted_removal(path: str, *a: Any, **kw: Any) -> Any:
+        running.note(f"removal {kw['namespace']}")
+        async with removal(path, *a, **kw) as filed:
+            yield filed
+
+    monkeypatch.setattr(documents_repo, "get_one", noted_get_one)
+    monkeypatch.setattr(documents_repo, "document_heads", noted_heads)
+    monkeypatch.setattr(knowledge_repo, "count_active_for_doc", noted_count)
+    monkeypatch.setattr(docs.writes, "_delete_found", noted_delete)
+    monkeypatch.setattr(docs.writes.governance_journal, "removal", noted_removal)
+    monkeypatch.setattr(pg, "enabled", lambda: authority == "postgres")
+
+    async def delete() -> Any:
+        out = (await docs._delete()).model_dump()
+        return out, dict(request_work.row_labels() or {}), request_work.touched_labelled()
+
+    hidden_head = docs._doc(docs.NS, 2, removed="r9")
+    if head == "deleted":
+        hidden_head = hidden_head.model_copy(update={"superseded_at": docs.SET_AT})
+    world.put(hidden_head)
+    world.chunks[docs.NS] = 3  # the hidden document's, never orphans
+    hidden = await _call(running, delete, caplog)
+    # The live head goes in a removal of its own, which the request counts none of.
+    went = [(f"removal {docs.NS}", False), (f"tombstone {docs.NS}", False)]
+    assert [s for s in hidden.sent if s[0].split()[0] in ("removal", "tombstone")] == (
+        went if head == "live" else []
+    )
+    assert world.live == ({} if head == "live" else {docs.NS: hidden_head})
+    world.live.clear()
+    world.chunks.clear()
+    none = await _call(running, delete, caplog)
+    assert hidden.answer == none.answer
+    assert (none.answer[0]["deleted"], none.answer[1:]) == (False, ({}, False))
+    _same_request(hidden, none)
+    assert (hidden.withheld, none.withheld) == (labelled, labelled)
 
 
 # ------------------------------------------------------------- working memory, ClickHouse

@@ -4514,13 +4514,8 @@ tombstoned one included.
     tombstoned, and a version that stays counts as a live one (**Delete**).
   - **The governance records.** Each version a `memory.delete` removes that its caller is
     not served goes in a governance removal of its own whose record names its id
-    (**Delete**); the request counts none of it.
-  - **`knowledge.delete`'s orphan chunks.** With no document served, the target's orphan
-    chunks at the address stay when a hidden document under the namespace the call names
-    holds them, and that case sends other statements than a missing document's. With the
-    store figures held they differ only in the ledger row's
-    [compute](../features/observability/cost-and-usage.md), which counts the statements
-    tagged with the request's id, and in time.
+    (**Delete**), and so does each document a `knowledge.delete` removes that its caller
+    is not served, whose record names its address; the request counts none of it.
   - **A copy rule's earlier copy.** A proposal over the rule's earlier copy of the source,
     one the caller is not served, writes over that copy and keeps its id: the copy decides
     the outcome, and the answer and its audit row name the id.
@@ -4603,27 +4598,33 @@ tombstoned one included.
   other name when it is older, read again under the claim; a newer one stays, and reads
   resolve the two by the served one. One the caller is not served is removed as private
   work (`labels.remove_unserved`). `knowledge.delete` deletes the served document, then
-  the other name's; with none served it removes the hidden ones, as private work, and then
-  runs as for a missing document, retiring the target's orphan chunks at the address
-  unless a hidden document under the namespace the call names holds them, a case whose
-  statements still differ from a missing document's. The target's legal holds cover the
-  address under both names: the delete checks them before its claim on the address and the
-  target's head, read through the request's label scope, so a head the caller is not
-  served reads as none and a hold on a hidden document never refuses; under the claim it
-  checks them again on the own source tags of a served shadow document, the one it deletes
-  or one it removes with the target's, since a removed one a hold kept would be served
-  next. Its governance records are filed under the target. A document removed unserved
-  goes unjudged and unannounced, and one a hold covers stays and is not named. A failure
-  removing a document the caller is not served is logged from no request and leaves it, so
-  the answer is unchanged. A served document under the other name that stays fails the
-  call, since it would be served next: a hold placed since the check keeps it (423), as do
-  holds that cannot be read (503), a head that moved since its read or one ClickHouse does
-  not hold (409, [storage authority](storage-authority.md#knowledge-documents)) and a
-  failure removing it. `knowledge.update_metadata` edits the served document under the
-  name it is stored under, judged by the target's rules and held by the target's required
-  suites, and answers a document the caller is not served, before the claim or under it,
-  as missing; an edit of one stored in the shadow that names a document in `replaces` is
-  refused 422, as a labelled write is, and an empty `replaces` there changes nothing.
+  the other name's. With none served it runs as for a missing document: a head under the
+  namespace the call names that the caller is not served, live or deleted, reads as none,
+  and the chunks at the address there are that head's, not orphans, so these steps retire
+  none of them. The delete sends the statements a missing document's sends, the head
+  check under Postgres included, and answers as for one. Once those steps answered, still
+  under the address's claim and before the answer goes out, it removes the hidden
+  documents with their chunks as private work, as a delete served a document removes the
+  hidden one beside it. A deleted head the caller is not served is left: what its delete
+  left behind, chunks or a dataset snapshot, goes with a delete by a caller served it. The
+  target's legal holds cover the address under both names: the delete checks them before
+  its claim on the address and the target's head, read through the request's label scope,
+  so a head the caller is not served reads as none and a hold on a hidden document never
+  refuses; under the claim it checks them again on the own source tags of a served shadow
+  document, the one it deletes or one it removes with the target's, since a removed one a
+  hold kept would be served next. Its governance records are filed under the target. A
+  document removed unserved goes unjudged and unannounced, and one a hold covers stays and
+  is not named. A failure removing a document the caller is not served is logged from no
+  request and leaves it, so the answer is unchanged. A served document under the other
+  name that stays fails the call, since it would be served next: a hold placed since the
+  check keeps it (423), as do holds that cannot be read (503), a head that moved since its
+  read or one ClickHouse does not hold (409,
+  [storage authority](storage-authority.md#knowledge-documents)) and a failure removing
+  it. `knowledge.update_metadata` edits the served document under the name it is stored
+  under, judged by the target's rules and held by the target's required suites, and
+  answers a document the caller is not served, before the claim or under it, as missing;
+  an edit of one stored in the shadow that names a document in `replaces` is refused 422,
+  as a labelled write is, and an empty `replaces` there changes nothing.
   `knowledge.dedup_resolve` retires the served document under the name it is stored under,
   leaves a live document the caller is not served as it is, and judges a deleted one the
   caller is not served as none. A head that a writer taking no claim stored at the address
