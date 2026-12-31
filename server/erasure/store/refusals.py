@@ -202,10 +202,13 @@ async def _drain(org: str, kind: str, value: str) -> None:
 
 
 async def _record_sources(org: str, kind: str, value: str, sources: list[tuple[str, str]]) -> int:
-    """Record refusals from the scope's rows in each of `sources`."""
+    """Record refusals from the scope's rows in each of `sources`. The reads of the rows,
+    and of the summaries another user holds of a user's, are decision statements, read
+    with sequential consistency: a row a page leaves out records no refusal, while a later
+    step still deletes it."""
     ch = _default_client()
     count = 0
-    with sequential_reads():
+    with sequential_reads(), decision_reads():
         for table, projection in sources:
             count += await _capture_source(ch, table, projection, org, kind, value)
     return count
@@ -532,7 +535,8 @@ async def _capture_native_dependents(
         "AND value != {empty_text:String}"
     )
     params = {"org": org, "identities": identities, "legacy": legacy, "empty_text": '""'}
-    with query_step_tag(_TAG), sequential_reads():
+    # Decision statements, as in `_record_sources`.
+    with query_step_tag(_TAG), sequential_reads(), decision_reads():
         async for rows in _pages(ch, table, projection, where, params):
             await record_with_twin(conn, rows, scope_kind="user_id", scope_value=user_id)
 

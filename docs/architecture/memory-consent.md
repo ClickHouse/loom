@@ -240,7 +240,11 @@ for itself, and a speaker run whose rewrite another erasure holds back counts no
 
 Erasure captures ClickHouse revision history under either storage authority. A native
 revision whose payload was cleared still supplies its typed identity for raw dependent
-capture; ClickHouse history supplies its content before either copy is removed.
+capture; ClickHouse history supplies its content before either copy is removed. The
+capture's reads of the scope's rows, of the summaries other users hold of a user's rows
+and of a native delete's raw dependents are decision statements at sequential
+consistency: a row a page left out would record no refusal while a later step still
+deletes it.
 
 Canonical tombstones check erasure policy even though their content is no longer served.
 Point deletion can retain its canonical history. Native authority commits check point

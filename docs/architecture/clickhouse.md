@@ -5493,8 +5493,11 @@ intake and of landing captures, with its legs of the erasures that hold intake b
 erase a capture, the digest, anchor and passage lookups after it, a read's sizes read and
 its lookups in every probe's scopes, and a restore's whole-value lookup, each at the
 sequential consistency its caller reads at), which decide whether a value its writer
-deleted is written or served, the pages that copy an erasure's refusals into a restored
-Postgres (`copy_twin`), the blacklist's reads (the watermark and the patterns a replica's
+deleted is written or served, the reads an erasure records its scope's refusals from
+(`server/erasure/store/refusals.py`: the pages of the scope's rows, the summaries other
+users hold of a user's rows and, under the Postgres authority, a native delete's raw
+dependents), the pages that copy an erasure's refusals into a restored Postgres
+(`copy_twin`), the blacklist's reads (the watermark and the patterns a replica's
 refusal cache loads, the pattern a remove or a sweep finds by id and the regexes of the
 scope an add is capped by, `server/memory/store/blacklist.py`), the keyed revision lookup
 of a memory update resend, the read of the instance transfers' org index a
