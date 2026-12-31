@@ -743,10 +743,15 @@ class RoundReads:
         latest: dict[tuple[str, str, str, str], dict[str, Any]] = {}
         for name in names:
             for row in self._by_name.get(name, ()):
+                # A row that names no symbol is not a group. It still drops the cached
+                # read; the store's groups are what the re-read returns.
+                symbol_id = str(row.get("symbol_id") or "")
+                if not symbol_id:
+                    continue
                 key = (
                     name,
                     str(row.get("tier") or TIER),
-                    str(row.get("symbol_id") or ""),
+                    symbol_id,
                     str(row.get("qualified_name") or ""),
                 )
                 latest[key] = row
@@ -777,7 +782,10 @@ class RoundReads:
             latest: dict[tuple[str, str], dict[str, Any]] = {}
             earlier: dict[tuple[str, str], set[str]] = {}
             for row in self._by_name.get(name, ()):
-                key = (str(row.get("symbol_id") or ""), str(row.get("qualified_name") or ""))
+                symbol_id = str(row.get("symbol_id") or "")
+                if not symbol_id:
+                    continue
+                key = (symbol_id, str(row.get("qualified_name") or ""))
                 kind = str(row.get("kind") or "")
                 if key in latest:
                     earlier.setdefault(key, set()).add(str(latest[key].get("kind") or ""))
