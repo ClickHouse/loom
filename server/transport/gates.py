@@ -1402,7 +1402,7 @@ def rate_limit(
     namespace, or names one the gate does not check, draws only the org tier here, and
     only where the early charge could not draw it: for a wildcard-org token, and for a
     call with no token that names a namespace."""
-    from server.core.ratelimit import actor_of, caller_org, get_limiter, org_charged
+    from server.core.ratelimit import bucket_actor, caller_org, get_limiter, org_charged
 
     org = _rate_limit_org(auth, target)
     try:
@@ -1418,7 +1418,7 @@ def rate_limit(
             target.named_namespace,
             op.name,
             org=org,
-            actor=actor_of(auth, target.org) if target.org else None,
+            actor=bucket_actor(auth, target.org) if target.org else None,
             traffic_class=traffic,
             org_tier=not org_charged(),
             group=_trust_group(auth),

@@ -119,7 +119,7 @@ def _admit(auth: Any, org: str, namespace: str) -> None:
         "knowledge.add",
         namespace,
         org=_bucket_org(auth, org),
-        actor=ratelimit.actor_of(auth, org),
+        actor=ratelimit.bucket_actor(auth, org),
         label="knowledge.upload",
         traffic_class=_class(auth),
         org_tier=not ratelimit.org_charged(),

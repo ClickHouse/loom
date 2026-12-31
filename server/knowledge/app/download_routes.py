@@ -125,7 +125,7 @@ async def knowledge_download(
                 "knowledge.get",
                 namespace,
                 org=token_org or org,
-                actor=ratelimit.actor_of(auth, org),
+                actor=ratelimit.bucket_actor(auth, org),
                 label="knowledge.download",
                 traffic_class=cls,
                 org_tier=not ratelimit.org_charged(),

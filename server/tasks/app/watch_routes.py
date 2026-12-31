@@ -215,7 +215,7 @@ async def _resolve_key(
             "task.updates",
             row["owner_namespace"],
             org=token_org or org,
-            actor=ratelimit.actor_of(auth, org),
+            actor=ratelimit.bucket_actor(auth, org),
             label="task.watch",
             traffic_class=traffic_class,
             org_tier=not ratelimit.org_charged(),
