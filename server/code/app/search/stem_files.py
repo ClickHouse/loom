@@ -156,7 +156,9 @@ def include_definitions(
     """Only new chunks need a unit and a place in the shared fan-in read."""
     for key, row in rows.items():
         if key not in symbols:
-            ranked.append(unit_from_chunk(row))
+            unit = unit_from_chunk(row)
+            unit.via = "definition"
+            ranked.append(unit)
             symbols[key] = [str(s) for s in row["symbol_ids"]]
 
 

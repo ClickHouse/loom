@@ -99,7 +99,10 @@ async def test_one_defining_chunk_keeps_its_fan_in_and_retrieval_legs(
     lead = result.units[0]
     assert (lead.unit_id, lead.path, lead.fan_in) == (str(CHUNK), path, 17)
     if present:
-        assert lead.via and lead.lexical_rank and lead.vector_rank
+        assert lead.via == "both" and lead.lexical_rank and lead.vector_rank
+    else:
+        assert (lead.via, lead.lexical_rank, lead.vector_rank) == ("definition", 0, 0)
+        assert lead.model_dump()["via"] == "definition"
 
 
 @pytest.mark.parametrize(
