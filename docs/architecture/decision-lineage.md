@@ -1247,8 +1247,9 @@ A document's Rests on list and a write's `decisions` warnings read them with
 read scope that its label scope admits, under the request's per-item limits. A write
 judges whether a decision it names is live over the whole namespace's rows, its writer's
 among them (`resolve_refs`). When none of the writer's rows is live, it stores and answers
-`not_live` with the departure of those rows alone (`key_states` under the writer's scope).
-The Rests on list words that stored departure only when the reader's own state names
+`not_live` with the departure of those rows alone (`key_states` under the writer's scope)
+when one of them was ever live; otherwise `unknown`. Under a narrowed scope the namespace's
+read looks up no successor, since the writer's own state names it. The Rests on list words that stored departure only when the reader's own state names
 none. Another user's or session's row at the key, or a row the caller's labels leave out,
 changes neither the departure nor the successor, nor whether the successor's key is read.
 A scope that does not resolve, or a namespace without the grant, reads no state.

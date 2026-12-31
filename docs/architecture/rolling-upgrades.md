@@ -29848,13 +29848,15 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       in a namespace where the caller holds the viewer role, as it reads the decision's
       text (`reader_view`). A write still judges liveness over every row of the namespace,
       and when none of its writer's rows is live, N stores and answers `not_live` with the
-      departure of the writer's rows alone. N-1 reads both over every row of the
-      namespace, the Rests on list's also where the caller may not read it, and answers a
-      key whose writer's rows left while another row stands `unknown`. While both serve, a
-      caller whose token or body narrows its read scope to a user or a session can be told
-      on N-1 that a decision it reads or names was superseded, or that a kept one is
-      current, because of another user's or session's row at the key, and on N reads the
-      departure of its own rows. `knowledge.get`'s `rests_on` entries, a write's
+      departure of the writer's rows alone when one of them was ever live, otherwise
+      `unknown`. N-1 reads both over every row of the namespace, the Rests on list's also
+      where the caller may not read it. It answers a key whose writer's rows left while
+      another row stands `unknown`, and a key whose writer's rows never stood `not_live`
+      with another row's departure. While both serve, a caller whose token or body narrows
+      its read scope to a user or a session can be told on N-1 that a decision it reads or
+      names was superseded, or that a kept one is current, because of another user's or
+      session's row at the key, and on N reads the departure of its own rows.
+      `knowledge.get`'s `rests_on` entries, a write's
       `decisions` warnings and the detail a write stores in its parse record follow the
       build that served them, and so does whether the successor's key is read. A Rests on
       entry words a stored detail only when the reader's own state names no departure. A

@@ -66,11 +66,12 @@ _HINT_KEYS_AT_ONCE: Final = 4  # not a setting: the keys a hint checks concurren
 @dataclass(frozen=True, slots=True)
 class KeyState:
     """One decision key as read over the rows of a scope (`key_states`, the whole namespace
-    by default): never served as is. `live`, `team_live`, `last_user_id`, `departure`,
-    `successor_key`, a departure's `changed_at` and the versions `fingerprint` covers
-    follow the scope. `exists` (through the history), `stage`, `ordinal`, `claims`,
-    `outcome`, `success`, a key's `changed_at` with no departure and the record part of
-    `fingerprint` come from the key's records, which no user's scope bounds."""
+    by default): never served as is. `live`, `team_live`, `last_user_id`, `lagging`,
+    `departure`, `successor_key`, a departure's `changed_at` and the versions
+    `fingerprint` covers follow the scope. `exists` (through the history), `stage`,
+    `ordinal`, `claims`, `outcome`, `success`, a key's `changed_at` with no departure and
+    the record part of `fingerprint` come from the key's records, which no user's scope
+    bounds."""
 
     key: str
     exists: bool  # the history holds a version of the key (False: erased or never written)
@@ -120,7 +121,6 @@ class Resolution:
 
     code: Literal["linkable", "unknown", "not_live", "own_namespace_only"]
     state: KeyState | None = None  # linkable and not_live: the key's state
-    successor: str = ""  # not_live, superseded: `<ns>/decision:<hex>` the writer reads; ''
     # unknown bare key: other namespaces the writer reads that hold a live decision at it
     elsewhere: tuple[str, ...] = ()
 
@@ -157,8 +157,16 @@ async def key_states(
 
 
 async def _read(
-    org: str, namespace: str, keys: Iterable[str], *, scope: ReadFilters, now: datetime | None
+    org: str,
+    namespace: str,
+    keys: Iterable[str],
+    *,
+    scope: ReadFilters,
+    now: datetime | None,
+    successors: bool = True,
 ) -> dict[str, _KeyRead]:
+    """Each key's state and the identities holding a row at it; with `successors` False,
+    no superseded key's successor is looked up and every state names none."""
     wanted = sorted({k for k in keys if is_decision_key(k)})
     if not wanted:
         return {}
@@ -184,7 +192,7 @@ async def _read(
     left = {k: _departure(k, rows[k], at) if not live[k] else None for k in wanted}
     # A superseded key's successor row, by id: its key is read in the same namespace.
     via = {k: c.successor_id for k, c in left.items() if c and c.kind == "superseded"}
-    ids = sorted({i for i in via.values() if i})
+    ids = sorted({i for i in via.values() if i}) if successors else []
     succ = await upstream_reads.keys_of_ids(org, namespace, ids, scope=scope) if ids else {}
     out: dict[str, _KeyRead] = {}
     for k in wanted:
@@ -317,12 +325,12 @@ async def reader_states(org: str, refs: Iterable[Ref]) -> dict[Ref, KeyState]:
     """The state of each decision of `refs` over the rows the current caller reads, as
     `reader_view` reads them: in a namespace it holds VIEWER on (`row_in_scope`), the rows
     of the request's read scope that its label scope admits (`key_states`). Those rows
-    decide `live`, `team_live`, `last_user_id`, `departure`, `successor_key` and the
-    versions `fingerprint` covers, so how a decision left and its successor are the
-    caller's own, whatever rows outside its scope hold the key. The record fields
-    (`KeyState`) are read whoever wrote the record: a caller serves none of them. A scope
-    that does not resolve, or a namespace without the grant, reads nothing. The
-    namespaces concurrently."""
+    decide `live`, `team_live`, `last_user_id`, `lagging`, `departure`, a departure's
+    `changed_at`, `successor_key` and the versions `fingerprint` covers, so how a decision
+    left and its successor are the caller's own, whatever rows outside its scope hold the
+    key. The record fields (`KeyState`) are read whoever wrote the record: a caller serves
+    none of them. A scope that does not resolve, or a namespace without the grant, reads
+    nothing. The namespaces concurrently."""
     reader = _caller_scope(None)
     if reader is None:
         return {}
@@ -415,8 +423,7 @@ async def resolve_refs(
 
     - a live decision row in scope at the key: `linkable`, with the key's `KeyState`;
     - a decision row in scope and none of them live: `not_live`, with the key's state
-      over the writer's rows, so how it left is the writer's own, and naming the
-      successor when the writer has a row of it in scope;
+      over the writer's rows, so how it left and its successor are the writer's own;
     - else `unknown`; for a ref in `bare` (written without a namespace), `elsewhere`
       names up to `ELSEWHERE_MAX` other namespaces the writer reads that hold a live
       decision at the key in scope (`namespace_hints`)."""
@@ -454,8 +461,11 @@ async def _resolve_in(
     key-state read that lie in `scope`, so liveness is the upstream rule's in both
     authorities. A key whose writer's rows all left takes its state over those rows alone
     (`key_states` under `scope`), as a reader's is read (`reader_states`): how it left and
-    its successor are the writer's, whatever rows outside its scope hold the key."""
-    found = await _read(org, namespace, keys, scope=WHOLE_NAMESPACE, now=None)
+    its successor are the writer's, whatever rows outside its scope hold the key. Under a
+    narrowed scope the namespace's read looks up no successor, which no answer takes."""
+    found = await _read(
+        org, namespace, keys, scope=WHOLE_NAMESPACE, now=None, successors=not scope.narrowed
+    )
 
     def in_scope(ids: Iterable[KeyId]) -> bool:
         return any(row_in_read_scope(scope, i[1], i[2]) for i in ids)
@@ -471,19 +481,7 @@ async def _resolve_in(
         left = await key_states(org, namespace, gone, scope=scope)
     else:
         left = {k: found[k].state for k in gone}
-    out |= {(namespace, k): Resolution("not_live", left[k]) for k in gone}
-    named = {
-        res.state.successor_key
-        for res in out.values()
-        if res.code == "not_live" and res.state and res.state.successor_key
-    }
-    if named and scope.narrowed:
-        seen = await records.decision_rows_in_scope(org, namespace, sorted(named), scope=scope)
-        named &= seen.keys()
-    for ref, res in out.items():
-        if res.state and res.state.successor_key in named:
-            out[ref] = replace(res, successor=f"{namespace}/{res.state.successor_key}")
-    return out
+    return out | {(namespace, k): Resolution("not_live", left[k]) for k in gone}
 
 
 async def namespace_hints(

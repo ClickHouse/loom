@@ -530,51 +530,80 @@ async def test_a_departure_reads_the_same_whatever_rows_outside_the_readers_scop
     assert await answer("superseded") == own_rows_alone
 
 
+WRITTEN_DOC = DocumentRow(
+    org="acme",
+    namespace=DOC_NS,
+    source_uri="kb/spec.md",
+    doc_id="d1",
+    content="",
+    version=1,
+    ingested_at=KEPT_AT,
+    actor="human:a",
+    revision=2,
+    tags=[],
+)
+
+
+async def _written(entries: list[str]) -> tuple[tuple[LinkWarning, ...], list[str]]:
+    """The `decisions` warnings a request's write of `entries` stores, and the sentences
+    it answers."""
+    with invocation.bind({"transport": "http"}):
+        plan = await decision_links.resolve_for_write(
+            "acme", WRITTEN_DOC, entries, current=[], open_mark=None, verified=(), gate_open=True
+        )
+        out = await decision_links.decision_warnings_out(
+            "acme",
+            DOC_NS,
+            loom_held=True,
+            warnings=plan.warnings,
+            hints=plan.hints,
+            open_mark=None,
+        )
+    return plan.warnings, [w.message for w in out]
+
+
 async def test_a_writers_departure_warning_reads_the_same_whatever_rows_outside_its_scope_hold(
     store: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A write by A, whose read scope holds A's rows alone, names D: the warning it stores
-    and the sentence it answers say how A's own row left, whether or not another user's row
-    at D was superseded later by a decision of theirs. Liveness is still judged over the
-    whole namespace's rows.
+    """A write by A, whose read scope holds A's rows alone, names D and D2: the warnings
+    it stores and the sentences it answers say how A's own rows left, whether or not
+    another user's rows there were superseded later by a decision of theirs (D) or still
+    stand (D2). Liveness is still judged over the whole namespace's rows.
 
     A defect this fails on: the write's `not_live` detail taken from the whole namespace's
-    state, so A is told D was superseded, and a later get by A says it was withdrawn."""
+    state, so A is told D was superseded and D2 unknown, and a later get by A says both
+    were withdrawn."""
+    monkeypatch.setattr(decision_targets, "request_scope", lambda: OWN_A)
+    gone, kept = join_address(TEAM, D), join_address(TEAM, D2)
+    _withdrawn_by_a(store)
+    own_rows_alone = await _written([gone, kept])
+    assert own_rows_alone[0] == (
+        warn("not_live", gone, "retired"),
+        warn("not_live", kept, "retired"),
+    )
+    _kept_on_by_b(store)
+    assert await _written([gone, kept]) == own_rows_alone
+
+
+async def test_a_writer_whose_own_row_never_stood_stores_unknown(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A's only row at D is a proposal, never live; B's row there was live and then
+    superseded by a decision of theirs. A's write stores and answers D as unknown: A
+    holds no departure, and B's is not A's to be told.
+
+    A defect this fails on: the write storing `not_live` with B's supersession."""
     monkeypatch.setattr(decision_targets, "request_scope", lambda: OWN_A)
     gone = join_address(TEAM, D)
-    doc = DocumentRow(
-        org="acme",
-        namespace=DOC_NS,
-        source_uri="kb/spec.md",
-        doc_id="d1",
-        content="",
-        version=1,
-        ingested_at=KEPT_AT,
-        actor="human:a",
-        revision=2,
-        tags=[],
-    )
-    _withdrawn_by_a(store)
-
-    async def answer() -> tuple[tuple[LinkWarning, ...], list[str]]:
-        with invocation.bind({"transport": "http"}):
-            plan = await decision_links.resolve_for_write(
-                "acme", doc, [gone], current=[], open_mark=None, verified=(), gate_open=True
-            )
-            out = await decision_links.decision_warnings_out(
-                "acme",
-                DOC_NS,
-                loom_held=True,
-                warnings=plan.warnings,
-                hints=plan.hints,
-                open_mark=None,
-            )
-        return plan.warnings, [w.message for w in out]
-
-    own_rows_alone = await answer()
-    assert own_rows_alone[0] == (warn("not_live", gone, "retired"),)
-    _kept_on_by_b(store)
-    assert await answer() == own_rows_alone
+    store.versions[TEAM] = [
+        ver(D, "mA", 0, user="A", status="proposed"),
+        ver(D, "mB", 0, user="B"),
+        ver(D, "mB", 20, user="B", status="superseded", superseded_by="mS"),
+        ver(D3, "mS", 20, user="B"),
+    ]
+    store.ids = {"mS": D3}
+    warnings, _ = await _written([gone])
+    assert warnings == (warn("unknown", gone),)
 
 
 async def test_a_failed_hint_read_leaves_the_generic_hint(monkeypatch: pytest.MonkeyPatch) -> None:
