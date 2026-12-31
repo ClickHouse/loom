@@ -52,18 +52,17 @@ LISTED_BYTES = 2046
 
 def names_fit(names: Iterable[str]) -> bool:
     """Whether `names` can be listed: none is empty, each encodes as UTF-8, and written
-    with the separators between them they stay within `LISTED_BYTES`, a name counted as
-    the longer of its escaped JSON form and its percent-encoded header form. An empty name
-    has no header form: a header of it alone is no header. It reads no name after the
-    first that does not fit."""
-    # A separator is counted with every name, the last too, so the budget holds one more.
-    budget = LISTED_BYTES + _NAME_SEPARATOR_BYTES
+    with the separators between them they stay within `LISTED_BYTES`, a name counted as the
+    longer of its escaped JSON form and its percent-encoded header form. An empty name has
+    no header form: a header of it alone is no header. It reads no name after the first
+    that does not fit."""
+    budget = LISTED_BYTES
     for name in names:
-        size = bounded_json_string_size(name, budget - _NAME_SEPARATOR_BYTES) if name else None
+        size = bounded_json_string_size(name, budget) if name else None
         if size is None:
             return False
         size = max(size, len(quote(name, safe="")))
-        if size > budget - _NAME_SEPARATOR_BYTES:
+        if size > budget:
             return False
         budget -= size + _NAME_SEPARATOR_BYTES
     return True
