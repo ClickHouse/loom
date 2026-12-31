@@ -32920,7 +32920,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_shadow_document_reads_work.py` checks N's side; the mixed-version
       gate does not check this rule.
 
-1181. **A source's upload under the person rules whose run lost reads is refused as its
+1252. **A source's upload under the person rules whose run lost reads is refused as its
       document** (no migration, no setting, no stored form, no wire field;
       `labels._read_label`). On N, `knowledge.source.worker.put` and each entry of
       `knowledge.source.worker.put_batch` under the person rules, into a target that labels
