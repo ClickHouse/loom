@@ -34083,7 +34083,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_labelled_row_rewrites.py` check N's side; the mixed-version gate
       does not check this rule.
 
-1100. **A `memory.move` with a `value` stores the mover's label joined with its row's** (no
+1295. **A `memory.move` with a `value` stores the mover's label joined with its row's** (no
       migration, setting or wire field; the label a destination row stores, the move's
       audit receipt, its refusals and the counters they reach differ by build). On N the
       destination of a move that sends a `value` is labelled as `memory.set` labels a
@@ -34124,7 +34124,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_labelled_row_rewrites.py` checks N's side; the mixed-version gate
       does not check this rule.
 
-1101. **A revision that sends content stores the writer's label joined with its row's**
+1296. **A revision that sends content stores the writer's label joined with its row's**
       (no migration, setting or wire field; the label a revised row stores, where it is
       stored, the audit receipt and the refusals of `memory.update`,
       `memory.update_by_id`, `memory.amend` and `memory.move` differ by build). On N a
@@ -34147,7 +34147,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       build after the 1.4 full stop runs migration 286, so each answers a committed
       update key in the update's shape (`idempotency._committed_hit`). A move that
       overrides `tags` or `entities` without a `value` takes the mover's label and
-      refusals as one with a `value` does (rule 1100), and a move's dry run answers the
+      refusals as one with a `value` does (rule 1295), and a move's dry run answers the
       label and redirect refusals its move would give.
       N-1 stores no label of the writer's reads for these: beside N, a revision or such a
       move that N-1 serves stores the writer's text under the row's label in place, and
@@ -34159,8 +34159,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       label on N-1; no operator step is needed. `tests/unit/test_labelled_row_rewrites.py`
       checks N's side; the mixed-version gate does not check this rule.
 
-1102. **A change request's ask carries the label of what its agent read**
-      (`546_change_request_labels.sql`: `input_namespaces`, `label_set_id`, `reach_removed`
+1297. **A change request's ask carries the label of what its agent read**
+      (`550_change_request_labels.sql`: `input_namespaces`, `label_set_id`, `reach_removed`
       and `label_recorded` on `loom.memory_change_requests`; who is shown a change, the
       label an accept stores and the refusals of `memory.suggest_change` and
       `memory.change_request_decide` differ by build). On N `memory.suggest_change` stores
@@ -34173,7 +34173,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       person's and the row's. N-1 reads no ask's label: it would show an ask's text to every
       reader of the memory and accept it under the person's label alone. So N files an ask
       whose label names a namespace, a removal or an item only once every live process runs
-      migration 546 (503 `OVERLOADED`, reason `rollout_incomplete`, nothing filed); an ask
+      migration 550 (503 `OVERLOADED`, reason `rollout_incomplete`, nothing filed); an ask
       whose label names nothing is filed at once, and both builds show and accept it alike.
       An ask N-1 files leaves the label columns at their defaults, `label_recorded` 0: N
       lists it as N-1 does and refuses its accept, 422 `label_not_recorded`, since its text
@@ -34182,7 +34182,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       the user it names; N's takes the asks whose label names the user too, and N's label
       erasure the asks its reach takes. N's decision move records the label of each labelled
       ask it copies under the other store of the collection; N-1 never moves one, since none
-      is filed while it serves. A rollback below migration 546 is refused by
+      is filed while it serves. A rollback below migration 550 is refused by
       `loom doctor --rollback-to` while any ask, of a change that waits or of one decided,
       carries a label that names something (`rollback_change_request_labels`): a decision
       keeps its asks, so only a roll-forward clears the check.

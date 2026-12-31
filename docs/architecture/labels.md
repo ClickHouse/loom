@@ -8878,7 +8878,7 @@ in the derived shadow only once every live process runs it, and stores none of t
 `loom.memory_evidence` holds a row in a derived shadow, or `loom.memory_chunks` a
 capture's raw-turn chunk there (`rollback_capture_turns`).
 
-A build before `change_requests.LABEL_MIGRATION` (migration 546) reads no change request
+A build before `change_requests.LABEL_MIGRATION` (migration 550) reads no change request
 ask's label, so it would show an ask's text to every reader of its memory and accept it
 under the deciding person's label alone: an ask whose label names a namespace, a removal
 or an item is refused 503 `OVERLOADED`, reason `rollout_incomplete`, until every live

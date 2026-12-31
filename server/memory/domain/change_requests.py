@@ -26,7 +26,7 @@ CHANGE_REQUESTS_MIGRATION: Final = 375
 # The migration that adds the label of what an asker read (`AskLabel`). No labelled ask is
 # written until every live replica runs it: an older one lists every ask to the memory's
 # readers and accepts it under the person's label alone.
-LABEL_MIGRATION: Final = 546
+LABEL_MIGRATION: Final = 550
 
 # not a setting: the open requests one namespace holds, past which a new one is refused
 MAX_OPEN: Final = 200
