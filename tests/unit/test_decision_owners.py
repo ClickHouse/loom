@@ -275,8 +275,8 @@ async def test_the_org_wide_count_reads_by_every_index_in_exact_mode(
 
     monkeypatch.setattr(label_scope, "scope", scope)
     ch = _Settings()
-    await store.count_by_owner("o", None, OWNERS, ch=ch)  # type: ignore[arg-type]
-    await store.count_by_owner("o", "n", OWNERS, ch=ch)  # type: ignore[arg-type]
+    await store.count_by_owner("o", None, OWNERS, with_high=True, ch=ch)  # type: ignore[arg-type]
+    await store.count_by_owner("o", "n", OWNERS, with_high=False, ch=ch)  # type: ignore[arg-type]
     exact = {"use_skip_indexes_if_final": 1, "use_skip_indexes_if_final_exact_mode": 1}
     assert ch.sent == [exact, None]
 

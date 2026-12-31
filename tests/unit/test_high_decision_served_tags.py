@@ -20,7 +20,8 @@ from server.memory.store.rows import MemoryRow
 OWNER = "decision:owner:ka"
 TAGS = ["decision", OWNER, "deploy", "Decision:Maker:kb"]
 OTHERS = ["decision", "deploy"]
-KEY = ("bot", "-", "-", "decision:k")
+# The key of `_version`, under the name it is held under.
+KEY = ("n", ("bot", "-", "-", "decision:k"))
 
 
 def _stored(sensitivity: str = "", **over: Any) -> MemoryRow:
@@ -113,6 +114,7 @@ def _version(**over: Any) -> HistoryVersion:
             "confidence": 1.0,
             "source_trace": "",
             "source_class": "",
+            "namespace": "n",
             "agent": "bot",
             "user_id": "-",
             "session_id": "-",
