@@ -504,7 +504,7 @@ def _go_test_signature(decl: Any) -> bool:
     )
 
 
-def _go_binds(node: Any, name: bytes) -> bool:
+def _go_bindings(node: Any) -> tuple[bytes, ...]:
     """A local binding makes a spelling match insufficient evidence for a package call."""
     if node.type in (
         "parameter_declaration",
@@ -515,7 +515,10 @@ def _go_binds(node: Any, name: bytes) -> bool:
         "type_spec",
         "type_alias",
     ):
-        return any(key.text == name for key in node.children_by_field_name("name"))
+        return tuple(key.text for key in node.children_by_field_name("name"))
+    if node.type == "type_elem" and node.parent.type == "type_arguments":
+        # A generic method receiver declares implicit type parameters.
+        return tuple(key.text for key in node.named_children if key.type == "type_identifier")
     if node.type in (
         "short_var_declaration",
         "range_clause",
@@ -523,12 +526,29 @@ def _go_binds(node: Any, name: bytes) -> bool:
         "type_switch_statement",
     ):
         left = node.child_by_field_name("alias" if node.type == "type_switch_statement" else "left")
-        return left is not None and any(key.text == name for key in left.named_children)
-    return False
+        if left is not None:
+            return tuple(key.text for key in left.named_children if key.type == "identifier")
+    return ()
+
+
+def _go_package_reference(node: Any, data: bytes) -> bytes:
+    """Return the name a local variable could shadow in F() or pkg.F()."""
+    if node.type == "type_conversion_expression":
+        alias, name = edges_treesitter._go_generic_conversion_name(node, data)
+        return (alias or name).encode()
+    fn = node.child_by_field_name("function")
+    if fn is None:
+        return b""
+    if fn.type == "index_expression":
+        fn = fn.child_by_field_name("operand") or fn
+    fn = edges_treesitter._unwrapped_callee(fn)
+    if fn.type == "selector_expression":
+        fn = fn.child_by_field_name("operand") or fn
+    return fn.text if fn.type == "identifier" else b""
 
 
 def _go_body(
-    symbol: Row, source: Excerpts, *, sites: tuple[Row, ...] = (), callee: str = ""
+    symbol: Row, source: Excerpts, *, sites: tuple[Row, ...] = (), callee: Row | None = None
 ) -> Row | None:
     """Check the indexed span for a body and, when requested, a direct call.
 
@@ -561,26 +581,32 @@ def _go_body(
             continue
         if symbol["path"].endswith("_test.go") and not _go_test_signature(decl):
             continue
-        if not sites:
+        if callee is None:
             return symbol
         # The index stores line numbers. Reject a matching name on a line
         # shared by a direct call and a call inside a function literal.
         direct: set[int] = set()
         nested: set[int] = set()
-        spelling = callee.encode()
+        package_function = callee["qualified_name"].count("::") == 1
+        local: set[bytes] = set()
+        references: set[bytes] = set()
         pending = [(decl, False)]
         while pending:
             node, inside = pending.pop()
             inside = inside or node.type == "func_literal"
-            if not inside and _go_binds(node, spelling):
-                return None
+            if not inside and package_function:
+                local.update(_go_bindings(node))
             if (
                 edges_treesitter._is_call(node, "call_expression", "go")
-                and edges_treesitter._call_name(node, data) == callee
+                and edges_treesitter._call_name(node, data) == callee["name"]
             ):
+                if not inside and package_function:
+                    references.add(_go_package_reference(node, data))
                 # The synthetic package clause occupies row zero.
                 (nested if inside else direct).add(start + node.start_point.row - 1)
             pending.extend((child, inside) for child in node.named_children)
+        if b"" in references or local & references:
+            return None
         allowed = direct - nested
         return next((site for site in sites if site["line"] in allowed), None)
     return None
@@ -595,11 +621,11 @@ def _lines(
     # ellipsis-only ending cannot establish an implementation.
     end = source.get(target["path"], {}).get(target["end_line"], "").strip()
     if target["path"].endswith(".go"):
-        confirmed = _go_body(entry, source, sites=(site, *other_sites), callee=target["name"])
+        confirmed = _go_body(entry, source, sites=(site, *other_sites), callee=target)
         if confirmed is None:
             return None
         site = confirmed
-        verified = _go_body(test, source, sites=(use, *other), callee=called["name"])
+        verified = _go_body(test, source, sites=(use, *other), callee=called)
         if verified is None or not _go_body(target, source):
             return None
         use = verified

@@ -403,3 +403,36 @@ async def test_shadowed_name_cannot_prove_a_go_call(binding: str, counted: bool)
         )
     text = await repo.render()
     assert text.splitlines()[1:] == blend_map_entries(repo.summaries, repo.callers, {})
+
+
+@pytest.mark.parametrize("counted", [False, True])
+@pytest.mark.parametrize("call", ["internal.Encode()", "(internal.Encode)()"])
+async def test_local_value_can_hide_an_imported_go_package(call: str, counted: bool) -> None:
+    repo = _Go(command=True, counted=counted)
+    repo.files[repo.api] = (
+        'package main\nimport "example.org/dispatch/internal"\n'
+        "func main() { _ = internal.Encode; internal := struct{ Encode func() }{func(){}}; "
+        + call
+        + " }"
+    )
+    text = await repo.render()
+    assert text.splitlines()[1:] == blend_map_entries(repo.summaries, repo.callers, {})
+
+
+@pytest.mark.parametrize("counted", [False, True])
+@pytest.mark.parametrize("parameter", ["encode", "T"])
+async def test_go_receiver_type_conversion_is_not_a_package_call(
+    parameter: str, counted: bool
+) -> None:
+    repo = _Go(counted=counted)
+    repo.files[repo.api] = (
+        "package dispatch\ntype Sender[T ~int] struct{}\n"
+        f"func (s Sender[{parameter}]) Send() {{ _ = encode(0) }}"
+    )
+    repo.symbols[0]["qualified_name"] = "proj.dispatch::Sender::Send"
+    repo.files[repo.body] = "package dispatch\nfunc encode(x int) int { return 1 }"
+    repo.files[repo.go_test] = (
+        'package dispatch\nimport "testing"\n'
+        "func TestDelivery(t *testing.T) { s := Sender[int]{}; s.Send() }"
+    )
+    assert ("TestDelivery" in await repo.render()) == (parameter != "encode")
