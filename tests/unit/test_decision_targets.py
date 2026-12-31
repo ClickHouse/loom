@@ -462,18 +462,43 @@ async def test_unknown_bare_key_names_three_readable_namespaces(store: Store) ->
     assert found[(NS, D2)] == dt.Resolution("unknown")
 
 
-async def test_a_hint_checks_its_candidates_past_the_home_namespace(store: Store) -> None:
-    held = [f"n{i:02}" for i in range(dt._HINT_CANDIDATES + 5)]
+async def test_a_hint_walks_its_holders_past_the_home_namespace_up_to_its_bound(
+    store: Store,
+) -> None:
+    held = [f"n{i:03}" for i in range(dt._HINT_HOLDERS_MAX + 5)]
     store.holders[D] = [NS, *held]
     store.rows = {ns: {D: [ScopedRow("-", "-", "human:ann", 1, ns == held[-1])]} for ns in held}
-    store.rows[held[dt._HINT_CANDIDATES - 1]] = {D: [ScopedRow("-", "-", "human:ann", 1, True)]}
+    store.rows[held[dt._HINT_HOLDERS_MAX - 1]] = {D: [ScopedRow("-", "-", "human:ann", 1, True)]}
 
     async def reads(ns: str) -> bool:
         return True
 
     found = await dt.namespace_hints("o", [D], home_ns=NS, may_read_ns=reads)
-    # The last candidate checked holds a live row; a holder past the candidates is never read.
-    assert found == {D: (held[dt._HINT_CANDIDATES - 1],)}
+    # The last holder walked holds a live row; a holder past the bound is never read.
+    assert found == {D: (held[dt._HINT_HOLDERS_MAX - 1],)}
+
+
+@pytest.mark.parametrize("hidden_by", ["reach", "read scope"])
+async def test_holders_a_hint_does_not_name_take_no_place_of_one_it_names(
+    store: Store, hidden_by: str
+) -> None:
+    """More holders than a hint names at once sort before PEER, each a namespace the caller
+    cannot reach or one whose only row at the key is another user's, outside the caller's
+    read scope. The hint names PEER past them, as it does with none of them: no row the
+    caller cannot read keeps it from naming a namespace it reads."""
+    peer, hidden = "peer", [f"a{i:03}" for i in range(12)]
+    store.rows[peer] = {D: [ScopedRow("A", "-", "human:ann", 1, True)]}
+    for ns in hidden:
+        store.rows[ns] = {D: [ScopedRow("B", "-", "human:bob", 1, True)]}
+
+    async def reads(ns: str) -> bool:
+        return ns == peer or (hidden_by == "read scope" and ns in hidden)
+
+    got = {}
+    for case, holders in {"alone": [peer, NS], "beside": [*hidden, peer, NS]}.items():
+        store.holders[D] = holders
+        got[case] = await dt.namespace_hints("o", [D], home_ns=NS, may_read_ns=reads, scope=OWN_A)
+    assert got["beside"] == got["alone"] == {D: (peer,)}
 
 
 async def test_namespace_hints_alone(store: Store) -> None:

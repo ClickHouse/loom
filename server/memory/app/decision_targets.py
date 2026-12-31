@@ -19,10 +19,19 @@ their history are read from ClickHouse under both authorities.
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import (
+    Awaitable,
+    Callable,
+    Collection,
+    Coroutine,
+    Iterable,
+    Mapping,
+    Sequence,
+)
 from dataclasses import dataclass, replace
 from datetime import datetime
-from typing import Final, Literal, NamedTuple, cast
+from itertools import batched
+from typing import Any, Final, Literal, NamedTuple, cast
 
 from server.auth.authz import row_in_scope
 from server.auth.fail_closed import noting_unverified_private
@@ -34,7 +43,7 @@ from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, row_in_read_scope
 from server.memory.app import decisions as svc
 from server.memory.app import upstream
-from server.memory.app.id_namespace import apart_blocks
+from server.memory.app.id_namespace import apart_blocks, apart_read
 from server.memory.domain.decision_digest import claims_digest, outcome_digest
 from server.memory.domain.decision_schema import Stage, is_decision_key
 from server.memory.domain.upstream import (
@@ -61,10 +70,14 @@ KeyStage = Stage | Literal[""]  # '' with no current record
 
 FINGERPRINT_HEX: Final = 16  # not a setting: hex of a key's version fingerprint
 ELSEWHERE_MAX: Final = 3  # not a setting: the other namespaces a bare key's hint names
-_HINT_CANDIDATES: Final = 10  # not a setting: the holders a hint checks per key
+# not a setting: the holders a hint walks per key, in name order; past them it names none
+_HINT_HOLDERS_MAX: Final = 100
+_HINT_HOLDERS_AT_ONCE: Final = 8  # not a setting: the holders a hint checks concurrently
 _HINT_KEYS_AT_ONCE: Final = 4  # not a setting: the keys a hint checks concurrently
-# The name the hint passes of a request keep their copies of its memos under.
+# The names the hint passes of a request keep their copies of its memos under: the lookups
+# and the namespaces named, and apart from them the walk of the holders.
 _HINTS: Final = "decision_targets.hints"
+_HINT_WALK: Final = "decision_targets.hint_walk"
 
 
 @dataclass(frozen=True, slots=True)
@@ -464,55 +477,84 @@ async def namespace_hints(
     writer, a document read for its reader, so a hint never names a namespace the person
     shown it cannot read.
 
-    The candidates are the namespaces of the org holding an active record at the key
-    (`records.namespaces_holding`), those the caller cannot reach or whose rows lie outside
-    its read scope among them, and each is checked and read in turn. So what the pass
-    reads, the reach checks, label scopes and reads that follow included, grows with
-    records the caller cannot read, and inside a request it runs apart from it, as the
-    lookup of an id's holders does (`id_namespace.apart_blocks`, without `scopes`): none of
-    its statements counts in the request's figures, it reads and fills copies of the
-    request's memos, of those bound to its principal and of its collection limits, so no
-    later read of the request skips a statement for what it learned or fails on a read
-    that failed there, and nothing its scopes let in, count or leave out reaches the run's
-    record or the answer's per-item entry. What its checks note for the caller stays the
-    request's. The reach check the callers pass (`decision_mark_reads.reads_namespace`)
-    counts a grant it could not read as no and marks nothing, so a namespace the caller
-    cannot reach marks nothing; a check the org-wide scope or the scope of a holder the
-    caller reaches could not verify marks the request answered unverified once the pass
-    ends (`fail_closed.noting_unverified_private`). A failed read fails the pass.
+    The holders are the namespaces of the org holding an active record at the key that the
+    caller's labels admit (`records.namespaces_holding`), the first `_HINT_HOLDERS_MAX` of
+    them in name order: those the caller cannot reach or whose rows lie outside its read
+    scope are among them. The walk checks and reads them `_HINT_HOLDERS_AT_ONCE` at a time
+    and stops once it has named `ELSEWHERE_MAX`, so a holder it does not name takes the
+    place of none it names; past the bound it names no namespace. What the pass reads
+    grows with records the caller cannot read, so inside a request it runs apart from it,
+    as the lookup of an id's holders does (`id_namespace.apart_blocks`): none of its
+    statements counts in the request's figures, it reads and fills copies of the request's
+    memos, of those bound to its principal and of its collection limits, so no later read
+    of the request skips a statement for what it learned or fails on a read that failed
+    there, and nothing its scopes let in, count or leave out reaches the run's record or
+    the answer's per-item entry. The lookups run without `scopes`, so what the org-wide
+    scope's build notes for the caller stays the request's. The walk runs with them
+    (`id_namespace.apart_read`): the reach check of a holder, its label scope and its read
+    note nothing on the request, no check a repeat must pass, platform grant, audience cut,
+    mirror mark, degraded read or check that could not be verified, as a hidden row answers
+    like a missing one. Each namespace the walk named is then checked and read again without
+    `scopes`, so the request takes what the check and the read of a namespace a hint names
+    note, a check there that could not be verified marking it answered unverified once the
+    pass ends (`fail_closed.noting_unverified_private`); a namespace that read finds no live
+    row in is not named. The reach check the callers pass
+    (`decision_mark_reads.reads_namespace`) counts a grant it could not read as no and marks
+    nothing. A failed read fails the pass.
 
     Once the pass ends, the run's record takes what each namespace a hint names rests on,
     as a read of those rows notes them (`_note_named`): each live row in scope that named
     it, with its label columns, a derived shadow's row with its label set. A namespace
-    checked and not named notes nothing, as a hidden row answers like a missing one."""
+    walked and not named notes nothing."""
     wanted = sorted({k for k in keys if is_decision_key(k)})
     reader = _caller_scope(scope)
     if reader is None or not wanted:
         return dict.fromkeys(wanted, ())
 
-    async def hint(key: str) -> list[_Named]:
-        # One more than the candidates checked: `home_ns` may be among them.
-        held = await records.namespaces_holding(org, key, limit=_HINT_CANDIDATES + 1)
-        holders = [ns for ns in held if ns != home_ns]
-        found: list[_Named] = []
-        for ns in holders[:_HINT_CANDIDATES]:
-            if not await may_read_ns(ns):
-                continue
-            rows = await records.decision_rows_in_scope(org, ns, [key], scope=reader, labelled=True)
-            if live := tuple(r for r in rows.get(key, ()) if r.live):
-                found.append(_Named(ns, live))
-                if len(found) == ELSEWHERE_MAX:
-                    break
-        return found
+    async def named(key: str, ns: str) -> _Named | None:
+        if not await may_read_ns(ns):
+            return None
+        rows = await records.decision_rows_in_scope(org, ns, [key], scope=reader, labelled=True)
+        live = tuple(r for r in rows.get(key, ()) if r.live)
+        return _Named(ns, live) if live else None
 
-    hints = await noting_unverified_private(
-        bounded_gather(_HINT_KEYS_AT_ONCE, (hint(k) for k in wanted)),
-        *apart_blocks(scopes=False, shared=_HINTS),
+    async def holders(key: str) -> list[str]:
+        # One more than the walk's bound: `home_ns` may be among them.
+        held = await records.namespaces_holding(org, key, limit=_HINT_HOLDERS_MAX + 1)
+        return [ns for ns in held if ns != home_ns][:_HINT_HOLDERS_MAX]
+
+    async def walk(key: str, held: list[str]) -> list[str]:
+        found: list[str] = []
+        for part in batched(held, _HINT_HOLDERS_AT_ONCE):
+            checked = await gather_or_cancel(*(named(key, ns) for ns in part))
+            found += [h.namespace for h in checked if h is not None]
+            if len(found) >= ELSEWHERE_MAX:
+                break
+        return found[:ELSEWHERE_MAX]
+
+    async def again(key: str, walked: list[str]) -> list[_Named]:
+        checked = await gather_or_cancel(*(named(key, ns) for ns in walked))
+        return [h for h in checked if h is not None]
+
+    def kept[T](work: Coroutine[Any, Any, T]) -> Coroutine[Any, Any, T]:
+        return noting_unverified_private(work, *apart_blocks(scopes=False, shared=_HINTS))
+
+    found = await kept(bounded_gather(_HINT_KEYS_AT_ONCE, (holders(k) for k in wanted)))
+    walked = await apart_read(
+        bounded_gather(
+            _HINT_KEYS_AT_ONCE, (walk(k, h) for k, h in zip(wanted, found, strict=True))
+        ),
+        shared=_HINT_WALK,
     )
-    for named in hints:
-        for holder in named:
+    hints = await kept(
+        bounded_gather(
+            _HINT_KEYS_AT_ONCE, (again(k, w) for k, w in zip(wanted, walked, strict=True))
+        )
+    )
+    for named_at in hints:
+        for holder in named_at:
             _note_named(holder)
-    return {k: tuple(h.namespace for h in named) for k, named in zip(wanted, hints, strict=True)}
+    return {k: tuple(h.namespace for h in at) for k, at in zip(wanted, hints, strict=True)}
 
 
 class _Named(NamedTuple):
