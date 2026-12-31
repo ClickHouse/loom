@@ -113,10 +113,8 @@ class Store:
                 out[k] = mine
         return out
 
-    async def namespaces_holding(
-        self, org: str, key: str, *, limit: int, **_: Any
-    ) -> dict[str, tuple[str, ...]]:
-        return dict.fromkeys(self.holders.get(key, [])[:limit], ())
+    async def namespaces_holding(self, org: str, key: str, *, limit: int, **_: Any) -> list[str]:
+        return self.holders.get(key, [])[:limit]
 
     async def row_in_scope(self, org: str, namespace: str, *_: Any, **__: Any) -> bool:
         return namespace in self.viewer

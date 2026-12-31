@@ -482,10 +482,9 @@ async def namespace_hints(
     ends (`fail_closed.noting_unverified_private`). A failed read fails the pass.
 
     Once the pass ends, the run's record takes what each namespace a hint names rests on,
-    as a read of those rows notes them (`_note_named`): the removals of its records the
-    lookup found, and each live row in scope that named it, a derived shadow's row with
-    its label set. A namespace checked and not named notes nothing, as a hidden row
-    answers like a missing one."""
+    as a read of those rows notes them (`_note_named`): each live row in scope that named
+    it, with its label columns, a derived shadow's row with its label set. A namespace
+    checked and not named notes nothing, as a hidden row answers like a missing one."""
     wanted = sorted({k for k in keys if is_decision_key(k)})
     reader = _caller_scope(scope)
     if reader is None or not wanted:
@@ -499,9 +498,9 @@ async def namespace_hints(
         for ns in holders[:_HINT_CANDIDATES]:
             if not await may_read_ns(ns):
                 continue
-            rows = await records.decision_rows_in_scope(org, ns, [key], scope=reader)
+            rows = await records.decision_rows_in_scope(org, ns, [key], scope=reader, labelled=True)
             if live := tuple(r for r in rows.get(key, ()) if r.live):
-                found.append(_Named(ns, held[ns], live))
+                found.append(_Named(ns, live))
                 if len(found) == ELSEWHERE_MAX:
                     break
         return found
@@ -517,21 +516,20 @@ async def namespace_hints(
 
 
 class _Named(NamedTuple):
-    """A namespace a hint names, with the removals its active records at the key carry
-    (`records.namespaces_holding`) and its live rows at the key in the caller's read
-    scope: what made the hint name it."""
+    """A namespace a hint names, with its live rows at the key in the caller's read scope
+    (`records.decision_rows_in_scope`, `labelled`): what made the hint name it. The
+    records the lookup found it by are not among them: that lookup applies neither the
+    read scope nor liveness."""
 
     namespace: str
-    removals: tuple[str, ...]
     rows: tuple[ScopedRow, ...]
 
 
 def _note_named(holder: _Named) -> None:
     """Note on the run's record what a hint naming `holder` rests on, as a read of those
     rows notes them, beside the rows the reply notes (`request_work.note_served_aside`):
-    the namespace, the removals of its records, and each live row with its label
-    columns, a derived shadow's row with its label set."""
-    request_work.note_served_aside(holder.namespace, label_set_id=0, reach_removed=holder.removals)
+    each live row with its label columns, its target the named namespace, a derived
+    shadow's row with its label set."""
     for r in holder.rows:
         request_work.note_served_aside(
             r.namespace, label_set_id=r.label_set_id, reach_removed=r.reach_removed

@@ -29513,10 +29513,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       copies of the request's memos and of its collection limits, noting nothing its scopes
       let in, count or leave out on the run's record or in the `include_per_item` entry.
       Once the pass ends, N notes on the run's record what each namespace a hint names rests
-      on, beside the rows the reply notes (`request_work.note_served_aside`): the namespace,
-      the removals of its active records at the key, which N's lookup returns, and each live
-      row at the key in the caller's read scope with its label columns, which N's read of
-      the key's rows selects, a derived shadow's row with its label set; a namespace it
+      on, beside the rows the reply notes (`request_work.note_served_aside`): each live row
+      at the key in the caller's read scope with its label columns, which N's read of the
+      key's rows selects (`labelled`), its target the namespace named, a derived shadow's
+      row with its label set; the records the lookup found add nothing, and a namespace it
       checked and did not name notes nothing. None of its statements counts in
       `Server-Timing` or the request's ledger row under either memory authority, its reads
       hold none of the request's figures back, and a later read of the request runs the
@@ -29525,12 +29525,12 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       caller cannot reach; a later read of its request may take a gate check, an item's
       collection or a collection's limits the pass loaded and run fewer statements, or fail
       on a limits read that failed in the pass; its run's record takes the sets the scopes
-      of every holder it reached admit, and only for a reply that notes no row of its own,
-      and never a hinted namespace, its records' removals or the set of the row that named
-      it; and its per-item entry takes what those scopes count and leave out. A write of a
-      run N recorded carries the labels its hints rest on, which one N-1 recorded may lack.
-      Both builds answer the same hints, note the same checks for the caller and mark the
-      same failures. A rollback needs no step.
+      of every holder it reached admit only for a reply that notes no row of its own, and,
+      for a reply that notes a row of its own, no hinted namespace, no removal of the row
+      that named it and not its set; and its per-item entry takes what those scopes count
+      and leave out. A write of a run N recorded carries the labels its hints rest on, which
+      one N-1 recorded may lack. Both builds answer the same hints, note the same checks for
+      the caller and mark the same failures. A rollback needs no step.
       `tests/unit/test_namespace_hints_store_figures.py` checks N's side; the mixed-version
       gate does not check this rule.
 

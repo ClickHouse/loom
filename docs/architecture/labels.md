@@ -1107,19 +1107,22 @@ scopes let in, count or leave out reaches the run's record or the answer's per-i
 (`request_work.uncollected`, `carries` False), so a namespace it checked and did not name
 notes nothing, as a hidden row answers like a missing one. Once it ends, the run's record
 takes what each namespace a hint names rests on, beside the rows the reply notes
-(`request_work.note_served_aside`): the namespace, the removals of its active records at the
-key, which the lookup returns, and each live row at the key in the caller's read scope with
-its label columns, which the read returns, a derived shadow's row with its label set. A
-write of the run then carries every label a hint it was shown rests on. A get reads the
-hints of its parse record's keys beside its other reads, before it knows whether it serves
-the Rests on list (a record of its text) and which entries a cut frontmatter keeps, so a
-hint it does not serve notes its namespace too: more than the answer rests on, never less.
-What its checks note for the caller stays the request's. The reach check a knowledge read
-passes (`decision_mark_reads.reads_namespace`) counts a grant it could not read as no and
-marks nothing, so a namespace the caller cannot reach marks nothing; a check the org-wide
-scope or the scope of a holder the caller reaches could not verify marks the request
-answered unverified once the pass ends (`fail_closed.noting_unverified_private`). A failed
-read fails the pass and names no namespace: a knowledge get then shows its generic hint
+(`request_work.note_served_aside`): each live row at the key in the caller's read scope,
+with its label columns (`records.decision_rows_in_scope` with `labelled`, the hint's read
+alone), its target the namespace named, a derived shadow's row with its label set. The
+records the lookup found the namespace by add nothing, under either authority: that lookup
+applies neither the read scope nor liveness, so their removals may be those of rows the
+caller cannot read, while each live row that named the hint carries its own. A write of the
+run then carries every label a hint it was shown rests on. A get reads the hints of its
+parse record's keys beside its other reads, before it knows whether it serves the Rests on
+list (a record of its text) and which entries a cut frontmatter keeps, so a hint it does not
+serve notes its namespace too: more than the answer rests on, never less. What its checks
+note for the caller stays the request's. The reach check a knowledge read passes
+(`decision_mark_reads.reads_namespace`) counts a grant it could not read as no and marks
+nothing, so a namespace the caller cannot reach marks nothing; a check the org-wide scope or
+the scope of a holder the caller reaches could not verify marks the request answered
+unverified once the pass ends (`fail_closed.noting_unverified_private`). A failed read fails
+the pass and names no namespace: a knowledge get then shows its generic hint
 (`decision_hints_unread`).
 
 The org-wide read of an id's holders takes every namespace's heads of the id, a kept

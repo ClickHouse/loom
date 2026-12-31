@@ -7,8 +7,8 @@ apart from the request: none of its statements counts in `Server-Timing` or the 
 ledger row, it reads and fills copies of the request's memos and collection limits, and
 its scopes note nothing on the run's record or in the per-item entry. What its checks note
 for the caller stays the request's. Once it ends, the run's record takes what each
-namespace a hint names rests on: that namespace, the removals of its records and the label
-columns of each live row that named it.
+namespace a hint names rests on: each live row in the caller's read scope that named it,
+with its label columns, and no removal of the records the lookup found it by.
 
 A defect these fail on: a hint pass whose lookup, reach checks or reads count in the
 request, so that its figures grow with active records at the key in a namespace the
@@ -16,8 +16,8 @@ caller cannot reach, under either memory authority; one that fills the request's
 (a gate check, an item's collection) or its collection limits, so a later read of the
 request runs fewer statements, or fails on a limits read that failed in the pass; one
 that notes a shadow its scopes let in on the run's record; one that leaves off the run's
-record the label set of a derived shadow's row that named a hint, or that notes a
-namespace it checked and did not name; one whose reached holder's check could not be
+record the label set or a removal of a row that named a hint, or that notes the removals
+of the records at the key, or a namespace it checked and did not name; one whose reached holder's check could not be
 verified and leaves the request unmarked, or whose unreachable holder's unread grant
 marks it; and one whose failed lookup answers anything but the error.
 """
@@ -31,7 +31,7 @@ from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Protocol
+from typing import Any
 
 import pytest
 
@@ -99,13 +99,13 @@ def _decision_row(namespace: str, removals: tuple[str, ...] = ()) -> str:
     )
 
 
-# What each world stores: the records at KEY in NS and PEER, and PEER's live row, the
-# record carrying a removal the row does not; the second adds three active records at KEY
-# in APART, each insert a part of its own, carrying a removal of their own.
+# What each world stores: the records at KEY in NS and PEER, and PEER's live row, the row
+# and the record each carrying a removal the other does not; the second adds three active
+# records at KEY in APART, each insert a part of its own, carrying a removal of their own.
 HIDDEN = '{"outcome": "' + "h" * 4000 + '"}'
 _PEER_ROWS = [
     _record(NS, 1),
-    _record(PEER, 2, removals=("hr#2:public", "ops#1:default_label")),
+    _record(PEER, 2, removals=("ops#1:default_label",)),
     _decision_row(PEER, ("hr#2:public",)),
 ]
 WORLDS = {
@@ -191,8 +191,8 @@ async def test_records_at_the_key_the_caller_cannot_reach_count_in_no_figure(
     reads them, the real reach check of APART reads that namespace's grant rows, and the
     answer is PEER alone in both. The request's `Server-Timing` and its ledger row's
     figures are those of the one statement it sent itself, with those records or
-    without them, and the run's record takes PEER with the removals its record and its
-    live row carry, and nothing of APART's."""
+    without them. The run's record takes PEER's live row, with the removal no record
+    carries, and no removal of PEER's record or of APART's."""
     monkeypatch.setattr(pg, "enabled", lambda: False)
     got: dict[str, tuple[Hints, str, dict[str, str], request_work.Served | None]] = {}
     for case, rows in WORLDS.items():
@@ -208,39 +208,30 @@ async def test_records_at_the_key_the_caller_cannot_reach_count_in_no_figure(
     assert alone[1] == _OWN_TIMING
     assert alone[2]["out_ch_statements"] == "1"
     assert alone[2]["out_ch_read_bytes"] == "2048"
-    assert alone[3] == request_work.Served(aside={PEER}, removals={"hr#2", "ops#1"})
+    assert alone[3] == request_work.Served(aside={PEER}, removals={"hr#2"})
 
 
-class _Holders(Protocol):
-    """Installs the namespaces holding an active record at KEY (`held`)."""
-
-    def __call__(
-        self, holders: list[str], removals: dict[str, tuple[str, ...]] | None = None
-    ) -> None: ...
+Holders = Callable[[list[str]], None]
 
 
 @pytest.fixture
-def held(monkeypatch: pytest.MonkeyPatch) -> _Holders:
+def held(monkeypatch: pytest.MonkeyPatch) -> Holders:
     """The namespaces holding an active record at KEY, under either authority, read as one
-    statement whose time grows with them, with the removals their records carry on
-    ClickHouse; PEER's live row read as one statement."""
+    statement whose time grows with them; PEER's live row read as one statement."""
 
-    def install(holders: list[str], removals: dict[str, tuple[str, ...]] | None = None) -> None:
+    def install(holders: list[str]) -> None:
         async def on_postgres(org: str, schema: str, key: str, *, limit: int) -> list[str]:
             request_work.note_pg_statement(float(len(holders)))
             return holders[:limit]
 
-        async def on_clickhouse(
-            org: str, key: str, *, limit: int, **_: Any
-        ) -> dict[str, tuple[str, ...]]:
+        async def on_clickhouse(org: str, key: str, *, limit: int, **_: Any) -> list[str]:
             if pg.enabled():
-                held = await pg_records.namespaces_holding(org, SCHEMA_NAME, key, limit=limit)
-                return dict.fromkeys(held, ())
+                return await pg_records.namespaces_holding(org, SCHEMA_NAME, key, limit=limit)
             n = len(holders)
             request_work.note_ch_summary(
                 {"read_rows": n, "read_bytes": 100 * n, "elapsed_ns": n * 10**6}
             )
-            return {ns: (removals or {}).get(ns, ()) for ns in holders[:limit]}
+            return holders[:limit]
 
         monkeypatch.setattr(pg_records, "namespaces_holding", on_postgres)
         monkeypatch.setattr(records, "namespaces_holding", on_clickhouse)
@@ -264,7 +255,7 @@ async def _reaches(namespace: str) -> bool:
 
 @pytest.mark.parametrize("on_postgres", [False, True], ids=["clickhouse", "postgres"])
 async def test_the_lookup_counts_in_no_store_part_under_either_authority(
-    on_postgres: bool, held: _Holders, monkeypatch: pytest.MonkeyPatch
+    on_postgres: bool, held: Holders, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Under Postgres the lookup is a Postgres statement whose time grows with the holders:
     the `pg` part, like the `ch` part, is the same with a holder the caller cannot reach."""
@@ -279,7 +270,7 @@ async def test_the_lookup_counts_in_no_store_part_under_either_authority(
     assert "out_pg_statements" not in got["alone"][2]
 
 
-async def test_the_pass_fills_no_memo_of_the_request(held: _Holders) -> None:
+async def test_the_pass_fills_no_memo_of_the_request(held: Holders) -> None:
     """A check of a holder keeps what it learns in a copy of the request's memo, so no
     later read of the request runs fewer statements for a holder the caller cannot
     reach."""
@@ -298,7 +289,7 @@ async def test_the_pass_fills_no_memo_of_the_request(held: _Holders) -> None:
 
 
 async def test_a_check_a_reached_holders_read_could_not_verify_marks_the_request(
-    held: _Holders, monkeypatch: pytest.MonkeyPatch
+    held: Holders, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The read of PEER's rows, a holder the caller reaches, takes PEER's label scope, whose
     build could not verify a check. Inside the pass that marks nothing, as private work
@@ -322,7 +313,7 @@ async def test_a_check_a_reached_holders_read_could_not_verify_marks_the_request
 
 
 async def test_a_holder_whose_grant_could_not_be_read_marks_nothing(
-    held: _Holders, monkeypatch: pytest.MonkeyPatch
+    held: Holders, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The real reach check (`decision_mark_reads.reads_namespace`) of APART, a namespace
     the caller's token does not name, reads the caller's grant there, and that read
@@ -431,8 +422,8 @@ class _Labelled:
 
 
 class _LabelledCH:
-    """The lookup answers APART, PEER and NS, whose records carry no removal; the read of
-    the key's rows the world's row (`_Labelled.row`)."""
+    """The lookup answers APART, PEER and NS; the read of the key's rows the world's row
+    (`_Labelled.row`)."""
 
     def __init__(self, world: _Labelled) -> None:
         self.world = world
@@ -440,7 +431,7 @@ class _LabelledCH:
     async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
         if "FROM loom.memory_records" in sql:
             self.world.read("holders", KEY)
-            return [{"namespace": ns, "removals": []} for ns in (APART, PEER, NS)]
+            return [{"namespace": ns} for ns in (APART, PEER, NS)]
         self.world.read("rows", KEY)
         return [dict(self.world.row)]
 
@@ -591,19 +582,15 @@ async def test_a_hint_a_shadow_row_named_notes_its_set_on_the_runs_record(
 
 
 async def test_a_namespace_checked_and_not_named_notes_nothing(
-    held: _Holders,
+    held: Holders,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The records at the key in APART, OTHER and PEER each carry a removal. The caller
-    cannot reach APART; OTHER's one row at the key in its scope is a derived shadow's
-    that is not live, so the hint names PEER alone, for its live shadow row of set 11.
-    The run's record takes PEER, its records' removal and that row's set and removal:
-    nothing of APART or OTHER, which the answer does not rest on, and nothing of PEER's
-    row that is not live."""
-    held(
-        [APART, OTHER, PEER, NS],
-        {APART: ("fin#3:public",), OTHER: ("ops#1:default_label",), PEER: ("hr#2:public",)},
-    )
+    """The caller cannot reach APART; OTHER's one row at the key in its scope is a derived
+    shadow's that is not live, so the hint names PEER alone, for its live shadow row of
+    set 11. The run's record takes that row's set and removal, its target PEER: nothing
+    of APART or OTHER, which the answer does not rest on, and nothing of PEER's row that
+    is not live."""
+    held([APART, OTHER, PEER, NS])
     found = {
         OTHER: [
             ScopedRow(
