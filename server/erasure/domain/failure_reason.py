@@ -23,6 +23,7 @@ from server.core.audit_label import without_items, without_labels
 from server.core.errors import stored_caller_text
 from server.identity.domain.label_settings_audit import CHANGED_EVENT as LABEL_SETTINGS_EVENT
 from server.identity.domain.label_settings_audit import scoped_label_subject
+from server.knowledge.domain import removals
 from server.knowledge.domain.legal_holds import AUDIT_EVENTS as HOLD_EVENTS
 from server.knowledge.domain.legal_holds import NO_COUNTS, AuditCounts, audit_subject
 from server.memory.domain.audit_naming import NAMING_EVENTS, scoped_naming_subject
@@ -106,9 +107,10 @@ def _uncounted_one(reason: str) -> str:
 # The subject field of each audit event that carries an erasure's failure reason. A
 # build before the error-kind rule wrote the driver's text there.
 _REASON_FIELDS = {"erasure.failed": "error", "erasure.abandoned": "last_error"}
-# The audit events whose subject carries a saga's counts: a completed one's steps' rows,
-# census and stores reached, a failed or abandoned one's residue.
-_COUNTED_EVENTS = frozenset({"erasure.completed", *_REASON_FIELDS})
+# The audit events whose subject carries counts of rows not every reader is served: a
+# completed saga's steps' rows, census and stores reached, a failed or abandoned one's
+# residue, and a source purge's receipt, which counts the source's copies at every home.
+_COUNTED_EVENTS = frozenset({"erasure.completed", *_REASON_FIELDS, removals.COPIES_PURGED})
 # The audit events whose subject `caller_audit_subject` may answer otherwise than as
 # stored, beside the labels and cited documents it takes off any subject: every other
 # event's subject is served byte for byte, so its stored length is what a reader is served
@@ -184,12 +186,15 @@ def caller_audit_subject(
 
     An erasure's `erasure.completed`, `erasure.failed` and `erasure.abandoned` subjects
     keep its counts only for a caller who `reads_counts`, one with no principal (auth off,
-    a host command), from whom no row is hidden, and a completed saga's also for a caller
-    with one where its scope keeps them (`receipts.counts_withheld`). For any other the
-    subject is cut as its receipt is (`receipts.uncounted`): no step's rows, census, rows
-    or residue of a store reached, residue count or residue failure counts. A failed or an
-    abandoned saga's subject names no scope, so a caller with a principal reads it without
-    them whatever the scope.
+    a host command) whose read is not narrowed to an audience, from whom no row is hidden
+    (`context.reads_every_copy`), and a completed saga's also for a caller with one where
+    its scope keeps them (`receipts.counts_withheld`). For any other the subject is cut as
+    its receipt is (`receipts.uncounted`): no step's rows, census, rows or residue of a
+    store reached, residue count or residue failure counts. A failed or an abandoned
+    saga's subject names no scope, so a caller with a principal reads it without them
+    whatever the scope. A source purge's receipt (`knowledge.source.copies_purged`) keeps
+    its counts and the holds that defer its copies only for a caller who `reads_counts`
+    too, and is cut for any other (`removals.uncounted_receipt`).
 
     A hold op's `knowledge.legal_hold.place`, `update` and `release` subjects record their
     counts whole, over every document they cover, whoever sent the op. They keep the
@@ -227,11 +232,13 @@ def caller_audit_subject(
 def _counted_subject(
     event_type: str, parsed: dict[str, Any], *, reads_counts: bool
 ) -> dict[str, Any]:
-    """An erasure audit row's subject with its counts for a caller who `reads_counts`, or
-    where a completed saga's scope keeps them for a caller with a principal; without them
-    otherwise (`caller_audit_subject`)."""
+    """An erasure audit row's or a source purge receipt's subject with its counts for a
+    caller who `reads_counts`, or where a completed saga's scope keeps them for a caller
+    with a principal; without them otherwise (`caller_audit_subject`)."""
     from server.erasure.domain import receipts  # it imports this module
 
+    if event_type == removals.COPIES_PURGED:
+        return parsed if reads_counts else removals.uncounted_receipt(parsed)
     if event_type == "erasure.completed":
         scope_type = str(parsed.get("scope_type") or "")
         withheld = receipts.counts_withheld(scope_type, caller=not reads_counts)

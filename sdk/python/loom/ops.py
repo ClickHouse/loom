@@ -31335,9 +31335,9 @@ class KnowledgeSourceRevocation(TypedDict, total=False):
     learned_at: Required[str]
     due_by: Required[str]
     done_at: NotRequired[str]
-    removed: NotRequired[int]
-    purged: NotRequired[int]
-    deferred: NotRequired[int]
+    removed: NotRequired[Optional[int]]
+    purged: NotRequired[Optional[int]]
+    deferred: NotRequired[Optional[int]]
     hold_ids: NotRequired[Optional[list[str]]]
 
 

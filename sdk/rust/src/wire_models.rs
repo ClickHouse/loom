@@ -81538,11 +81538,11 @@ pub struct KnowledgeSourceRevocation {
     #[serde(default = "default_knowledge_source_revocation_done_at")]
     pub done_at: String,
     #[serde(default = "default_knowledge_source_revocation_removed")]
-    pub removed: Integer,
+    pub removed: Option<Integer>,
     #[serde(default = "default_knowledge_source_revocation_purged")]
-    pub purged: Integer,
+    pub purged: Option<Integer>,
     #[serde(default = "default_knowledge_source_revocation_deferred")]
-    pub deferred: Integer,
+    pub deferred: Option<Integer>,
     #[serde(default = "default_knowledge_source_revocation_hold_ids")]
     pub hold_ids: Option<Vec<String>>,
 }
