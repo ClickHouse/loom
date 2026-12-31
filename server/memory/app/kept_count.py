@@ -18,13 +18,15 @@ A count short of what the person reads is never answered. Where a target's grant
 the scope needed, could not be verified, the scope could not read its shadows' label sets
 (`shadows_unread`), or a kept set's items could not be read (`items_unchecked`), the count
 raises `LabelStateUnavailable` and the pack answers no `kept`. Past a bound on the sets it
-reads it raises `LabelSetsPastBound`, as it will again while they stay past it: more of the
-person's sets than one read loads (`namespace_labels.SETS_READ_MAX`), more of them in the
-shadow of a target the caller reads than one item check takes
-(`label_scope.SHADOW_IDS_BOUND_MAX`), more label sets, every person's, in the shadows that
-hold them than one read of a scope loads (`SETS_READ_MAX` again, `capped`), or more item
-rows in the person's sets of the targets the caller reads than one count loads
-(`label_scope.LABEL_ITEM_ROWS_LOADED_MAX`, `items_past_bound`).
+reads it raises `LabelSetsPastBound`: more of the person's sets than one read loads
+(`namespace_labels.SETS_READ_MAX`), more of them in the shadow of a target the caller reads
+than one item check takes (`label_scope.SHADOW_IDS_BOUND_MAX`), more label sets, every
+person's, in the shadows that hold them than one read of a scope loads (`SETS_READ_MAX`
+again, `capped`), or more item rows in the person's sets of the targets the caller reads
+than one count loads (`label_scope.LABEL_ITEM_ROWS_LOADED_MAX`, `items_past_bound`). It
+raises it again while a bound on the person's sets, on one shadow or on the item rows holds.
+A cut across several shadows is not kept: a later request reads again the cut shadow whose
+own sets did not fill the read, and every shadow after it, and may load them whole.
 
 The count serves no row: none of what its scope lets in is noted as served, so the run's
 record of the request's reads takes none of it, its item checks mark no mirrored read and
@@ -88,7 +90,8 @@ async def kept_count(org: str) -> KeptCount:
     scope, unverified = await namespace_labels.scope_apart(org, sets)
     if unverified or scope.shadows_unread or scope.items_unchecked:
         raise namespace_labels.LabelStateUnavailable(_SHORT)
-    # a cut read caches the shadow as capped, and one past it is cut again when re-read
+    # a shadow whose own sets filled a read stays capped in this process's copy; a cut
+    # shadow whose own sets did not fill the read is read again by the next request
     if not scope.capped.isdisjoint(sets):
         raise namespace_labels.LabelSetsPastBound(_PAST_SHADOWS)
     if scope.items_past_bound:
