@@ -187,9 +187,10 @@ export function canChangeOrgAdmins(whoami: WhoAmI | null, org: string): boolean 
   return !!whoami?.authenticated && whoami.org === org && hasOrgAdminClaim(whoami);
 }
 
-/** Whether `whoami` is an org admin's own token of `org`, which org.owner.set and
- *  grants.create of a platform grant require (`authz.org_reach`). It reads the minted
- *  `roles`; a scoped or delegated token never passes. */
+/** Whether `whoami` is an org admin's own token of `org`, which org.owner.set,
+ *  org.platform_grants, grants.create of a platform grant and an org admin's org.delete
+ *  require (`authz.org_reach`). It reads the minted `roles`; a scoped or delegated token
+ *  never passes. */
 export function holdsOrgAdmin(whoami: WhoAmI | null, org: string): boolean {
   if (!whoami?.authenticated || whoami.org !== org || whoami.delegated || whoami.ns_roles) return false;
   return (whoami.roles ?? []).some((r) => r.toLowerCase() === "org_admin");

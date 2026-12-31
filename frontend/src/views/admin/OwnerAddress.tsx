@@ -1,9 +1,9 @@
 /**
  * Users › Operator access › Owner address: the email the org's owner claim was made for,
  * which org.create named or a self-service sign-up verified. After that only the org's own
- * admins change it, each on their own sign-in: org.owner.set refuses a token of another org
- * and a platform admin's token of this one, which other pages count as an org admin's, so
- * the panel shows such a token the address without the change.
+ * admins change it, each on their own sign-in: org.owner.set refuses every token but an org
+ * admin's own of the org (`authz.org_reach`), such as a token of another org, a scoped or a
+ * delegated one. The panel shows such a token the address without the change.
  */
 import { useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";

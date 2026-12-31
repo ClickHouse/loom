@@ -71,7 +71,7 @@ const USERS_DESCRIPTIONS: Record<UsersTab, string> = {
     "See the stored credentials you answer for, within the namespaces you can read: each one's owner, holder, verified scope, age and uses.",
   bots: "See each registered bot's namespaces and roles, flags, quota, use, identity mappings and delegations, within the namespaces you can read; a platform admin sees every role a bot is registered with.",
   operators:
-    "See and change the organization's owner address, see, give and end the grants that let an operator of this Loom deployment read or write a namespace of the organization, and delete the organization.",
+    "See the organization's owner address. An org admin signed in on their own token also sees, gives and ends the grants that let an operator of this Loom deployment read or write a namespace of the organization, changes the address and deletes the organization.",
 };
 
 /**
@@ -289,8 +289,8 @@ export function Users() {
           {whoami?.org === identity.org ? (
             <div className="space-y-6">
               <OwnerAddress org={identity.org} whoami={whoami} />
-              <OperatorAccess org={identity.org} />
-              <DeleteOrg org={identity.org} />
+              <OperatorAccess org={identity.org} whoami={whoami} />
+              <DeleteOrg org={identity.org} whoami={whoami} />
             </div>
           ) : (
             <p className="text-sm text-text-muted">

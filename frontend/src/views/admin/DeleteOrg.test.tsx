@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { WhoAmI } from "../../api";
 import type { OrgDeleted } from "../../api/orgs";
 import { ApiError } from "../../lib/errors";
 import { axeViolations } from "../../test/axe";
@@ -9,6 +10,7 @@ import { DeleteOrg } from "./DeleteOrg";
 const api = vi.hoisted(() => ({ deleteOrg: vi.fn() }));
 vi.mock("../../api/orgs", async (orig) => ({ ...(await orig<typeof import("../../api/orgs")>()), ...api }));
 
+const orgAdmin: WhoAmI = { authenticated: true, subject: "ann@x.com", org: "acme", roles: ["org_admin"] };
 const RECEIPT = "receipt-secret-0123456789";
 const AFTER = "2026-02-01T00:00:00+00:00";
 const answer = (over: Partial<OrgDeleted> = {}): OrgDeleted => ({
@@ -45,7 +47,7 @@ const ask = async () => {
 describe("DeleteOrg", () => {
   it("schedules the org's deletion once its name is typed, with no start at once, and shows the receipt once", async () => {
     api.deleteOrg.mockResolvedValue(answer());
-    const { container } = render(<DeleteOrg org="acme" />);
+    const { container } = render(<DeleteOrg org="acme" whoami={orgAdmin} />);
     expect(await axeViolations(container)).toEqual([]);
     const dialog = await ask();
     expect(within(dialog).queryByRole("checkbox")).toBeNull();
@@ -67,7 +69,7 @@ describe("DeleteOrg", () => {
 
   it("shows no receipt dialog for an answer that carries no receipt", async () => {
     api.deleteOrg.mockResolvedValue(answer({ receipt: "" }));
-    render(<DeleteOrg org="acme" />);
+    render(<DeleteOrg org="acme" whoami={orgAdmin} />);
     const dialog = await ask();
     fireEvent.change(within(dialog).getByLabelText("Type acme to confirm"), { target: { value: "acme" } });
     fireEvent.click(within(dialog).getByRole("button", { name: "Delete org" }));
@@ -79,11 +81,23 @@ describe("DeleteOrg", () => {
     api.deleteOrg.mockRejectedValue(
       new ApiError({ status: 403, code: "AUTH_INSUFFICIENT", message: "deleting org 'acme' needs a platform admin" }),
     );
-    render(<DeleteOrg org="acme" />);
+    render(<DeleteOrg org="acme" whoami={orgAdmin} />);
     const dialog = await ask();
     fireEvent.change(within(dialog).getByLabelText("Type acme to confirm"), { target: { value: "acme" } });
     fireEvent.click(within(dialog).getByRole("button", { name: "Delete org" }));
     expect(await within(dialog).findByRole("alert")).toBeInTheDocument();
     expect(screen.getByRole("dialog", { name: "Delete acme" })).toBeInTheDocument();
+  });
+
+  it.each([
+    ["a delegated org admin token", { ...orgAdmin, delegated: true }],
+    ["a scoped org admin token", { ...orgAdmin, ns_roles: { team: "admin" } }],
+    ["an auth-off server's user", { authenticated: false }],
+  ])("offers %s no deletion", (_, whoami: WhoAmI) => {
+    render(<DeleteOrg org="acme" whoami={whoami} />);
+    expect(
+      screen.getByText("Only an org admin of acme, signed in on their own token, deletes it here."),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Delete org…" })).toBeNull();
   });
 });

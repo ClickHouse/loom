@@ -10,8 +10,10 @@ import { Button } from "@clickhouse/click-ui/Button";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import { TextField } from "@clickhouse/click-ui/TextField";
+import type { WhoAmI } from "../../api";
 import { deleteOrg, type OrgDeleted } from "../../api/orgs";
 import { humanizeError } from "../../lib/errorWords";
+import { holdsOrgAdmin } from "../../lib/namespaceUpdate";
 import { CopyButton } from "../../components/CopyButton";
 import { ListTime } from "../../components/ui/ListTime";
 import { Modal, ModalFooter } from "../../components/ui/Modal";
@@ -170,8 +172,10 @@ export function ReceiptDialog({ org, onClose }: { org: OrgDeleted; onClose: () =
 }
 
 /** Users › Operator access › Delete org: an org admin's deletion of its own org, which
- *  always takes the grace. Its own token is refused once the org is suspended. */
-export function DeleteOrg({ org }: { org: string }) {
+ *  always takes the grace. org.delete takes an org admin's deletion only on its own token
+ *  (`holdsOrgAdmin`), so the button shows for that token alone; that token is refused once
+ *  the org is suspended. */
+export function DeleteOrg({ org, whoami }: { org: string; whoami: WhoAmI | null }) {
   const [asking, setAsking] = useState(false);
   const [deleted, setDeleted] = useState<OrgDeleted | null>(null);
   return (
@@ -191,12 +195,16 @@ export function DeleteOrg({ org }: { org: string }) {
             `${org} is being deleted.`
           )}
         </p>
-      ) : (
+      ) : holdsOrgAdmin(whoami, org) ? (
         <div className="mt-3">
           <Button type="danger" htmlType="button" onClick={() => setAsking(true)}>
             Delete org…
           </Button>
         </div>
+      ) : (
+        <p className="mt-3 text-sm text-text-muted">
+          Only an org admin of {org}, signed in on their own token, deletes it here.
+        </p>
       )}
       {asking && (
         <DeleteOrgDialog

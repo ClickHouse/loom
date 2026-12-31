@@ -58,8 +58,8 @@ import type { HeldRole, NamespaceRole } from "./namespaceRole";
  *
  * Each claim check reads the roles the server counts (`wieldedRoles`), not the roles as
  * minted: a `platform_admin` the token does not wield (a scoped or delegated token, or
- * one from a third-party client's sign-in) counts as `writer`, so it opens no surface
- * above that.
+ * one from a third-party client's sign-in) counts as nothing, so it opens no surface; a
+ * sign-in carries the person's member role beside it.
  *
  * `LOOM_AUTH_REQUIRED=false` (whoami says `authenticated: false` for the
  * server's single user, `authOffWhoami`) means the operator is the user: admin.
