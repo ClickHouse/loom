@@ -29904,6 +29904,22 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_erasure_repo.py` and `tests/unit/test_erasure_step_order.py` check
       N's side; the mixed-version gate does not check this rule.
 
+1146. **`namespace.audit` holds the request's store figures back under a scope whose
+      condition reads a label column, and under the plain filter where the org may hold a
+      labelled row** (no migration, no setting, no stored form, no wire field;
+      `namespace_audit.new_audit` calls `request_work.withhold_store_parts_under`). N holds
+      back the statement count, rows and bytes read of a request that runs the audit's
+      checks under such a scope: `namespace.audit`, `namespace.tune`, `knowledge.inspect`
+      and a context pack that computes its namespace health. Its `Server-Timing` carries no
+      `ch` or `pg` part and its ledger row no `out_ch_*`, `out_pg_statements`,
+      `out_pg_elapsed_ms` or `out_pg_wait_ms`. N-1 counts them, so while both builds serve,
+      the figures N-1 reports for such a request still grow with rows the condition leaves
+      out, such as another writer's versions under a set the caller reads on its own rows
+      alone, or rows of a derived shadow that sorts beside the namespace in a granule its
+      reads take. Both builds answer the same body and write the same rows. A rollback
+      needs no step. `tests/unit/test_namespace_audit.py` checks N's side; the
+      mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

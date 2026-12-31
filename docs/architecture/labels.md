@@ -1137,6 +1137,19 @@ there of a neighbouring namespace (`team-eu` beside `team`), which the caller ma
 In an org that may hold a labelled row the org check holds the read's figures back anyway;
 in an org that holds none, nothing holds them back for those rows.
 
+`namespace.audit` reads the namespace and its derived shadow under the request's scope. Its
+reads of `loom.memory`, `loom.memory_versions` and `loom.memory_embeddings` prune by the
+names alone and apply the condition after the merge, so the rows and bytes they read grow
+with rows the condition leaves out, such as another writer's versions under a set the
+caller reads on its own rows alone. Its counts cover only the rows the condition admits:
+under such a set, `version_churn` counts the versions the caller wrote, each judged by the
+writer it names. The report decides by the rule of the reads at keys
+(`request_work.withhold_store_parts_under`) before its first read, so the answer carries no
+`ch` or `pg` part in `Server-Timing`, and its ledger row no statement figures, whenever the
+condition reads a label column or the org may hold a labelled row. The reports that run its
+checks (`namespace.tune`, `knowledge.inspect`, a context pack's namespace health) hold the
+figures back the same way.
+
 The org-wide read of an id's holders takes every namespace's heads of the id, a kept
 version's and those of a namespace the caller cannot reach too: `reads.live_heads` with no
 namespace, which `id_namespace.namespace_for_id` and `namespaces_for_ids` resolve an op
