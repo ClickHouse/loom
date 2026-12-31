@@ -1979,22 +1979,21 @@ async def _records_by_ids(
     namespace: str,
     record_ids: list[str],
     *,
-    history: bool = False,
     schema_name: str = "",
     memory_keys: Sequence[str] = (),
-    shared: bool = False,
 ) -> list[MemoryRecordRow]:
+    """The active records of `record_ids` the request reads: their Postgres heads under
+    that authority (`_heads_by_ids`), else their rows in ClickHouse (`_record_rows`)."""
     if not record_ids:
         return []
-    if pg.enabled() and not history:
+    if pg.enabled():
         return await _heads_by_ids(org, namespace, record_ids, schema_name)
     rows, states = await _record_rows(
         org,
         namespace,
         record_ids,
-        history=history,
+        history=False,
         memory_keys=memory_keys,
-        shared=shared,
         schema_name=schema_name,
     )
     return [_record_out(row, states) for row in rows]
@@ -2241,14 +2240,13 @@ async def _served_page(
 async def handle_memory_record_history(
     input: MemoryRecordHistoryInput,
 ) -> MemoryRecordHistoryOutput:
-    """The versions of the record the request reads, newest first. The erasure fence of the
-    erasures unfinished at the request's start, or finished since (`past_time._fence`), is
-    read after the statements, so one that started while they ran is seen, and a record
-    whose writer it holds (`past_time.Fence.drops_writer`) answers as one never written,
-    with no version served or counted, as memory.history serves no version of a key the
-    fence drops: a record of a user a user erasure names, and under an erasure of a
-    person's words whose decisions reach the namespace one the decision extractor wrote.
-    A ledger that fails fails the request."""
+    """The versions of the record the request reads, newest first. The erasure fence is
+    read after the statements (`past_time._fence`), so an erasure that started while they
+    ran is seen. A record whose writer the fence holds answers as one never written, with
+    no version served or counted, as memory.history drops a fenced key. That covers the
+    erased user's records, the decision extractor's under a speaker erasure whose
+    decisions reach the namespace, and every record under an erasure of the namespace
+    (`past_time.Fence.drops_writer`). A ledger that fails fails the request."""
     started_s = int(time.time())
     ids = [input.record_id]
     if not reach.narrowed():

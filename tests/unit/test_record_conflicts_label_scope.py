@@ -490,9 +490,11 @@ async def test_the_history_of_a_record_an_erasure_fences_serves_no_version(
     and while a speaker erasure over the namespace is unfinished none of a record the
     decision extractor wrote, as memory.history serves no version of a key the fence
     drops. The history of another writer's record is served, and so is that of a record
-    written under the extractor's agent for a user or a session. Fails when the history
-    reads no erasure ledger, and serves the versions an erasure is deleting, those that
-    quote the person among them."""
+    written under the extractor's agent for a user or a session. The ledger is read after
+    every statement of the read. Fails when the history reads no erasure ledger, and
+    serves the versions an erasure is deleting, those that quote the person among them,
+    or reads it before a statement, which misses an erasure that starts while that one
+    runs."""
     fenced = {
         "later record": (FENCE, [True, False]),
         EXTRACTED: (SPEAKER, [False, False]),
@@ -505,6 +507,7 @@ async def test_the_history_of_a_record_an_erasure_fences_serves_no_version(
         assert [await _history_serves(r) for r in records] == [True, True], hidden
         store.fences = [fence]
         assert [await _history_serves(r) for r in records] == served, hidden
+        assert store.fence_reads[-1] == len(store.sent), hidden
 
 
 async def test_the_fence_is_read_after_the_statement_that_it_then_sends_again(

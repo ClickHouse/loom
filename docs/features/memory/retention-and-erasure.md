@@ -2150,8 +2150,8 @@ or in `memory.changes`, no record of the extractor's under `memory.record.query`
 `known_as_of` or `as_of`, and no version of one in `memory.record.history`.
 `memory.record.conflicts` serves and counts no conflict that quotes a record the extractor
 wrote. Every other writer's rows are served
-([past-time reads](past-time-reads.md#what-a-past-time-read-never-returns)). Where a
-past-time read of memory or of records reports that the history starts (`retained_from`,
+([past-time reads](past-time-reads.md#what-a-past-time-read-never-returns)). The history
+start a past-time read of memory or of records reports (`retained_from`,
 `before_retained_history`) still counts the extractor's versions.
 
 Build the request from the preview, never by hand: the SDK's

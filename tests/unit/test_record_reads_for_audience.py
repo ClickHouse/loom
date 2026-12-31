@@ -281,11 +281,12 @@ async def test_a_history_serves_no_version_the_audience_cannot_read_and_counts_i
 async def test_the_history_of_a_fenced_record_answers_as_one_never_written(
     ch: clickhouse_local.KeptCH, held: dict[str, str], scoped: Any, fence: past_time.Fence
 ) -> None:
-    """Under a scope that withholds set 7 from the audience, a fence that holds the
-    record's writer, or the whole namespace, leaves the history of `b`, withheld and
-    counted with no fence, and of alice's record, partly searched with no fence, as that
-    of a record never written: no version served or counted, and complete. Fails when the
-    history reads no erasure ledger, or drops the versions and counts them."""
+    """Under a scope that withholds set 7 from the audience, a fence that holds alice
+    leaves the history of her record, partly searched with no fence, as that of a record
+    never written: no version served or counted, and complete. `b`, withheld and counted
+    with no fence, is still counted under it, and answers so too under a fence over the
+    whole namespace. Fails when the history reads no erasure ledger, drops the versions
+    and counts them, or counts no version under any fence."""
 
     async def history(record_id: str) -> Any:
         ask = MemoryRecordHistoryInput(org=ORG, namespace=NS, record_id=record_id)
@@ -300,3 +301,5 @@ async def test_the_history_of_a_fenced_record_answers_as_one_never_written(
     assert await history(alices) == never
     if fence.whole:
         assert await history(held["b"]) == never
+    else:
+        assert (await history(held["b"])).coverage.withheld == {"label": 1}
