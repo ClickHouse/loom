@@ -367,7 +367,9 @@ def clear() -> None:
 
 
 @contextmanager
-def bound(scope: PerItemScope, *, carries: bool = True) -> Iterator[None]:
+def bound(
+    scope: PerItemScope, *, carries: bool = True, limits_apart: bool = False
+) -> Iterator[None]:
     """Bind `scope` inside the block only. What the block counted or left out, the limits it
     named and a count of it that failed carry to the binding around it, as that binding
     counts: a read a request makes under a scope of its own (a profile's sections, a
@@ -376,12 +378,19 @@ def bound(scope: PerItemScope, *, carries: bool = True) -> Iterator[None]:
     block reads the collection limits the binding around it read, and keeps what it reads
     there, so a request reads each once, and answers the entry where that binding does
     (`answers_entry`); with none around it, as for the MCP primer's profile, the block
-    answers it."""
+    answers it. With `limits_apart`, it keeps what it reads in a copy of those reads, for
+    a block whose reads rows the caller may not read decide: no later read of the request
+    awaits a read of the limits the block started, which counts in nothing the request
+    sends, in place of the statement it would send."""
     outer = _bound.get()
     held = (
         _Bound(scope)
         if outer is None
-        else _Bound(scope, limits=outer.limits, answers=outer.answers)
+        else _Bound(
+            scope,
+            limits=dict(outer.limits) if limits_apart else outer.limits,
+            answers=outer.answers,
+        )
     )
     token = _bound.set(held)
     try:

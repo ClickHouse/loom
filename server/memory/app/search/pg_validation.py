@@ -22,17 +22,18 @@ from __future__ import annotations
 import asyncio
 import enum
 import time
-from collections.abc import AsyncIterator, Callable, Iterator, Sequence
-from contextlib import asynccontextmanager, contextmanager, nullcontext
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from contextlib import asynccontextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import replace
-from typing import TYPE_CHECKING, Any, Final, overload
+from typing import TYPE_CHECKING, Any, overload
 
-from server.auth import context, reach
+from server.auth import fail_closed, namespace_labels
 from server.core import label_scope, naming, per_item_scope, pg, request_work, unconfirmed
 from server.core.ch import op_named, sequential_reads
 from server.core.diagnostics import private_work
 from server.core.hashing import hash_text
+from server.knowledge.app import coverage_tally
 from server.memory.app.pg_admission import (
     ProjectionBehindError,
     wait_confirmed,
@@ -684,16 +685,16 @@ async def stale_flags(org: str, namespace: str, hits: list[Any]) -> list[Verdict
     )
     # Cut each writer's heads once, as far as the furthest chunk the page shows, so a chunk
     # written before the chunk cap was lowered still matches.
-    reach: dict[tuple[str, str, str, str], int] = {}
+    furthest: dict[tuple[str, str, str, str], int] = {}
     for i, key in chunked.items():
         _, _, index, _ = hits[i]._row_chunk
-        reach[key] = max(reach.get(key, 0), index + 1)
+        furthest[key] = max(furthest.get(key, 0), index + 1)
     cut: dict[tuple[str, str, str, str], set[tuple[int, str]]] = {
         key: {
             identity
             for value, memory_type in versions
             for identity in set_chunk_identities(
-                value, memory_type, key[3], at_least=reach.get(key, 0)
+                value, memory_type, key[3], at_least=furthest.get(key, 0)
             )
         }
         for key, versions in heads.items()
@@ -776,44 +777,42 @@ def _held(refilled: _Refilled) -> int:
     return len(kept) + len(added)
 
 
-# The name under which validation's private reads of a request keep its memos apart
-# (`_apart_from_request`): none of them counts, so they share one set of copies.
-_APART: Final = "search.validation"
-
-
-@contextmanager
-def _apart_from_request() -> Iterator[None]:
-    """Inside the block, a read leaves nothing on the request: for validation's read of
-    the rest of the remainder, which runs only where a hidden hit's place sends a page on.
-    It runs as private work: no count or `Server-Timing` part counts it; only the search's
+async def _read_apart[T](read: Callable[[], Awaitable[T]]) -> T:
+    """`read()`, run so that it leaves nothing on the request: for validation's read of the
+    rest of the remainder, which runs only where a hidden hit's place sends a page on. It
+    runs as private work: no count or `Server-Timing` part counts it; only the search's
     time grows by it. The rows it fills a page with are ones the legs' scopes admitted and
-    noted, so the label scopes it builds note nothing: no row served
-    (`request_work.uncollected`), no check a repeat must pass
-    (`request_work.handler_checks_unnoted`), no platform grant
-    (`request_work.platform_access_held`), no read of a mirror
+    noted, so the label scopes it builds note nothing: no row served, no check a repeat
+    must pass and no namespace the audience cut (`namespace_labels.apart_from_request`), no
+    platform grant (`request_work.platform_access_held`), no read of a mirror
     (`request_work.mirror_marks_unnoted`), no degradation (`degradations.scoped`), nothing
-    on the audience cut's reach (`reach.noted_apart`) and nothing on the answer's per-item
-    entry (a per-item binding that neither counts nor carries). It reads and fills copies
-    of the request's memos and of those bound to its principal (`request_work.memos_apart`,
-    `context.request_memos_apart`): a scope it builds starts from the gate checks and item
-    loads the request judged, so it judges as the request did, within the request's bound,
-    and no later read of the request takes a scope it built in place of the statements it
-    would send."""
-    unnoted = replace(per_item_scope.current(), counts=False)
-    with (
-        private_work(logs_after=True),
-        op_named(),
-        request_work.uncollected(),
-        request_work.handler_checks_unnoted(),
-        request_work.platform_access_held(),
-        request_work.mirror_marks_unnoted(),
-        degradations.scoped(),
-        per_item_scope.bound(unnoted, carries=False),
-        reach.noted_apart(reads_apart=True),
-        request_work.memos_apart(_APART),
-        context.request_memos_apart(_APART),
-    ):
-        yield
+    on the search's count of what its audience withheld, which a tally of its own takes
+    (`coverage_tally.collect`), and nothing on the answer's per-item entry (a per-item
+    binding that neither counts nor carries); a check it could not verify is heard by no
+    check around it (`fail_closed.noting_unverified`). It reads and fills copies of the
+    request's memos and of those bound to its principal, taken for it alone when it
+    starts: a scope it builds starts from the gate checks and item loads the request
+    judged, so it judges as the request did, within the request's item bound, and no later
+    read of the request, another pass's private read included, takes a scope it built, a
+    memo it filled or a read of the limits it started in place of the statements it would
+    send. It runs in a task of its own, so what it sets in its context, such as a failed
+    read's flag (`fail_closed.note_unreadable`), stays there."""
+
+    async def isolated() -> T:
+        unnoted = replace(per_item_scope.current(), counts=False)
+        with (
+            namespace_labels.apart_from_request(seeded=True, logs_after=True),
+            op_named(),
+            request_work.platform_access_held(),
+            request_work.mirror_marks_unnoted(),
+            degradations.scoped(),
+            per_item_scope.bound(unnoted, carries=False, limits_apart=True),
+            coverage_tally.collect(),
+        ):
+            found, _ = await fail_closed.noting_unverified(read(), apart=True)
+            return found
+
+    return await asyncio.ensure_future(isolated())
 
 
 async def _filled_apart(
@@ -830,10 +829,9 @@ async def _filled_apart(
 ) -> _Refilled:
     """`filled` with up to `places` hits on its page, chosen from the whole remainder past
     the `checked` part too, for a page whose hidden hits alone leave it short or send it on
-    to the rest. That read leaves nothing on the request (`_apart_from_request`). A hit it
-    drops is not served and stays in the remainder, as one no read judged."""
-    with _apart_from_request():
-        more = await stale_flags(org, namespace, ctx.page_tail[checked:])
+    to the rest. That read leaves nothing on the request (`_read_apart`). A hit it drops is
+    not served and stays in the remainder, as one no read judged."""
+    more = await _read_apart(lambda: stale_flags(org, namespace, ctx.page_tail[checked:]))
     gone_hits, kept, rest, _ = filled
     _, _, _, added = _refill(ctx, page, ctx.page_tail, [*verdicts, *more], named=named)
     return gone_hits, kept, rest, added[: places - len(kept)]

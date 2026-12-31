@@ -2139,14 +2139,17 @@ ClickHouse retrieves and ranks; Postgres says what is current
   reads the rest of the remainder, what it counts in `stale_dropped` and which names it
   reports rejected or replacing are decided as if those hits were served. Where only their
   places send a page on, or leave it shorter than it is if they were served, the check
-  reads the rest as private work: no count or `Server-Timing` part counts it; only the
-  search's time grows by it. Its label scopes start from copies of the gate checks and
-  item loads the request judged, within the request's bound, and note nothing on the
-  request: no row served, no check a repeat must pass, no platform grant, no read of a
-  mirror, no degradation and nothing on the per-item entry. A hit that read drops is not
-  served and stays in the remainder, uncounted ([waiting for
-  publication](labels.md#waiting-for-publication)). An ordinary replacement does not
-  repeat the assembler's per-key, session and token limits. If a match by name goes
+  reads the rest as private work, in a task of its own: no count or `Server-Timing` part
+  counts it; only the search's time grows by it. Its label scopes start from copies of
+  the gate checks and item loads the request judged, taken for that read alone, within
+  the request's bound, and note nothing on the request: no row served, no check a repeat
+  must pass, no platform grant, no read of a mirror, no degradation, no namespace the
+  audience cut, nothing on the search's count of what the audience withheld, nothing on
+  the per-item entry and no check that could not verify. It keeps its reads of the
+  collection limits apart too, so no later read of the request awaits one in place of its
+  own statement. A hit that read drops is not served and stays in the remainder,
+  uncounted ([waiting for publication](labels.md#waiting-for-publication)). An ordinary
+  replacement does not repeat the assembler's per-key, session and token limits. If a match by name goes
   stale, the replacements skip repeated excerpts, count the rows already kept toward the
   speaker quota and the session and summary limits, and respect the chunk share. If too
   few current hits remain, or the speaker quota or chunk share calls for the full pool,

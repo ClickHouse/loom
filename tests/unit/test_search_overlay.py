@@ -1225,15 +1225,24 @@ async def test_the_private_read_judges_as_the_request_did_and_notes_nothing(
     plan whose read fails does: it marks the request a mirrored read, notes it degraded
     and leaves its per-item entry with no count. "unjudged": only the private read's scope
     reads the set, as a scope over targets no read of the request built does, and its
-    check fails or admits the reader. Fails when the private read loads or checks again
-    what the request judged, or when the run's record of what the scopes let in, the
-    checks a repeat of the call must pass, the per-item entry, the request's marks or its
-    degradations differ from the world without the newer revision of "k"."""
-    from server.auth import authz, context
+    check fails or admits the reader. The request runs under a narrowed audience, with an
+    open tally of what it withheld, and a clamp, so each check reads the limits of the
+    set's collection, as the installed check does; a later read of the request reads them
+    too. The private read's build of the scope finds rows the audience withheld for their
+    label and rows it cut that no read counts, and notes a namespace the audience cut, a
+    grant read that failed and a check it could not verify. Fails when the private read
+    loads or checks again what the request judged, or when the run's record of what the
+    scopes let in, the checks a repeat of the call must pass, the per-item entry, the
+    request's marks, its degradations, the tally, the namespaces the audience cut, the
+    failed-read flag, what a check the request runs inside hears, or the limits statements
+    the request sends differ from the world without the newer revision of "k"."""
+    from server.auth import authz, context, fail_closed, reach
     from server.auth.jwt import AuthInfo
     from server.core import naming, per_item_scope
     from server.core.label_scope import ItemRef, ItemsChecked
-    from server.core.per_item_scope import Items, PerItemScope, Rows
+    from server.core.per_item_scope import RECALL_LIMIT, Items, PerItemScope, Rows
+    from server.identity.store import namespaces as namespaces_repo
+    from server.knowledge.app import coverage_tally, source_access
     from server.operations.base import Role
 
     shadow = naming.shadow_of("n")
@@ -1241,6 +1250,8 @@ async def test_the_private_read_judges_as_the_request_did_and_notes_nothing(
     items = [ItemRef("acl-" + "a" * 24, f"https://docs.example.com/{n}") for n in "ab"]
     loads: list[list[int]] = []
     checks: list[list[ItemRef]] = []
+    # The limits statements a world sends outside private work.
+    limits_sent: list[list[str]] = []
     # The check from which each fails, 0 for none.
     fails_from = {"judged": 2, "unjudged_fails": 1, "unjudged_admits": 0}[case]
 
@@ -1248,8 +1259,15 @@ async def test_the_private_read_judges_as_the_request_did_and_notes_nothing(
         loads.append(list(ids))
         return [(i, item.mirror, item.source_uri) for i in ids for item in items]
 
+    async def per_item_limits(org: str, collections: Any, **_: Any) -> dict[str, Any]:
+        if not diagnostics.codes_only():
+            limits_sent.append(list(collections))
+        return {}
+
     async def check(org: str, asked: Any) -> ItemsChecked:
         checks.append(list(asked))
+        # The limits of the items' collection bound what the clamp lets the request serve.
+        await source_access.refused_collections(org, ["m"])
         if fails_from and len(checks) >= fails_from:
             degradations.partial("knowledge", "mirror_unread")
             request_work.mark_mirrored()
@@ -1274,33 +1292,55 @@ async def test_the_private_read_judges_as_the_request_did_and_notes_nothing(
         # The set is let in where its items' check admitted the reader.
         read = await namespace_labels._readable_item_sets(org, [carried], with_items=False)
         admitted = (carried.label_set_id,) if carried.item_set_id in read.read else ()
-        return replace(scope, shadows={shadow: admitted})
+        if not diagnostics.codes_only():
+            return replace(scope, shadows={shadow: admitted})
+        # The private read's build finds rows the audience withheld for their label and rows
+        # it cut that no read counts, cuts a namespace, fails to read a grant and could not
+        # verify a check, as a build that reads a set the legs' build did not can.
+        reach.note_withheld("m")
+        fail_closed.note_unreadable()
+        fail_closed.note_answered_unverified()
+        return replace(scope, shadows={shadow: admitted}, withhold={shadow: (31,)}, uncounted=True)
 
     reader = AuthInfo(
         subject="ana", org="o", namespaces=("n",), roles=(Role.VIEWER,), is_service_account=False
     )
     ranking = ["k", "x", "y", "z", "w"]
 
+    narrowed = reach.Reach(org="o", person="ana", audience=reach.Audience("group", "eng"))
+    clamped = PerItemScope(
+        Items.ADMITTED, Rows.ADMITTED, counts=True, clamp=frozenset({RECALL_LIMIT})
+    )
+
     async def answered(search: _Search) -> tuple[Any, ...]:
         loads.clear()
         checks.clear()
+        limits_sent.clear()
         monkeypatch.setattr(label_scope, "scope", _LABEL_SCOPE)
         with request_work.http_owner({}):
             bag = request_work.begin()
             degradations.begin()
+            fail_closed.reset()
             context.set_current_auth(reader)
+            # As the op endpoint binds a request's scope, with its own reads of the limits.
+            per_item_scope.bind(clamped)
             try:
                 with (
-                    per_item_scope.bound(PerItemScope(Items.ADMITTED, Rows.ADMITTED, counts=True)),
+                    reach.bound(narrowed),
+                    coverage_tally.collect() as tally,
                     per_item_scope.counting_rows(),
                     request_work.handler_checks_noted(),
                     request_work.collect_served() as served,
                 ):
                     # The legs' scope of "n".
                     await label_scope.scope("o", ["n"])
-                    page = await _validated(
-                        search, ranking[:2], ranking[2:], named=True, per_speaker_quota=1
+                    page, heard = await fail_closed.noting_unverified(
+                        _validated(
+                            search, ranking[:2], ranking[2:], named=True, per_speaker_quota=1
+                        )
                     )
+                    # A later read of the request reads the limits of the set's collection.
+                    await source_access.refused_collections("o", ["m"])
                     entry = per_item_scope.applied_entry()
                     uncounted = per_item_scope.uncounted()
                     noted = (
@@ -1308,10 +1348,26 @@ async def test_the_private_read_judges_as_the_request_did_and_notes_nothing(
                         request_work.handler_checks(),
                         request_work.take_platform_access(),
                     )
+                    audience = (
+                        tally.audience_uncounted,
+                        tally.labels_taken,
+                        reach.withheld_namespaces(),
+                    )
+                    failed = (fail_closed.unreadable(), heard)
             finally:
                 context.set_current_auth(None)
         marks = (bag.mirror_marked, bag.answered_unverified, degradations.current())
-        return page[1:4], noted, entry, uncounted, marks, (len(loads), len(checks))
+        return (
+            page[1:4],
+            noted,
+            entry,
+            uncounted,
+            marks,
+            (len(loads), len(checks)),
+            audience,
+            failed,
+            limits_sent[:],
+        )
 
     monkeypatch.setattr(label_scope, "_loader", namespace_labels.request_scope)
     monkeypatch.setattr(label_scope, "_item_check", check)
@@ -1319,6 +1375,7 @@ async def test_the_private_read_judges_as_the_request_did_and_notes_nothing(
     monkeypatch.setattr(namespace_labels, "_removals", removals)
     monkeypatch.setattr(namespace_labels, "_scope", built)
     monkeypatch.setattr(namespace_labels, "_with_shadows", with_shadows)
+    monkeypatch.setattr(namespaces_repo, "per_item_limits", per_item_limits)
     quiet = _Search(monkeypatch)
     quiet.heads = {key: (1 if key == "k" else 3, False) for key in ranking}
     without = await answered(quiet)
@@ -1340,6 +1397,12 @@ async def test_the_private_read_judges_as_the_request_did_and_notes_nothing(
     )
     assert without[1:5] == (noted, None, False, (False, False, []))
     assert hidden[1:5] == without[1:5]
+    # The tally and the audience's cut, the failed-read flag and what a check around the
+    # search hears, and the limits statements sent: the request reads the limits once.
+    names = ("audience", "failed reads", "limits sent")
+    noted_apart = ((False, set(), frozenset()), (False, False), [["m"]])
+    assert dict(zip(names, without[6:], strict=True)) == dict(zip(names, noted_apart, strict=True))
+    assert dict(zip(names, hidden[6:], strict=True)) == dict(zip(names, without[6:], strict=True))
 
 
 async def test_under_clickhouse_alone_nothing_is_read(monkeypatch: pytest.MonkeyPatch) -> None:

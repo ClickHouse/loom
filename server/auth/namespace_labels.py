@@ -2363,7 +2363,7 @@ async def citing(
     writer lacks is not read, one of no items whose entries it holds is, and the items of
     one that carries them are loaded and checked. The scopes are built in memos of their own
     for the scopes, the gate checks and the item loads (`_scopes_in`) and apart from the
-    request (`_apart_from_request`): their statements, which the sets of rows the writer may
+    request (`apart_from_request`): their statements, which the sets of rows the writer may
     not read decide, count in nothing the writer is served; they note nothing as served, no
     audience cut and no check a repeat of the call must pass, since their checks decide
     which cited rows the write reads, as a label set's checks do; and they read copies of
@@ -2403,7 +2403,7 @@ async def citing(
     shadow = naming.shadow_of(namespace) if cited else ""
     scopes: dict[_ScopeKey, LabelScope] = {}
     gates = GateChecks()
-    with _apart_from_request(), _scopes_in(scopes, gates):
+    with apart_from_request(), _scopes_in(scopes, gates):
         if cited:
             # A lapsed removal the writer does not hold hides a head whatever sets a scope
             # reads: such a head is left out before a cited set is read by its id or checked.
@@ -2451,24 +2451,27 @@ def _carries_unheld(scope: LabelScope, namespace: str, row: Mapping[str, Any]) -
 
 
 @contextmanager
-def _apart_from_request() -> Iterator[None]:
+def apart_from_request(*, seeded: bool = False, logs_after: bool = False) -> Iterator[None]:
     """Inside the block, a label scope's build keeps nothing on the request that the sets
     it reads decide: its statements are private work, it notes nothing as served
     (`request_work.uncollected`), no check a repeat of the call must pass
     (`request_work.handler_checks_unnoted`) and no namespace its audience cut
-    (`reach.noted_apart`), and it reads and fills memos of its own: the request's memos
-    (`request_work.memos_apart`), those binding its principal binds
-    (`context.request_memos_apart`) and the login handles its reach reads
+    (`reach.noted_apart`), and it reads and fills memos of its own: copies of the
+    request's memos (`request_work.memos_apart`), of those binding its principal binds
+    (`context.request_memos_apart`) and of the login handles its reach reads
     (`reach.login_handle`), so no later read of the request takes an answer the block
-    read."""
+    read. With `seeded`, the block's gate checks and item loads start from copies of what
+    the request judged, so a scope it builds judges as the request did, within the item
+    bound the request spent; else they start empty. With `logs_after`, the records it
+    logs are logged once it ends (`private_work`)."""
     from server.auth import context
 
     with (
-        private_work(),
+        private_work(logs_after=logs_after),
         request_work.uncollected(),
         request_work.handler_checks_unnoted(),
         request_work.memos_apart(),
-        context.request_memos_apart(),
+        context.request_memos_apart(seeded=seeded),
         reach.noted_apart(reads_apart=True),
     ):
         yield
