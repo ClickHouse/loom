@@ -206,9 +206,10 @@ _DELETE, _READABLE_DELETE = 2, 10
 # The type of a turns column, and the column of a leg or a statement that reads none.
 _TURNS_TYPE = "Array(Tuple(UInt64, UInt64, UInt8))"
 _NO_TURNS = f"CAST([], '{_TURNS_TYPE}')"
-# Where the bounds leg reads each name's turns, for a request that reads a shadow of the
-# namespace (`scope_filled`).
-_TURNS = "/*turns*/"
+# Where the bounds leg reads each name's turns, and the first places above the bound that
+# a version of the name could take over another name's (`_first_above`), for a request
+# that reads a shadow of the namespace (`scope_filled`).
+_TURNS, _NEXT_FOUND, _NEXT_SERVED = "/*turns*/", "/*next_found*/", "/*next_served*/"
 # Whether a version of a statement that reads the namespace and its shadow is the shadow's.
 _IN_SHADOW = naming.shadow_name_sql()
 
@@ -252,15 +253,25 @@ def _flips(turns: str) -> str:
     )
 
 
+def _first_above(flag: int) -> str:
+    """The first time a version stamped above the bound counts at which the name's version
+    carries the `_TURN_FLAGS` bit `flag`, 0 for none: read from the name's whole turns
+    (`_flips`, `turns_kept`), which leave out a judged retirement a newer version of its
+    name overtook before it counts, so such a retirement is no place there."""
+    return f"arrayFirst(turn -> turn.2 > {{k:UInt64}} AND bitTest(turn.3, {flag}), turns_kept).1"
+
+
 # One row per key under each name over its whole range, with no value column, read by
 # the namespace's names: a fact of the key's whole history under that name, so a hidden
 # version there still counts as `high`; each name decides apart (`ByName`). Another
 # person's kept version is no version of the key and counts for nothing
 # (`label_scope.unkept_and`). Above the bound each version is placed at the time it
 # counts from (`_COUNTS_FROM`): `next_above` is the first such time, where the name's
-# version moves off the one at the bound; the first a read by key would take over another
-# name's version (`app.past_time._dated`) tests the whole condition on each row: one the
-# request may read that is not a delete, and of those the first of a served status.
+# version moves off the one at the bound. Where a read by key would first take over another
+# name's version (`app.past_time._dated`) is read from the name's turns, for a request that
+# reads a shadow (`_first_above`): the first place above the bound of a version the request
+# may read that is no delete, and of one of those of a served status; for any other
+# request a key is held under one name, and both are 0.
 # `first_write` is the first write of the key's earliest retained life: a key deleted and
 # written again carries a later `created_at` on its later versions. The two NULL columns
 # are the head leg's, under names of their own: a select alias shadows the column of its
@@ -277,16 +288,7 @@ _BOUNDS_SQL = (
                minIf("""
     + _COUNTS_FROM
     + """, version > {k:UInt64}) AS next_above,
-               minIf("""
-    + _COUNTS_FROM
-    + """, version > {k:UInt64} AND tombstoned_at IS NULL
-                              AND (/*label*/)) AS next_found_above,
-               minIf("""
-    + _COUNTS_FROM
-    + """, version > {k:UInt64} AND """
-    + SERVED_ROWS
-    + """
-                              AND (/*label*/)) AS next_served_above,
+               /*next_found*/ AS next_found_above, /*next_served*/ AS next_served_above,
                max(sensitivity = 'high') AS high,
                maxIf(version, startsWith(redaction_reason, {anonymized:String}))
                    AS anonymized_through,
@@ -385,7 +387,9 @@ class KeyBounds:
     anonymized_at: datetime | None = None
     # When the first version above the record bound the request may read that is not a
     # delete counts from, and the first such of a served status: where a read by key takes
-    # this name's version over another name's (`app.past_time._dated`); None when none is.
+    # this name's version over another name's (`app.past_time._dated`); None when none is,
+    # and for a request that reads no shadow, whose key is held under one name. A judged
+    # retirement a newer version of its name overtook before it counts is none of them.
     next_found_above: int | None = None
     next_served_above: int | None = None
     # The name's turns over its whole history that tell which deletes ended the key
@@ -439,7 +443,8 @@ async def scope_filled(
     version names its writer, so the reader's own rows of a set read on those rows alone
     are read. A statement that reads the heads beside the history renders them alike. The
     kept sets the request does not read are left out at `/*unkept*/`, or as a `WHERE` at
-    `/*unkept_where*/` (`label_scope.unkept_and`), and each name's turns at `/*turns*/` for a
+    `/*unkept_where*/` (`label_scope.unkept_and`), and each name's turns at `/*turns*/`, with
+    the first places read from them at `/*next_found*/` and `/*next_served*/`, for a
     request that reads a shadow of the namespace, else none (`_BOUNDS_SQL`). Its statements
     read a key's versions by the names alone and judge them after, so the read holds the
     request's store figures back by its scope (`request_work.withhold_store_parts_under`)."""
@@ -448,7 +453,11 @@ async def scope_filled(
     sql = sql.replace(_SCOPE, scope_and(scope, params))
     if _TURNS in sql:
         two = label_scope.reads_shadows(label, [namespace], table="loom.memory_versions")
-        sql = sql.replace(_TURNS, _flips(_turns("1")) if two else _NO_TURNS)
+        sql = (
+            sql.replace(_TURNS, _flips(_turns("1")) if two else _NO_TURNS)
+            .replace(_NEXT_FOUND, _first_above(0) if two else "toUInt64(0)")
+            .replace(_NEXT_SERVED, _first_above(2) if two else "toUInt64(0)")
+        )
     if _UNKEPT in sql or _UNKEPT_WHERE in sql:
         unkept = label_scope.unkept_and(label, namespace, params, table="loom.memory_versions")
         where = "\n        WHERE " + unkept.removeprefix(" AND ") if unkept else ""
@@ -1807,10 +1816,17 @@ def _changes(
     it may not read, such as another writer's own row in the shadow, adds nothing. Of
     the names kept, each bound takes the version a read by key picks there
     (`_picked_rank`): one the request may read that is not a delete, of a served status
-    first, then a delete, then the newest. The delete that makes a key `restored` is the
-    picked name's own, so a rewrite that moved the key to the other name and deleted its
-    row under the first is `revised`. A version in the window counts under any name
-    kept.
+    first, then a delete, then the newest. A version in the window counts under any name
+    kept. Under one name, a delete of it in the window makes the key `restored`. Under
+    two (a request that reads a shadow), each name's turns in the window (`_turns`) say
+    which of its deletes there ended the key: one the request may read, stamped where
+    the other name's version was not one it may read that is no delete
+    (`_key_delete`). Any such delete makes the key `restored`, under either name, and no
+    other does, so a rewrite that moved the key to the other name and deleted its row
+    under the first is `revised`, and a person's delete of their kept version that leaves
+    the shared version standing is no restore. The turns also tell when the after version
+    last began to be the one a read by key picks (`ChangedKey.took_effect`,
+    `_took_effect`), which the change is dated no earlier than.
 
     The two versions carry only what the kind is decided from, and whether the request
     may read them: the label condition is tested on each version's label columns inside

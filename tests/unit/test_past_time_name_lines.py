@@ -9,16 +9,19 @@ deletes their own kept version (in the shadow) is served the shared version (in 
 namespace) again, and a keyed write that moves a key to the other name tombstones the
 version it leaves there (`labels.supersede_other_name`, trace `superseded:label`) at a
 version above the row it wrote. At a past time after either, a read by key (`memory.get`),
-a search (`memory.search`), the change feed (`memory.changes`) and what a run was served
-(`run.reliance`) read that delete as one of its own name's versions: `since` is `deleted`
-only past a delete that ended the key, a search keeps the key, and a change is `restored`
-only after such a delete. A judged retirement takes effect at its `invalid_at`
-(`domain.past_time.counts_from`), and each read dates what it changes from then. A reader
-who reads no version under the other name reads the delete as the key's, as a read with no
-time field does (docs/architecture/labels.md, a read at a past record time).
+a list (`memory.list`), a search (`memory.search`) and the change feed (`memory.changes`)
+read that delete as one of its own name's versions: `since` is `deleted` only past a delete
+that ended the key, a search keeps the key, and a change is `restored` only after such a
+delete. A judged retirement takes effect at its `invalid_at`
+(`domain.past_time.counts_from`), and each read, and what a run was served
+(`run.reliance`), dates what it changes from then; one that a newer version of its name
+overtook before then is never its name's version. A reader who reads no version under the
+other name reads the delete as the key's, as a read with no time field does
+(docs/architecture/labels.md, a read at a past record time).
 
 A defect these fail on: a delete under one name read as the key's, a search set that groups
-a key's versions across both names, or a judged retirement placed at its stamp.
+a key's versions across both names or ranks a name whose head the reader may not read, or a
+judged retirement placed at its stamp or where it was overtaken.
 """
 
 from __future__ import annotations
@@ -38,11 +41,12 @@ from server.core.past_time import Instants, bound_time
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.app import changes, past_time
 from server.memory.app.labels import SUPERSEDED_TRACE
+from server.memory.app.past_time import ReadRule
 from server.memory.domain import refusals
 from server.memory.domain.read_receipts import MEMORY
 from server.memory.store import past_time as store
 from server.memory.store import past_time_search
-from server.memory.store.past_time import ChangeQuery, ScopeQuery
+from server.memory.store.past_time import ChangeQuery, HeadFilters, ScopeQuery
 from server.memory.store.rows import read_memory_value, version_time
 from server.tasks.app import run_as_served
 from server.tasks.domain.reliance import Served, reliance
@@ -196,6 +200,38 @@ RETIRED_KEPT_GONE = (
     _row(SHADOW, V4, "B", label=KEPT, deleted=True),
 )
 
+# The shared version stored as a duplicate under the holder's kept version, a judged
+# retirement of the kept version that counts from V4, and the holder's delete of the kept
+# version at V3, which drew its stamp before the judgment and landed after the resolver
+# read the kept version: the delete is the shadow's newest version from V3 on, and the
+# retirement, stamped below it, never is.
+RACED = (
+    _row(NS, V1, "A", status="duplicate"),
+    KEPT_LIVE,
+    _row(SHADOW, V2 + 1, "B", label=KEPT, status="superseded", invalid_s=V4 // 1_000_000_000),
+    _row(SHADOW, V3, "B", label=KEPT, deleted=True),
+)
+# The same, with the shared duplicate deleted after the retirement counts.
+RACED_GONE = (*RACED, _row(NS, V4 + HALF_HOUR, "A", deleted=True))
+# The holder's kept version and its delete, the shared version then written as a
+# duplicate, a judged retirement of the kept version that drew its stamp after both and
+# counts from V5, and the holder's delete at V4 of the retired version a read with no time
+# field then served it: the retirement never is the shadow's version.
+RACED_LATE = (
+    KEPT_LIVE,
+    _row(SHADOW, V3, "B", label=KEPT, deleted=True),
+    _row(NS, V3 + HALF_HOUR, "A", status="duplicate"),
+    _row(
+        SHADOW,
+        V3 + HALF_HOUR + 1,
+        "B",
+        label=KEPT,
+        status="superseded",
+        invalid_s=V5 // 1_000_000_000,
+    ),
+    _row(SHADOW, V4, "B", label=KEPT, deleted=True),
+)
+
 
 async def _get(ch: _Local, label: LabelScope, served_by: Any, at: int) -> Any:
     served_by(ch, label)
@@ -226,6 +262,11 @@ def _served(answer: Any) -> tuple[Any, ...]:
         # Before the tombstone landed: the moved version is current, and superseded by none.
         (MOVED, READER, V2, (V2, "current", None)),
         (MOVED, READER, V1, (V1, "changed", version_time(V2))),
+        # A retirement of the other name that counts after the bound, where a delete stamped
+        # above it counted first: by the bound, above it, and the retirement above it too.
+        (RACED, HOLDER, V3 + HALF_HOUR, (V1, "current", None)),
+        (RACED_LATE, HOLDER, V3 + HALF_HOUR + 1, (V3 + HALF_HOUR, "current", None)),
+        (RACED_LATE, HOLDER, V3 + HALF_HOUR, (V3 + HALF_HOUR, "current", None)),
     ],
     ids=[
         "own_kept_deleted",
@@ -234,6 +275,9 @@ def _served(answer: Any) -> tuple[Any, ...]:
         "moved",
         "moved_before_tombstone",
         "before_the_move",
+        "overtaken_by_the_bound",
+        "overtaken_above_the_bound",
+        "retirement_and_overtaken_above_the_bound",
     ],
 )
 async def test_a_read_by_key_serves_the_version_that_stands_under_the_other_name(
@@ -242,7 +286,9 @@ async def test_a_read_by_key_serves_the_version_that_stands_under_the_other_name
     """A read by key at a past time serves the version that stands under one name above a
     delete under the other, with `since` and `superseded_at` of its own name: what a read
     with no time field serves. Fails when the newer delete decides the key, so it answers
-    as deleted, or a delete that left the key standing reads as one since."""
+    as deleted, or a delete that left the key standing reads as one since, or when a judged
+    retirement of the other name that a newer version of its name overtook before it
+    counted supersedes the version where it counts."""
     assert _served(await _get(_store(history), label, served_by, at)) == expected
 
 
@@ -281,6 +327,79 @@ async def test_a_search_ranks_the_version_that_stands(
     assert [(*store._key_id(r), r["head_version"], r["head_sha"]) for r in rows] == [
         (*KEY_ID, version, sha * 64)
     ]
+
+
+# The reader's labelled version in the shadow over the shared version, then the shadow's
+# version written again in a set the reader does not read.
+REWRITTEN_UNREAD = (
+    SHARED,
+    _row(SHADOW, V2, "B", label=LABELLED),
+    _row(SHADOW, V4, "C", label=OTHER),
+)
+
+
+async def test_a_search_ranks_no_version_of_a_name_whose_head_the_reader_may_not_read(
+    served_by: Any,
+) -> None:
+    """The reader may not read the shadow's head today, so a read by key at V3 leaves the
+    shadow out, as a read with no time field does, and serves the shared version; the set a
+    search ranks holds the shared version too. Fails when the set picks the shadow's
+    version at the bound, whose content the read of the ranked keys does not serve, so the
+    key is lost to the search."""
+    assert _served(await _get(_store(REWRITTEN_UNREAD), READER, served_by, V3)) == (
+        V1,
+        "current",
+        None,
+    )
+    ch = served_by(_store(REWRITTEN_UNREAD), READER)
+    as_of = past_time_search.as_of_set(
+        past_time_search.SearchSet(
+            query=ScopeQuery(ORG, NS, "*", "*", "*"), served=SERVED, excluded_types=()
+        ),
+        V3 + 1,
+        scope=WHOLE_NAMESPACE,
+        label=READER,
+        since_s=0,
+        margin_s=0,
+    )
+    rows = await ch.query_all(as_of.sql, as_of.params)
+    assert [(*store._key_id(r), r["head_version"], r["head_sha"]) for r in rows] == [
+        (*KEY_ID, V1, "a" * 64)
+    ]
+
+
+async def _listed(ch: _Local, label: LabelScope, served_by: Any, at: int) -> past_time.PastPage:
+    """The page `memory.list` at `at` answers, of the keys it serves."""
+    served_by(ch, label)
+    return await past_time.read_scope(
+        ScopeQuery(ORG, NS, "*", "*", "*", head=HeadFilters(served=SERVED)),
+        _at(at),
+        after=None,
+        limit=10,
+        stated_dates_only=False,
+        rule=ReadRule(SERVED, SERVED, expiry_applies=False),
+        lists=lambda answer: answer.found,
+    )
+
+
+async def test_a_list_at_a_past_time_dates_a_key_as_a_read_by_key(served_by: Any) -> None:
+    """A list at V4 lists the shared version the holder is served again after deleting its
+    kept version, `current` since and superseded by none, as a read by key at V4 answers.
+    Fails when the list dates the shared version superseded by the kept version, which
+    counted before the bound and whose delete left the shared version standing again."""
+    page = await _listed(_store(KEPT_GONE), HOLDER, served_by, V4)
+    assert page.listed == (KEY_ID,)
+    assert _served(page.answers[KEY_ID]) == (V1, "current", None)
+
+
+async def test_a_list_at_a_past_time_cuts_a_key_as_a_read_by_key(served_by: Any) -> None:
+    """A list at the bound of `test_a_full_name_with_no_version_at_the_bound_cuts_the_key`
+    lists no version of the key and counts it as cut. Fails when the list serves the
+    shared version as if the kept name held no version."""
+    newest, kept = _full_kept_page()
+    page = await _listed(_store((SHARED, *kept)), HOLDER, served_by, newest)
+    assert page.listed == ()
+    assert "cut" in page.answers[KEY_ID].gaps, page.answers
 
 
 async def _changed(ch: _Local, since: int, until: int) -> list[tuple[Any, ...]]:
@@ -743,21 +862,6 @@ async def test_a_retirement_stamped_below_a_version_that_ranks_with_it_supersede
     )
 
 
-# The shared version stored as a duplicate under the holder's kept version, a judged
-# retirement of the kept version that counts from V4, and the holder's delete of the kept
-# version at V3, which drew its stamp before the judgment and landed after the resolver
-# read the kept version: the delete is the shadow's newest version from V3 on, and the
-# retirement, stamped below it, never is.
-RACED = (
-    _row(NS, V1, "A", status="duplicate"),
-    KEPT_LIVE,
-    _row(SHADOW, V2 + 1, "B", label=KEPT, status="superseded", invalid_s=V4 // 1_000_000_000),
-    _row(SHADOW, V3, "B", label=KEPT, deleted=True),
-)
-# The same, with the shared duplicate deleted after the retirement counts.
-RACED_GONE = (*RACED, _row(NS, V4 + HALF_HOUR, "A", deleted=True))
-
-
 @pytest.mark.parametrize(
     ("history", "since", "entry"),
     [
@@ -1048,11 +1152,9 @@ async def test_a_change_back_to_the_other_name_is_dated_by_the_version_that_ende
     assert await _changed(ch, V3, V5) == [("revised", V3, V2, bound_time(V4))]
 
 
-async def test_a_full_name_with_no_version_at_the_bound_cuts_the_key(served_by: Any) -> None:
-    """The holder's kept versions fill a key's page of versions, each a judged retirement
-    that took effect after the bound, above the shared version. The page counts none of
-    them, so which name stands depends on the kept versions below the page: the answer is
-    cut. Fails when the shared version is served as if the kept name held no version."""
+def _full_kept_page() -> tuple[int, tuple[str, ...]]:
+    """The holder's kept versions that fill a key's page of versions, each a judged
+    retirement that takes effect an hour after the newest of them, with that newest."""
     step = 1_000_000_000
     newest = V2 + (store.VERSIONS_PER_KEY - 1) * step
     later = newest // 1_000_000_000 + 3600
@@ -1060,6 +1162,15 @@ async def test_a_full_name_with_no_version_at_the_bound_cuts_the_key(served_by: 
         _row(SHADOW, V2 + i * step, "B", label=KEPT, invalid_s=later)
         for i in range(store.VERSIONS_PER_KEY)
     )
+    return newest, kept
+
+
+async def test_a_full_name_with_no_version_at_the_bound_cuts_the_key(served_by: Any) -> None:
+    """The holder's kept versions fill a key's page of versions, each a judged retirement
+    that took effect after the bound, above the shared version. The page counts none of
+    them, so which name stands depends on the kept versions below the page: the answer is
+    cut. Fails when the shared version is served as if the kept name held no version."""
+    newest, kept = _full_kept_page()
     answer = await _get(_store((SHARED, *kept)), HOLDER, served_by, newest)
     assert not answer.serves_value and "cut" in answer.gaps, answer
 
@@ -1119,8 +1230,15 @@ def _aware(at: datetime | None) -> datetime | None:
         ),
         # A judged retirement under one name, and a revision at V4.
         ((*RETIRED_ALONE, _row(NS, V4, "C")), PLAIN, ((V1, "A"), (V4, "C")), version_time(V3)),
+        # A retirement of the other name that a delete overtook, and a revision at V5+30min.
+        (
+            (*RACED_LATE, _row(NS, V5 + HALF_HOUR, "C")),
+            HOLDER,
+            ((V3 + HALF_HOUR, "A"), (V5 + HALF_HOUR, "C")),
+            version_time(V5 + HALF_HOUR),
+        ),
     ],
-    ids=["two names", "a duplicate between", "one name"],
+    ids=["two names", "a duplicate between", "one name", "an overtaken retirement between"],
 )
 async def test_a_run_revision_below_another_is_superseded_by_the_versions_between(
     history: tuple[str, ...],
@@ -1132,8 +1250,9 @@ async def test_a_run_revision_below_another_is_superseded_by_the_versions_betwee
     """A run served the key at two versions, so its versions are read up to the higher
     one: the lower one's revision is superseded when a read by key of that version says.
     Fails when the bounds read at the higher version alone date it, which find no change
-    above that version, or when a judged retirement between dates it by its stamp rather
-    than from when it took effect."""
+    above that version, when a judged retirement between dates it by its stamp rather
+    than from when it took effect, or when a retirement of the other name that a newer
+    version of its name overtook before it took effect dates it then."""
     lower = seen[0][0]
     by_key = _served(await _get_version(_store(history), label, served_by, lower))
     assert by_key[2] == superseded

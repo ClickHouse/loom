@@ -94,6 +94,7 @@ from server.memory.domain.past_time import (
     counts_from,
     decide,
     key_delete,
+    overtaken,
     takes_over,
 )
 from server.memory.domain.temporal_sql import LIVE_STATUSES, SERVED_STATUSES
@@ -608,12 +609,16 @@ def _dated(
     or one of an unserved status above a served one does not end it, nor does any
     version of a name the check does not serve, which a read by key leaves out, nor one
     that counted by the bound, which a read at the bound has already passed over. Each
-    version is placed at the time it counts from (`counts_from`)."""
+    version is placed at the time it counts from (`counts_from`), and a judged retirement
+    that a newer version of its name overtook before it counted (`overtaken`) is never its
+    name's version, so it ends nothing: the versions read hold every version of the name
+    between it and the bound, and `KeyBounds.next_above` the first place of one above the
+    bound. An answer with a version and a `since` has a head today, so `today` is set."""
     row = answer.row
     if row is None or answer.since is None:
         return answer
     ended = _ended(bounds, heads)
-    held = bounds.get(row.namespace if today is None else today[0])
+    held = None if today is None else bounds.get(today[0])
     since: Since = answer.since
     if ended is not None and ended > row.version:
         since = "deleted"
@@ -624,12 +629,17 @@ def _dated(
     ends = [] if answer.superseded_at is None else [answer.superseded_at]
     for name in sorted(set(serving) - {row.namespace}):
         of_name = bounds.get(name)
+        # Its versions read, and the first place of one stamped above the bound.
+        others = [(r.version, counts_from(r)) for r in rows if r.namespace == name]
+        if of_name is not None and of_name.next_above is not None:
+            others.append((record_ns + 1, of_name.next_above))
         above = [
             at
             for r in rows
             if r.namespace == name
             and r.version > row.version
             and (at := counts_from(r)) > record_ns
+            and not overtaken(r.version, at, others)
             and _takes_over(row, r, label)
         ]
         later = None

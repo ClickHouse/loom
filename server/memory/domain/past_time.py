@@ -159,6 +159,15 @@ def counts_from(row: HeldVersion) -> int:
     return max(row.version, _second_ns(row.invalid_at))
 
 
+def overtaken(version: int, at: int, others: Iterable[tuple[int, int]]) -> bool:
+    """Whether a version of one name stamped `version`, which counts from `at`
+    (`counts_from`), is never its name's version: of `others`, the stamps of its name's
+    other versions with when each counts from, one stamped above it counts no later. Only
+    a judged retirement, which counts from after its stamp, can be; the turns of a name
+    leave such a version out (`store.past_time._turns`)."""
+    return at > version and any(v > version and v_at <= at for v, v_at in others)
+
+
 def _counts(row: HeldVersion, record_ns: int) -> bool:
     """A version counts at K once it is stamped and, for a retirement, once it happened
     (`counts_from`)."""

@@ -32397,38 +32397,50 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 1232. **A read at a past time ends a key only at a delete no other name's version
       outlasted, and places a judged retirement at the time it took effect** (no
       migration, no setting, no wire field, no stored form; `domain.past_time.counts_from`,
-      `domain.past_time.key_delete`, `app.past_time._ended`, `app.past_time._dated`,
-      `app.past_time._cut_below`, `past_time.KeyBounds`, `past_time._changes`,
-      `past_time.ladder`, `past_time_search.as_of_set`, `run_as_served._ended_by`). For a
-      key the namespace and its derived shadow both hold, N reads a delete under one name
-      as the key's only where the other name then held no version the request may read
-      that is not a delete: a person's delete of their kept version, and the tombstone a
-      labelled rewrite leaves on the version it moved away from, end only their own name's
-      versions. N-1 reads every delete as the key's. So at a past time after such a
-      delete, a read by key, a read by exact version and a run's revisions answer
-      `since: current` or `changed` on N where N-1 answers `deleted`; `memory.changes`
-      reads the change to the other name's version as `revised` or `retired` on N, dated
-      when that version began to be served, where N-1 reads `restored`; a search keeps the
-      key on N where N-1 leaves it out; and the refusal probe takes the erasure-only scope
-      for a version below a delete of its own name on N, as for retained history, where
-      N-1 takes it only where it answers `deleted`, so a version whose own delete refused
-      its text is served on N and withheld on N-1 while the other name holds the key
-      today. N places each version at the time it
-      counts from, a judged retirement at its `invalid_at`, so `superseded_at`, a change's
-      time and a run's revisions date a retirement when it took effect on N and at its
-      stamp, a microsecond above the version it retires, on N-1, and a retirement a newer
-      version of its name overtook before then moves nothing on N. A name whose page of
-      versions holds none that counts at the bound answers `cut` for the key on N where a
-      version below the page could be picked over the other name's, where N-1 serves the
-      other name's version. A paged read whose pages land on both builds can repeat or skip
-      a key, and takes its counts from the first page's build. For a request that reads a
-      shadow, N's bounds statement gathers each name's places over its whole history, its
-      change statement those in the window, and its search set reads every partition of a
-      key, where N-1 reads those of the lives begun by the bound; a request that reads no
-      shadow gathers none. Under the Postgres authority the bounds are read from
-      ClickHouse on both builds, so the same holds. Nothing is stored, no operator step is
-      needed and a rollback needs no step. `tests/unit/test_past_time_name_lines.py` checks
-      N's side; the mixed-version gate does not check this rule.
+      `domain.past_time.overtaken`, `domain.past_time.key_delete`, `app.past_time._ended`,
+      `app.past_time._dated`, `app.past_time._cut_below`, `past_time.KeyBounds`,
+      `past_time._changes`, `past_time.ladder`, `past_time_search.as_of_set`,
+      `run_as_served._ended_by`). For a key the namespace and its derived shadow both
+      hold, N reads a delete under one name as the key's only where the other name then
+      held no version the request may read that is not a delete: a person's delete of
+      their kept version, and the tombstone a labelled rewrite leaves on the version it
+      moved away from, end only their own name's versions. N-1 reads every delete as the
+      key's. So at a past time after such a delete, a read by key, a read by exact version
+      and `memory.list` answer `since: current` or `changed` on N where N-1 answers
+      `deleted`; `memory.changes` reads the change to the other name's version as
+      `revised` or `retired` on N, dated no earlier than when that version last began to
+      be picked, where N-1 reads `restored`; a search keeps the key on N where N-1 leaves
+      it out; and the refusal probe of a read by key and of `memory.list` takes the
+      erasure-only scope for a version below a delete of its own name on N, as for
+      retained history, where N-1 takes it only where it answers `deleted`, so a version
+      whose own delete refused its text is served on N and withheld on N-1 while the other
+      name holds the key today. A search leaves out a name whose newest version the
+      request may not read on N, as a read by key does, so it ranks the other name's
+      version, where N-1 ranks that name's version and the read of the ranked keys drops
+      the hit; another person's kept version is read by neither build's search set, so
+      where it is a name's newest both drop the hit. N places each version at the time it counts from, a judged retirement at
+      its `invalid_at`, so `superseded_at` and a change's time date a retirement when it
+      took effect on N and at its stamp, a microsecond above the version it retires, on
+      N-1, as does the `superseded_at` of a run's revisions; and a retirement a newer
+      version of its name overtook before then supersedes nothing on N. A name whose page
+      of versions holds none that counts at the bound answers `cut` for the key on N, in a
+      read by key and in `memory.list`, where a version below the page could be picked
+      over the other name's, where N-1 serves the other name's version. A paged read
+      whose pages land on both builds can repeat or skip a key, and takes its counts from
+      the first page's build. For a request that reads a shadow, N's bounds statement
+      gathers each name's places over its whole history and its change statement those in
+      the window; its search set reads every version of each key with a life begun by the
+      bound, which it finds first in the partitions of those lives, where N-1 reads those
+      partitions alone. At a million versions on one ClickHouse with eight threads, with
+      one key in ten begun by the bound, N's search set reads 1.1 million rows, 40 MB, and
+      peaks at 49 MB in 207 ms where N-1 reads 100,000 rows, 13 MB, and peaks at 16 MB in
+      81 ms; with every key begun by the bound N reads 2 million rows, 166 MB, and peaks at
+      413 MB in 442 ms where N-1 reads 1 million rows, 134 MB, and peaks at 143 MB in 140
+      ms. A request that reads no shadow gathers none. Under the Postgres authority the
+      bounds are read from ClickHouse on both builds, so the same holds. Nothing is
+      stored, no operator step is needed and a rollback needs no step.
+      `tests/unit/test_past_time_name_lines.py` checks N's side; the mixed-version gate
+      does not check this rule.
 
 ## What checks them
 

@@ -1903,10 +1903,11 @@ The other labelled tables follow the same placement:
   read and passes the head check, and takes at each bound the version a read by key picks
   there; the name of the head a read by key serves today decides whether the key is listed.
   It reads a change as `restored` only past a delete that ended the key, as a read by key
-  dates `since`, and dates a change to another name's version from when that version was
-  first picked over the one before (`ChangedKey.took_effect`). A search at a past time
-  reduces each name's versions apart too, carries the head of the name a read by key
-  picks, and leaves out a key only past a delete that ended it
+  dates `since`, and dates a change to another name's version no earlier than when that
+  version last began to be picked over the other name's (`ChangedKey.took_effect`). A
+  search at a past time reduces each name's versions apart too, leaves out a name whose
+  newest version the caller may not read other than another person's kept version, which
+  it does not read, carries the head of the name a read by key picks, and leaves out a key only past a delete that ended it
   (`past_time_search.as_of_set`).
   So after a labelled rewrite moves a key to the other name, `memory.get`, `memory.list`
   and `memory.changes` agree on it. The feed compares two versions the condition admits and
