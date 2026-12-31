@@ -5351,8 +5351,9 @@ async def served_heads_page(
     heads in key order after the key `after`, and the last key of those `limit`, which the
     next page starts after: None once no head is left. The statement takes the page by key
     with no label condition and tests the condition on the page alone, so it reads at most
-    `limit` heads, and a head the condition leaves out sends nothing back but its key when
-    it ends the page, which moves the reader past a page with no head served."""
+    `limit` live heads, and the deleted heads among them, and a head the condition leaves
+    out sends nothing back but its key when it ends the page, which moves the reader past a
+    page with no head served."""
     if pg.unstorable((org, namespace)):
         return [], None  # no head holds what Postgres cannot store
     args: list[Any] = [org, namespace, limit]

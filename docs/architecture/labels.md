@@ -2551,13 +2551,13 @@ the request holds its store figures back by its scope and its org, decided befor
 read, as the other scans do ([reading labelled rows](#reading-labelled-rows)), under
 either memory authority. The ClickHouse scan applies the condition after the merge. Under
 Postgres each page takes the next 1,000 heads by key and tests the condition on them alone
-(`pg_memory.served_heads_page`): no page statement reads past its 1,000 heads, a head the
-condition leaves out sends back nothing but the key that ends its page, and a page with no
-head served still moves the read on. The count of the shadow's kept rows, which
-`kept_left_out` reports whoever may read them, by design, reads every row of the shadow and
-counts in none of the request's figures, even where the request keeps them
-(`snapshot_rows._kept_rows`, `ch.uncounted_in_request`). The audit tail's reads and its
-label filter run as private work (`audit_pages.filled`).
+(`pg_memory.served_heads_page`). A page statement reads at most its 1,000 live heads, and
+the deleted heads among them. A head the condition leaves out sends back nothing but the
+key that ends its page, and a page with no head served still moves the read on. The count
+of the shadow's kept rows, which `kept_left_out` reports whoever may read them, by design,
+reads every row of the shadow and counts in none of the request's figures, even where the
+request keeps them (`snapshot_rows._kept_rows`, `ch.uncounted_in_request`). The audit
+tail's reads and its label filter run as private work (`audit_pages.filled`).
 
 `namespace.restore` stores a row with entries in the target's shadow under the set id of
 its entries, and a plain row in the target. Before any row, it stores each label set under

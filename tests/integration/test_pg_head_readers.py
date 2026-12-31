@@ -21,6 +21,7 @@ from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.domain.head_row import TYPED_HEAD_FIELDS
 from server.memory.store import pg_memory, restore_backlog
 from server.memory.store.reads import _GUIDANCE_COLUMNS
+from server.memory.store.rows import IdentityKey
 from tests.integration._pg_database import own_database
 from tests.integration._stored_memory import seal_as_boot
 
@@ -200,6 +201,52 @@ _READERS: dict[str, Callable[[Any], Awaitable[Any]]] = {
 @pytest.mark.parametrize("reader", sorted(_READERS))
 async def test_a_reader_serves_the_same_row_from_a_slim_head(conn: Any, reader: str) -> None:
     await _same_for_slim_heads(conn, lambda: _READERS[reader](conn))
+
+
+# A head between KEY and OTHER in key order that carries the removal `_EVERY_TERM` leaves
+# out, so a page of it alone serves no head.
+HIDDEN = ("o", "n", "a", "u1", "s1", "m")
+HIDDEN_ID = uuid.UUID("00000000-0000-4000-8000-000000000003")
+# A page's served keys, sorted, and the key it ends at.
+Page = tuple[list[str], IdentityKey | None]
+
+
+@pytest.mark.parametrize(
+    ("limit", "pages"),
+    [
+        (1, [(["k"], KEY), ([], HIDDEN), (["j"], OTHER), ([], None)]),
+        (2, [(["k"], HIDDEN), (["j"], OTHER), ([], None)]),
+        (3, [(["j", "k"], OTHER), ([], None)]),
+    ],
+)
+async def test_served_pages_take_each_head_once_and_move_past_a_page_that_serves_none(
+    conn: Any, limit: int, pages: list[Page]
+) -> None:
+    """Fails when a page takes its heads in another order than the key's, when the key it
+    ends at is not its largest, so the next page repeats a head, or when a page that serves
+    no head ends the read: `pg_memory.served_heads_page`, `limit` heads a page, over KEY,
+    HIDDEN and OTHER answers each served head once, the page of HIDDEN alone answers no
+    head and HIDDEN's key, and the page after the last head answers no head and no key."""
+    await _head(conn, HIDDEN, HIDDEN_ID, seq=3, reach_removed=list(_EVERY_TERM.unheld["n"]))
+    await seal_as_boot(conn)
+    # The premise: HIDDEN is live, sorts between KEY and OTHER, and is the one head the
+    # condition leaves out.
+    every = await pg_memory.live_heads_in("o", "n")
+    assert [h["memory_key"] for h in every] == ["k", "m", "j"]
+    admitted = [label_scope.admits(h, _EVERY_TERM, table="loom.memory") for h in every]
+    assert admitted == [True, False, True]
+    walked: list[Page] = []
+    after: IdentityKey | None = None
+    # Bounded, so a cursor that never reaches None fails the comparison instead of looping.
+    for _ in range(len(pages) + 1):
+        heads, after = await pg_memory.served_heads_page(
+            "o", "n", _EVERY_TERM, after=after, limit=limit
+        )
+        assert all(h["value"] == f"value of {h['memory_key']}" for h in heads), heads
+        walked.append((sorted(h["memory_key"] for h in heads), after))
+        if after is None:
+            break
+    assert walked == pages
 
 
 async def test_a_code_link_may_name_only_an_id_a_live_head_holds(conn: Any) -> None:
