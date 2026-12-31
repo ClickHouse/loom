@@ -174,17 +174,26 @@ class Fence:
     # consolidation wrote.
     users: frozenset[str] = frozenset()
     # A speaker erasure whose decision reach covers the namespace: the extractor's
-    # versions are dropped (the decisions it purges), every other version is served.
+    # versions and typed records are dropped (the decisions it purges), every other
+    # version is served.
     extractor: bool = False
 
+    def drops_writer(self, agent: str, user_id: str, session_id: str) -> bool:
+        """Whether the fence drops everything this writer wrote: a memory key under this
+        identity, or a typed record it wrote (`past_time_records`,
+        `record_query._unfenced`). Every writer's under a fence over the namespace, a
+        fenced user's, and the decision extractor's, under its agent with no user and no
+        session, under a speaker erasure's."""
+        return (
+            self.whole
+            or user_id.lower() in self.users
+            or (self.extractor and (agent, user_id, session_id) == (EXTRACTOR_AGENT, "-", "-"))
+        )
+
     def drops(self, rows: Sequence[MemoryRow | HistoryVersion], key: KeyId) -> bool:
-        if self.whole:
+        if self.drops_writer(key[0], key[1], key[2]):
             return True
-        if self.extractor and key[:3] == (EXTRACTOR_AGENT, "-", "-"):
-            return True
-        if not self.users:
-            return False
-        return key[1].lower() in self.users or any(
+        return bool(self.users) and any(
             r.user_id.lower() in self.users or _CONSOLIDATED in r.tags for r in rows
         )
 

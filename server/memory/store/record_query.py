@@ -4,7 +4,8 @@ active records, the check of the records whose writer's memory row the request
 may not read, what a read for an audience left out of memory.record.query and
 memory.record.history (`audience_cost`, `history_audience_cost`), and the conflicts
 between the field values of records the request reads (`record_conflicts`). A read that
-an erasure's fence holds users for leaves their records out (`_unfenced`)."""
+an erasure's fence holds users or the decision extractor for leaves their records out
+(`_unfenced`)."""
 
 from __future__ import annotations
 
@@ -21,6 +22,7 @@ from server.core.ch import caller_shaped, decision_reads
 from server.core.listed_names import quoted_name
 from server.core.repo_base import _CHClient, _default_client
 from server.memory.domain import decision_schema
+from server.memory.domain.lineage import EXTRACTOR_AGENT
 from server.memory.domain.record_kinds import NON_DECISION_KINDS, ends_at_valid_to
 from server.memory.domain.record_values import FIELD_RE, TRUE_TOKENS
 from server.memory.domain.temporal_sql import record_holds_sql
@@ -393,10 +395,12 @@ def _build_record_query_at(
     applied at that world time: a decision's one a key by its interval
     (`_DECIDERS_BY_INTERVAL`), a requirement's, hypothesis's or experiment's one a key and
     writer (`_WRITER_DECIDERS`), any other's one a key (`_DECIDERS`). Each row carries the
-    version row chosen, whether a later version exists (`since`, `next_version`), and
-    under `world` where its start came from (`valid_basis`). Pure, with every value
-    bound, as `_build_record_query` is. `label` is the request's label scope of the
-    namespace: a record whose row at the bound it leaves out is not served."""
+    version row chosen, its writer, by which the erasure fence drops it
+    (`past_time_records._withheld`), whether a later version exists (`since`,
+    `next_version`), and under `world` where its start came from (`valid_basis`). Pure,
+    with every value bound, as `_build_record_query` is. `label` is the request's label
+    scope of the namespace: a record whose row at the bound it leaves out is not
+    served."""
     params: dict[str, Any] = {
         "org": input.org,
         "schema": input.schema_name,
@@ -429,6 +433,7 @@ def _build_record_query_at(
         "r.status AS status, r.valid_at AS valid_at, r.valid_to AS valid_to, "
         "r.version AS version, r.next_version AS next_version, "
         "r.retired_now AS retired_now, r.user_id AS user_id, r.source_class AS source_class, "
+        "r.identity_agent AS identity_agent, r.session_id AS session_id, "
         "multiIf(r.next_version = 0, 'current', r.retired_now, 'deleted', 'changed') AS since, "
         f"{basis} AS valid_basis "
         f"FROM ({source}) AS r "
@@ -536,18 +541,32 @@ def judges_writers(label: label_scope.LabelScope, namespace: str) -> bool:
     return bool(label_scope.removals_and(label, namespace, {}))
 
 
-def _unfenced(fenced_users: Sequence[str], params: dict[str, Any]) -> str:
-    """The term that leaves out of a read of records, or of their versions, the rows of
-    `fenced_users`, the users an erasure's fence holds, lowercased (`past_time.Fence`), as
-    `memory.record.query` at a past time drops a record of theirs, its value bound in
-    `params`; empty for no user, which binds nothing. The fence lowercases a name in
-    Python, so the term folds both the names and the stored id with `lowerUTF8`: an id and
-    the name Python lowered it to then fold alike wherever ClickHouse lowers what Python
-    lowers, past ASCII and for a capital that Python keeps and ClickHouse lowers."""
-    if not fenced_users:
-        return ""
-    params["users"] = list(fenced_users)
-    return " AND NOT has(arrayMap(u -> lowerUTF8(u), {users:Array(String)}), lowerUTF8(user_id))"
+def _unfenced(
+    fenced_users: Sequence[str], params: dict[str, Any], *, extractor: bool = False
+) -> str:
+    """The term that leaves out of a read of records, or of their versions, the rows an
+    erasure's fence holds, as `memory.record.query` at a past time drops a record of
+    theirs (`past_time.Fence.drops_writer`): those of `fenced_users`, the users the fence
+    holds, lowercased, and with `extractor` those the decision extractor wrote, under its
+    agent with no user and no session, which a person erasure's fence holds. Its values
+    are bound in `params`; empty for no user and no extractor, which binds nothing. The
+    fence lowercases a name in Python, so the term folds both the names and the stored id
+    with `lowerUTF8`: an id and the name Python lowered it to then fold alike wherever
+    ClickHouse lowers what Python lowers, past ASCII and for a capital that Python keeps
+    and ClickHouse lowers."""
+    term = ""
+    if fenced_users:
+        params["users"] = list(fenced_users)
+        term += (
+            " AND NOT has(arrayMap(u -> lowerUTF8(u), {users:Array(String)}), lowerUTF8(user_id))"
+        )
+    if extractor:
+        params["fenced_agent"] = EXTRACTOR_AGENT
+        term += (
+            " AND NOT (identity_agent = {fenced_agent:String}"
+            " AND user_id = '-' AND session_id = '-')"
+        )
+    return term
 
 
 async def record_history_start(
@@ -693,13 +712,14 @@ ORDER BY detected_at DESC, schema_name, memory_key, field_name
 LIMIT {limit:UInt32}"""
 
 # The records a conflict row may quote to a request whose label scope leaves out rows of
-# the namespace, or that an erasure's fence holds users for: each record whose own row the
-# condition admits (`/*label*/`), after FINAL where it reads a label column (`/*final*/`),
-# less the records of those users (`_unfenced`), and, while the scope leaves out a removal
-# of the namespace, each active record whose writer's memory row at the key the request
-# may not read (`_HIDDEN_BY_WRITER`), as memory.record.query and memory.record.history
-# leave them out (`hidden_records`). A condition that reads no label column needs no
-# FINAL: a record's id, namespace and user are the same in every version.
+# the namespace, or that an erasure's fence holds users or the decision extractor for:
+# each record whose own row the condition admits (`/*label*/`), after FINAL where it reads
+# a label column (`/*final*/`), less the records of those writers (`_unfenced`), and,
+# while the scope leaves out a removal of the namespace, each active record whose
+# writer's memory row at the key the request may not read (`_HIDDEN_BY_WRITER`), as
+# memory.record.query and memory.record.history leave them out (`hidden_records`). A
+# condition that reads no label column needs no FINAL: a record's id, namespace and
+# writer are the same in every version.
 _QUOTED_RECORDS = (
     "SELECT record_id FROM loom.memory_records/*final*/ WHERE org = {org:String} AND /*label*/"
 )
@@ -710,17 +730,19 @@ async def record_conflicts(
     label: label_scope.LabelScope,
     fenced_users: Sequence[str] = (),
     *,
+    fenced_extractor: bool = False,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The conflict rows of memory.record.conflicts, `input.limit` + 1 at most, under
     `label`, the request's label scope of `input.namespace`. A conflict row carries no
     label columns and quotes the values of the two records its fold compared, so while the
-    scope leaves out rows of the namespace (`LabelScope.narrows`), or `fenced_users`, the
-    users an erasure's fence holds, lowercased, name any, a row is taken only when both
-    are records the request reads (`_QUOTED_RECORDS`), every read of records limited by
-    the request's schema and key filters. The judgement runs before the LIMIT, so the
-    page and whether more follow are those of a namespace that never held a record the
-    request may not read. Where it reads the writers' rows it runs as
+    scope leaves out rows of the namespace (`LabelScope.narrows`), while `fenced_users`,
+    the users an erasure's fence holds, lowercased, name any, or with `fenced_extractor`,
+    which a person erasure's fence sets for the decision extractor's records, a row is
+    taken only when both are records the request reads (`_QUOTED_RECORDS`), every read of
+    records limited by the request's schema and key filters. The judgement runs before
+    the LIMIT, so the page and whether more follow are those of a namespace that never
+    held a record the request may not read. Where it reads the writers' rows it runs as
     `record_history_start` does: a decision statement at sequential consistency, by the
     copy of those rows ClickHouse holds, which under the Postgres authority a caller first
     waits for (`judges_writers`)."""
@@ -728,10 +750,10 @@ async def record_conflicts(
     keyed = _record_keys(params, input.schema_name, input.memory_key)
     terms = keyed + (" AND resolved_at IS NULL" if input.open_only else "")
     judged = judges_writers(label, input.namespace)
-    if label.narrows or fenced_users:
+    if label.narrows or fenced_users or fenced_extractor:
         final = " FINAL" if label.reads_labels else ""
         quoted = _QUOTED_RECORDS.replace("/*final*/", final) + keyed
-        quoted += _unfenced(fenced_users, params)
+        quoted += _unfenced(fenced_users, params, extractor=fenced_extractor)
         if judged:
             quoted += _hidden_by_writer(
                 label,

@@ -2290,14 +2290,14 @@ async def handle_memory_record_conflicts(
     rows' records in its statement, reading records and writers' rows the request is not
     served, so the scope holds the request's store figures back before the first
     statement. Any other read takes the namespace's conflict rows alone, unless the
-    erasure ledger names a user, when it judges the records too, and keeps its figures: a
-    conflict row carries no label and none is stored in a derived shadow, since a record
-    write that carries a label, or folds over a record that does, records none, so every
-    viewer of the namespace reads every row the read takes, and the records it judges then
-    are records its scope admits. A scope that judges records by their writers' rows reads
-    ClickHouse's copy of those rows, which under the Postgres authority trails their
-    commits: the request first waits at the namespace's delivery barrier, as where a
-    record history starts is read."""
+    erasure ledger names a user or holds the decision extractor's records, when it judges
+    the records too, and keeps its figures: a conflict row carries no label and none is
+    stored in a derived shadow, since a record write that carries a label, or folds over a
+    record that does, records none, so every viewer of the namespace reads every row the
+    read takes, and the records it judges then are records its scope admits. A scope that
+    judges records by their writers' rows reads ClickHouse's copy of those rows, which
+    under the Postgres authority trails their commits: the request first waits at the
+    namespace's delivery barrier, as where a record history starts is read."""
     started_s = int(time.time())
     label = await label_scope.scope(input.org, [input.namespace])
     if label.narrows:
@@ -2339,24 +2339,32 @@ async def handle_memory_record_conflicts(
 async def _unfenced_conflicts(
     input: MemoryRecordConflictsInput, label: label_scope.LabelScope, started_s: int
 ) -> list[dict[str, Any]]:
-    """The conflict rows of the request (`record_query.record_conflicts`) with no record of
-    a user an erasure's fence holds, as memory.record.query at a past time drops one: the
-    erasures unfinished at `started_s`, the request's start, or finished since
-    (`past_time._fence`). The ledger is read after the statement, so an erasure that
-    started while it ran is seen; when it holds a user the statement did not leave out,
-    the statement runs again without that user's records, so the page and its `truncated`
-    are those of a namespace that never held them. A fence over the namespace answers as
-    an erased namespace, with no row. A ledger that fails fails the request, and one that
-    holds a new user at each of `_PAGE_READINGS_MAX` readings answers 503."""
+    """The conflict rows of the request (`record_query.record_conflicts`) with no record an
+    erasure's fence holds, as memory.record.query at a past time drops one
+    (`past_time.Fence.drops_writer`): a record of a user a user erasure names, and under
+    an erasure of a person's words whose decisions reach the namespace a record the
+    decision extractor wrote, which that erasure purges where its decision quotes the
+    person. The fence is that of the erasures unfinished at `started_s`, the request's
+    start, or finished since (`past_time._fence`). The ledger is read after the statement,
+    so an erasure that started while it ran is seen; when it holds a user or the extractor
+    the statement did not leave out, the statement runs again without their records, so
+    the page and its `truncated` are those of a namespace that never held them. A fence
+    over the namespace answers as an erased namespace, with no row. A ledger that fails
+    fails the request, and one that holds something new at each of `_PAGE_READINGS_MAX`
+    readings answers 503."""
     users: frozenset[str] = frozenset()
+    extractor = False
     for _ in range(past_time._PAGE_READINGS_MAX):
-        rows = await record_query.record_conflicts(input, label, sorted(users), ch=get_client())
+        rows = await record_query.record_conflicts(
+            input, label, sorted(users), fenced_extractor=extractor, ch=get_client()
+        )
         fence = await past_time._fence(input.org, input.namespace, started_s)
         if fence.whole:
             return []
-        if fence.users <= users:
+        if fence.users <= users and (extractor or not fence.extractor):
             return rows
         users |= fence.users
+        extractor |= fence.extractor
     raise BackendUnavailableError(
         f"the erasure ledger changed during each of {past_time._PAGE_READINGS_MAX} readings "
         "of the record conflicts; retry shortly",

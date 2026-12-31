@@ -14,7 +14,11 @@ is answered as if the records had never been written, the page, its `truncated` 
 statements sent alike, with its store figures held back. A reader who holds it is served
 the row as before, with its figures. The conflict read leaves out a record whose user an
 erasure's fence holds, as memory.record.query at a past time does: its conflict rows
-answer as never written to every reader."""
+answer as never written to every reader. So does a record the decision extractor wrote
+while an erasure of a person's words whose decisions reach the namespace is unfinished,
+as memory.record.query at a past time and a read of memory at a past time leave out what
+the extractor wrote then: the erasure purges the extractor's decisions that quote the
+person, records and conflict rows with them."""
 
 from __future__ import annotations
 
@@ -38,6 +42,7 @@ from server.memory.api.models_records import (
 )
 from server.memory.app import past_time
 from server.memory.app import records as h
+from server.memory.domain.lineage import EXTRACTOR_AGENT
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, view
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -82,6 +87,11 @@ ERASED_SIDES = {
     "both records": (ERASED, ERASED),
     "later record, newer capital": ("-", ERASED_NEWER),
 }
+# The hidden key's records written by the decision extractor for no user, with nothing
+# kept from any reader, and the fence of an unfinished erasure of a person's words whose
+# decisions reach the namespace, which holds the extractor's rows and no user.
+EXTRACTED = "extractor's records"
+SPEAKER = past_time.Fence(extractor=True)
 
 
 def _writer_row(agent: str, key: str, version: int, removals: tuple[str, ...] = ()) -> dict:
@@ -147,8 +157,9 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Build]:
     one of `HOW`, agent-a's of the hidden key written so too, then one of its records kept
     from a reader who lacks the removal that way; with `hidden` one of `ERASED_SIDES`,
     agent-a's records of the hidden key written for those users, and nothing kept from any
-    reader. Every read takes the scope `reader[0]`, and the erasure ledger is the store's
-    (`_Sent.fence`)."""
+    reader; with `hidden` `EXTRACTED`, the extractor's records of the hidden key in place
+    of agent-a's, and nothing kept from any reader. Every read takes the scope
+    `reader[0]`, and the erasure ledger is the store's (`_Sent.fence`)."""
     reader = [PLAIN]
     stores: list[_Sent] = []
 
@@ -188,9 +199,10 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Build]:
         monkeypatch.setattr("server.core.ch.get_client", lambda: store)
         stores.append(store)
         reader[0] = PLAIN
+        agent = EXTRACTOR_AGENT if hidden == EXTRACTED else "agent-a"
         await store.insert(
             "loom.memory",
-            [_writer_row("agent-a", HIDDEN_KEY, 1), _writer_row("agent-b", SHOWN_KEY, 1)],
+            [_writer_row(agent, HIDDEN_KEY, 1), _writer_row("agent-b", SHOWN_KEY, 1)],
         )
         await _write("agent-b", SHOWN_KEY, "Oslo")
         await _write("agent-b", SHOWN_KEY, "Bergen")
@@ -198,14 +210,14 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Build]:
         if hidden:
             users = ERASED_SIDES.get(hidden, ("-", "-"))
             records = (
-                await _write("agent-a", HIDDEN_KEY, "Lima", user=users[0]),
-                await _write("agent-a", HIDDEN_KEY, "Quito", user=users[1]),
+                await _write(agent, HIDDEN_KEY, "Lima", user=users[0]),
+                await _write(agent, HIDDEN_KEY, "Quito", user=users[1]),
             )
         if hidden == "active record's own label":
             await _relabel(store, records[1])
         elif hidden == "superseded record's own label":
             await _relabel(store, records[0])
-        elif hidden not in ERASED_SIDES:
+        elif hidden not in (*ERASED_SIDES, EXTRACTED):
             await store.insert("loom.memory", [_writer_row("agent-a", HIDDEN_KEY, 2, (REMOVAL,))])
         store.sent.clear()
         return store, reader, records
@@ -395,14 +407,63 @@ async def test_a_conflict_of_a_record_whose_user_an_erasure_fences_answers_as_ne
     assert statements[side] == statements[""]
 
 
+@pytest.mark.parametrize("scope", [PLAIN, LACKING], ids=["plain", "lacking"])
+async def test_a_conflict_of_the_extractors_record_answers_as_never_written_under_a_speaker_fence(
+    world: Build, scope: LabelScope
+) -> None:
+    """The decision extractor's record of the hidden key folded over its earlier one and
+    recorded the city that changed, while an erasure of a person's words whose decisions
+    reach the namespace is still running: it purges the extractor's decisions that quote
+    the person, their records and conflict rows with them, and memory.record.query at a
+    past time serves no record the extractor wrote (`past_time_records`). The conflict
+    read answers as in a world where the extractor never wrote the key: the shown key's
+    conflict alone, whole, as a page of one and filtered by schema, by the open ones and
+    by each key, with the same `truncated` and the same statements, to a reader of every
+    row and to one who lacks a removal, whose store figures alone are held back. With no
+    erasure both are served the hidden key's conflict, and under the fence another
+    writer's conflict of the key stays served. Fails when the conflict read leaves out the
+    fence's users alone and serves the extractor's row, whose two cities quote a decision
+    the erasure is purging, and which a page of one then holds in place of the shown
+    key's."""
+    answers: dict[str, list[Any]] = {}
+    statements: dict[str, list[Any]] = {}
+    for hidden in (EXTRACTED, ""):
+        store, reader, _ = await world(f"extracted-{bool(hidden)}", hidden=hidden)
+        reader[0] = scope
+        if hidden:
+            assert (await _conflicts(50))[0] == BOTH
+        store.fences = [SPEAKER]
+        store.sent.clear()
+        answers[hidden] = await _answers()
+        statements[hidden] = list(store.sent)
+    shown = (SHOWN, False, scope.narrows)
+    assert (
+        answers[EXTRACTED]
+        == answers[""]
+        == [
+            shown,
+            shown,
+            shown,
+            ([], False, scope.narrows),
+            shown,
+        ]
+    )
+    assert statements[EXTRACTED] == statements[""]
+    store, reader, _ = await world("another-writer", hidden="earlier record")
+    reader[0] = scope
+    store.fences = [SPEAKER]
+    assert (await _conflicts(50))[0] == BOTH
+
+
 async def test_the_fence_is_read_after_the_statement_that_it_then_sends_again(
     world: Build,
 ) -> None:
     """The erasure ledger is read after the conflict statement, so an erasure that started
     while it ran is seen. With none, one statement is sent and the page is its own. When
     the ledger holds a user the statement did not leave out, the statement is sent again
-    without that user's records and the ledger read again; a ledger that holds a new user
-    at each of `_PAGE_READINGS_MAX` readings answers 503 with no page, and one holding an
+    without that user's records and the ledger read again, and so again when a later
+    reading holds the extractor's rows as well; a ledger that holds a new user at each of
+    `_PAGE_READINGS_MAX` readings answers 503 with no page, and one holding an
     erasure of the namespace answers an empty page, as an erased namespace does. Fails
     when the ledger is not read, or read only before the statement, which then serves a
     record an erasure that started during it deletes."""
@@ -415,6 +476,12 @@ async def test_the_fence_is_read_after_the_statement_that_it_then_sends_again(
     assert (await _conflicts(50))[0] == SHOWN
     assert store.fence_reads == [1, 2] and len(store.sent) == 2
     assert [params.get("users") for _, params in store.sent] == [None, sorted(FENCE.users)]
+    store.sent.clear()
+    store.fence_reads.clear()
+    store.fences = [FENCE, replace(FENCE, extractor=True)]
+    assert (await _conflicts(50))[0] == SHOWN
+    assert store.fence_reads == [1, 2, 3] and len(store.sent) == 3
+    assert [params.get("fenced_agent") for _, params in store.sent] == [None, None, EXTRACTOR_AGENT]
     store.sent.clear()
     store.fence_reads.clear()
     readings = range(1, past_time._PAGE_READINGS_MAX + 1)

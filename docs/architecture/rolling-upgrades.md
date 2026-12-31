@@ -30471,6 +30471,26 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_memory_changes.py` check N's side; the mixed-version gate does not
       check this rule.
 
+1163. **A speaker erasure's fence leaves out the decision extractor's typed records as it
+      leaves out its memory keys** (no migration, setting, stored form or wire field;
+      `past_time.Fence.drops_writer`). While an erasure of a person's words whose decision
+      reach covers the namespace is unfinished, or has finished since the read started,
+      N's `memory.record.query` with `known_as_of` or `as_of` drops each record whose
+      writer is the extractor's identity (its agent with user and session `-`), as the
+      past-time memory reads drop that identity's keys, and N's `memory.record.conflicts`
+      leaves those records out of the records a conflict row may quote, before its
+      `LIMIT`: it sends the statement again when the ledger read after it holds such an
+      erasure, so such a request sends two statements and reads the ledger twice. The
+      past-time record statement selects the record's `identity_agent` and `session_id`,
+      which it already read. N-1 serves those records at a past time, and those conflict
+      rows, until the saga's `speaker.decisions` step purges them. While both serve, a
+      past-time record read and the conflict page and its `truncated` can differ by the
+      replica that serves it while such an erasure is unfinished. Both builds read and
+      write the same rows, so a rollback needs no step, and the upgrade needs no operator
+      step. `tests/unit/test_record_conflicts_label_scope.py` and
+      `tests/unit/test_record_query_per_writer.py` check N's side; the mixed-version gate
+      does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

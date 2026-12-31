@@ -34,6 +34,7 @@ from server.memory.api.models_records import (
 )
 from server.memory.app import past_time, past_time_records
 from server.memory.app import records as h
+from server.memory.domain.lineage import EXTRACTOR_AGENT
 from server.memory.store import record_query, records
 from server.settings import settings
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, RecordedCH, ddl, view
@@ -215,6 +216,36 @@ async def test_another_writers_deleted_record_never_hides_the_key_at_a_world_tim
     await store.insert("loom.memory", [deleted])
     await records.tombstone_kind_records(ORG, NS, [KEY], schema=SCHEMA, version=0, ch=store)
     assert await _served() == await _served(as_of=None) == [first]
+
+
+async def test_a_person_erasure_leaves_out_the_extractors_records_at_a_past_time(
+    kept: tuple[KeptCH, list[LabelScope]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The decision extractor writes the key's requirement for no user, then agent-a. While
+    an erasure of a person's words whose decisions reach the namespace is unfinished,
+    memory.record.query about a world time and at a record time serves agent-a's record
+    alone, as a read of memory at a past time leaves out the keys the extractor wrote
+    (`past_time.Fence.drops`): the erasure purges the extractor's decisions that quote the
+    person, with their records. With no erasure both are served. Fails when the read
+    leaves out the records of the fence's users alone and serves the extractor's
+    record."""
+    store, _ = kept
+    await store.insert("loom.memory", [_writer_row(EXTRACTOR_AGENT, 1), _writer_row("agent-a", 1)])
+    extracted = await _write(EXTRACTOR_AGENT, "one")
+    own = await _write("agent-a", "two")
+    known = datetime.now(UTC)
+
+    async def served_at_record_time() -> list[str]:
+        query = MemoryRecordQueryInput(org=ORG, namespace=NS, schema_name=SCHEMA, known_as_of=known)
+        return sorted(r.record_id for r in (await h.handle_memory_record_query(query)).rows)
+
+    assert await _served() == await served_at_record_time() == sorted([extracted, own])
+
+    async def speaker_erasure(*_: Any) -> past_time.Fence:
+        return past_time.Fence(extractor=True)
+
+    monkeypatch.setattr(past_time, "_fence", speaker_erasure)
+    assert await _served() == await served_at_record_time() == [own]
 
 
 # The rows a record write stores for a requirement: agent-a's, written first, and agent-b's,

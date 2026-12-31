@@ -1732,6 +1732,7 @@ async def test_a_past_time_record_query_under_postgres_drops_a_record_its_head_h
     version = {"rid": PRIOR, "memory_key": "vendor:acme", "user_id": "u1", "retired_now": False}
     version |= {"record_json": "{}", "status": "active", "version": 5, "next_version": 0}
     version |= {"since": "current", "source_class": "asserted"}
+    version |= {"identity_agent": "agent-a", "session_id": "-"}
     asked: list[Any] = []
 
     class _CH:

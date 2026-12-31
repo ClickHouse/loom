@@ -2143,6 +2143,14 @@ change-history comments out of every later change-history pass. It does not remo
 memories, documents or agent conversations the person wrote: a user erasure does. Mentions
 of the person by other speakers stay.
 
+While the erasure is unfinished, or has finished since a read started, the reads of the
+past in a namespace whose decisions it reaches serve nothing the decision extractor wrote,
+as if it had never written it: no memory key of the extractor's under a time field or in
+`memory.changes`, and no record of the extractor's under `memory.record.query` with
+`known_as_of` or `as_of`. `memory.record.conflicts` serves and counts no conflict that
+quotes a record the extractor wrote. Every other writer's rows are served
+([past-time reads](past-time-reads.md#what-a-past-time-read-never-returns)).
+
 Build the request from the preview, never by hand: the SDK's
 `speaker_request_from_preview` and the dashboard send the preview's `preview_id`, the
 namespaces checked, only the documents left out or with names deselected, and the
