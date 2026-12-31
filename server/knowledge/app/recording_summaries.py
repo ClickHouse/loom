@@ -38,7 +38,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, NamedTuple
 
 from server.clients import recording
@@ -566,14 +566,14 @@ async def _link_unlinked(
     to the transcript revision they were built from (`store.summaries_unlinked`): the
     write stored the text and its links failed, or were never tried beside a publication
     that was pending. The stored rows decide it, so a restart loses none, and a list
-    someone else chose is left. Nothing is asked
-    of the meeting store and no text is embedded. The next sweep's page starts past this
-    one, and after a short page the walk starts again. A link that fails is logged and
-    tried again on a later walk, LINK_TRIES times at one transcript revision, at most once
-    every SWEEP_EVERY_S (`_Failure`). A summary this turn wrote or retired, or whose
-    transcript it did, is left to a later sweep. Answers the pass bound that stopped it, ''
-    when none did; a stopped page is read again. A page that cannot be listed is logged and
-    left to the next sweep: a repair must not fail a turn whose documents are written."""
+    someone else chose is left. Nothing is asked of the meeting store and no text is
+    embedded. The next sweep's page starts past this one, and after a short page the walk
+    starts again. A link that fails is logged and tried again on a later walk, LINK_TRIES
+    times at one transcript revision, at most once every SWEEP_EVERY_S (`_Failure`). A
+    summary this turn wrote or retired, or whose transcript it did, is left to a later
+    sweep. Answers the pass bound that stopped it, '' when none did; a stopped page is read
+    again. A page that cannot be listed is logged and left to the next sweep: a repair must
+    not fail a turn whose documents are written."""
     after = str(detail.get(UNLINKED_AFTER_KEY) or "")
     try:
         page = await store.summaries_unlinked(
@@ -646,7 +646,10 @@ async def _link(src: KnowledgeSource, uri: str, transcript_uri: str, revision: i
             return
         if json_object(live.metadata).get("source_transcript_revision") != str(revision):
             return
-        if recording_copies.link_settled(edges, (namespace, transcript_uri), revision):
+        text_age = datetime.now(UTC) - live.ingested_at.replace(tzinfo=UTC)
+        recent = text_age < timedelta(days=store.RELINK_DAYS)
+        transcript = (namespace, transcript_uri)
+        if recording_copies.link_settled(edges, transcript, revision, recent=recent):
             return
         await document_effects.after_publish(
             document_effects.WriteContext(

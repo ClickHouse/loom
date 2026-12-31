@@ -290,6 +290,7 @@ class _World:
     async def summaries_unlinked(
         self, org: str, ns: str, tag: str, *, after: str, limit: int
     ) -> list[dict[str, str]]:
+        # An old text is listed too: what the claim decides of it is then seen.
         copies = self._copies(ns, tag, searchable_only=False, pictures=False)
         live = {d["source_uri"]: int(d["revision"]) for d in copies}
         unlinked = []
@@ -475,7 +476,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
                 content=d.get("content", ""),
                 version=d.get("version", 1),
                 revision=d.get("revision", 1),
-                ingested_at="2026-01-01T00:00:00",
+                ingested_at=d.get("ingested_at") or datetime.now(UTC).replace(tzinfo=None),
                 actor=d["actor"],
                 tags=d["tags"],
                 metadata=json.dumps(d.get("metadata", {})),

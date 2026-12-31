@@ -73,22 +73,31 @@ def clean(markdown: str) -> str:
 
 
 def link_settled(
-    edges: Iterable[Mapping[str, Any]], transcript: tuple[str, str], revision: int
+    edges: Iterable[Mapping[str, Any]],
+    transcript: tuple[str, str],
+    revision: int,
+    *,
+    recent: bool,
 ) -> bool:
     """Whether a summary built from `revision` of `transcript` (namespace, address) is to
     keep the `derived_from` edges it has, `edges` being the newest version of each, ended
     ones included: one links that revision or a later one, where a person's confirm moves
-    it; one links another source, which the sync never sends; or someone else wrote or
-    ended one (LINK_PASSES). `store.summaries_unlinked` decides the same in SQL."""
+    it; one links another source, which the sync never sends; someone else wrote or ended
+    one (LINK_PASSES), a choice that stays also where the sync's later write of the summary
+    failed to replace it; or none is live and the text is not `recent`, so the purge may
+    have taken one a person ended. `store.summaries_unlinked` decides the same in SQL."""
+    behind = False
     for e in edges:
         if e["actor"] not in LINK_PASSES:
             return True
-        if e["tombstoned_at"] is None and (
-            (e["target_namespace"], e["target_uri"]) != transcript
-            or int(e["target_revision"]) >= revision
-        ):
+        if e["tombstoned_at"] is not None:
+            continue
+        if (e["target_namespace"], e["target_uri"]) != transcript:
             return True
-    return False
+        if int(e["target_revision"]) >= revision:
+            return True
+        behind = True
+    return not (behind or recent)
 
 
 def orphaned(copies: Sequence[Mapping[str, str]], skip: Collection[str]) -> list[str]:

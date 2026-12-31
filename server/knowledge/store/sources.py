@@ -3610,9 +3610,10 @@ async def summaries_moved(
     ]
 
 
-# not a setting: how long after its text was stored a summary's missing link is still
-# repaired. The purge deletes an edge a person ended TOMBSTONE_DAYS after they ended it, so
-# past this nothing would tell that link from one that was never written.
+# not a setting: how long after its text was stored a summary with no live edge is still
+# linked. The purge deletes an edge a person ended TOMBSTONE_DAYS after they ended it, so
+# past this nothing would tell that link from one that was never written. A live edge to an
+# earlier revision tells it at any age: a write that keeps the text keeps the text's time.
 RELINK_DAYS = TOMBSTONE_DAYS - 1
 
 
@@ -3630,18 +3631,18 @@ async def summaries_unlinked(
     and no one's choice (`recording_copies.link_settled`), while the transcript holds a
     live copy at that revision or a later one: each summary's address, its transcript's
     and that revision (`transcript_revision`), in address order past `after`, at most
-    `limit`. Only those whose text was stored within RELINK_DAYS. Each read filters on its
-    table's key prefix. Decision statement: a link is written from the answer."""
+    `limit`. One with no live edge is listed only while its text was stored within
+    RELINK_DAYS. Each read filters on its table's key prefix. Decision statement: a link is
+    written from the answer."""
     summaries = (
         f"FROM loom.documents FINAL {_TAGGED_COPIES} "
         "AND JSONExtractString(metadata, 'ingested_format') = {summary:String} "
-        "AND source_uri > {after:String} "
-        "AND ingested_at > now() - INTERVAL {days:UInt32} DAY"
+        "AND source_uri > {after:String}"
     )
     with decision_reads():
         rows = await (ch or _default_client()).query_all(
             "SELECT s.source_uri AS source_uri, s.transcript_uri AS transcript_uri, "
-            "s.built AS built FROM (SELECT source_uri, "
+            "s.built AS built FROM (SELECT source_uri, ingested_at, "
             "JSONExtractString(metadata, 'source_transcript_uri') AS transcript_uri, "
             "toUInt64OrZero(JSONExtractString(metadata, 'source_transcript_revision')) AS built "
             f"{summaries}) AS s INNER JOIN ("
@@ -3656,7 +3657,8 @@ async def summaries_unlinked(
             # A summary with no edge row reads `chosen` and `linked_at` as 0, `linked` as [].
             "WHERE s.built > 0 AND t.revision >= s.built AND e.chosen = 0 "
             "AND arrayAll(x -> x = ({ns:String}, s.transcript_uri), e.linked) "
-            "AND e.linked_at < s.built "
+            "AND e.linked_at < s.built AND (notEmpty(e.linked) "
+            "OR s.ingested_at > now() - INTERVAL {days:UInt32} DAY) "
             "ORDER BY s.source_uri LIMIT {limit:UInt32}",
             params={
                 **_revision_params(org, namespace, tag, False),

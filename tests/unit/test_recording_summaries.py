@@ -461,8 +461,9 @@ def test_the_unlinked_listing_names_the_summaries_with_no_edge_to_the_revision_t
     the revision it was built from or, once a person confirmed it, at a later one is not,
     nor one whose transcript is gone or behind it. Nor is one whose list someone else
     chose: they ended the link, named an earlier revision, or another source is linked,
-    erased since or not. Nor is one stored so long ago that the purge of old tombstones
-    may have taken the edge a person ended."""
+    erased since or not. Nor is one with no live edge whose text is so old that the purge
+    of old tombstones may have taken the edge a person ended; one with a live edge to an
+    earlier revision is listed however old its text."""
     meetings = "https://api.zoom.us/v2/meetings"
 
     def copy(name: str, revision: int, *, built: int = 0) -> dict[str, Any]:
@@ -516,6 +517,7 @@ def test_the_unlinked_listing_names_the_summaries_with_no_edge_to_the_revision_t
         "none",
         "observed",
         "old",
+        "old-stale",
         "other-kind",
         "other-source",
         "scrubbed-source",
@@ -525,7 +527,7 @@ def test_the_unlinked_listing_names_the_summaries_with_no_edge_to_the_revision_t
     ahead = ("confirmed", "moved")
     rows = [copy(n, 3 if n in ahead else 2) for n in names] + [copy(n, 1, built=2) for n in names]
     for row in rows:
-        days = TOMBSTONE_DAYS if "/old/" in row["source_uri"] else 0
+        days = TOMBSTONE_DAYS if "/old" in row["source_uri"] else 0
         row["ingested_at"] = f"{datetime.now(UTC) - timedelta(days=days):%Y-%m-%d %H:%M:%S}"
     rows += [copy("gone", 1, built=1), copy("behind", 1), copy("behind", 1, built=2)]
     edges = [
@@ -533,6 +535,7 @@ def test_the_unlinked_listing_names_the_summaries_with_no_edge_to_the_revision_t
         edge("linked", 2),
         edge("moved", 2, state="revised"),
         edge("stale", 1, state="revised"),
+        edge("old-stale", 1, state="revised"),
         edge("observed", 1, state="revised", actor=ANCHOR_WORKER_ACTOR),
         edge("stale-by-a-person", 1, state="revised", actor="human:ada"),
         *ended("ended", SYNC_WORKER_ACTOR),
@@ -570,7 +573,7 @@ def test_the_unlinked_listing_names_the_summaries_with_no_edge_to_the_revision_t
             "transcript_uri": f"{meetings}/{name}/recordings",
             "transcript_revision": "2",
         }
-        for name in ("ended", "none", "observed", "other-kind", "stale")
+        for name in ("ended", "none", "observed", "old-stale", "other-kind", "stale")
     ]
     assert second == [whole[1]]
 
@@ -601,8 +604,13 @@ def test_a_summary_keeps_the_edges_someone_chose(changed: dict[str, Any], settle
         "target_revision": 2,
         **changed,
     }
-    assert recording_copies.link_settled([edge], (NS, TRANSCRIPT), 2) is settled
-    assert recording_copies.link_settled([], (NS, TRANSCRIPT), 2) is False
+    transcript = (NS, TRANSCRIPT)
+    assert recording_copies.link_settled([edge], transcript, 2, recent=True) is settled
+    # An old text with no live edge keeps what it has; a live edge decides as before.
+    old = settled or "tombstoned_at" in changed
+    assert recording_copies.link_settled([edge], transcript, 2, recent=False) is old
+    assert recording_copies.link_settled([], transcript, 2, recent=True) is False
+    assert recording_copies.link_settled([], transcript, 2, recent=False) is True
 
 
 class _Links:
@@ -962,6 +970,11 @@ class _StoredLinks:
         monkeypatch.setattr(document_links, "insert", self.insert)
         monkeypatch.setattr(link_targets, "resolve", self.resolve)
         monkeypatch.setattr(source_store, "summaries_unlinked", self.listed)
+        self.store(world)
+
+    def store(self, world: _World, version: int = 1) -> None:  # noqa: F811
+        """The documents of `world` as `version` of the rows the listing reads."""
+        at = datetime.now(UTC).replace(tzinfo=None)
         copies = [
             {
                 "org": ORG,
@@ -970,7 +983,8 @@ class _StoredLinks:
                 "content": "x",
                 "tags": ["source:calls"],
                 "metadata": json.dumps(d["metadata"]),
-                "version": 1,
+                "ingested_at": f"{d.get('ingested_at', at):%Y-%m-%d %H:%M:%S}",
+                "version": version,
                 "revision": d["revision"],
                 "actor": SYNC_WORKER_ACTOR,
             }
@@ -1040,6 +1054,56 @@ def test_the_edge_a_sweep_writes_takes_the_summary_off_the_listing(
     written = (edge["target_revision"], edge["state"], edge["actor"])
     assert written == (1, "live", SYNC_WORKER_ACTOR)
     assert stored_links.pages == [1, 0]
+
+
+def _rebuilt_long_after(world: _World) -> None:  # noqa: F811
+    """The transcript has a second revision, and the summary is stored built from it with
+    the text it had, so with that text's time, days ago."""
+    world.docs[TRANSCRIPT]["revision"] = 2
+    summary = world.docs[SUMMARY]
+    summary["metadata"]["source_transcript_revision"] = "2"
+    summary["ingested_at"] = datetime.now(UTC).replace(tzinfo=None) - timedelta(days=10)
+
+
+@pytest.mark.document_anchors
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_an_old_summary_rebuilt_with_the_same_text_is_linked(
+    world: _World,  # noqa: F811
+    stored_links: _StoredLinks,
+) -> None:
+    """The write at the transcript's second revision keeps the time of the text, and its
+    link fails. Fails when the summary's edge stays at the first revision because its text
+    is older than the purge of ended edges."""
+    asyncio.run(stored_links.sends(SYNC_WORKER_ACTOR, TRANSCRIPT))
+    _rebuilt_long_after(world)
+    stored_links.store(world, version=2)
+    stored_links.links.heads[(NS, TRANSCRIPT)] = TargetHead(2, "h2", "-", False)
+    asyncio.run(source_sync.run_sync())
+    (edge,) = stored_links.links.edges
+    assert (edge["target_revision"], edge["state"]) == (2, "live")
+    assert stored_links.pages == [1]
+
+
+@pytest.mark.parametrize("linked", [True, False])
+def test_the_claim_leaves_an_old_summary_with_no_live_edge(
+    world: _World,  # noqa: F811
+    stores: _Stores,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    linked: bool,
+) -> None:
+    """Fails when the claim links a summary whose ended edge the purge may have taken, or
+    leaves one a live edge links to an earlier revision."""
+    world.sources = [_summarised(stores)]
+    _one_meeting(stores, _ago(5))
+    links = _Links(world, monkeypatch)
+    monkeypatch.setattr(recording_summaries, "SWEEP_EVERY_S", 0)
+    asyncio.run(source_sync.run_sync())
+    _rebuilt_long_after(world)
+    if not linked:
+        world.links.clear()
+    asyncio.run(source_sync.run_sync())
+    assert links.resolved == [SUMMARY]
+    assert world.links == ({SUMMARY: (TRANSCRIPT, 2)} if linked else {})
 
 
 @pytest.mark.document_anchors
