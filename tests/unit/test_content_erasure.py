@@ -16,7 +16,7 @@ from typing import Any
 
 import pytest
 
-from server.core import content_directory, content_placement, pg
+from server.core import content_directory, content_placement, org_registry, pg
 from server.core.content_directory import Entry as Directory
 from server.core.content_directory import ShardRange, ShardRefused
 from server.core.errors import BackendUnavailableError, ErasureRunningError, HoldsUnreadableError
@@ -1115,6 +1115,23 @@ async def test_a_whole_moves_source_copy_leaves_its_waits_to_the_target(
     assert waits.erased == [(11, [b"A"])] and waits.done == [(11, b"A")]
     assert fakes.calls.count("holds:team") == 1
     assert waits.reads == [(11, shard_holds.WAIT_START, shard_holds.WAIT_END)]
+
+
+async def test_an_org_a_move_between_cells_fences_keeps_its_waits_for_the_next_cell(
+    waits: _Waits, fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the release leg runs a fenced org's waits: both cells of the move reach
+    the shard, and only the cell that serves the org after the flip runs them."""
+    fenced = True
+    monkeypatch.setattr(org_registry, "fenced", lambda org: fenced and org == "acme")
+    waits.rows = {11: [_wait(1, b"A")]}
+    result = content_holds.Released()
+    await ce.finish_waits(result, FOREVER)
+    assert (waits.erased, waits.done, result.waits) == ([], [], 0)
+    assert not [c for c in fakes.calls if c.startswith("holds:")]
+    fenced = False
+    await ce.finish_waits(result, FOREVER)
+    assert waits.erased == [(11, [b"A"])] and waits.done == [(11, b"A")]
 
 
 async def test_a_waits_run_past_its_deadline_is_left_for_a_later_pass(waits: _Waits) -> None:

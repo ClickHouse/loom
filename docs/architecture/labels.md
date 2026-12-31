@@ -1497,10 +1497,8 @@ reason answers before any later hold would.
 
 The reads that take a target's documents or their heads by address, counted, and judge
 their labels after the read decide the same way, each by the request's scope of the target
-before its first statement (`documents.judged_scope`). That first statement can be a
-withhold's address check (`copy_freshness.served`), which under a native withhold reads the
-tags of every row at the addresses. The readers: `documents.label_split` (the
-document targets of `stewardship.assign` and `stewardship.review`, through
+before its first statement (`documents.judged_scope`). The readers: `documents.label_split`
+(the document targets of `stewardship.assign` and `stewardship.review`, through
 `document_reads.document_heads_split`, which reads every head first through
 `document_reads.served_heads`, and `note_documents`), `documents.label_hidden` (the drafts
 `knowledge.get` and `knowledge.list` serve, the live versions `knowledge.query` reads, the
@@ -1509,22 +1507,33 @@ the matches `knowledge.source.locate` answers, the purpose lines of a `code.draf
 index page, and through `document_reads.document_heads` the documents a schema check and a
 suite pin read), `documents.admitted_heads` (`knowledge.source.held`, citation credits, and
 `document_state.stored_at`, which holds before its scan of the namespace's addresses),
-`documents.known_uris`, `documents.revision_heads` and `knowledge.dataset_get`, which reads
-the whole document. `knowledge.get` holds before it starts its reads of the address
-(`document_reads._current_answer`): its marks read takes the parse record and open marks
-there, and its own read and its drafts' read check the withhold first. A withheld address
-answers before the document read and the drafts' label check that would hold, so without
-the hold a hidden document there that carries a withheld source's tag would leave the
-request's figures in where an address that holds nothing holds them back. Each holds for a list of no
-address too, and `label_hidden` whether or not the condition leaves a row of the namespace
-out: its caller reads the target's rows at those addresses, counted, and may pass what that
-read found. A write's read of the documents it cites
-(`document_reads.readable_heads`) judges them by a scope built from what it found, the
-live versions a dictionary facet reads (`facet_dictionaries.served_catalogs`) leave out a
-document that carries a removal entry after the merge, and a links read's head read
+`documents.known_uris`, `documents.revision_heads`, and `knowledge.dataset_get` and
+`GET /v1/knowledge.download`, which read the whole document. `knowledge.get` holds before
+it starts its reads of the address side by side (`document_reads._current_answer`): its
+marks read takes the parse record and open marks there whatever label columns the document
+carries. Each holds for a list of no address too, and `label_hidden` whether or not the
+condition leaves a row of the namespace out: its caller reads the target's rows at those
+addresses, counted, and may pass what that read found. A write's read of the documents it
+cites (`document_reads.readable_heads`) judges them by a scope built from what it found,
+the live versions a dictionary facet reads (`facet_dictionaries.served_catalogs`) leave out
+a document that carries a removal entry after the merge, and a links read's head read
 (`item_links_read.head_rows`) is judged by its caller: each holds the figures back in an
-org that may hold a labelled row (`request_work.withhold_store_parts_in`), and one inside
-a links read run uncounted holds nothing back.
+org that may hold a labelled row (`request_work.withhold_store_parts_in`), and one inside a
+links read run uncounted holds nothing back.
+
+Under a native withhold, the check of an address against it (`copy_freshness.kept`, which
+`served`, `hidden` and `kept_at` call) first reads the tags of every row at its addresses
+(`documents.tags_of`), counted, whatever label columns they carry. An address it leaves out
+answers before the reads that an address holding nothing goes on to, and those reads are
+the ones that hold: `knowledge.get`, at a revision or a past time too, `knowledge.outline`,
+the chunks `knowledge.synthesize` reads of a document and `GET /v1/knowledge.download` read
+no document at a withheld address. So the check holds the request's store figures back
+before its tags read, in an org that may hold a labelled row
+(`request_work.withhold_store_parts_in`), whichever reader calls it, and a hidden document
+at a withheld address answers with the figures of an address that holds nothing. A release
+or a purge of `knowledge.source.held` reads the held row its item id names before that
+check, whatever the caller may read of the row's document, and holds by the same rule
+before that read.
 
 An evidence export (`memory.export_evidence`) reads the whole namespace, and refuses a
 request bound below it, as `memory.backlinks` does. It serves a typed link or a chunk only
@@ -1577,7 +1586,16 @@ caller reads, since the link names the session and its place in the chain of dig
 before those links are dropped, and the audit row of a chunk it would have held back names
 only the keys it serves. `memory.backlinks` checks the asked key before any other read,
 and when the caller is not served it, answers as for a key nothing names: `found` false,
-and nothing listed or counted.
+and nothing listed or counted. Its `evidence_count` reads a key's memories as the evidence
+support count of `memory.search` reads a hit's (`evidence_support.key_support_count`): of
+each identity of the key, under the namespace and each shadow set the caller reads, the
+memory of its newest version while the label condition admits that version and it is no
+tombstone, with its links under its name and, for a shadow, the target, each link judged
+by its latest row. A row of the key the caller is not served adds nothing, and neither
+does a deleted memory or one whose head a revision under a set the caller does not read
+moved to the shadow, which leaves a tombstone on the namespace's version. The read prunes
+by the names and judges the versions after, so it holds the request's store figures back
+by its scope.
 
 A session digest is served only while its source rows are, as [derived rows](#derived-rows)
 describe: each read that serves one (the export, `memory.digests`, `memory.outline`,

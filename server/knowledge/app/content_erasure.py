@@ -43,7 +43,7 @@ from typing import Any, Final
 from uuid import UUID
 
 from server.auth.grant_claims import account_change
-from server.core import ch, content_directory, content_placement, pg
+from server.core import ch, content_directory, content_placement, org_registry, pg
 from server.core.content_directory import Entry, ShardRefused
 from server.core.errors import BackendUnavailableError, HoldsUnreadableError
 from server.core.leases import RowLease
@@ -284,7 +284,8 @@ async def _finish_shard(shard_id: int, result: content_holds.Released, stop_at: 
     """`finish_waits` on shard `shard_id` until `stop_at`, the shard's share, with each
     org's directory rows read once for the shard. A namespace on none of the shard's
     buckets, such as a whole move's source copy until its drop, keeps its waits there for
-    the shard that holds it."""
+    the shard that holds it. An org a move between cells fences keeps them for the cell that
+    serves it after the flip: both cells reach the shard, and only one runs them."""
     c = await content_directory.writer_client(shard_id)
     entries: dict[str, dict[int, Entry]] = {}
     waiting = _drawn_order(await shard_holds.waiting_namespaces(c, secrets.randbits(63)))
@@ -293,6 +294,8 @@ async def _finish_shard(shard_id: int, result: content_holds.Released, stop_at: 
             result.left = True
             return
         org = listed.org
+        if org_registry.fenced(org):
+            continue
         if org not in entries:
             entries[org] = {e.ns_id: e for e in await content_directory.org_entries(org)}
         entry = entries[org].get(listed.ns_id)

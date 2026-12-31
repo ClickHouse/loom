@@ -4899,8 +4899,14 @@ person stores (`mail_guard.facts_for`), three other reads that check a verified 
 (`namespaces.login_emails`, `admin_users._contacts` and the whole-org statement of
 `aliases.held_by_loom_principal`), `person.remove`'s read of the links of the account it
 releases (`sso_links.forget_account`), the reads before a link write (`sso_links._write`),
-the router index's reads of who still holds an address once an account or grant write took
-it off (`identity_index.named`, `identity_index.granted`) and, under ClickHouse-only, the
+the mail limits' counts (`Attempts.counts_apart` in `server.auth.attempts`), all of a join
+request's or a source removal's search for the admins to mail (`invites.tell_admins`,
+`admin_mail.tell_source_admins`), under ClickHouse-only every read of a bot's row or a
+subject's revocations by key (`revocation.stored`, `revocation._next_version`,
+`revocation.revoked_outright`, `revocation._read_revocations`, `machines._stored`,
+`machines._save`) and the read of the bots that name a namespace (`machines.naming`), the
+router index's reads of who still holds an address once an account or grant write took it
+off (`identity_index.named`, `identity_index.granted`) and, under ClickHouse-only, the
 read of the namespaces a caller's grants name ([sharing](sharing.md#read-cost)).
 
 A readiness check is the exception: its answer is cached for every probe and op, so its

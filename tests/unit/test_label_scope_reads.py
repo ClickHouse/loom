@@ -514,6 +514,8 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.app.retrieval.side_legs:_pool_page",
             "server.memory.app.retrieval.side_legs:at_cut",
             "server.memory.app.retrieval.side_legs:at_keys",
+            "server.memory.app.search.evidence_support:_key_support_sql",
+            "server.memory.app.search.evidence_support:_served_sql",
             "server.memory.app.search.evidence_support:_support_sql",
             "server.memory.app.search.named_memories:links_of",
             "server.memory.app.search.named_memories:memories_sql",
@@ -1250,12 +1252,13 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         "(`documents.admitted_heads`), so a hidden document answers as one not stored"
     ),
     "server.knowledge.store.documents:live_versions_on_replicas": (
-        "a failed text write's settle (`writes._RowSent.unlanded`), under the write's source "
-        "claim: it reads each replica's live version at the write's own addresses and serves "
-        "none of them; the settle compares each with the version the write itself sent, so it "
-        "learns only whether that row landed, which decides whether the write drops its own "
-        "chunks and takes back its own held rows, and whether it gives back the "
-        "derived_from edges it ended (`_hidden_lineage_ended`), and the write answers its "
+        "a failed store's settle (`writes.RowSent.unlanded`: a text write's, an edit's, a "
+        "retag's or a move's copy), under the write's source claim: it reads each replica's "
+        "live version at the write's own addresses and serves none of them; the settle "
+        "compares each with the version the write itself sent, so it learns only whether that "
+        "row landed, which decides whether the write takes back what it wrote (its own chunks "
+        "and held rows, an edit's carried tables, a move's copy), and whether it gives back "
+        "the derived_from edges it ended (`_hidden_lineage_ended`), and the write answers its "
         "own error whatever the read finds"
     ),
     **dict.fromkeys(

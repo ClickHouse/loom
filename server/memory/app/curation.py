@@ -101,6 +101,7 @@ from server.memory.app.past_time import HistoryGuard, history_guard
 from server.memory.app.provenance import writer_actor
 from server.memory.app.read_coverage import present_read_coverage
 from server.memory.app.read_receipts import note_selected
+from server.memory.app.search.evidence_support import key_support_count
 from server.memory.app.upstream_worklist import dependents_total
 from server.memory.domain import protection, trust
 from server.memory.domain.decision_schema import SCHEMA_NAME, is_decision, is_decision_key
@@ -380,11 +381,13 @@ async def handle_memory_backlinks(input: MemoryBacklinksInput) -> MemoryBacklink
     the sessions they name). The key is checked first: one the label scope leaves out is
     answered, before any other read, as one nothing names, `found` false and nothing listed
     or counted. Each list of links then reads on past the links it leaves out, the two side
-    by side (`filled_pages.filled`). A decision key adds the resting documents' reads (the
-    reverse link table's prefix, a readability read per namespace, the readable ones' heads,
-    the listed ones' titles and, where a field class is hidden from the request, the item
-    values of the titled ones). Like memory.export_evidence it reads the whole namespace: a
-    request bound below it is refused, by the transports first
+    by side (`filled_pages.filled`). The evidence count counts the links of the live
+    memories at the key the request is served, and none of another row of the key
+    (`evidence_support.key_support_count`). A decision key adds the resting documents'
+    reads (the reverse link table's prefix, a readability read per namespace, the readable
+    ones' heads, the listed ones' titles and, where a field class is hidden from the
+    request, the item values of the titled ones). Like memory.export_evidence it reads the
+    whole namespace: a request bound below it is refused, by the transports first
     (`read_scope.honours_read_scope`)."""
     from server.core.ch import get_client as _get_client
     from server.memory.store.summary_pages import verified_summary_page
@@ -438,16 +441,7 @@ async def handle_memory_backlinks(input: MemoryBacklinksInput) -> MemoryBacklink
         limit=lim,
         order="newest",
     )
-    # Both link tables are ReplacingMergeTree(created_at): a tombstone is a newer
-    # version of the same key, so only the latest version says whether it is live.
-    ev = await ch.query_all(
-        "SELECT count() AS c FROM ("
-        "  SELECT evidence_id, argMax(tombstoned_at, created_at) AS tomb_latest "
-        "  FROM loom.memory_belief_sources "
-        "  WHERE org = {o:String} AND namespace = {n:String} AND memory_key = {k:String} "
-        "  GROUP BY evidence_id HAVING tomb_latest IS NULL)",
-        base,
-    )
+    evidence_count = await key_support_count(input.org, input.namespace, input.memory_key, ch=ch)
     from server.memory.app import graph_support
     from server.memory.store import graph_reads
 
@@ -508,7 +502,7 @@ async def handle_memory_backlinks(input: MemoryBacklinksInput) -> MemoryBacklink
         dependents_total=await dependents_total(
             input.org, input.namespace, input.memory_key, scope=request_scope()
         ),
-        evidence_count=int((ev or [{}])[0].get("c") or 0),
+        evidence_count=evidence_count,
         related=[
             _BacklinkRelated(
                 memory_key=str(r.get("memory_key") or ""),
