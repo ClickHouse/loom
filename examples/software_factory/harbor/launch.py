@@ -581,6 +581,7 @@ def execute(
     study="primary",
     corrections=None,
     attempt_budget_usd=None,
+    max_spend_usd=None,
 ):
     if amount is not None:
         raise LaunchError("--budget-usd is a gateway allowance, which native runs refuse")
@@ -594,14 +595,16 @@ def execute(
         for key, default in CORRECTIONS_DEFAULTS.items()
     ):
         raise LaunchError(
-            "--max-spend-usd, --repeats, --repeats-from and --qualified-from apply to "
-            "--study corrections"
+            "--repeats, --repeats-from and --qualified-from apply to --study corrections"
         )
     docker = docker or Docker()
     if study == "corrections" and action == "run":
         conventions_path(Path(root), evaluation)
         corrections = corrections_options(
-            corrections or {}, pilot_task, docker, disable_prompt_caching
+            {**(corrections or {}), "max_spend_usd": max_spend_usd},
+            pilot_task,
+            docker,
+            disable_prompt_caching,
         )
     requested = Path(output).absolute()
     if requested.is_symlink():
@@ -632,6 +635,8 @@ def execute(
             raise LaunchError("Run requires a fresh output path; use explicit resume or cleanup")
         if not (root / HERE / "one_shot.py").is_file():
             raise LaunchError("The inner controller entry point is missing")
+        if max_spend_usd is None:
+            raise LaunchError("A run needs --max-spend-usd, the controller's stop between attempts")
         if manifest_path:
             planned = plan(
                 root=root, evaluation=evaluation, pilot_task=pilot_task, pilot_repeats=pilot_repeats
@@ -664,6 +669,7 @@ def execute(
                     disable_prompt_caching=disable_prompt_caching,
                     corrections=corrections if study == "corrections" else None,
                     attempt_budget_usd=attempt_budget_usd,
+                    max_spend_usd=max_spend_usd,
                 )
             finally:
                 if tunnel is not None:
@@ -685,6 +691,7 @@ def _execute(
     disable_prompt_caching,
     corrections=None,
     attempt_budget_usd=None,
+    max_spend_usd=None,
 ):
     path = output / "launch.json"
     if action == "run":
@@ -703,6 +710,7 @@ def _execute(
             source_sha256=source_hash(root, output),
             budget_usd=amount,
             attempt_budget_usd=attempt_budget_usd,
+            max_spend_usd=max_spend_usd,
             image_tag="loom-factory-controller:" + owner,
             image_id=None,
             containers=[],
@@ -809,7 +817,6 @@ def _execute(
 
 # The corrections study's launch values when no flag names them.
 CORRECTIONS_DEFAULTS = {
-    "max_spend_usd": None,
     "repeats": SERIES_REPEATS,
     "repeats_from": 0,
     "qualified_from": None,
@@ -863,7 +870,9 @@ def main(argv=None):
             child.add_argument("--pilot-task", help="Select one frozen issue")
             child.add_argument("--study", choices=("primary", "corrections"), default="primary")
             child.add_argument(
-                "--max-spend-usd", type=budget, help="Corrections: stop between attempts"
+                "--max-spend-usd",
+                type=budget,
+                help="Stop between attempts once one more could pass this amount",
             )
             child.add_argument(
                 "--repeats", type=int, default=SERIES_REPEATS, help="Corrections: repeats to run"
@@ -940,6 +949,7 @@ def main(argv=None):
                 key: getattr(args, key, default) for key, default in CORRECTIONS_DEFAULTS.items()
             },
             attempt_budget_usd=getattr(args, "attempt_budget_usd", None),
+            max_spend_usd=getattr(args, "max_spend_usd", None),
         )
     except ConventionsMissing as error:
         print(f"launch: {error}", file=sys.stderr)

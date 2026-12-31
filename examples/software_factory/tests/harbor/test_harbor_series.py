@@ -626,7 +626,7 @@ class Plan(TestCase):
                     docker=NoDocker(),
                     evaluation="bare",
                     study="corrections",
-                    corrections={"max_spend_usd": "300"},
+                    max_spend_usd="300",
                 )
             self.assertEqual(str(caught.exception), line.format("bare"))
             self.assertFalse((root / "out-bare").exists())
@@ -1267,13 +1267,11 @@ class Stops(TestCase):
         stderr = io.StringIO()
         with redirect_stderr(stderr):
             code = launch.main(
-                ["run", "--output", str(self.root / "out"), "--eval", "flask"]
-                + ["--max-spend-usd", "300"]
+                ["run", "--output", str(self.root / "out"), "--eval", "flask", "--repeats", "3"]
             )
         self.assertEqual(code, 2)
         self.assertIn(
-            "--max-spend-usd, --repeats, --repeats-from and --qualified-from apply to "
-            "--study corrections",
+            "--repeats, --repeats-from and --qualified-from apply to --study corrections",
             stderr.getvalue(),
         )
         self.assertFalse((self.root / "out").exists())

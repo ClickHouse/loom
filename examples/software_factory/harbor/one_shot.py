@@ -19,7 +19,7 @@ from .launch import native_model
 from .profiles import load_profile
 from .provision import Provisioner
 from .runtime import read, write
-from .spending import Spending
+from .spending import PER_ATTEMPT_HIGH_USD, Spending
 from .workspace import BINDINGS_ENV, Workspace
 
 
@@ -120,6 +120,7 @@ def _judge_spending(folder):
     return {
         "status": "unsettled" if unsettled else status,
         "known_cost_pairs": len(known),
+        "unknown_cost_pairs": len(costs) - len(known),
         "reported_cost_usd": sum(known) if known else None,
     }
 
@@ -150,6 +151,35 @@ def spending_summary(meter, output):
         if complete and gateway["complete"] and judge["status"] != "unsettled"
         else None,
     }
+
+
+def publish_spending(path, summary):
+    """Write a spending summary the operator can read during the run. It holds only
+    totals; the study folder beside it stays readable by the controller alone."""
+    write(path, summary)
+    path.chmod(0o644)
+
+
+def check_spend_cap(meter, output, cap):
+    """Before each live attempt and judge pair: stop when the spend so far plus one more
+    at the high figure could pass the cap. A finished attempt or pair whose cost is
+    unknown counts at the high figure."""
+    summary = spending_summary(meter, output)
+    gateway, solver = summary["metered_setup_and_loom"], summary["native_solver"]
+    judge = summary["native_judge"]
+    unknown = solver["observed_attempts"] - solver["known_cost_attempts"]
+    unknown += judge["unknown_cost_pairs"]
+    spent = (
+        gateway["spent_usd"]
+        + gateway["pending_reserved_usd"]
+        + solver["observed_known_cost_usd"]
+        + (judge["reported_cost_usd"] or 0)
+        + unknown * PER_ATTEMPT_HIGH_USD
+    )
+    if spent + PER_ATTEMPT_HIGH_USD > float(cap):
+        raise PermissionError(
+            f"${spent:.2f} spent; one more attempt or judge pair could pass --max-spend-usd {cap}"
+        )
 
 
 def preserve_ledger(output):
@@ -301,9 +331,12 @@ def execute(args):
         native_model=native_model(source),
     )
     gateway = runtime = None
+    summary_path = output / "spending-summary.json"
     try:
         if meter.blocked:
             raise PermissionError("Unsettled provider requests must be reconciled before resuming")
+        if study_name != "corrections":
+            publish_spending(summary_path, spending_summary(meter, output))
         gateway_token = secrets.token_urlsafe(32)
         gateway = Gateway(meter, os.environ["ANTHROPIC_API_KEY"], gateway_token)
         port = gateway.start()
@@ -455,6 +488,10 @@ def execute(args):
                         kind,
                         meter=meter,
                         workspaces=workspaces if kind == "live" else (),
+                        spend_check=lambda: check_spend_cap(meter, output, launch["max_spend_usd"]),
+                        publish=lambda: publish_spending(
+                            summary_path, spending_summary(meter, output)
+                        ),
                     )
                 ),
             )
@@ -472,10 +509,10 @@ def execute(args):
             try:
                 if study_name == "corrections":
                     corrections.preserve(output, meter)
-                    write(output / "spending-summary.json", corrections_spending(meter, output))
+                    publish_spending(summary_path, corrections_spending(meter, output))
                 else:
                     preserve_ledger(output)
-                    write(output / "spending-summary.json", spending_summary(meter, output))
+                    publish_spending(summary_path, spending_summary(meter, output))
             finally:
                 if runtime is not None:
                     write(output / "cleanup-receipt.json", runtime.cleanup())

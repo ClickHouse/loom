@@ -736,7 +736,18 @@ def export(protocol: dict, job_name="live") -> dict:
     return summary
 
 
-async def run(protocol_path: Path, kind: str, *, meter=None, cache_quiet_since=None, workspaces=()):
+async def run(
+    protocol_path: Path,
+    kind: str,
+    *,
+    meter=None,
+    cache_quiet_since=None,
+    workspaces=(),
+    spend_check=None,
+    publish=None,
+):
+    """Run one job's trials. In the live job, `spend_check` runs before each attempt and
+    judge pair and may stop the run; `publish` runs at the start and after each."""
     protocol = read(protocol_path)
     verify(protocol)
     output = Path(protocol["output_root"])
@@ -744,6 +755,9 @@ async def run(protocol_path: Path, kind: str, *, meter=None, cache_quiet_since=N
         raise PermissionError(
             "Job already exists; reconcile interruptions instead of replaying trials"
         )
+    if kind != "live":
+        # Only the live job spends: base and reference run the oracle.
+        spend_check = publish = None
     if kind == "live":
         verify_qualifications(protocol)
     config = JobConfig.model_validate(read(output / (kind + "-job.json")))
@@ -769,6 +783,8 @@ async def run(protocol_path: Path, kind: str, *, meter=None, cache_quiet_since=N
             if meter.blocked:
                 raise PermissionError("Unsettled provider billing stops the cohort")
             meter.set_phase(f"{kind}:{order}")
+        if spend_check:
+            spend_check()
         if not next_orders or order != next_orders.pop(0):
             raise PermissionError("Harbor changed the frozen trial order")
         scopes = selected_scopes(protocol, protocol["schedule"][order]) if kind == "live" else []
@@ -833,6 +849,8 @@ async def run(protocol_path: Path, kind: str, *, meter=None, cache_quiet_since=N
             )
             await asyncio.to_thread(capture_or_report, protocol, order)
             summary = export(protocol, kind)
+            if publish:
+                publish()
         print(
             json.dumps(
                 {
@@ -864,6 +882,8 @@ async def run(protocol_path: Path, kind: str, *, meter=None, cache_quiet_since=N
         job.on_trial_started(start).on_trial_ended(end)
         if kind == "live":
             export(protocol, kind)
+            if publish:
+                publish()
         if wait_for_cache:
             elapsed = time.monotonic() - cache_quiet_since if cache_quiet_since is not None else 0
             await wait_for_expiry(DEFAULT_CACHE_TTL_S - elapsed, next_orders[0])
@@ -881,12 +901,19 @@ async def run(protocol_path: Path, kind: str, *, meter=None, cache_quiet_since=N
             raise PermissionError(
                 "A trial failed the configuration audit. See fairness-audit.json."
             )
+
+        def judged():
+            export(protocol)
+            if publish:
+                publish()
+
         await asyncio.to_thread(
             run_judging,
             protocol,
             read(output / "live-attempts.json"),
             meter=meter,
-            on_update=lambda: export(protocol),
+            on_update=judged,
+            before_pair=spend_check,
         )
         summary = export(protocol)
     if kind != "live":
