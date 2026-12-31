@@ -44,7 +44,7 @@ staging table (`_CHUNK_TABLES`); the index build rebuilds a namespace whose rows
 their expiry by the time a TTL merge may take to remove them (`ttl_days`). The documents'
 window reaches their label heads (`loom.document_label_heads`), each carrying its
 document's newest row's `ingested_at`, with no warm tier: a head expires when that row
-does, and neither takes a TTL under the Postgres authority.
+does, and neither expires under the Postgres authority.
 """
 
 from __future__ import annotations

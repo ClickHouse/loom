@@ -1349,10 +1349,13 @@ cost a granule of every partition for each address. No view sees a delete or an 
 place, so each way a document's newest row leaves `loom.documents` keeps the table to
 what is left:
 
-- A restore that takes itself back, a document purge and a purge of named revisions
-  delete rows at known addresses, then write those addresses' rows again from the newest
-  row left (`document_label_heads.refresh`). A label reach's erasure deletes only versions
-  older than one that stays, which leaves the head as it is.
+- A document purge and a purge of named revisions delete rows at known addresses, then
+  write those addresses' rows again from the newest row left
+  (`document_label_heads.refresh`). A restore that takes itself back deletes the
+  document's row here before it deletes its restored row and writes it after, so a run
+  cut off in between leaves no head, not the restored row's older labels. A label
+  reach's erasure deletes only versions older than one that stays, which leaves the head
+  as it is.
 - An erasure deletes the head rows of its scope in its own step,
   `document_label_heads.delete`, after the documents step, and
   `loom erasure-re-verify --purge` deletes the head rows an older build's erasure stamped
@@ -1363,11 +1366,12 @@ what is left:
   supersede of the versions the user's replaced) rewrites columns no head copies, or
   `superseded_at`, which the label term does not read.
 - The retention window that expires the documents' rows expires each head at the
-  `ingested_at` of the row it copies, the same column and window, and neither takes a TTL
+  `ingested_at` of the row it copies, the same column and window, and neither expires
   under the Postgres authority.
 
-`tests/unit/test_document_label_heads.py` holds every function that deletes or rewrites
-`loom.documents` rows to one of these. A held value whose document has no row there is
+`tests/unit/test_document_label_heads.py` holds every function that deletes
+`loom.documents` rows, and every update in place of them the statement corpus holds, to
+one of these. A held value whose document has no row there is
 left out of both, which fails closed: under the Postgres authority a document not yet
 published to `loom.documents`, and the user's erasure above.
 

@@ -4492,6 +4492,18 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         "alice",
         ch=c,  # type: ignore[arg-type]
     ),
+    # Their delete binds the rows that stay, or pages the keys of the rows left.
+    "label heads an erasure left, deleted": lambda c: steps_memory.delete_label_heads_left(
+        "acme",
+        "namespace",
+        ["docs"],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # The fill copies what the heads do not hold yet, and its marker records the copy done.
+    "label heads a fill copies": lambda c: document_label_heads.fill(
+        c,  # type: ignore[arg-type]
+        progress=lambda _: None,
+    ),
     # A write that does not land puts these back; a move copies these where it goes.
     "held rows a write replaces": lambda c: held_items.stored_rows(
         "acme",

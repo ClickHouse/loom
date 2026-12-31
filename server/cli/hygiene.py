@@ -620,7 +620,9 @@ async def _census_values_or_none(
         return None
 
 
-async def _re_verify_completed(ch: Any, row: Mapping[str, Any], *, resume: bool) -> int:
+async def _re_verify_completed(
+    ch: Any, row: Mapping[str, Any], *, resume: bool, released: bool = False
+) -> int:
     """A completed saga gets no second run: everything in its scope may have been written
     after it finished. These are counted (and with `resume`, deleted or rewritten): the
     row links an older build's erasure did not know, whose memory has no live row and no
@@ -634,7 +636,8 @@ async def _re_verify_completed(ch: Any, row: Mapping[str, Any], *, resume: bool)
     reviewer since before it (`PERSON_COLUMNS`), which an older build's erasure did not
     know either. So are the clustered copies an older build's erasure left without
     re-centring them (`_clusters_left`), and the label heads of a saga that completed
-    without their step (`_label_heads_left`). 1 while any are left or a user saga's
+    without their step, or whose held documents were released since the `--completed-since`
+    time (`released`, `_label_heads_left`). 1 while any are left or a user saga's
     directory cannot be read, else 0. The checks run inside the removal path
     `erasure.request`, as quorum writes, and write no record: the erasure's own covers
     them."""
@@ -687,7 +690,9 @@ async def _re_verify_completed(ch: Any, row: Mapping[str, Any], *, resume: bool)
                 ch, row, scope_type, scope, spellings, cut, resume=resume
             )
             clusters = await _clusters_left(ch, row, scope_type, scope, cut, resume=resume)
-            heads = await _label_heads_left(ch, row, scope_type, scope, resume=resume)
+            heads = await _label_heads_left(
+                ch, row, scope_type, scope, resume=resume, released=released
+            )
     left = (
         links,
         late,
@@ -711,27 +716,30 @@ async def _label_heads_left(
     scope: str | Sequence[str],
     *,
     resume: bool,
+    released: bool = False,
 ) -> int:
     """The label heads (`loom.document_label_heads`) an erasure left whose saga completed
     without their step (`LABEL_HEADS_STEP`), as one run by a build that had no such step
-    did: the scope's head rows whose document holds no row at that version. A document
-    written since the census, or one a legal hold keeps, holds its row, so its head stays.
-    Counted, and with `resume` deleted, beside the documents a legal hold covers, under
-    the step's own name. How many are left; none for a saga whose steps name it."""
+    did, or whose held documents such a build released (`released`): the scope's head
+    rows whose document holds no row at that version. A document written since the
+    census, or one a legal hold keeps, holds its row, so its head stays. Counted, and with
+    `resume` deleted, beside the documents a legal hold covers, under the step's own name.
+    How many are left; none for a saga whose steps name it and whose held documents were
+    not released since."""
     from server.erasure.app.saga_steps import LABEL_HEADS_STEP, beside_holds
     from server.erasure.store import mutations as erasure_mutations
     from server.erasure.store import steps_memory
 
-    if LABEL_HEADS_STEP in (row.get("steps_completed") or ()):
+    if LABEL_HEADS_STEP in (row.get("steps_completed") or ()) and not released:
         return 0
     org = str(row["org"])
     found = await steps_memory.label_heads_left(org, scope_type, scope, ch=ch)
     if not found or not resume:
-        print(f"    label heads an erasure without their step left: {len(found)}")
-        return len(found)
+        print(f"    label heads an erasure without their step left: {found}")
+        return found
 
     async def delete() -> int:
-        return await steps_memory.delete_label_heads_left(org, scope_type, scope, found, ch=ch)
+        return await steps_memory.delete_label_heads_left(org, scope_type, scope, ch=ch)
 
     with (
         erasure_mutations.saga_scope(str(row["id"])),
@@ -740,9 +748,33 @@ async def _label_heads_left(
         deleted = await beside_holds(
             org, scope_type, scope, delete, user_id=_held_user(scope_type, scope), ch=ch
         )
-    left = len(await steps_memory.label_heads_left(org, scope_type, scope, ch=ch))
+    left = await steps_memory.label_heads_left(org, scope_type, scope, ch=ch)
     print(f"    label heads an erasure without their step left: deleted {deleted}; left {left}")
     return left
+
+
+async def _re_verify_released(ch: Any, row: Mapping[str, Any], *, resume: bool) -> int:
+    """For a completed saga whose census ran before the `--completed-since` time and whose
+    held documents were released since (`ledger.list_released_requests`), by a release
+    leg a build with no `document_label_heads.delete` step may have run: the label heads
+    check alone (`_label_heads_left`), inside the removal path `erasure.request`, as
+    `_re_verify_completed` runs it. 1 while any are left, else 0."""
+    from server.core import governance_journal
+    from server.erasure.app.saga_steps import erased_scope
+    from server.erasure.store import mutations as erasure_mutations
+
+    org = str(row["org"])
+    if row["scope_type"] in ("session", "speaker"):
+        return 0  # their sagas reach no document
+    scope_type, scope_value, _external = _re_verify_scope(row)
+    print(f"  {row['id']} {org}/{row['scope_type']} completed; held documents released since")
+    with (
+        erasure_mutations.recorded_scope(row["requested_at"]),
+        governance_journal.journalled_by("erasure.request"),
+    ):
+        async with erased_scope(org, scope_type, scope_value, ch=ch) as scope:
+            left = await _label_heads_left(ch, row, scope_type, scope, resume=resume, released=True)
+    return int(bool(left))
 
 
 # The copy step of a build before the re-centre: it deleted the copy rows under no
@@ -1481,6 +1513,7 @@ async def _re_verify_run(ch: Any, args: argparse.Namespace) -> int:
     rc = 0
     # --completed-since and --purge take the completed sagas instead of the failed ones.
     completed = bool(args.completed_since) or args.purge
+    released: dict[str, Any] = {}
     if completed and args.skip_external:
         # A completed saga is not resumed, so the flag would be ignored.
         print(
@@ -1499,6 +1532,14 @@ async def _re_verify_run(ch: Any, args: argparse.Namespace) -> int:
             since=args.completed_since, org=args.org or None, ch=ch
         )
         label = f"saga(s) completed since {args.completed_since}"
+        # A saga whose held documents were released since: its release leg may have run on
+        # a build with no label heads step, whatever its census time and steps.
+        released = {
+            str(r["id"]): r
+            for r in await erasure_ledger.list_released_requests(
+                since=args.completed_since, org=args.org or None, ch=ch
+            )
+        }
     else:
         rows = await erasure_ledger.list_failed_requests(org=args.org or None, ch=ch)
         label = "failed saga(s)"
@@ -1512,7 +1553,15 @@ async def _re_verify_run(ch: Any, args: argparse.Namespace) -> int:
             rc = max(rc, await _re_verify_purge(ch, row, resume=bool(args.resume)))
             continue
         if completed:
-            rc = max(rc, await _re_verify_completed(ch, row, resume=bool(args.resume)))
+            rc = max(
+                rc,
+                await _re_verify_completed(
+                    ch,
+                    row,
+                    resume=bool(args.resume),
+                    released=str(row["id"]) in released,
+                ),
+            )
             continue
         if row.get("failure_reason") == REPLAY_PENDING_REASON:
             # A `loom reconcile` replay that did not finish: a census of its scope counts
@@ -1596,6 +1645,16 @@ async def _re_verify_run(ch: Any, args: argparse.Namespace) -> int:
                 rc = 1
         elif residue or unread:
             rc = 1
+    # The sagas whose census ran before the time and whose held documents were released
+    # since: their label heads alone.
+    seen = {str(r["id"]) for r in rows}
+    late = [r for i, r in released.items() if i not in seen and (not wanted or i in wanted)]
+    if late:
+        print(
+            f"{len(late)} saga(s) whose held documents were released since {args.completed_since}"
+        )
+    for row in late:
+        rc = max(rc, await _re_verify_released(ch, row, resume=bool(args.resume)))
 
     if args.orphan_graph:
         if not args.org:
@@ -1771,8 +1830,9 @@ def _add_namespace_hygiene_parsers(sub: Any) -> None:
         "for a saga whose steps name chunk_ivf.delete, the clustered document copies "
         "that erasure may have left computed from erased vectors; and for a saga whose "
         "steps name no document_label_heads.delete, the scope's document_label_heads rows "
-        "whose document holds no row at that version. A build without those steps left "
-        "them; --resume deletes them, rewrites to <erased> a user named on a memory or in "
+        "whose document holds no row at that version, counted too for an older saga whose "
+        "held documents were released since. A build without those steps left them; "
+        "--resume deletes them, rewrites to <erased> a user named on a memory or in "
         "a document, and re-centres each clustered copy from the rows left, one namespace "
         "at a time under its clusters lease, then deletes the scope's copy rows written "
         "before the census",

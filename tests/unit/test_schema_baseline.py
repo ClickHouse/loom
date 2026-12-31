@@ -672,6 +672,7 @@ def test_the_journal_files() -> None:
         "536_org_embedding_endpoints.sql",
         "537_ledger_reserved_namespace_index.sql",
         "547_document_label_heads.sql",
+        "548_document_label_heads_copy.sql",
     ]
 
 

@@ -29989,37 +29989,47 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       again. `tests/unit/test_held_rows_label_aware.py` checks N's side; the mixed-version
       gate does not check this rule.
 
-1149. **Each document's newest row is kept in `loom.document_label_heads`** (migration
-      `547_document_label_heads.sql`: the table, its view `loom.document_label_heads_mv`
-      and a copy of every row `loom.documents` holds, which the table's merges keep to the
-      newest of each document; no setting, no wire field). Once the migration ran, the view
-      writes the row of every insert into `loom.documents` there, N-1's inserts included,
-      so the table holds every document's newest row whichever build wrote it. No view sees
-      a delete. N writes an address's row again from the newest row left after each delete
-      of a document's newest rows at known addresses (`document_label_heads.refresh`: a
-      restore that takes itself back, a document purge, a purge of named revisions), its
-      erasure deletes the rows of its scope in a step of its own,
-      `document_label_heads.delete`, and its retention reconcile gives the table the
-      documents' TTL on the copied `ingested_at`. N-1 does none of these. After N-1's
-      restore takes itself back, the document's row there is the deleted row's until the
-      document's next write, so N's held list and `held_now` judge its held values by that
-      row. After N-1's document purge, the purged address keeps its row, which holds the
-      address, the version, the label columns and the writer, no text; the purge took the
-      held values it was read for. After N-1's purge of named revisions the row is a purged
-      one's only where a newer head was not yet published, until it is. While N-1 holds the
-      supervisor lease the table carries no TTL N did not put there, so a head can outlive
-      its document's expiry until N's reconcile runs. N-1's erasure and its census do not
-      know the table, so a namespace or user erasure N-1 completes leaves the rows of its
-      scope and records `completed` (rule 14); its `steps_completed` names no
-      `document_label_heads.delete`. Once N serves alone,
+1149. **Each document's newest row is kept in `loom.document_label_heads`** (migrations
+      `547_document_label_heads.sql`, the table and its view
+      `loom.document_label_heads_mv`, and `548_document_label_heads_copy.sql`, a copy of
+      every row `loom.documents` holds, which the table's merges keep to the newest of
+      each document; no setting, no wire field). Once the first ran, the view writes the
+      row of every insert into `loom.documents` there, N-1's inserts included, so the
+      table holds every document's newest row whichever build wrote it. The copy stops
+      after 240 s, and a rerun leaves out each row the table holds at its version or a
+      later one. Past ten million rows of `loom.documents`, the precheck
+      `document_label_heads_copy` refuses N's boot before the copy and N-1 keeps serving,
+      reading nothing of the table, until `loom document-label-heads-fill` with N's CLI
+      copied the rows a namespace and month at a time and wrote the marker the copy reads.
+      No view sees a delete. N writes an address's row again from the newest row left
+      after each delete of a document's newest rows at known addresses
+      (`document_label_heads.refresh`: a document purge, a purge of named revisions; a
+      restore that takes itself back deletes the row before its delete and writes it
+      after), its erasure deletes the rows of its scope in a step of its own,
+      `document_label_heads.delete`, also in the release leg of documents a legal hold
+      kept, and its retention reconcile gives the table the documents' TTL on the copied
+      `ingested_at`. N-1 does none of these. After N-1's restore takes itself back, the
+      document's row there is the deleted row's until the document's next write, so N's
+      held list and `held_now` judge its held values by that row. After N-1's document
+      purge, the purged address keeps its row, which holds the address, the version, the
+      label columns and the writer, no text; the purge took the held values it was read
+      for. After N-1's purge of named revisions the row is a purged one's only where a
+      newer head was not yet published, until it is. While N-1 holds the supervisor lease
+      the table carries no TTL N did not put there, so a head can outlive its document's
+      expiry until N's reconcile runs. N-1's erasure and its census do not know the
+      table, so a namespace or user erasure N-1 completes leaves the rows of its scope
+      and records `completed` (rule 14); its `steps_completed` names no
+      `document_label_heads.delete`. A release leg N-1 runs leaves the heads of the
+      documents it deletes, whichever build completed the saga. Once N serves alone,
       `loom erasure-re-verify --completed-since <the rollout's start> --resume` finds each
-      such saga by that and deletes the head rows of its scope whose document holds no row
-      at that version, beside the documents a legal hold keeps; without `--resume` it
-      counts them. An address with
-      no row there keeps none of its held values for a reader whose labels hide rows of the
-      namespace, which fails closed. N-1 reads nothing of the table. A rollback leaves the
-      table and its view in place; the view keeps writing rows, N-1 deletes none, and once N
-      serves again the same command finds each erasure N-1 completed meanwhile.
+      such saga, by its steps or by a wait of its in `loom.erasure_hold_waits` that
+      finished since that time, and deletes the head rows of its scope whose document
+      holds no row at that version, beside the documents a legal hold keeps; without
+      `--resume` it counts them. An address with no row there keeps none of its held
+      values for a reader whose labels hide rows of the namespace, which fails closed.
+      N-1 reads nothing of the table. A rollback leaves the table and its view in place;
+      the view keeps writing rows, N-1 deletes none, and once N serves again the same
+      command finds each erasure N-1 completed or released meanwhile.
       `tests/unit/test_document_label_heads.py`, `tests/unit/test_held_rows_label_aware.py`
       and `tests/unit/test_knowledge_restore_local_ch.py` check N's side; the mixed-version
       gate does not check this rule.

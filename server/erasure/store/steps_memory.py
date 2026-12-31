@@ -33,6 +33,7 @@ from server.core.ch_params import (
     chunks,
     chunks_multi,
     fits,
+    none_of,
     one_of_by_statement,
     pair_widths,
     rendered_width,
@@ -2690,48 +2691,95 @@ def _heads_scope(scope_type: str, scope: str | Sequence[str]) -> tuple[str, dict
     return "user_id = {uid:String}", {"uid": str(scope)}
 
 
+# The scope's label head rows whose document holds a row at that version in
+# `loom.documents`: a document written since the erasure, or one a legal hold keeps.
+def _heads_kept(where: str) -> str:
+    return (
+        "(namespace, source_uri, version) IN (SELECT namespace, source_uri, version "
+        f"FROM loom.documents WHERE org = {{org:String}} AND {where})"
+    )
+
+
+_HEAD_KEY: Final = "cityHash64(namespace, source_uri, version)"
+# The most rows that stay one delete of the rows an erasure left binds, a UInt64 key each:
+# well inside what a statement's URL carries (`ch_params.URL_PARAM_BYTES`).
+LABEL_HEADS_KEPT_MAX: Final = 10_000  # not a setting: keys one statement carries
+# Past it, the keys of the rows left one page of the scope at a time.
+LABEL_HEADS_LEFT_PAGE: Final = 10_000  # not a setting: keys one statement carries
+
+
 async def label_heads_left(
     org: str, scope_type: str, scope: str | Sequence[str], *, ch: _CHClient | None = None
-) -> list[int]:
-    """The keys, `cityHash64(namespace, source_uri, version)`, of the scope's label head
-    rows whose document holds no row at that version in `loom.documents`: what an erasure
-    run by a build with no `document_label_heads.delete` step left. A head whose row
-    stays, a document written since the erasure or one a legal hold keeps, is no such
-    row. Read as a decision: the answer decides what is erased."""
+) -> int:
+    """How many of the scope's label head rows have no row of their document at that
+    version in `loom.documents`: what an erasure run by a build with no
+    `document_label_heads.delete` step left, or a release of held documents by such a
+    build. Read as a decision, sequentially consistent: a replica behind a document
+    written since would count its head, and the delete would take it."""
     client = ch or _default_client()
     where, params = _heads_scope(scope_type, scope)
-    with decision_reads():
-        rows = await client.query_all(
-            "SELECT DISTINCT cityHash64(namespace, source_uri, version) AS k "
-            f"FROM {LABEL_HEADS_TABLE} WHERE org = {{org:String}} AND {where} "
-            "AND (namespace, source_uri, version) NOT IN (SELECT namespace, source_uri, "
-            f"version FROM loom.documents WHERE org = {{org:String}} AND {where})",
+    with sequential_reads(), decision_reads():
+        row = await client.query_one(
+            f"SELECT count() AS n FROM {LABEL_HEADS_TABLE} WHERE org = {{org:String}} "
+            f"AND {where} AND NOT {_heads_kept(where)}",
             params={"org": org, **params},
         )
-    return sorted(int(r["k"]) for r in rows)
+    return int((row or {}).get("n") or 0)
 
 
 async def delete_label_heads_left(
     org: str,
     scope_type: str,
     scope: str | Sequence[str],
-    keys: Sequence[int],
     *,
     ch: _CHClient | None = None,
 ) -> int:
-    """Delete the scope's label head rows `label_heads_left` answered `keys` for."""
+    """Delete the scope's label head rows `label_heads_left` counts. One delete binds the
+    keys of the scope's rows that stay (`_heads_kept`), usually few, and holds none of the
+    rows it deletes; past `LABEL_HEADS_KEPT_MAX` of them, the keys of the rows left are
+    read and deleted a page at a time. Every statement is a decision, its reads
+    sequentially consistent. A document written between a read and its delete loses its
+    head until its next write, which keeps its held values out. The rows deleted."""
+    client = ch or _default_client()
     where, params = _heads_scope(scope_type, scope)
-    deleted = 0
-    for part in chunks(list(keys)):
-        deleted += await delete_scoped(
-            LABEL_HEADS_TABLE,
-            org=org,
-            scope_where=f"{where} AND cityHash64(namespace, source_uri, version) IN "
-            "{keys:Array(UInt64)}",
-            params={**params, "keys": part},
-            ch=ch,
+    scoped = {"org": org, **params}
+    with sequential_reads(), decision_reads():
+        kept = await client.query_all(
+            f"SELECT DISTINCT {_HEAD_KEY} AS k FROM {LABEL_HEADS_TABLE} "
+            f"WHERE org = {{org:String}} AND {where} AND {_heads_kept(where)} "
+            "LIMIT {n:UInt32}",
+            params={**scoped, "n": LABEL_HEADS_KEPT_MAX + 1},
         )
-    return deleted
+        if len(kept) <= LABEL_HEADS_KEPT_MAX:
+            keys = sorted(int(r["k"]) for r in kept)
+            term, bound = none_of(_HEAD_KEY, keys, "kept", of="UInt64")
+            return await delete_scoped(
+                LABEL_HEADS_TABLE,
+                org=org,
+                scope_where=f"{where} AND {term}",
+                params={**params, **bound},
+                ch=client,
+            )
+        deleted = 0
+        while True:
+            page = await client.query_all(
+                f"SELECT DISTINCT {_HEAD_KEY} AS k FROM {LABEL_HEADS_TABLE} "
+                f"WHERE org = {{org:String}} AND {where} AND NOT {_heads_kept(where)} "
+                "LIMIT {n:UInt32}",
+                params={**scoped, "n": LABEL_HEADS_LEFT_PAGE},
+            )
+            if not page:
+                return deleted
+            n = await delete_scoped(
+                LABEL_HEADS_TABLE,
+                org=org,
+                scope_where=f"{where} AND {_HEAD_KEY} IN {{keys:Array(UInt64)}}",
+                params={**params, "keys": sorted(int(r["k"]) for r in page)},
+                ch=client,
+            )
+            deleted += n
+            if not n or len(page) < LABEL_HEADS_LEFT_PAGE:
+                return deleted
 
 
 _Original = tuple[str, str]  # (namespace, sha)

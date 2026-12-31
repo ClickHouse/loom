@@ -254,10 +254,10 @@ async def test_the_user_steps_and_a_clear_mutate_replicated_tables(
     assert await steps_memory.delete_memory_versions_by_user(org, USER, ch=ch) == 2
     assert await steps_memory.delete_documents_by_user(org, USER, ch=ch) == 1
     # the user's head row, which their deleted document row left: as the re-verify of a saga
-    # without the head step finds and deletes it, its keys bound, then the step itself
-    left = await steps_memory.label_heads_left(org, "user_id", USER, ch=ch)
-    assert len(left) == 1
-    assert await steps_memory.delete_label_heads_left(org, "user_id", USER, left, ch=ch) == 1
+    # without the head step counts and deletes it, the keys of the rows that stay bound,
+    # then the step itself
+    assert await steps_memory.label_heads_left(org, "user_id", USER, ch=ch) == 1
+    assert await steps_memory.delete_label_heads_left(org, "user_id", USER, ch=ch) == 1
     assert await steps_memory.delete_label_heads_by_user(org, USER, ch=ch) == 0
     counts = await bulk_tombstone_scope(org=org, namespace=NS, user_id=USER, ch=ch)
     assert counts == {

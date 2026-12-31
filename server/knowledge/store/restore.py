@@ -107,11 +107,14 @@ async def delete_row(
 ) -> None:
     """Remove the one document row of this version: a restore's, when it takes itself back
     under an erasure that may cover the document, or a move's copy it takes back. The
-    document's row of `loom.document_label_heads` is written again from the row that is
-    now its newest, as no view sees the delete."""
+    document's row of `loom.document_label_heads` is deleted first and written again
+    after, from the row that is then its newest, as no view sees the delete: a run cut
+    off between the three leaves the document with no label head, which keeps its held
+    values out, where the restored row's head would admit them by its older labels."""
     ch = ch or _default_client()
+    await document_label_heads.clear(org, namespace, [source_uri], ch=ch)
     await ch.execute(
         f"DELETE FROM loom.documents WHERE {_DOC} AND version = {{v:UInt64}}",
         params={"org": org, "ns": namespace, "uri": source_uri, "v": version},
     )
-    await document_label_heads.refresh(org, namespace, [source_uri], ch=ch)
+    await document_label_heads.rewrite(org, namespace, [source_uri], ch=ch)

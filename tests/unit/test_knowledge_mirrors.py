@@ -407,9 +407,9 @@ def test_erasure_re_verify_of_a_completed_saga_reads_its_mirrors_links(
         scopes.append(namespaces)
         return 0
 
-    async def _no_heads(org: str, scope_type: str, scope: Any, **_: Any) -> list[int]:
+    async def _no_heads(org: str, scope_type: str, scope: Any, **_: Any) -> int:
         scopes.append(scope)
-        return []
+        return 0
 
     monkeypatch.setattr(vector_ivf_maintenance, "count_stale", _none_named)
     monkeypatch.setattr(vector_ivf_maintenance, "reverify", _none_named)

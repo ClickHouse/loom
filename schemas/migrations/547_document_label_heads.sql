@@ -20,19 +20,9 @@
 -- No TTL here: the retention reconcile gives the table the documents' TTL on the copied
 -- ingested_at (server/storage/retention_overrides.py), as it gives loom.documents theirs.
 --
--- The view is created before the copy of the stored rows: a row inserted between them is
--- written by both, at one version, which a merge makes one. The copy reads every row of
--- loom.documents, its small columns alone, without FINAL: the table's merges keep each
--- document's newest version, where a read with FINAL holds a merge stream for every part
--- of a month. It can run again: it writes the same versions, and a version the view wrote
--- since stays the newest.
---  * Each insert thread holds a block of up to min_insert_block_size_bytes to sort and
---    write: one insert thread, 64 MiB blocks and two read threads kept the copy at 0.5 GB.
---    At 14 million documents (19.6 million rows in 651 unmerged parts, 18 a month) it took
---    39 s on clickhouse-local, against 1.9 GB with FINAL and 5.0 GB in 6 s with the
---    defaults.
---  * No max_execution_time: a copy that outlasts the runner's read timeout finishes on
---    the server, and the file's rerun copies the same versions again.
+-- The view is created here, before the copy of the stored rows in the file after this one
+-- (document_label_heads_copy): the view writes a row inserted between the two, and the
+-- copy leaves it out.
 CREATE TABLE IF NOT EXISTS loom.document_label_heads
 (
     `org` LowCardinality(String),
@@ -61,13 +51,3 @@ AS SELECT org, namespace, source_uri, version, revision, superseded_at, ingested
           input_namespaces, label_set_id, reach_removed, derived_from_run, agent, user_id,
           session_id, actor, source_class
 FROM loom.documents;
-
-INSERT INTO loom.document_label_heads
-    (org, namespace, source_uri, version, revision, superseded_at, ingested_at,
-     input_namespaces, label_set_id, reach_removed, derived_from_run, agent, user_id,
-     session_id, actor, source_class)
-SELECT org, namespace, source_uri, version, revision, superseded_at, ingested_at,
-       input_namespaces, label_set_id, reach_removed, derived_from_run, agent, user_id,
-       session_id, actor, source_class
-FROM loom.documents
-SETTINGS max_threads = 2, max_insert_threads = 1, min_insert_block_size_bytes = 67108864;

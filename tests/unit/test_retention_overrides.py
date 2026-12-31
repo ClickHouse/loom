@@ -722,7 +722,8 @@ def test_every_managed_table_reads_its_own_retention_and_tiering_settings() -> N
     and the citation credits the receipts' window, a key's version history follows the
     memory window, the memory vector index and its coded copy the search documents'
     window, the documents' label heads the documents' window, and the chunks' coded copy
-    and the document vector index the chunks' window, none with a warm tier. By default only the receipts and the credits expire."""
+    and the document vector index the chunks' window, none with a warm tier. By default
+    only the receipts and the credits expire."""
     from server.settings import Settings
 
     assert [t.table for t, _, _ in retention_overrides.compute_alters(Settings())] == [
@@ -837,7 +838,7 @@ def test_postgres_authority_puts_no_ttl_on_the_tables_it_holds(monkeypatch) -> N
 def test_the_label_heads_expire_with_their_documents_newest_row(monkeypatch) -> None:
     """Fails when a document's label head outlives the row it copies, or goes first: the
     heads take the documents' TTL, on the same column and windows, a namespace's too,
-    with no warm tier; neither takes one under the Postgres authority."""
+    with no warm tier; neither expires under the Postgres authority."""
     from server.core import pg
 
     monkeypatch.setattr(pg, "enabled", lambda: False)

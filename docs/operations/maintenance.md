@@ -310,7 +310,10 @@ its clusters lease and beside the documents a legal hold covers, and those rows 
 For a saga whose `steps_completed` names no `document_label_heads.delete`, as one a build
 without that step completed, it also counts the scope's rows of
 `loom.document_label_heads` whose document holds no row at that version in
-`loom.documents`: the label heads the documents step left. A document written since the
+`loom.documents`: the label heads the documents step left. It counts them too for a
+saga whose census ran before the `--completed-since` time and whose held documents were
+released since (a wait of its in `loom.erasure_hold_waits` finished then), whatever its
+steps: a build without the step may have run the release. A document written since the
 erasure, or one a legal hold keeps, holds its row, so its head is not counted. With
 `--resume` they are deleted beside the documents a legal hold covers, under the step's
 name ([reading labelled rows](../architecture/labels.md#reading-labelled-rows)).
