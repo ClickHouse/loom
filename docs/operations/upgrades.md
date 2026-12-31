@@ -3109,9 +3109,11 @@ Upgrading to the first release after 1.4 does not roll: it is
     character beyond ASCII can be affected. With an org admin's token, once per org, list
     them with `erasure.list` and `status: "completed"`: only that org-wide view lists the
     `user_id` sagas. Each row carries its `scope_type` (`user_id`, `speaker`), its
-    `scope_value` and its `completed_at`. A speaker erasure is requested again from a new
-    `erasure.speaker_preview`. As in step 10, a user erasure requested again also erases
-    what the user wrote since.
+    `scope_value` and its `completed_at`. A speaker erasure's `scope_value` holds its
+    namespaces and identifier counts, never an address: its `requester`, with the ticket
+    in its `reference`, supplies the person's identifiers, which say whether it is
+    affected and make a new `erasure.speaker_preview` to request it again. As in step 10,
+    a user erasure requested again also erases what the user wrote since.
 
 While a migration applies, the old build keeps serving: every migration is additive.
 The rules that let the two builds serve side by side are in

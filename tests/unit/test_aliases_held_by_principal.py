@@ -8,7 +8,8 @@ request row of either ledger stream whose subject it is with no `impersonated_by
 user token's own read). False for an unverified contact email, a trusted caller's
 acting-for row, a row of another kind, and an address nothing names. Every branch folds
 the column and the address with `lowerUTF8`, so a non-ASCII capital matches as the erasure
-predicates match it, one Python's `str.lower()` keeps (`NEWER_CAPITAL`) included.
+predicates match it, one Python's `str.lower()` keeps (`NEWER_CAPITAL`) included; under the
+Postgres authority the names the heads read back are folded so in the ledger's statement.
 
 A defect these fail on: a Loom user's receipts deleted by a person erasure because the
 check missed one kind of principal, or a non-user kept because a trusted caller's
@@ -25,6 +26,7 @@ from server.auth import aliases
 from tests.unit.clickhouse_local import (
     CLICKHOUSE,
     NEWER_CAPITAL,
+    NEWER_CAPITAL_LOWERED,
     LocalCH,
     assert_folds_apart,
     ddl,
@@ -247,6 +249,7 @@ async def test_the_read_takes_the_ddl_deadline(monkeypatch: pytest.MonkeyPatch) 
 _HEAD = (
     (ORG, "Head@Example.com"),
     (ORG, "ÄH@example.com"),
+    (ORG, f"{NEWER_CAPITAL_LOWERED}g@example.com"),
     ("other", "elsewhere@example.com"),
 )
 # The registry's head with the links': (org, handle, contact email, verified) of each
@@ -259,6 +262,11 @@ _ACCOUNTS = (
     (ORG, "late", "late@example.com", True),
     (ORG, "mallory", "victim@example.com", False),
     (ORG, "ÄBC@example.com", "", False),
+    # The letter `lowerUTF8` lowers `NEWER_CAPITAL` to, in a handle, a verified contact
+    # email and one never verified.
+    (ORG, f"{NEWER_CAPITAL_LOWERED}mile@example.com", "", False),
+    (ORG, "u-old", f"{NEWER_CAPITAL_LOWERED}sso@example.com", True),
+    (ORG, "old-mallory", f"{NEWER_CAPITAL_LOWERED}victim@example.com", False),
 )
 
 
@@ -349,6 +357,28 @@ async def test_postgres_reads_the_accounts_and_their_links_from_the_heads(
     assert await aliases.held_by_loom_principal(ORG, email, ch=_Counting(*SETUP)) is held
     assert len(pg_head) == 2
     assert all("loom.namespaces" not in sql and "loom.sso_links" not in sql for sql in sent)
+
+
+@pytest.mark.parametrize(
+    "email,held",
+    [
+        (f"{NEWER_CAPITAL}MILE@Example.com", True),
+        (f"{NEWER_CAPITAL}sso@example.com", True),
+        (f"{NEWER_CAPITAL}g@example.com", True),
+        (f"{NEWER_CAPITAL}victim@example.com", False),
+    ],
+    ids=["handle", "verified email", "grant", "unverified email"],
+)
+async def test_postgres_holds_an_address_a_head_name_folds_onto_with_lowerutf8(
+    pg_head: list[str], email: str, held: bool
+) -> None:
+    """The heads store a name with U+019B, which `lowerUTF8` lowers U+A7DC to and
+    `str.lower()` does not: the person terms fold an address with U+A7DC onto that name, so
+    the check holds it too, folding the names the heads read back with `lowerUTF8`. Fails
+    when the heads' names are compared by `str.lower()` alone: the check answers false, and
+    a person erasure's terms take that Loom user's receipts and ledger rows."""
+    assert_folds_apart()
+    assert await aliases.held_by_loom_principal(ORG, email, ch=LocalCH(*SETUP)) is held
 
 
 async def test_postgres_refuses_before_the_links_copy_has_passed(

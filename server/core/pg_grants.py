@@ -188,11 +188,11 @@ async def granted_namespaces(org: str, subjects: Sequence[str]) -> list[str]:
     return [str(r["namespace"]) for r in found]
 
 
-async def subject_held(org: str, lowered: str) -> bool:
-    """Whether a row of `org`, of any status, is written under `lowered` (a lower-cased
-    spelling) in any case, folded as `str.lower()` folds it, a non-ASCII letter included
-    (`folded_or_wide`). Refuses until the head's copy has passed: a command run beside a
-    booting server would miss a grant not copied yet."""
+async def subject_candidates(org: str, lowered: str) -> list[str]:
+    """The subjects of `org`'s rows, of any status, that may be `lowered` (a lower-cased
+    spelling) in some case: each whose ASCII letters lowered are `lowered`, and each wider
+    than ASCII (`folded_or_wide`), for the caller to fold. Refuses until the head's copy
+    has passed: a command run beside a booting server would miss a grant not copied yet."""
     from server.core.pg_registry import folded_or_wide
 
     await mode_steps.ready(STEP)
@@ -202,7 +202,7 @@ async def subject_held(org: str, lowered: str) -> bool:
         org,
         lowered,
     )
-    return any(str(r["subject"]).lower() == lowered for r in found)
+    return [str(r["subject"]) for r in found]
 
 
 # -- writes -------------------------------------------------------------------------------

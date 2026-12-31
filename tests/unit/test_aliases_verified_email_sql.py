@@ -16,7 +16,16 @@ import pytest
 from server.auth import aliases, sso_links
 from server.core import grant_cache
 from server.identity.store import grants
-from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, RecordedCH, ddl
+from tests.unit.clickhouse_local import (
+    CLICKHOUSE,
+    NEWER_CAPITAL,
+    NEWER_CAPITAL_LOWERED,
+    KeptCH,
+    LocalCH,
+    RecordedCH,
+    assert_folds_apart,
+    ddl,
+)
 
 pytestmark = [
     pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed"),
@@ -1247,6 +1256,37 @@ async def test_an_alias_of_a_handle_holding_a_capital_python_keeps_is_tied_by_th
     )
     monkeypatch.setattr("server.core.ch.get_client", lambda: client)
     assert "ni@acme.example" in await _named(client, "newer-ivy@corp.example")
+
+
+@pytest.mark.asyncio
+async def test_handles_lowerutf8_folds_together_each_tie_their_own_aliases_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two accounts whose handles differ only by U+019B and U+A7DC, which `lowerUTF8` folds
+    together and `str.lower()` keeps apart, each with a verified email and a verified
+    alias. The tie read folds an alias's person with `lowerUTF8`, so it reaches the other
+    account's alias too; each handle still ties its own account's spellings alone. Fails
+    when an alias is kept whose person is neither the subject nor a handle the tie found:
+    each handle names the other account's handle and alias address, and a removal or a
+    grant revoke of one account reaches the other's."""
+    assert_folds_apart()
+    old, newer = f"{NEWER_CAPITAL_LOWERED}vy", f"{NEWER_CAPITAL}vy"
+    client = _CH(
+        *SETUP,
+        "INSERT INTO loom.namespaces (org, namespace, owner_email, contact_email,"
+        " password_hash, active, created_at, updated_at) VALUES"
+        f" ('{ORG}', 'old-ivy', '{old}', 'old-ivy@corp.example', '', 1, now(), now()),"
+        f" ('{ORG}', 'newer-ivy', '{newer}', 'newer-ivy@corp.example', '', 1, now(), now())",
+        "INSERT INTO loom.person_aliases (org, person, address, origin, state, entered_by,"
+        " proved_at, version) VALUES"
+        f" ('{ORG}', '{old.lower()}', 'oi@acme.example', 'admin', 'verified', 'admin',"
+        " now(), 1),"
+        f" ('{ORG}', '{newer.lower()}', 'ni@acme.example', 'admin', 'verified', 'admin',"
+        " now(), 1)",
+    )
+    monkeypatch.setattr("server.core.ch.get_client", lambda: client)
+    assert await _named(client, old) == [old, "old-ivy@corp.example", "oi@acme.example"]
+    assert await _named(client, newer) == [newer, "newer-ivy@corp.example", "ni@acme.example"]
 
 
 @pytest.mark.asyncio
