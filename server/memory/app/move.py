@@ -441,6 +441,8 @@ async def _keeps_chain(own: _OwnRows) -> bool:
         return True
     org, key = source.org, source.memory_key
     namespace = naming.target_of(source.namespace)
+    # The versions are read under both names whatever the caller reads.
+    await labels.hold_store_figures(org)
     # Only the versions' move markers are read: no state.
     into, (versions, _) = await asyncio.gather(
         operator_edges.edges_into(org, namespace, [key], ch=ch),

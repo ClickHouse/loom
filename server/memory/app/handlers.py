@@ -1884,9 +1884,13 @@ async def _delete_each_unserved(
 
 async def _judge_unserved_apart(row: Any) -> None:
     """`_judge_unserved_summaries` of `row`'s key, once versions the caller is not served
-    went, as private work on the request (`labels.remove_unserved`)."""
+    went, as private work on the request (`labels.remove_unserved`): a failure is logged
+    from no request as summaries left unjudged."""
     await labels.remove_unserved(
-        "memory.delete", 1, functools.partial(_judge_unserved_summaries, row)
+        "memory.delete",
+        1,
+        functools.partial(_judge_unserved_summaries, row),
+        left="summaries of versions the caller is not served unjudged",
     )
 
 

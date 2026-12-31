@@ -70,6 +70,7 @@ from server.memory.api.models_stewardship import (
     StewardshipReviewRow,
 )
 from server.memory.app import decision_review
+from server.memory.app.labels import hold_store_figures
 from server.memory.app.provenance import deciding_actor, label_actor
 from server.memory.app.search import pg_validation
 from server.memory.app.verify import current_content_sha256, handle_memory_verify
@@ -239,7 +240,9 @@ async def _label_rows(
     """Each memory target's newest row under the namespace and under its derived shadow, a
     deleted one included, with its version, label columns and writer alone and no value
     (`label_heads_by_identity_keys`, the authority's heads under Postgres): one statement
-    for the targets."""
+    for the targets, which takes their rows whatever the caller reads, so the request's
+    store figures are held back (`labels.hold_store_figures`)."""
+    await hold_store_figures(org)
     names = naming.key_names(namespace)
     return await label_heads_by_identity_keys(
         [_identity(org, name, t) for t in targets for name in names], include_tombstoned=True

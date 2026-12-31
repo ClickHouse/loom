@@ -2775,10 +2775,12 @@ async def key_pairs(
     """`key_pair` for many keys of one identity at once, as a bulk write reads them: each
     key's live head under the target and under its derived shadow, with its version, label
     columns and writer alone, in one sequentially consistent read, split by the request's
-    label scope of the target as `key_pair` splits it. A key with no live head under either
+    label scope of the target as `key_pair` splits it, the request's store figures held back
+    as `key_pair` holds them (`hold_store_figures`). A key with no live head under either
     name is absent."""
     import server.memory.store as memory_repo
 
+    await hold_store_figures(identity.org)
     target = naming.target_of(identity.namespace)
     held = await memory_repo.label_heads_by_identity_keys(
         [
@@ -2882,7 +2884,9 @@ def _unserved_apart() -> Iterator[None]:
             yield
 
 
-async def remove_unserved(op: str, count: int, work: Callable[[], Awaitable[Any]]) -> bool:
+async def remove_unserved(
+    op: str, count: int, work: Callable[[], Awaitable[Any]], *, left: str = ""
+) -> None:
     """Run `work()`, the removal of `count` rows that a write or delete by `op` leaves and
     that its request is not served (a version or a document under the other name, a key's
     versions a delete is not served, a block's row, an active record), which the same call
@@ -2894,23 +2898,17 @@ async def remove_unserved(op: str, count: int, work: Callable[[], Awaitable[Any]
     request's memos it reads and fills are copies (`request_work.memos_apart`), so no later
     read of the request runs fewer statements for it. The request's time still includes
     it. A failure leaves what was not removed, for the key's next write or delete, and is
-    logged for the operator from no request (`diagnostics.log_apart`); returns whether the
-    work ran to its end. Outside a request (a worker's pass, the CLI) it runs as written,
-    for no caller."""
+    logged for the operator from no request (`diagnostics.log_apart`), as `left` says (by
+    default, that `count` rows stay). Outside a request (a worker's pass, the CLI) it runs
+    as written, for no caller."""
     if not count:
-        return True
-    failure: str | None = None
+        return
     try:
         with _unserved_apart():
             await work()
     except Exception as e:  # noqa: BLE001 — the caller's own work stands; the rows stay
-        failure = error_summary(e)
-    if failure is None:
-        return True
-    log_apart(
-        log, logging.WARNING, "%s: %d row(s) the request is not served stay: %s", op, count, failure
-    )
-    return False
+        stays = left or f"{count} row(s) the request is not served stay"
+        log_apart(log, logging.WARNING, "%s: %s: %s", op, stays, error_summary(e))
 
 
 async def supersede_unserved(rows: Sequence[MemoryRow], op: str) -> None:

@@ -10,14 +10,17 @@ counted it."""
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import time
 from typing import Any
 
 import pytest
 
-from server.core import label_scope, request_work
+from server.core import label_scope, request_work, rmt_carry
+from server.core.logging_config import request_id_var
 from tests.unit.source_claims_fake import claims  # noqa: F401 — the module's source claims
-from tests.unit.test_hidden_removals_private import _call, _Running, _same_request
+from tests.unit.test_hidden_removals_private import _call, _Lines, _Running, _same_request
 from tests.unit.test_label_one_document import world  # noqa: F401 — fixture
 from tests.unit.test_record_write_cas import table  # noqa: F401 — fixture
 from tests.unit.test_working_memory_pg import store  # noqa: F401 — fixture
@@ -108,6 +111,53 @@ async def test_a_write_over_a_hidden_document_under_the_other_name_counts_as_one
 
 
 # ------------------------------------------------------------------------ knowledge.delete
+
+
+async def test_a_cut_removal_of_a_hidden_document_beside_a_pending_write_is_logged_apart(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the removal of the document under the other name that a write not yet
+    published leaves, and that its caller is served none of, runs as work the request
+    counts, or when its cut at the end of the address's claim is logged with the request's
+    id: only a call over such a document would log it. The cut is logged for the operator
+    from no request."""
+    from server.core.pg_lease import PublicationPending
+    from server.knowledge.api.models_knowledge import KnowledgeUpsertInput
+    from server.knowledge.app import writes
+    from tests.unit import test_label_one_document as docs
+
+    reached: list[bool] = []
+
+    async def stuck(org: str, stored_in: str, source_uri: str) -> None:
+        reached.append(request_work.current() is None)
+        await asyncio.sleep(30)
+
+    monkeypatch.setattr(writes, "_replace_other_name", stuck)
+    # The claim ends 0.05 s past its reserve.
+    monkeypatch.setattr(
+        rmt_carry, "lease_end", lambda: time.monotonic() + writes._CLAIM_RESERVE_S + 0.05
+    )
+    body = KnowledgeUpsertInput(
+        org=docs.ORG, namespace=docs.NS, source_uri=docs.URI, content="new text"
+    )
+    body._retires_other_name = True
+    body._other_name_unserved = True
+
+    async def pending_write() -> None:
+        request_id_var.set("req-1")
+        with request_work.http_owner({}), request_work.bind(request_work.RequestWork()):
+            await writes._retire_beside(body, PublicationPending())
+
+    lines = _Lines()
+    logging.getLogger().addHandler(lines)
+    try:
+        await asyncio.create_task(pending_write())
+    finally:
+        logging.getLogger().removeHandler(lines)
+    assert reached == [True]
+    assert lines.lines == [
+        ("knowledge.upsert: 1 row(s) the request is not served stay: TimeoutError", None)
+    ]
 
 
 @pytest.mark.parametrize("served", [False, True], ids=["hidden alone", "beside a served one"])
@@ -278,6 +328,52 @@ async def test_under_postgres_a_block_write_over_a_hidden_shadow_row_counts_as_o
     assert hidden.answer == none.answer
     _same_request(hidden, none)
     assert any(what.startswith("DELETE") and not counted for what, counted in hidden.sent)
+
+
+@pytest.mark.parametrize("op", ["set", "delete"])
+async def test_under_postgres_a_hidden_shadow_row_written_since_its_read_stays(
+    store: Any, monkeypatch: pytest.MonkeyPatch, op: str
+) -> None:
+    """Fails when the removal of a hidden shadow row that a working-memory write stored
+    under the namespace, or a delete, leaves deletes the row after another writer moved it
+    since the call read it: the removal runs in a transaction of its own after the call's,
+    and a row written between the two is not one the call removes. The row stays at the
+    version the other writer stored."""
+    from server.memory.api.models_working_memory import (
+        WorkingMemoryDeleteInput,
+        WorkingMemorySetInput,
+    )
+    from server.memory.app import labels
+    from server.memory.app import working_memory as wm
+    from tests.unit import test_working_memory_pg as pgwm
+
+    pgwm._labelled(monkeypatch)
+    await wm.handle_working_memory_set(
+        WorkingMemorySetInput(**pgwm.IDENTITY, block_key="notes", content="secret"),
+        label=pgwm._label("r1#0"),
+    )
+    monkeypatch.setattr(label_scope, "_loader", None)  # a reader of `n` alone
+    remove = labels.remove_unserved
+
+    async def moved_first(name: str, count: int, work: Any, **kw: Any) -> None:
+        # Another writer's commit lands between the call's transaction and the removal's.
+        store.rows[pgwm.SHADOW_KEY]["version"] += 1
+        await remove(name, count, work, **kw)
+
+    monkeypatch.setattr(labels, "remove_unserved", moved_first)
+    moved = store.rows[pgwm.SHADOW_KEY]["version"] + 1
+    with request_work.http_owner({}), request_work.bind(request_work.RequestWork()):
+        if op == "set":
+            await wm.handle_working_memory_set(
+                WorkingMemorySetInput(**pgwm.IDENTITY, block_key="notes", content="plain"),
+                label=pgwm._label(),
+            )
+        else:
+            await wm.handle_working_memory_delete(
+                WorkingMemoryDeleteInput(**pgwm.IDENTITY, block_key="notes")
+            )
+    row = store.rows.get(pgwm.SHADOW_KEY, {})
+    assert (row.get("content"), row.get("version")) == ("secret", moved)
 
 
 # ---------------------------------------------------------------------- memory.record.write

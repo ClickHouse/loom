@@ -21,11 +21,12 @@ from typing import Any
 
 import pytest
 
+from server.auth import namespace_labels
 from server.core import ch, governance_journal, request_work
 from server.core.logging_config import request_id_var
 from server.memory import store as mr
 from server.memory.api.models_crud import MemoryDeleteInput
-from server.memory.app import after_write
+from server.memory.app import after_write, labels
 from server.memory.app import handlers as mem
 from server.memory.app.handlers import DELETED_LABEL_TRACE
 from server.observability import degradations
@@ -49,14 +50,16 @@ from tests.unit.test_label_one_version import (
 
 class _World:
     """One call: each statement the fakes took, with whether the request counted it, its
-    answer, the request's `degraded` notes once it answered, the steps it left for after
-    its answer (`after_write.schedule`), and the warnings logged while it ran, with its
+    answer, the request's `degraded` notes once it answered, whether it held its store
+    figures back (`request_work.store_parts_withheld`), the steps it left for after its
+    answer (`after_write.schedule`), and the warnings logged while it ran, with its
     request id (`logs`) or with none (`apart`)."""
 
     def __init__(self) -> None:
         self.sent: list[tuple[str, bool]] = []
         self.answer: Any = None
         self.notes: list[str] = []
+        self.withheld = False
         self.scheduled: list[str] = []
         self.logs: list[str] = []
         self.apart: list[str] = []
@@ -112,6 +115,7 @@ async def _call(
                 degradations.begin()
                 world.answer = await call()
                 world.notes = list(degradations.current())
+                world.withheld = request_work.store_parts_withheld()
         finally:
             request_id_var.reset(token)
 
@@ -135,6 +139,18 @@ def _same_request(hidden: _World, none: _World) -> None:
     assert hidden.notes == none.notes == []
     assert hidden.logs == none.logs == []
     assert hidden.scheduled == none.scheduled
+    assert hidden.withheld is none.withheld
+
+
+def _org_labelled(monkeypatch: pytest.MonkeyPatch, labelled: bool) -> None:
+    """Whether the org may hold a row not every reader of its namespace reads
+    (`namespace_labels.may_hold_labelled_rows`), which alone decides the hold of the store
+    figures."""
+
+    async def may_hold(org: str) -> bool:
+        return labelled
+
+    monkeypatch.setattr(namespace_labels, "may_hold_labelled_rows", may_hold)
 
 
 # ------------------------------------------------------------------------ memory.delete
@@ -376,6 +392,61 @@ async def test_a_failed_removal_of_a_hidden_version_is_logged_from_no_request(
     assert hidden.apart == ["memory.delete: 1 row(s) the request is not served stay: RuntimeError"]
 
 
+# -------------------------------------------------------------------- the store figures
+
+
+def _set(key: str) -> Callable[[], Awaitable[Any]]:
+    async def call() -> Any:
+        out = await mem.handle_memory_set(_body("written now", key=key))
+        return out.model_dump(include={"tombstoned", "conflict_verdict"})
+
+    return call
+
+
+def _bulk_set(key: str) -> Callable[[], Awaitable[Any]]:
+    from server.memory.api.models_bulk import MemoryBulkSetInput
+    from server.memory.app import bulk_labels
+
+    async def call() -> Any:
+        body = MemoryBulkSetInput(
+            org=ORG, namespace=NS, **WHO, entries=[{"memory_key": key, "value": "written now"}]
+        )
+        out = await bulk_labels.handle_memory_bulk_set_op(body)
+        return [r.conflict_verdict for r in out.written]
+
+    return call
+
+
+@pytest.mark.parametrize("labelled", [True, False], ids=["labelled org", "org with no labels"])
+@pytest.mark.parametrize("op", ["memory.set", "memory.delete", "memory.bulk_set"])
+async def test_the_store_figures_are_held_by_the_org_alone(
+    store: MemoryStore,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    op: str,
+    labelled: bool,
+) -> None:
+    """Fails when a write or delete that reads a key's rows under both names whatever its
+    caller reads keeps the request's store figures (the rows and bytes `Server-Timing` and
+    the ledger row carry) in an org that may hold a labelled row, so they would tell a
+    hidden version from none, or holds them back in an org with no labels, or decides the
+    hold by what the read found: the call over a hidden version and the one over none hold
+    them alike, by the org alone."""
+    from server.memory.app import bulk_set
+
+    monkeypatch.setattr(bulk_set, "get_client", ch.get_client)  # the in-process store's
+    _scope(monkeypatch, served=True)
+    await mem.handle_memory_set(_body("built from r1", label=LABELLED))
+    _scope(monkeypatch, served=False)
+    _org_labelled(monkeypatch, labelled)
+    call = {"memory.set": _set, "memory.delete": _delete, "memory.bulk_set": _bulk_set}[op]
+    running = _Running()
+    hidden = await _call(running, call(KEY), caplog)
+    none = await _call(running, call("never"), caplog)
+    assert hidden.answer == none.answer
+    assert (hidden.withheld, none.withheld) == (labelled, labelled)
+
+
 # ------------------------------------------------------------------------- the copy ops
 
 
@@ -456,14 +527,19 @@ async def test_a_copy_over_a_hidden_version_under_the_other_name_counts_as_one_o
     assert gone == [hidden_version] and hidden.sent == [("tombstone b~derived", False)]
 
 
+@pytest.mark.parametrize("labelled", [True, False], ids=["labelled org", "org with no labels"])
 async def test_a_copy_rule_proposal_over_its_hidden_copy_counts_as_one_over_none(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, labelled: bool
 ) -> None:
     """Fails when a copy rule's proposal, written over the source's earlier copy that
     holds the key under the destination's other name and that the run's caller is not
     served, tombstones that copy as a statement the request counts, or leaves it for after
-    the answer, or answers otherwise than a proposal at a key with no copy. The copy is
-    tombstoned before the answer."""
+    the answer, or answers otherwise than a proposal at a key with no copy, but for the id
+    it keeps, the earlier copy's (a residual the labels page names); or when the read of
+    the copy's rows under both names keeps the store figures in an org that may hold a
+    labelled row, or holds them in one with none. The copy is tombstoned before the
+    answer."""
+    _org_labelled(monkeypatch, labelled)
     from datetime import UTC, datetime
 
     from server.core import label_scope
@@ -540,6 +616,7 @@ async def test_a_copy_rule_proposal_over_its_hidden_copy_counts_as_one_over_none
     none = await _call(running, propose, caplog)
     assert hidden.answer == none.answer and hidden.answer[0] == "applied"
     _same_request(hidden, none)
+    assert hidden.withheld is labelled
     assert gone == [earlier] and ("tombstone u~derived", False) in hidden.sent
 
 
@@ -613,4 +690,90 @@ async def test_a_share_over_a_hidden_version_under_the_other_name_counts_as_one_
     assert gone == [hidden_version] and hidden.sent == [
         ("label set", True),
         (f"tombstone {kept.T}", False),
+    ]
+
+
+# ---------------------------------------------------------------------- the private work
+
+
+async def _in_request(call: Callable[[], Awaitable[Any]]) -> Any:
+    """`call()` in a task of its own, inside an HTTP request of `memory.delete` whose query
+    tag carries its request id, as the transport tags it."""
+
+    async def run() -> Any:
+        ch.set_query_tag("memory.delete req-1")
+        request_id_var.set("req-1")
+        with request_work.http_owner({}), request_work.bind(request_work.RequestWork()):
+            degradations.begin()
+            return await call()
+
+    return await asyncio.create_task(run())
+
+
+async def test_a_removals_statements_name_the_op_alone() -> None:
+    """Fails when a statement of the removal of rows the request is not served counts for
+    the request, or carries in `log_comment` the request's tag, whose request id joins it
+    to the request's ledger row, or nothing: it names the op alone, so `system.query_log`
+    groups it under the op."""
+    seen: list[tuple[str, bool]] = []
+
+    async def work() -> None:
+        seen.append((ch.query_settings()["log_comment"], request_work.current() is None))
+
+    await _in_request(lambda: labels.remove_unserved("memory.delete", 1, work))
+    assert seen == [("memory.delete", True)]
+
+
+async def test_a_removals_notes_reach_no_degraded() -> None:
+    """Fails when a note the removal of rows the request is not served makes (a fallback of
+    a read it ran) reaches the request's `degraded`, which only a call over such rows would
+    list."""
+
+    async def work() -> None:
+        degradations.partial("memory.delete", "summaries_unjudged")
+
+    async def call() -> list[str]:
+        await labels.remove_unserved("memory.delete", 1, work)
+        return degradations.current()
+
+    assert await _in_request(call) == []
+
+
+async def test_a_removals_memos_stay_its_own() -> None:
+    """Fails when what the removal of rows the request is not served learns fills the
+    request's memos: a later read of the request would then skip a statement it sends over
+    no such rows."""
+
+    async def work() -> None:
+        request_work.memo("label_scope")["c"] = "read by the removal"
+
+    async def call() -> dict[Any, Any]:
+        await labels.remove_unserved("memory.delete", 1, work)
+        return dict(request_work.memo("label_scope"))
+
+    assert await _in_request(call) == {}
+
+
+async def test_a_failed_judging_of_summaries_is_logged_as_unjudged(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when the private judging of the summaries that versions the caller is not
+    served left fails and is logged as rows that stay, or with the request id: no row
+    stayed, and the summaries went unjudged."""
+
+    async def judge(_row: Any) -> None:
+        raise RuntimeError("the summaries are unread")
+
+    monkeypatch.setattr(mem, "_judge_unserved_summaries", judge)
+    lines = _Lines()
+    logging.getLogger().addHandler(lines)
+    try:
+        await _in_request(lambda: mem._judge_unserved_apart(object()))
+    finally:
+        logging.getLogger().removeHandler(lines)
+    assert lines.lines == [
+        (
+            "memory.delete: summaries of versions the caller is not served unjudged: RuntimeError",
+            None,
+        )
     ]

@@ -52,6 +52,7 @@ from server.core import (
 from server.core.background import bounded_gather
 from server.core.ch import WriteAttempts, own_write_reads, write_attempts
 from server.core.datetimes import naive_utc_now_ms
+from server.core.diagnostics import log_apart
 from server.core.error_summary import error_summary
 from server.core.errors import (
     AuthInsufficientError,
@@ -2287,10 +2288,8 @@ async def _beside[T](
     is LeaseUnavailable, which says nothing of the commit."""
     if unpublished is None:
         return await work
-    end = rmt_carry.lease_end()
-    left = None if end is None else max(0.0, end - _CLAIM_RESERVE_S - time.monotonic())
     try:
-        async with asyncio.timeout(left):
+        async with asyncio.timeout(_claim_left()):
             return await work
     except Exception as e:  # noqa: BLE001 — the answer that the write is committed
         if not sent:
@@ -2298,6 +2297,13 @@ async def _beside[T](
         elif unpublished.unapplied is None:
             unpublished.unapplied = _cut_short(sent) if isinstance(e, TimeoutError) else e
         return None
+
+
+def _claim_left() -> float | None:
+    """The time a step after a commit has left under the source's claim, which ends
+    `_CLAIM_RESERVE_S` before the claim does; None for a claim with no end."""
+    end = rmt_carry.lease_end()
+    return None if end is None else max(0.0, end - _CLAIM_RESERVE_S - time.monotonic())
 
 
 def _linked(ctxs: Sequence[WriteContext]) -> str:
@@ -2323,11 +2329,23 @@ def _cut_short(source_uri: str) -> leases.ClaimExpired:
 async def _retire_beside(body: KnowledgeAddInput, unpublished: PublicationPending | None) -> None:
     """`_retire_other_name` for a write not yet published, under the claim it holds: a
     send without an answer keeps the claim past the write. A published write's caller
-    retires the document after the claim (`_write_labelled`)."""
-    if unpublished is not None and getattr(body, "_retires_other_name", False):
-        unserved = getattr(body, "_other_name_unserved", False)
-        retire = _retire_other_name(body.org, body.namespace, body.source_uri, unserved=unserved)
+    retires the document after the claim (`_write_labelled`). The removal of a document
+    its caller is not served is private work, and its cut at the claim's end is logged for
+    the operator from no request, as its failure is (`labels.remove_unserved`): only a call
+    over such a document would log it."""
+    if unpublished is None or not getattr(body, "_retires_other_name", False):
+        return
+    unserved = getattr(body, "_other_name_unserved", False)
+    retire = _retire_other_name(body.org, body.namespace, body.source_uri, unserved=unserved)
+    if not unserved:
         await _beside(unpublished, retire)
+        return
+    try:
+        async with asyncio.timeout(_claim_left()):
+            await retire
+    except TimeoutError as e:
+        stays = "1 row(s) the request is not served stay"
+        log_apart(log, logging.WARNING, "%s: %s: %s", KNOWLEDGE_UPSERT, stays, error_summary(e))
 
 
 async def _store_without_hidden_lineage(

@@ -6,8 +6,9 @@ and the same `degraded` notes, whichever store holds the memory. The version is 
 after the answer, as the process's work (`labels.supersede_hidden`): the request does not
 wait for it, a tombstone that fails is an operator's warning and nothing of the request's,
 one over a version written since stays out, and past the process's bound the write
-tombstones it before it answers, as private work. The worlds are those of `test_set_over_hidden_head.py`, run inside an HTTP request as
-the transport runs a call, on a clock that moves only while every task waits."""
+tombstones it before it answers, as private work. The worlds are those of
+`test_set_over_hidden_head.py`, run inside an HTTP request as the transport runs a call, on
+a clock that moves only while every task waits."""
 
 from __future__ import annotations
 

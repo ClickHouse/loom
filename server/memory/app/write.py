@@ -637,7 +637,8 @@ async def _set_fetch_existing(input: MemorySetInput, ch: Any) -> _KeyReads:
     scope under any identity, and the write-config prefetch.
 
     The key's live versions under its target and the target's derived shadow are read in
-    one statement, whatever the caller's label scope admits, and split by it: the guards,
+    one statement, whatever the caller's label scope admits (the request's store figures
+    held back, `labels.hold_store_figures`), and split by it: the guards,
     the precondition and every value carried forward read only the version the request is
     served (`pair.served`), and a hidden version is never compared, inherited, counted or
     named. The stored label adds the served version's label and items to the write's own
@@ -659,6 +660,8 @@ async def _set_fetch_existing(input: MemorySetInput, ch: Any) -> _KeyReads:
         input.org, input.namespace, input.memory_type, input.memory_key
     )
     identity = _writer(input)
+    # The read takes the key's rows under both names whatever the caller reads.
+    await labels.hold_store_figures(input.org)
     with traced("ch.query.existing_memory"):
         # The guard sees the latest version under either name; a deleted head comes in the
         # same read, and the write goes above it.

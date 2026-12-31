@@ -80,6 +80,7 @@ from server.memory.api.models_copy_rules import (
 from server.memory.app.apply import _REFUSED_STATUS
 from server.memory.app.copy_ops import Proposed, copy_one
 from server.memory.app.copy_rule_standing import standing
+from server.memory.app.labels import hold_store_figures
 from server.memory.app.provenance import acting_actor
 from server.memory.app.search import pg_validation
 from server.memory.domain import team_contribution
@@ -925,8 +926,11 @@ async def _evaluate(
     run that would cover only a part of what the rule selects is refused before the
     destination is read. A rule that holds `served_to` is refused before any statement
     while read receipts are off, and otherwise keeps the candidates whose current
-    content enough readers besides the writer were served (`_served`)."""
+    content enough readers besides the writer were served (`_served`). The destination's
+    rows at the candidates' keys are read under both names whatever the caller reads, so
+    the request's store figures are held back (`labels.hold_store_figures`)."""
     _refuse_without_receipts(conditions)
+    await hold_store_figures(org)
 
     def still(_: Any, head: Any) -> bool:
         return head.tombstoned_at is None and matches(conditions, head, now)
