@@ -1052,7 +1052,8 @@ async def test_a_move_whose_drop_was_claimed_ends_after_a_whole_restore_of_its_t
     """A move flipped onto the lost shard and claimed its drop, then stopped before the
     source's row turned `dropping`. A whole restore of its target from a backup since the
     flip points the move at the new shard, so its run, with the lost service gone, drops the
-    source copy and ends, and the namespace moves again."""
+    source copy and ends, and the namespace moves again. A restore stopped once it pointed
+    the move still names it, in its dry run and when it runs again."""
     monkeypatch.setattr(settings, "acl_watermark_max_stale_seconds", 0.2)
     monkeypatch.setattr(org_lists, "start_check", lambda _entry: None)
     org = unique_org("cr-claimed")
@@ -1080,6 +1081,18 @@ async def test_a_move_whose_drop_was_claimed_ends_after_a_whole_restore_of_its_t
     # The backup the claim waited for, taken since the flip.
     await _backed_up(monkeypatch, lost)
     # The dry run and the report name the namespace whose move still drops its source copy.
+    assert (await content_restore.plan(lost))["moves_to_finish"] == [f"{org}/moved"]
+
+    async def stopped(_lost: Any) -> str:
+        raise ConnectionError("the run stopped before its last step")
+
+    # The run stops after the transaction that pointed the move at the new shard.
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(content_restore, "_drop_lost", stopped)
+        with pytest.raises(ConnectionError):
+            await content_restore.restore_shard(lost)
+    # A new process, as a dry run is, reads the lost shard `replaced`.
+    content_directory.clear()
     assert (await content_restore.plan(lost))["moves_to_finish"] == [f"{org}/moved"]
 
     report = await content_restore.restore_shard(lost)

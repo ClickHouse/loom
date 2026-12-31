@@ -12,11 +12,10 @@ source copy of one that flipped onto it (`content_directory.lock_shard`), a run 
 namespace a move put on the shard, whose drop the move's run has not claimed, back on its
 source copy (`set_back`): no backup or batch log of the shard may hold what the move copied
 there. A set-back that finds a whole restore of the source unfinished before it reads the
-source ends the move `source_lost` instead (below). One that reads the source fails the run
-while that shard is not `active` (`content_directory.check_set_back`), and refuses it,
-naming the source's whole restore, where the source's service does not answer. A run on a
-source whose backup started before a set-back there ended replays the namespace from the
-flip (`_since`).
+source ends the move `source_lost` instead. One that reads the source fails the run while
+that shard is not `active` (`content_directory.check_set_back`), and refuses it, naming the
+source's whole restore, where the source's service does not answer. A run on a source whose
+backup started before a set-back there ended replays the namespace from the flip (`_since`).
 
 A run's row is refused for a backup that started before the flip of a move whose drop was
 claimed, while its namespace serves from the shard (`content_moves.check_backup`): a backup
@@ -259,15 +258,19 @@ async def plan(
     for m in ending:
         if m.flipped_at is not None and m.flipped_at > started:
             sole[m.ns_id] = f"{m.org}/{m.namespace}"
-    # Only a whole shard's run points them at a new shard (`content_moves.retarget`).
-    claimed = [] if org else await content_moves.claimed_onto(shard_id)
+    # Only a whole shard's run points them at the shard it restores into, in the
+    # transaction that sets this one `replaced` (`content_moves.retarget`).
+    onto = shard_id
+    if run is not None and shard.state == content_directory.REPLACED:
+        onto = run.target
+    claimed = [] if org else await content_moves.claimed_onto(onto)
     return {
         "shard": shard_id,
         "org": org,
         "namespaces": [f"{e.org}/{e.namespace}" for e in await _on(shard_id, org)],
         "set_back": [f"{m.org}/{m.namespace}" for m in moved if m not in ending],
         "sole_copies": sorted(sole.values()),
-        "moves_to_finish": [f"{m.org}/{m.namespace}" for m in claimed],
+        "moves_to_finish": sorted(f"{m.org}/{m.namespace}" for m in claimed),
         "backup": name,
         "backup_started_at": iso_utc_ms(started),
         "resumes_after": "" if run is None else run.step,
@@ -1047,7 +1050,9 @@ async def restore_shard(
         # The restore kept no source copy of a move off the shard: those moves end.
         await content_moves.end_from(w.conn, shard_id)
         # A move onto the shard whose drop was claimed drops its source copy from here on.
-        claimed = await content_moves.retarget(w.conn, shard_id, run.target)
+        await content_moves.retarget(w.conn, shard_id, run.target)
+    # Read after the commit, so a run started again once it committed names them too.
+    claimed = await content_moves.claimed_onto(run.target)
     report.moves_to_finish = sorted(f"{m.org}/{m.namespace}" for m in claimed)
     report.left_over = await _drop_lost(lost)
     await store.finish(run, "done")

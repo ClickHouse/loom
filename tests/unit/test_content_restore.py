@@ -796,9 +796,12 @@ async def test_a_claimed_move_onto_the_lost_shard_goes_on_from_the_new_one_as_it
     async def end_from(conn: Any, shard: int) -> None:
         sent.append(("end_from", conn, shard))
 
-    async def retarget(conn: Any, lost: int, into: int) -> list[content_moves.Move]:
+    async def retarget(conn: Any, lost: int, into: int) -> None:
         sent.append(("retarget", conn, lost, into))
-        return [_move("zeta", lost), _move("alpha", lost)]
+
+    async def claimed_onto(shard: int) -> list[content_moves.Move]:
+        sent.append(("claimed_onto", shard))
+        return [_move("zeta", shard), _move("alpha", shard)]
 
     monkeypatch.setattr(store, "open_run", open_run)
     monkeypatch.setattr(store, "finish", finish)
@@ -812,6 +815,7 @@ async def test_a_claimed_move_onto_the_lost_shard_goes_on_from_the_new_one_as_it
     monkeypatch.setattr(content_directory, "set_shard_state", set_shard_state)
     monkeypatch.setattr(content_moves, "end_from", end_from)
     monkeypatch.setattr(content_moves, "retarget", retarget)
+    monkeypatch.setattr(content_moves, "claimed_onto", claimed_onto)
 
     report = await restore.restore_shard(5)
 
@@ -819,7 +823,8 @@ async def test_a_claimed_move_onto_the_lost_shard_goes_on_from_the_new_one_as_it
     # The report names the namespaces whose moves still drop their source copies.
     assert report.moves_to_finish == ["acme/alpha", "acme/zeta"]
     # In the one transaction that replaces the lost shard: moves off it end, and a move onto
-    # it whose drop was claimed points at the new shard, which holds what it copied.
+    # it whose drop was claimed points at the new shard, which holds what it copied. The
+    # report reads them on the new shard after the commit, as a run started again does.
     assert sent == [
         ("begin",),
         ("state", "conn", 9, "active"),
@@ -827,7 +832,49 @@ async def test_a_claimed_move_onto_the_lost_shard_goes_on_from_the_new_one_as_it
         ("end_from", "conn", 5),
         ("retarget", "conn", 5, 9),
         ("commit",),
+        ("claimed_onto", 9),
     ]
+
+
+async def test_a_dry_run_names_the_claimed_moves_on_the_shard_a_committed_run_points_them_at(
+    warehouses: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = Shard(9, "pooled", "", "old", "shard_5_r5", "closed", 1 << 40)
+    warehouses["registry"] = _registry([LOST, target])
+    read: list[int] = []
+
+    async def open_run(_shard: int, _org: str) -> store.Run:
+        return _run(target=9, step="restored")
+
+    async def none_onto(_shard: int) -> list[content_moves.Move]:
+        return []
+
+    async def claimed_onto(shard: int) -> list[content_moves.Move]:
+        read.append(shard)
+        return [_move("zeta", shard), _move("alpha", shard)]
+
+    async def no_sole_copies(*_a: Any) -> dict[int, str]:
+        return {}
+
+    async def no_entries(*_a: Any) -> list[Entry]:
+        return []
+
+    monkeypatch.setattr(store, "open_run", open_run)
+    monkeypatch.setattr(content_moves, "flipped_onto", none_onto)
+    monkeypatch.setattr(content_moves, "claimed_onto", claimed_onto)
+    monkeypatch.setattr(restore, "_sole_copies", no_sole_copies)
+    monkeypatch.setattr(restore, "_on", no_entries)
+
+    # Until the run's transaction sets the lost shard `replaced`, the moves point at it.
+    assert (await restore.plan(5))["moves_to_finish"] == ["acme/alpha", "acme/zeta"]
+    # A run stopped once that transaction committed: they point at its target.
+    replaced = dataclasses.replace(LOST, state=content_directory.REPLACED)
+    warehouses["registry"] = _registry([replaced, target])
+    assert (await restore.plan(5))["moves_to_finish"] == ["acme/alpha", "acme/zeta"]
+    assert read == [5, 9]
+    # A run of one org points none of them.
+    assert (await restore.plan(5, "acme"))["moves_to_finish"] == []
+    assert read == [5, 9]
 
 
 def _move(namespace: str = "docs", target: int = 5) -> content_moves.Move:

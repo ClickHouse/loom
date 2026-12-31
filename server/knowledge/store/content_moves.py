@@ -448,19 +448,17 @@ async def source_lost_onto(shard: int, org: str, started: datetime) -> list[Move
     return [_move(r) for r in rows]
 
 
-async def retarget(conn: Any, lost: int, into: int) -> list[Move]:
-    """Point at shard `into` every open move onto shard `lost` whose drop a run claimed, in
-    the transaction of `conn` that sets `lost` `replaced`: the whole restore of `lost`
-    brought what such a move copied back on `into` from the backup the claim waited for,
-    and its run goes on with the drop from there. The moves pointed: only their runs drop
-    their source copies (`claimed_onto`)."""
-    rows = await conn.fetch(
+async def retarget(conn: Any, lost: int, into: int) -> None:
+    """Point every move onto `lost` whose drop a run claimed at `into`, in the transaction
+    of `conn` that sets `lost` `replaced`: the whole restore of `lost` brought what such a
+    move copied back on `into` from the backup the claim waited for, and its run goes on
+    with the drop from there."""
+    await conn.execute(
         "UPDATE loom.content_moves SET target = $2 "
-        f"WHERE ended_at IS NULL AND step = 'dropping' AND target = $1 RETURNING {_COLUMNS}",
+        "WHERE ended_at IS NULL AND step = 'dropping' AND target = $1",
         lost,
         into,
     )
-    return [_move(r) for r in rows]
 
 
 async def check_no_split(conn: Any, shard: int, org: str) -> None:
@@ -1022,6 +1020,7 @@ __all__ = [
     "check_no_split",
     "check_open",
     "claim_drop",
+    "claimed_onto",
     "copy",
     "copy_postings",
     "copy_term_df",
@@ -1042,6 +1041,7 @@ __all__ = [
     "sending",
     "sending_until",
     "sent",
+    "set_back_flip",
     "source_lost_onto",
     "spans",
     "tables",
