@@ -1197,17 +1197,17 @@ Audit one extractor version of a source: read its label counts and Wilson interv
 | `extractor` | `str` |  |
 | `version` | `int` |  |
 | `origin` | `Literal['default', 'deployment'] \| None` | default: a rule Loom ships; deployment: one the profile holds inline. |
-| `serving` | `Literal['strong', 'lead']` | What its links are read as: strong, or lead wherever links are read. |
-| `verdict` | `Literal['passing', 'undecided', 'below_floor']` |  |
-| `labels` | `int` |  |
-| `correct` | `int` |  |
-| `incorrect` | `int` |  |
-| `unlabelled` | `int` |  |
-| `lower_bound` | `float \| None` | The interval's bounds; null with no label yet. |
+| `serving` | `Literal['strong', 'lead']` | What its links are read as, from every label of the version, those of samples the caller may not read too: strong, or lead wherever links are read. |
+| `verdict` | `Literal['passing', 'undecided', 'below_floor']` | The verdict against the floor, from every label of the version, as `serving` is. |
+| `labels` | `int` | The labelled samples the caller may read, each with its owner and both ends readable; `serving` and `verdict` may count more. |
+| `correct` | `int` | The samples the caller may read labelled correct, counted as `labels` counts. |
+| `incorrect` | `int` | The samples the caller may read labelled incorrect, counted as `labels` counts. |
+| `unlabelled` | `int` | The samples the caller may read that wait for a label, counted as `labels` counts. |
+| `lower_bound` | `float \| None` | The interval's bounds over the labels the caller may read; null with none. |
 | `upper_bound` | `float \| None` |  |
 | `floor` | `float` |  |
 | `min_labels` | `int` |  |
-| `labels_to_promote` | `int \| None` | More correct labels after which the version's links serve strong: those that pass an inline rule, those that lift a shipped rule's share of correct labels to the floor. |
+| `labels_to_promote` | `int \| None` | More correct labels the samples the caller may read would need to pass: an inline rule's verdict, or a shipped rule's share of correct labels at the floor. |
 | `samples` | `list[LinkAuditSample]` | The samples the caller may read: every owner and end readable. |
 
 ## `knowledge.links.confirm`

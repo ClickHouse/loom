@@ -20,11 +20,13 @@ from server.code.app.index import bootstrap, gitrepo, ingest, pass_commit, recon
 from server.code.app.index.ingest_stats import FileIngestStats
 from server.code.app.index.pass_budget import CodeIngestResult
 from server.code.app.index.round_reads import RoundReads
+from server.code.domain.index import tier_health
 from server.code.store.index import build_row
+from server.core.errors import BackendTimeoutError
 from server.llm import customer
 from server.settings import settings
 from tests.unit import code_paths_kit as kit
-from tests.unit.code_fixtures import repo_config
+from tests.unit.code_fixtures import deadline_error, repo_config
 
 
 class _Repo:
@@ -67,7 +69,7 @@ class _TimesOutOnce(_Repo):
     async def insert_rows(self, table: str, rows: list[dict[str, Any]]) -> None:
         if table == "code_edges" and not self.timed_out:
             self.timed_out = True
-            raise TimeoutError("ClickHouse write statement exceeded 60 s")
+            raise deadline_error("write")
         await super().insert_rows(table, rows)
 
 
@@ -166,7 +168,7 @@ async def test_a_failed_write_is_counted_with_the_tables_behind_it_and_ends_the_
         await reads.insert_rows("code_edges", [{"path": path}, {"path": path}])
         await reads.insert_rows("code_files", [{"path": path}])
         if path == "b.py":
-            with pytest.raises(TimeoutError):
+            with pytest.raises(BackendTimeoutError):
                 await reads.flush()
 
     repo = _TimesOutOnce()
@@ -196,7 +198,7 @@ async def test_a_held_batch_keeps_the_rows_a_failed_write_left_out() -> None:
         await reads.insert_rows("code_edges", [{"path": path}])
         if path == "b.py":
             raise customer.ModelCallsDisabled("o's model calls are switched off")
-        with pytest.raises(TimeoutError):
+        with pytest.raises(BackendTimeoutError):
             await reads.flush()
 
     repo = _TimesOutOnce()
@@ -271,7 +273,7 @@ async def test_a_failed_write_stops_either_pass_with_its_rows_counted(
     }
     assert repo.written == []
     assert capsys.readouterr().err == (
-        "  ! b.py: TimeoutError: ClickHouse write statement exceeded 60 s\n"
+        "  ! b.py: BackendTimeoutError: ClickHouse write statement exceeded 60 s\n"
     )
 
     repo.timed_out = False
@@ -282,7 +284,7 @@ async def test_a_failed_write_stops_either_pass_with_its_rows_counted(
     said = capsys.readouterr()
     assert said.err == (
         "  ! write as the round of a.py ended: "
-        "TimeoutError: ClickHouse write statement exceeded 60 s\n"
+        "BackendTimeoutError: ClickHouse write statement exceeded 60 s\n"
     )
     assert "second edge pass stopped: a write failed: files=2 edges=+0 errors=0" in said.out
 
@@ -296,12 +298,12 @@ async def test_a_round_names_the_error_of_a_write_a_step_swallowed() -> None:
     started too. The round's later flushes land, and the round still says it lost rows."""
     reads = RoundReads(_TimesOutOnce(), "o", "n")
     await reads.insert_rows("code_edges", [{"path": "a.py"}])
-    with pytest.raises(TimeoutError):
+    with pytest.raises(BackendTimeoutError):
         await reads.flush()  # as a best-effort step's read starts it, and logs it
     await reads.insert_rows("code_edges", [{"path": "b.py"}])
     await reads.flush()
     assert reads.unwritten == {"code_edges": 1}
-    with pytest.raises(TimeoutError, match="exceeded 60 s"):
+    with pytest.raises(BackendTimeoutError, match="exceeded 60 s"):
         reads.check_landed()
 
     landed = RoundReads(_Repo(), "o", "n")
@@ -321,7 +323,7 @@ async def test_a_file_row_is_written_behind_the_rows_buffered_before_it() -> Non
     reads = RoundReads(repo, "o", "n")
     await reads.insert_rows("code_files", [{"path": "a.py"}])
     await reads.insert_rows("code_edges", [{"path": "b.py"}])
-    with pytest.raises(TimeoutError):
+    with pytest.raises(BackendTimeoutError):
         await reads.flush()
     assert repo.written == []
     assert reads.unwritten == {"code_edges": 1, "code_files": 1}
@@ -335,14 +337,14 @@ async def test_no_file_row_is_written_once_a_flush_of_the_round_lost_rows() -> N
     repo = _TimesOutOnce()
     reads = RoundReads(repo, "o", "n")
     await reads.insert_rows("code_edges", [{"path": "a.py"}])
-    with pytest.raises(TimeoutError):
+    with pytest.raises(BackendTimeoutError):
         await reads.flush()
     await reads.insert_rows("code_symbols", [{"path": "b.py"}])
     await reads.insert_rows("code_files", [{"path": "b.py"}])
     await reads.flush()
     assert repo.written == [("code_symbols", "b.py")]
     assert reads.unwritten == {"code_edges": 1, "code_files": 1}
-    with pytest.raises(TimeoutError):
+    with pytest.raises(BackendTimeoutError):
         reads.check_landed()
 
 
@@ -379,7 +381,8 @@ async def test_a_heal_round_that_lost_a_write_leaves_its_paths_for_the_next_meas
         round_files=3,
     )
     assert out.errors == 2 and out.lost_rounds == 1  # c.py, and the round's lost write
-    assert out.lost_error == "TimeoutError"
+    assert out.lost_error == "BACKEND_TIMEOUT: ClickHouse write statement exceeded 60 s"
+    assert tier_health.classify(out.lost_error) == "timeout"
     assert repo.written == [("code_symbols", "a.py")]
 
 
@@ -467,7 +470,7 @@ async def test_a_dependents_batch_whose_round_lost_a_write_fails() -> None:
         )
 
     repo = _TimesOutOnce()
-    with pytest.raises(TimeoutError):
+    with pytest.raises(BackendTimeoutError):
         await batch(repo)
     assert repo.written == []
 

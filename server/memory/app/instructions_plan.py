@@ -1275,10 +1275,11 @@ class _Planner:
         """The rules' vectors, then the startup lines': one call per namespace the rules are
         stored in, which an org's embedding route judges by that namespace and its rows'
         label removals, as it judged their writes (`document_vectors`). The startup lines,
-        the client's own text, are judged as text of the first rule's namespace (its target,
-        for a rule stored in a derived shadow) and go in that namespace's call, alone when
-        no rule is stored there. The calls run together, within one timeout."""
-        first = target_of(rules[0].memory.namespace)
+        the client's own text, are judged as text of the plan's first namespace, the first
+        the request names, and go in its call, alone when no rule is stored there: which
+        route carries them never turns on how the rules rank. The calls run together,
+        within one timeout."""
+        first = self.namespaces[0]
         stored: dict[str, list[int]] = {first: []}
         for i, rule in enumerate(rules):
             stored.setdefault(rule.memory.namespace, []).append(i)

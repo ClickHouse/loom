@@ -24,7 +24,7 @@ from server.core import ch
 from server.embedding import embedder
 from server.llm import customer
 from server.settings import settings
-from tests.unit.code_fixtures import repo_config
+from tests.unit.code_fixtures import deadline_error, repo_config
 
 PAGE = 3
 _REAL_RESOLVE = reconcile.resolve_owed_dependents  # the autouse fixture replaces it
@@ -473,7 +473,7 @@ def test_a_failed_dependents_retry_of_the_scan_fails_the_ingest_tier_with_its_ki
     from server.code.domain.index import tier_health
 
     async def times_out(*a: Any, **k: Any) -> None:
-        raise TimeoutError("read")
+        raise deadline_error("read")
 
     monkeypatch.setattr(reconcile, "resolve_owed_dependents", times_out)
     repo = _Repo(_live(8), {w._RETIRE_DONE_KEY: str(int(time.time()))})
@@ -616,11 +616,17 @@ def test_a_failed_orphan_read_is_recorded_and_the_scan_completes() -> None:
     from server.code.domain.index import tier_health
 
     async def times_out(*a: Any, **k: Any) -> list[str]:
-        raise TimeoutError("read")
+        raise deadline_error("read")
 
     repo = _Repo(_live(2))
     repo.orphan_paths = times_out  # type: ignore[method-assign]
-    result = _pass(repo, errors=["o/code-a: retire: orphans: TimeoutError: TimeoutError"])
+    result = _pass(
+        repo,
+        errors=[
+            "o/code-a: retire: orphans: BackendTimeoutError: "
+            "BACKEND_TIMEOUT: ClickHouse read statement exceeded 30 s"
+        ],
+    )
     error = result.tier_outcomes[("o", "code-a", "ingest")]
     assert error.startswith("retire: orphans: ") and tier_health.classify(error) == "timeout"
     assert repo.state[w._RETIRE_DONE_KEY] and not repo.state.get(w._RETIRE_SCAN_KEY)
