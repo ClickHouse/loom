@@ -33976,7 +33976,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_source_links_latest_row.py` checks N's side; the mixed-version gate
       does not check this rule.
 
-1284. **The review queue's record kinds and the mentor's record count take an active record
+1292. **The review queue's record kinds and the mentor's record count take an active record
       only with its writer's memory row** (no migration, no setting, no wire field; the
       stored mentor read's kind `mentor_read/3`; `review_queue.queue_keys`,
       `review_queue.marked_keys`, `mentor.ProfileReads.active_records`,
