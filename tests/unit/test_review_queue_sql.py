@@ -4,7 +4,8 @@ clickhouse-local against the real `loom.decision_sources`, `loom.decision_propos
 whose newest live edge supports a pending proposed revision is selected, filtered and
 counted by its own source, the one that speaks for it, under the unconfirmed and the
 proposed revision kinds alike; one with no other live edge is still listed by the
-proposal's.
+proposal's; and the `owner_inactive` kind lists and counts the open decisions of an owner
+who left that are not `high`.
 
 A defect these fail on: a page that keeps or drops such a decision by the proposal's
 edge, so `has_check_flags` and `participant_mine` judge a source the served row never
@@ -482,3 +483,27 @@ def test_a_mark_is_placed_by_the_record_of_its_own_row() -> None:
 
     assert marks([*tables, *shared, *kept]) == [(_id(42), "2026-01-02 00:00:00.000")]
     assert marks([*tables, *kept]) == []
+
+
+def _open_decision(n: int, tag: str, sensitivity: str) -> str:
+    """An open decision a person recorded, owned by the person `tag` names."""
+    return (
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
+        " memory_type, value, version, memory_id, status, tags, sensitivity) VALUES"
+        f" ('{ORG}', '{NS}', 'planner', '-', '-', 'decision:{n}', 'decision', 'Decided.', 1,"
+        f" '{_id(n)}', 'active', ['decision', '{tag}'], '{sensitivity}')"
+    )
+
+
+def test_an_owner_who_left_lists_and_counts_no_high_decision() -> None:
+    """Two open decisions of one owner who left, one of them `high`. Fails when the
+    `owner_inactive` page lists the `high` one or its `total` counts it: the kind takes
+    the decisions the worklist entry of that owner counts."""
+    tag = "decision:owner:k-left"
+    setup = [*TABLES, _open_decision(3, tag, ""), _open_decision(4, tag, "high")]
+    f = store.QueueFilters(origins=("recorded",), since=None, kinds=("owner_inactive",))
+    params = store.queue_keys_params(ORG, NS, f, aliases=(), caller="", after=None, limit=10)
+    params["ls_t0"] = NS
+    sql = store.queue_keys_sql(f, NAMES, KEYS, after=False, params=params, owner_tags=[tag])
+    listed = [(r["memory_key"], int(r["total"])) for r in run(setup, sql, params)]
+    assert listed == [("decision:3", 1)]

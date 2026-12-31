@@ -27,9 +27,11 @@ from server.memory.domain.copy_rules import (
     MAX_SERVED_READERS,
     RETRY_AFTER_FAILED,
     CopyRuleConditions,
+    holds_people_tag,
     served_since,
     updated_since,
 )
+from server.memory.domain.decision_filters import not_high_sql
 from server.memory.domain.delete_marks import TRACE_BODY_SQL, copy_rule_trace
 from server.memory.domain.team_contribution import PROJECT_KEY
 from server.memory.store.receipt_reads import READER, SERVED_TO_NARROW
@@ -244,6 +246,8 @@ def conditions_where(
     if c.tags_any:
         where.append("hasAny(tags, {c_tags_any:Array(String)})")
         params["c_tags_any"] = list(c.tags_any)
+    if holds_people_tag(c):
+        where.append(not_high_sql())
     if c.pinned:
         where.append("pinned = 1")
     if c.verified:

@@ -49,7 +49,7 @@ from typing import Any
 
 from fastapi import HTTPException
 
-from server.core import pg
+from server.core import pg, request_work
 from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now, to_naive_utc_second
 from server.core.datetimes import to_naive_utc as _naive
@@ -81,6 +81,7 @@ from server.memory.api.models_search import MemorySearchInput
 from server.memory.app.expiry import FailedMirrors
 from server.memory.domain import lock as _lock
 from server.memory.domain import protection, trust
+from server.memory.domain.decision_filters import names_people, not_high_sql
 from server.memory.domain.delete_marks import TRACE_BODY_SQL, trace_body
 from server.memory.domain.record_kinds import carry_state
 from server.memory.domain.redaction_lineage import is_content_hash
@@ -170,6 +171,13 @@ def _mark_clauses(f: ApplyFilter) -> list[str]:
     return clauses
 
 
+def _holds_people_tag(f: ApplyFilter) -> bool:
+    """Whether the filter's tags hold a people tag (`decision_filters.names_people`). Such
+    a filter selects no `high` row: a people tag names a decision's owner or decision
+    maker, and the call's answer serves no value, so it selects none by its people."""
+    return names_people((*f.tags_any, *f.tags_all))
+
+
 def _matches(f: ApplyFilter, row: Any) -> bool:
     """Whether a row matches the filter, as the ClickHouse read selects it: times to the
     second (a DateTime) and `confidence` as a Float32."""
@@ -180,6 +188,7 @@ def _matches(f: ApplyFilter, row: Any) -> bool:
         and (not f.memory_type or row.memory_type == f.memory_type)
         and (not f.tags_any or bool(tags & set(f.tags_any)))
         and set(f.tags_all) <= tags
+        and not (row.sensitivity == "high" and _holds_people_tag(f))
         and (not f.key_prefix or row.memory_key.startswith(f.key_prefix))
         and _in_window(f, row.created_at)
         and (
@@ -255,6 +264,10 @@ async def resolve(input: Any) -> tuple[list[Any], bool]:
         if f.tags_all:
             where.append("hasAll(tags, {tags_all:Array(String)})")
             params["tags_all"] = list(f.tags_all)
+        if _holds_people_tag(f):
+            where.append(not_high_sql())
+            # A read that names a person reports no store figures.
+            request_work.withhold_store_parts()
         if f.key_prefix:
             where.append("startsWith(memory_key, {kp:String})")
             params["kp"] = f.key_prefix
