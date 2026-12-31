@@ -231,6 +231,17 @@ RACED_LATE = (
     ),
     _row(SHADOW, V4, "B", label=KEPT, deleted=True),
 )
+# As in `RACED_LATE`, with the shared version written as active, and in place of the
+# retirement a write of the kept version that carries a retirement time of V5 forward, so
+# it counts from then (`domain.past_time.counts_from`): a version of a served status, which
+# the holder's delete at V4 overtook.
+RACED_LATE_SERVED = (
+    KEPT_LIVE,
+    _row(SHADOW, V3, "B", label=KEPT, deleted=True),
+    _row(NS, V3 + HALF_HOUR, "A"),
+    _row(SHADOW, V3 + HALF_HOUR + 1, "B", label=KEPT, invalid_s=V5 // 1_000_000_000),
+    _row(SHADOW, V4, "B", label=KEPT, deleted=True),
+)
 
 
 async def _get(ch: _Local, label: LabelScope, served_by: Any, at: int) -> Any:
@@ -263,10 +274,14 @@ def _served(answer: Any) -> tuple[Any, ...]:
         (MOVED, READER, V2, (V2, "current", None)),
         (MOVED, READER, V1, (V1, "changed", version_time(V2))),
         # A retirement of the other name that counts after the bound, where a delete stamped
-        # above it counted first: by the bound, above it, and the retirement above it too.
+        # above it counted first: by the bound, above it, and the retirement above it too,
+        # over a version read of an unserved status, which the first place above the bound
+        # of a version found supersedes, and of a served status, which the first of a
+        # version served there does.
         (RACED, HOLDER, V3 + HALF_HOUR, (V1, "current", None)),
         (RACED_LATE, HOLDER, V3 + HALF_HOUR + 1, (V3 + HALF_HOUR, "current", None)),
-        (RACED_LATE, HOLDER, V3 + HALF_HOUR, (V3 + HALF_HOUR, "current", None)),
+        (RACED_LATE, HOLDER, V3 + HALF_HOUR - 1, (V3 + HALF_HOUR, "current", None)),
+        (RACED_LATE_SERVED, HOLDER, V3 + HALF_HOUR - 1, (V3 + HALF_HOUR, "current", None)),
     ],
     ids=[
         "own_kept_deleted",
@@ -278,6 +293,7 @@ def _served(answer: Any) -> tuple[Any, ...]:
         "overtaken_by_the_bound",
         "overtaken_above_the_bound",
         "retirement_and_overtaken_above_the_bound",
+        "served_retirement_and_overtaken_above_the_bound",
     ],
 )
 async def test_a_read_by_key_serves_the_version_that_stands_under_the_other_name(

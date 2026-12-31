@@ -263,13 +263,14 @@ caller may read that is not a delete, as a read with no time field then found no
 person's delete of their own kept version leaves them the shared one, and the tombstone
 a labelled rewrite leaves on the version it moved away from leaves the key to the row it
 wrote. After such a delete a read by key and a list serve the other name's version,
-`since` says `deleted` only past a delete that ended the key, a search keeps the key, and
-`memory.changes` reads the change to the other name's version as `revised` or `retired`,
-dated no earlier than when that version last began to be served, not as `restored`. A
-search leaves out a name whose newest version the caller may not read, as a read by key
-does, except where that version is another person's kept version, which the search does
-not read: a match under the name below it is then dropped. A version is placed at the time it counts from: a judged retirement at the time it
-took effect, so `superseded_at`, a change's time and a run's revisions date it then, and
+`since` says `deleted` only past a delete that ended the key, a search keeps the key,
+and `memory.changes` reads the change to the other name's version as `revised` or
+`retired`, dated no earlier than when that version last began to be served, not as
+`restored`. A search leaves out a name whose newest version the caller may not read, as
+a read by key does, except where that version is another person's kept version, which
+the search does not read: a match on that name's version below it is then dropped. A
+version is placed at the time it counts from: a judged retirement at the time it took
+effect, so `superseded_at`, a change's time and a run's revisions date it then, and
 one that a newer version of its name overtook before then never takes the key. One
 exception fails closed by design: a version the caller may not read below a row it may
 read under the same name still counts toward the key's `high`, the expiry's anonymize

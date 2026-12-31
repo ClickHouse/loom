@@ -1872,9 +1872,9 @@ The other labelled tables follow the same placement:
   its name's version. A name whose page of versions holds none that counts at the bound
   answers for the key as cut where a version below the page could be picked over the
   version the other name serves (`app.past_time._cut_below`). So after a rollback that
-  left a live head under each name, the
-  older one answers `changed`, superseded at the newer one's write, whichever name's head a
-  later write makes the one served today. Where the head check does not serve that head's
+  left a live head under each name, the older one answers `changed`,
+  superseded at the newer one's write, whichever name's head a later write
+  makes the one served today. Where the head check does not serve that head's
   name, the key answers as that name does, `pending`, `not_retained` or as a key that never
   existed, and the history lists none of its names. Where it serves that name but another
   name's head is above that name's history and its life began by the bound, within the
@@ -1906,10 +1906,10 @@ The other labelled tables follow the same placement:
   dates `since`, and dates a change to another name's version no earlier than when that
   version last began to be picked over the other name's (`ChangedKey.took_effect`). A
   search at a past time reduces each name's versions apart too, leaves out a name whose
-  newest version the caller may not read other than another person's kept version, which
-  it does not read, carries the head of the name a read by key picks, and leaves out a key only past a delete that ended it
-  (`past_time_search.as_of_set`).
-  So after a labelled rewrite moves a key to the other name, `memory.get`, `memory.list`
+  newest version the caller may not read (another person's kept version, which it does not
+  read, is never that version), carries the head of the name a read by key picks, and
+  leaves out a key only past a delete that ended it (`past_time_search.as_of_set`). So
+  after a labelled rewrite moves a key to the other name, `memory.get`, `memory.list`
   and `memory.changes` agree on it. The feed compares two versions the condition admits and
   counts only those; the reads that end its spans and name the keys it touched test each
   version under the whole condition, so a key that holds only versions the caller cannot
