@@ -201,7 +201,7 @@ async def test_heads_first_refuses_a_moved_expected_head_before_the_admission(
     from server.core.errors import ChecksRequiredError
     from server.memory.store.pg_memory import HeadChangedError
 
-    judged: list[MemoryRow | None] = []
+    judged: list[MemoryRow] = []
 
     def refused(_rows: Any, current: Mapping[IdentityKey, MemoryRow], **_: Any) -> None:
         judged.extend(current.values())
@@ -218,4 +218,4 @@ async def test_heads_first_refuses_a_moved_expected_head_before_the_admission(
             heads_first=heads_first,
         ):
             pass
-    assert [h.version for h in judged if h is not None] == ([] if heads_first else [102])
+    assert [h.version for h in judged] == ([] if heads_first else [102])
