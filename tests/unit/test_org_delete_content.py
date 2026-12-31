@@ -8,7 +8,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import dataclasses
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -272,6 +272,16 @@ def _ample() -> float:
     return 600.0
 
 
+def _follows() -> bool:
+    """A pass's lead that another namespace took: each abort and drop has its bound."""
+    return False
+
+
+def _lead() -> Callable[[], bool]:
+    """A new pass's lead, which the first namespace that asks for it takes."""
+    return org_delete._Pass([], 600, NOW).lead
+
+
 async def test_the_key_step_stops_every_namespace_then_deletes_the_keys_in_one_commit(
     world: _World,
 ) -> None:
@@ -279,7 +289,7 @@ async def test_the_key_step_stops_every_namespace_then_deletes_the_keys_in_one_c
     the content id and the step land in different transactions, or when a run again moves
     `unreadable_at`."""
     record = _record()
-    assert await odc.key_step(record, _ample, abort_left_s=_ample)
+    assert await odc.key_step(record, _ample, abort_left_s=_ample, leads=_follows)
     assert world.calls == [
         # In name order. An unflipped move is aborted first, then its dedicated shard turns.
         ("abort", "ops", [2]),
@@ -298,7 +308,7 @@ async def test_the_key_step_stops_every_namespace_then_deletes_the_keys_in_one_c
     assert record.step == "pg" and record.cursor is None
     # A run again (a count that found rows sends the org back) keeps the first time.
     record.step, record.unreadable_at = "content_keys", NOW - timedelta(days=1)
-    await odc.key_step(record, _ample, abort_left_s=_ample)
+    await odc.key_step(record, _ample, abort_left_s=_ample, leads=_follows)
     assert record.unreadable_at == NOW - timedelta(days=1)
 
 
@@ -317,7 +327,7 @@ async def test_a_key_step_run_again_leaves_out_the_dedicated_shards_the_shard_st
     ]
     # ops moved from pooled shard 2, whose source copy its move has not dropped yet.
     world.moved = {"ops": [2]}
-    await odc.key_step(_record(), _ample, abort_left_s=_ample)
+    await odc.key_step(_record(), _ample, abort_left_s=_ample, leads=_follows)
     assert world.calls == [
         # docs, on its dedicated shard alone: no lease taken, no shard written.
         # ops: its dedicated shard is left out; the move's source copy is marked again.
@@ -341,7 +351,7 @@ async def test_a_key_step_out_of_time_saves_the_last_namespace_it_stopped_and_go
     again, so an org whose namespaces take longer than a pass never reaches its commit."""
     left = iter([1.0, 0.0])
     record = _record()
-    assert not await odc.key_step(record, lambda: next(left), abort_left_s=_ample)
+    assert not await odc.key_step(record, lambda: next(left), abort_left_s=_ample, leads=_follows)
     assert world.calls == [
         ("abort", "ops", [2]),
         ("leases", "ops", [0, 1]),
@@ -352,7 +362,7 @@ async def test_a_key_step_out_of_time_saves_the_last_namespace_it_stopped_and_go
     assert record.cursor == {"stopped": "ops"}
     assert (record.step, record.content, record.unreadable_at) == ("content_keys", None, None)
     world.calls.clear()
-    assert await odc.key_step(record, _ample, abort_left_s=_ample)
+    assert await odc.key_step(record, _ample, abort_left_s=_ample, leads=_follows)
     assert [c[:2] for c in world.calls if c[0] == "leases"] == [("leases", "team")]
     assert world.calls[-1] == ("commit",) and (record.step, record.cursor) == ("pg", None)
 
@@ -372,11 +382,11 @@ async def test_a_key_step_that_fails_on_a_namespace_goes_on_from_that_one(
     monkeypatch.setattr(content_erasure, "mark_dropping", mark_dropping)
     record = _record()
     with pytest.raises(ConnectionError):
-        await odc.key_step(record, _ample, abort_left_s=_ample)
+        await odc.key_step(record, _ample, abort_left_s=_ample, leads=_follows)
     assert record.cursor == {"stopped": "ops"}
     monkeypatch.setattr(content_erasure, "mark_dropping", marked)
     world.calls.clear()
-    assert await odc.key_step(record, _ample, abort_left_s=_ample)
+    assert await odc.key_step(record, _ample, abort_left_s=_ample, leads=_follows)
     assert world.calls[:3] == [
         ("leases", "team", [0, 1, 2, 3]),
         ("mark_dropping", "team", [1]),
@@ -404,7 +414,7 @@ async def test_a_key_step_whose_transaction_fails_leaves_the_record_as_it_was(
     monkeypatch.setattr(election_fence, "transaction", transaction)
     record = _record()
     with pytest.raises(ConnectionError):
-        await odc.key_step(record, _ample, abort_left_s=_ample)
+        await odc.key_step(record, _ample, abort_left_s=_ample, leads=_follows)
     assert (record.step, record.content, record.unreadable_at) == ("content_keys", None, None)
     assert record.cursor == {"stopped": "team"}
 
@@ -414,7 +424,7 @@ async def test_an_org_with_no_content_namespace_deletes_its_keys_and_keeps_no_id
 ) -> None:
     world.org_id, world.entries = None, []
     record = _record()
-    assert await odc.key_step(record, _ample, abort_left_s=_ample)
+    assert await odc.key_step(record, _ample, abort_left_s=_ample, leads=_follows)
     assert world.calls == [
         ("begin",),
         ("delete_content_keys", "acme"),
@@ -444,7 +454,7 @@ async def test_a_flipped_moves_source_copy_is_dropped_and_waited_for_too(
     world.moved = {"team": [4]}
     world.move_shards.add(4)
     world.shards[4] = dataclasses.replace(POOLED, shard=4, database="c4")
-    await odc.key_step(_record(), _ample, abort_left_s=_ample)
+    await odc.key_step(_record(), _ample, abort_left_s=_ample, leads=_follows)
     assert ("mark_dropping", "team", [1, 4]) in world.calls
     world.calls.clear()
     world.placed[4] = {11: Placed(7, 11, 2, "dropping", 0, "acme", "team")}
@@ -462,7 +472,7 @@ async def test_an_unflipped_moves_target_copy_is_aborted_and_waited_for(world: _
     run of the move flips it onto a full copy after the deletion, or when the shard step
     goes on before the masking pass dropped what the move copied to a pooled shard that the
     directory no longer names, or another copy of the org's left there."""
-    await odc.key_step(_record(), _ample, abort_left_s=_ample)
+    await odc.key_step(_record(), _ample, abort_left_s=_ample, leads=_follows)
     assert world.calls.index(("abort", "ops", [2])) < world.calls.index(("leases", "ops", [0, 1]))
     world.calls.clear()
     world.shards[2] = OTHER
@@ -600,7 +610,7 @@ async def test_a_namespace_that_turned_moving_since_its_read_refuses_its_stop(
     world.locked = {"team": moving}
     record = _record()
     with pytest.raises(ShardRefused, match="next pass aborts it"):
-        await odc.key_step(record, _ample, abort_left_s=_ample)
+        await odc.key_step(record, _ample, abort_left_s=_ample, leads=_follows)
     assert ("set_state", "team", "dropping") not in world.calls
     assert record.cursor == {"stopped": "ops"} and record.step == "content_keys"
 
@@ -630,7 +640,7 @@ async def test_a_namespace_that_moved_since_its_read_refuses_its_stop(
     world.locked = {"team": now}
     record = _record()
     with pytest.raises(ShardRefused, match="stops it as it is now"):
-        await odc.key_step(record, _ample, abort_left_s=_ample)
+        await odc.key_step(record, _ample, abort_left_s=_ample, leads=_follows)
     assert ("set_state", "team", "dropping") not in world.calls
     assert record.cursor == {"stopped": "ops"} and record.step == "content_keys"
 
@@ -639,22 +649,23 @@ async def test_a_key_step_bounds_a_moves_abort_and_drop_by_the_time_given_for_th
     world: _World,
 ) -> None:
     """Fails when the key step's abort of an unflipped move, or its drop of an aborted one,
-    is not given the time its caller gives for them: their waits would run past the pass,
-    or the org's share, which can be shorter than an abort's lease wait at every pass,
-    would refuse it. Fails too when an org that leads its step bounds them at the first
-    namespace it stops, the one after its cursor, or at any after that one."""
+    is not given the time its caller gives for them: their waits would run past the pass, or
+    the org's share, which can be shorter than an abort's lease wait at every pass, would
+    refuse it. Fails too when a key step given its pass's lead bounds them at the first
+    namespace it stops, the one after its cursor, or leaves any after that one with no
+    bound."""
 
     def abort_left() -> float:
         return 700.0
 
-    assert await odc.key_step(_record(), _ample, abort_left_s=abort_left)
+    assert await odc.key_step(_record(), _ample, abort_left_s=abort_left, leads=_follows)
     assert world.stop_moves == [("ops", {"left_s": abort_left}), ("team", {"left_s": abort_left})]
     world.stop_moves.clear()
-    assert await odc.key_step(_record(), _ample, abort_left_s=abort_left, leads=True)
+    assert await odc.key_step(_record(), _ample, abort_left_s=abort_left, leads=_lead())
     assert world.stop_moves == [("ops", {"left_s": None}), ("team", {"left_s": abort_left})]
     world.stop_moves.clear()
     record = _record(cursor={"stopped": "ops"})
-    assert await odc.key_step(record, _ample, abort_left_s=abort_left, leads=True)
+    assert await odc.key_step(record, _ample, abort_left_s=abort_left, leads=_lead())
     assert world.stop_moves == [("team", {"left_s": None})]
 
 
@@ -682,6 +693,40 @@ async def test_an_org_deletion_bounds_a_moves_abort_by_the_pass_and_none_where_i
         ("ops", {"left_s": work.left_s}),
         ("team", {"left_s": work.left_s}),
     ]
+
+
+async def test_an_org_with_nothing_left_to_stop_leaves_the_lead_to_the_next_namespace(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the lead goes to the first org due rather than to the first namespace the
+    step reaches: an org due before, with only its commit left after a failed transaction or
+    with no content namespace, takes it and stops nothing. The next org's abort, with a
+    lease wait as long as the pass's budget, then has the pass's time left as its bound and
+    waits at every pass where such an org comes first, with no round counted."""
+    monkeypatch.setattr(settings, "content_writer_lease_ttl_seconds", 300)
+    wait_s = content_writer.operation_take_bound_s()
+    committing = Deletion(
+        org="aaa", stop_from=NOW, d_s=0.0, step="content_keys", cursor={"stopped": "team"}
+    )
+    moving = Deletion(org="mmm", stop_from=NOW, d_s=0.0, step="content_keys")
+    work = org_delete._Pass([committing, moving], wait_s, NOW)
+    assert await org_delete._content_keys(work) == 0
+    assert committing.step == moving.step == "pg"
+    assert world.stop_moves == [("ops", {"left_s": None}), ("team", {"left_s": work.left_s})]
+
+
+async def test_the_oldest_deletion_leads_the_key_step_whatever_its_name(world: _World) -> None:
+    """Fails when the orgs at the key step go in name order: in a cell where orgs are
+    deleted often, an org named late loses the lead at every pass where a newer org named
+    before it has a namespace to stop, and its abort, with a lease wait as long as the pass,
+    waits at each one with no round counted."""
+    newer = Deletion(org="aaa", stop_from=NOW + timedelta(hours=1), d_s=0.0, step="content_keys")
+    older = Deletion(org="mmm", stop_from=NOW, d_s=0.0, step="content_keys")
+    work = org_delete._Pass([newer, older], 600, NOW)
+    assert await org_delete._content_keys(work) == 0
+    assert [c[1] for c in world.calls if c[0] == "delete_content_keys"] == ["mmm", "aaa"]
+    bounds = [kw["left_s"] for _, kw in world.stop_moves]
+    assert bounds == [None, work.left_s, work.left_s, work.left_s]
 
 
 async def test_a_key_step_whose_aborted_move_still_sends_goes_on_at_the_next_pass(

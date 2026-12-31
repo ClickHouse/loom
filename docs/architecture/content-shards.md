@@ -2192,9 +2192,10 @@ and Loom Lite have no content shard:
    abort's wait at every pass. An abort's wait is the longest its lease takes run for a move
    run that stopped: a lease TTL for the run's rows to go stale, then a take's wait. A take
    of a row that a live run still holds fails at the same bound, which counts a round. The
-   first org at the step leads it: the abort or drop at the first namespace it reaches in a
-   pass has no bound, since a later pass would reach that namespace no earlier. So an abort
-   longer than a whole pass starts there instead of waiting at every pass. Then one Postgres
+   first namespace the step reaches in a pass, of whichever org, leads it: its abort or drop
+   has no bound, since a later pass would reach that namespace no earlier. The orgs go
+   oldest deletion first, so an org deleted later never comes before it. So an abort longer
+   than a whole pass starts there instead of waiting at every pass. Then one Postgres
    transaction deletes the org's source keys, hold keys and held source keys, and records
    the org's content id and, the first time, the commit's time as the deletion's
    `unreadable_at`; the job's record takes them only once that transaction committed. From

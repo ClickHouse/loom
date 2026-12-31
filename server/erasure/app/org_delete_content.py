@@ -61,7 +61,7 @@ async def key_step(
     left_s: Callable[[], float],
     *,
     abort_left_s: Callable[[], float],
-    leads: bool = False,
+    leads: Callable[[], bool],
 ) -> bool:
     """Step 1 for `record`'s org, which then moves to its Postgres batches: each namespace
     stopped (`_stop`) in name order, then one transaction deletes the org's content keys,
@@ -72,10 +72,10 @@ async def key_step(
     next namespace, and the next pass goes on after that one.
 
     It does the same at a namespace whose move's abort or drop has a wait longer than the
-    time `abort_left_s` gives (StillSending), which may outlast `left_s`'s. When the org
-    `leads` its pass's step, the abort or drop at the first namespace it reaches has no
-    bound: a later pass would reach that namespace no earlier, so a bound could hold it at
-    every pass. True once moved."""
+    time `abort_left_s` gives (StillSending), which may outlast `left_s`'s. It asks `leads`
+    at each namespace it reaches, which is True for the first one its pass's step reaches:
+    that namespace's abort or drop has no bound, since a later pass would reach it no
+    earlier, so a bound could hold it at every pass. True once moved."""
     org = record.org
     org_id, _ = await content_directory.org_places(org)
     registry = await content_directory.registry()
@@ -85,11 +85,11 @@ async def key_step(
     entries = sorted(await content_directory.org_entries(org), key=lambda e: e.namespace)
     # A namespace a pass before stopped has its directory row `dropping` already.
     entries = [e for e in entries if stopped is None or e.namespace > stopped]
-    for n, entry in enumerate(entries):
+    for entry in entries:
         if left_s() <= 0:
             await store.save(record)
             return False
-        bound = None if leads and n == 0 else abort_left_s
+        bound = None if leads() else abort_left_s
         try:
             await _stop(entry, dedicated, abort_left_s=bound)
         except content_move_abort.StillSending as e:

@@ -141,9 +141,16 @@ class _Pass:
         self.budget_s = budget_s
         self.ends = time.monotonic() + budget_s
         self.now = now  # the store's clock; read again before the count
+        self.led = False
 
     def left_s(self) -> float:
         return self.ends - time.monotonic()
+
+    def lead(self) -> bool:
+        """True at the first call only: the first namespace the content key step reaches in
+        the pass leads it (`org_delete_content.key_step`)."""
+        first, self.led = not self.led, True
+        return first
 
     def due(self, step: str) -> list[Deletion]:
         return [
@@ -247,22 +254,24 @@ def _first_step() -> str:
 
 
 async def _content_keys(work: _Pass) -> int:
-    """Step 3's content key step for each org due (`org_delete_content.key_step`), which
-    moves it to its Postgres batches. Each org has an even share of the pass's time left
-    (`_share`): one for each org from it on, and one for the orgs at the later steps,
-    counting an org that finished its key step earlier in this pass. An org its share runs
-    out on goes on at the next pass from where it stopped, and the orgs the pass ends before
-    wait for the next, both logged with no round counted; a failure counts a round.
+    """Step 3's content key step for each org due (`org_delete_content.key_step`), oldest
+    deletion first, which moves it to its Postgres batches. Each org has an even share of
+    the pass's time left (`_share`): one for each org from it on, and one for the orgs at
+    the later steps, counting an org that finished its key step earlier in this pass. An org
+    its share runs out on goes on at the next pass from where it stopped, and the orgs the
+    pass ends before wait for the next, both logged with no round counted; a failure counts
+    a round.
 
     A namespace's move abort or drop is bounded by the pass's time left, not the org's
-    share: a share can be shorter than the abort's lease wait at every pass. The first org
-    due leads the step: the abort or drop at the first namespace it reaches has no bound,
-    since a later pass would reach that namespace no earlier. So an abort whose wait is
-    longer than a whole pass starts there instead of waiting at every pass. Returns the
-    number of orgs left for the next pass."""
+    share: a share can be shorter than the abort's lease wait at every pass. The first
+    namespace the step reaches in the pass, whichever org it belongs to, leads the step: its
+    abort or drop has no bound, since a later pass would reach it no earlier. An org whose
+    deletion started later never comes before its org. So an abort whose wait is longer than
+    a whole pass starts there instead of waiting at every pass. Returns the number of orgs
+    left for the next pass."""
     from server.erasure.app import org_delete_content
 
-    due = work.due(CONTENT_KEYS)
+    due = sorted(work.due(CONTENT_KEYS), key=lambda r: r.stop_from)
     steps = (PG_BATCHES, CONTENT_SHARDS, ERASE, DELETE, COUNT)
     waiting = 0
     for i, record in enumerate(due):
@@ -278,7 +287,7 @@ async def _content_keys(work: _Pass) -> int:
         share = _share(work, len(due) - i + later)
         try:
             done = await org_delete_content.key_step(
-                record, share, abort_left_s=work.left_s, leads=i == 0
+                record, share, abort_left_s=work.left_s, leads=work.lead
             )
             if not done:
                 log.info(

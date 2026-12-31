@@ -1448,7 +1448,7 @@ def _no_content(monkeypatch: pytest.MonkeyPatch) -> None:
         left_s: Callable[[], float],
         *,
         abort_left_s: Callable[[], float],
-        leads: bool,
+        leads: Callable[[], bool],
     ) -> bool:
         assert left_s() > 0  # its share of the pass's time left
         assert abort_left_s() > 0  # the pass's time left, which a move's abort may take
@@ -1541,11 +1541,12 @@ async def test_on_a_cell_each_org_at_the_content_key_step_has_its_share_of_the_p
     store.states = dict.fromkeys(("acme", "beta", "gamma"), "deleting")
     _on_a_cell(monkeypatch, {})
     shares: dict[str, float] = {}
-    leading: dict[str, bool] = {}
+    leading: dict[str, list[bool]] = {}
 
     async def _keys(record: Deletion, left_s: Callable[[], float], **kw: Any) -> bool:
         shares[record.org] = left_s()
-        leading[record.org] = kw["leads"]
+        # Whether the first namespace the org stops in this pass leads the step.
+        leading.setdefault(record.org, []).append(kw["leads"]())
         if record.org == "acme":
             return False  # its share ran out before its last namespace
         record.step = "pg"
@@ -1559,11 +1560,12 @@ async def test_on_a_cell_each_org_at_the_content_key_step_has_its_share_of_the_p
     # 600 s over acme, beta and gamma; then over beta and gamma; then over gamma and the
     # later steps, which beta reached.
     assert shares == pytest.approx({"acme": 200, "beta": 300, "gamma": 300}, abs=5)
-    # The first org due leads the step at each pass: acme, which is still at it.
-    assert leading == {"acme": True, "beta": False, "gamma": False}
     assert (store.records["acme"].step, store.records["acme"].rounds) == ("content_keys", 0)
     assert "the content key step of org 'acme' goes on at the next pass" in caplog.text
     assert gauges[-1] == {"waiting": 1, "stuck": 0}
+    # Each pass has a lead, which the first namespace it reaches takes: acme's at both.
+    await _passes(store, 4800)
+    assert leading == {"acme": [True, True], "beta": [False], "gamma": [False]}
 
 
 async def test_the_content_key_step_keeps_a_share_for_the_count_and_counts_the_orgs_left_out(
