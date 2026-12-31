@@ -34190,7 +34190,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       needs no step. `tests/unit/test_me_sharing_summary.py` checks N's side; the
       mixed-version gate does not check this rule.
 
-1180. **A request's answer run as private work keeps the marks of its checks** (no
+1300. **A request's answer run as private work keeps the marks of its checks** (no
       migration, no setting, no stored form, no wire field; `fail_closed.private_answer`,
       `mcp_worker_approval._require_caller`, `connected_sources.add`, `check` and
       `update`, `decision_mirror.collection_of_id`, `consolidate._mirror_reads`). On N, a
