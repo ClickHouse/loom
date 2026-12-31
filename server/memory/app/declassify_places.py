@@ -65,9 +65,13 @@ async def _memory(
     the row is left. A row whose key holds a newer live version under the other name,
     left live by a supersede that failed (reads serve the newer), is superseded as that
     write would have done, and not counted: writing it over the newer version would serve
-    older text. A row that stays where it is keeps its vectors and chunks, relabelled; a
-    row that moves is queued for the embedding worker, as a copy is. Returns the
-    announcement of a row moved to the target (`Moved`), else None."""
+    older text. A decision's or another kind's row whose new label still names a namespace
+    is rewritten in the shadow as any row is: its text does not change, as a touch, a
+    verify, an unpin and an item re-point write such a row's versions there, and leaving it
+    would make the confirm's count depend on the type of rows the caller may not read. A
+    row that stays where it is keeps its vectors and chunks, relabelled; a row that moves
+    is queued for the embedding worker, as a copy is. Returns the announcement of a row
+    moved to the target (`Moved`), else None."""
     namespace, agent, user_id, session_id, key = row.key
     store_in = labels.store_namespace(target, label)
     other = naming.shadow_of(target) if store_in == target else target

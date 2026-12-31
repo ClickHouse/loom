@@ -684,6 +684,7 @@ async def test_a_batch_of_unknown_outcome_ends_again_under_a_later_user_erasure(
     unknown = batch_logs.Log(
         entry.org_id,
         entry.ns_id,
+        entry.org,
         0,
         version,
         batch_logs.BATCH,
@@ -801,7 +802,7 @@ async def test_a_replay_read_reads_only_the_payloads_it_returns(shards: Shards) 
     org_id, at = random.randrange(1, 1 << 40), datetime.now(UTC).replace(microsecond=0)
     logs = [
         batch_logs.Log(
-            org_id, 1, 0, cb.head_version(1, i), batch_logs.BATCH, True, "x" * (1 << 20), at
+            org_id, 1, "acme", 0, cb.head_version(1, i), batch_logs.BATCH, True, "x" * (1 << 20), at
         )
         for i in range(40)
     ]
@@ -976,7 +977,7 @@ async def test_a_moves_target_restored_whole_loses_what_the_move_copied_and_the_
 
     report = await content_restore.restore_shard(lost)
     try:
-        assert refused == ["the move's target shard is not active: run the move after its restore"]
+        assert refused == ["a shard the move flips is not active: run the move after its restore"]
         new = await content_directory.writer_client(report.target)
         assert (await _rows(new, kept))["heads"]
         for e in (moving, erased, deleted):

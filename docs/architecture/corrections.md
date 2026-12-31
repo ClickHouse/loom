@@ -360,8 +360,13 @@ the call, names the item in `item`, and stores nothing: the correction stays `op
    refusal of the write (the blacklist, a lock, a value over the row's `char_limit`, a
    text an earlier deletion refuses) refuses the plan with the write's own status and
    code. A text another key already states is 409 `already_stated` with that key, and a
-   pinned row that holds or is close to the value is 409 `PINNED_CONFLICT`. The dry run
-   writes nothing, and it is judged as
+   pinned row that holds or is close to the value is 409 `PINNED_CONFLICT`. An item on a
+   decision's or another kind's row is 422 `label_too_wide` with `cause: record` where
+   the version the author is served stands in the namespace's derived shadow, under a
+   label: the write would store the row's next version there too, apart from its typed
+   record in the namespace ([typed records](labels.md#typed-records)). One whose served
+   version stands under the namespace is judged as any row. The dry run writes nothing,
+   and it is judged as
    the write of the person who will accept the plan: in a namespace whose
    [review rule](security.md#the-review-rule) is on, a service account's plan is not
    refused for revising a fact. A `procedure`
@@ -557,7 +562,11 @@ serves `target_changed: false` and the accept goes on to the item's write. That 
 conditioned on the content hash, carries the tags, entities, confidence, `char_limit`,
 pin and validity of the row the accept reads, and answers to the row's lock as any
 `memory.set` does: a `read_only` lock set since the submission refuses a changed value,
-so the item is recorded `refused` and the plan stays `awaiting_review`.
+so the item is recorded `refused` and the plan stays `awaiting_review`. An item on a
+decision's or another kind's row whose served version stands in the derived shadow by
+then is refused as [check 6](#checks-at-submission) refuses it, judged on the version
+the reviewer is served: it is recorded `refused` with `VALIDATION_FAILED` and
+`reason: "label_too_wide"`, and nothing is stored.
 
 What the submission judged of the row is held again at the accept, and a row that fails
 it reads as moved (`target_changed`): other content, another `memory_id` at the key,

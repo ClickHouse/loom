@@ -31,6 +31,7 @@ from server.knowledge.domain.marks import Close, Mark, PartChange
 from server.knowledge.domain.sections import DOCUMENT_KEY, keyed
 from server.knowledge.store import document_links
 from server.knowledge.store.document_links import LinkRow
+from server.knowledge.store.document_marks import OpenRead
 from server.knowledge.store.documents import DocumentRow
 
 ORG, NS, PAGE = "acme", "docs", "kb/summary.md"
@@ -347,8 +348,8 @@ async def test_a_source_entry_beside_a_conflicting_code_entry_is_skipped(
     async def no_record(*_a: Any, **_k: Any) -> dict[str, Any]:
         return {}
 
-    async def open_of(org: str, docs: Any) -> dict[tuple[str, str], list[Mark]]:
-        return {(NS, PAGE): held}
+    async def open_of(org: str, docs: Any) -> dict[tuple[str, str], list[OpenRead]]:
+        return {(NS, PAGE): [OpenRead(m, marks.worst_state(m), False, False) for m in held]}
 
     async def reads(*_a: Any, **_k: Any) -> bool:
         return True
@@ -357,7 +358,7 @@ async def test_a_source_entry_beside_a_conflicting_code_entry_is_skipped(
         written.append(plan)
 
     monkeypatch.setattr(marks_confirm.document_parses, "records", no_record)
-    monkeypatch.setattr(marks_confirm.document_marks, "open_of_documents", open_of)
+    monkeypatch.setattr(marks_confirm.document_marks, "open_reads", open_of)
     monkeypatch.setattr(marks_confirm, "row_reach", reads)
     monkeypatch.setattr(marks_confirm, "write_wave", wave)
     plan = await marks_confirm.plan_confirm(
