@@ -51,9 +51,20 @@ _CLAIM_KEYS = {"nonce", "owner_claim_sha256", "owner_claim_ttl_s"}
 _ANY_CELL = "any_cell"
 _BAD_CLAIM = "an owner claim is a SHA-256 in hex and a lifetime in seconds"
 # `due` is the org_delete job's move of an org past its `delete_after`, whose receipt's hash
-# is ''; `reissue` writes only the receipt's hash.
+# is ''; `reissue` writes only the receipt's hash; `version` is null or the version the
+# caller read.
 _DELETE_KEYS = frozenset(
-    {"name", "actor", "grace_s", "immediate", "reason", "delete_receipt_sha256", "due", "reissue"}
+    {
+        "name",
+        "actor",
+        "grace_s",
+        "immediate",
+        "reason",
+        "delete_receipt_sha256",
+        "due",
+        "reissue",
+        "version",
+    }
 )
 _STATES = get_args(org_names.OrgState)
 
@@ -296,6 +307,9 @@ class OrgRoutes:
             )
         if immediate and not reason.strip():
             return _refused(400, "an immediate delete states its reason", code="VALIDATION_FAILED")
+        version = body["version"]
+        if version is not None and (type(version) is not int or version < 1):
+            return _refused(400, "a delete's version is null or a positive integer")
 
         async def work(cell: str, presented: str) -> Any:
             return await orgs.delete(
@@ -309,6 +323,7 @@ class OrgRoutes:
                 receipt_sha256=digest,
                 due=due,
                 reissue=reissue,
+                version=version,
             )
 
         return await self.call(request, work)
