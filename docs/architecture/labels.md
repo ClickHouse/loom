@@ -1150,12 +1150,16 @@ The same sort holds in each other table that stores a shadow's rows beside its t
 under a key that starts with `(org, namespace)`: the documents with their chunks, copies,
 parses, marks and links, the conversation turns and their vectors, the records with their
 fields and conflicts, and the evidence turns. So each scan of those tables by namespace
-name, with no key or id to find, and each scan of `loom.memory` the reads above leave out,
-decides the same way before its first statement, or before it builds the condition a
-statement takes: under its scope (`request_work.withhold_store_parts_under`), or by the org
-where it binds the names with no scope (`request_work.withhold_store_parts_in`). A scope
-over the targets alone (`label_scope.without_shadows`) reads no label set, so it holds by
-the org check. In knowledge: the listings and the condition the filtered reads share
+name, with no key or id to find, decides the same way before its first statement, or before
+it builds the condition a statement takes: under its scope
+(`request_work.withhold_store_parts_under`), or by the org where it binds the names with no
+scope (`request_work.withhold_store_parts_in`). A scope over the targets alone
+(`label_scope.without_shadows`) reads no label set, so it holds by the org check. These
+scans of `loom.memory` decide the same way: the namespace tuning reads
+(`namespace_tune._label`, `row_identities`), a run's derivations (`runs.written_keys`,
+`observation_count`), the curator's citing rows (`curator.citing_rows`), the precedents'
+evidence (`ask_precedents.evidence_for`) and `namespace.summary`'s type counts. In
+knowledge: the listings and the condition the filtered reads share
 (`documents.list_with_chunk_counts`, `directory_entries`, `list_deleted`,
 `documents_term`), the counts (`own_document_counts`, `shared_document_exists`,
 `shared_document_count`, `current_document_counts`, `_current_where`), the duplicate checks

@@ -29541,18 +29541,20 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_unkeyed_scan_store_figures.py` checks N's side; the mixed-version
       gate does not check this rule.
 
-1136. **A scan by namespace name that can take a row its caller is not served holds the
-      request's store figures back** (no migration, no setting, no stored form, no wire
-      field; `request_work.withhold_store_parts_under`,
-      `request_work.withhold_store_parts_in`). N holds back the statement count, rows and
-      bytes read of a request whose scan by namespace name of `loom.memory`, the documents,
-      chunks, document copies, parses, marks or links, conversation turns, evidence turns,
-      records, record fields or record conflicts reads under a scope whose condition reads
-      a label column, or under any scope in an org that may hold a labelled row (the merged
-      granule that holds a target's last rows can hold a shadow's first rows):
-      `knowledge.list`, `knowledge.search`, `knowledge.inspect`, `knowledge.grep`,
-      `knowledge.dedup_list`, `knowledge.source.inspect`, the duplicate checks of
-      `knowledge.add`, `conversation.search`, `conversation.threads`,
+1136. **The scans by namespace name of documents, conversations and records, and the scans
+      of `loom.memory` `labels.md` names beside them, hold the request's store figures
+      back** (no migration, no setting, no stored form, no wire field;
+      `request_work.withhold_store_parts_under`, `request_work.withhold_store_parts_in`).
+      N holds back the statement count, rows and bytes read of a request whose scan by
+      namespace name of the documents, chunks, document copies, parses, marks or links,
+      conversation turns, evidence turns, records, record fields or record conflicts, or
+      whose namespace tuning read, run derivation, curator citing-row read, precedents'
+      evidence read or `namespace.summary` type count over `loom.memory`, reads under a
+      scope whose condition reads a label column, or under any scope in an org that may
+      hold a labelled row (the merged granule that holds a target's last rows can hold a
+      shadow's first rows): `knowledge.list`, `knowledge.search`, `knowledge.inspect`,
+      `knowledge.grep`, `knowledge.dedup_list`, `knowledge.source.inspect`, the duplicate
+      checks of `knowledge.add`, `conversation.search`, `conversation.threads`,
       `conversation.list_saved_messages`, `conversation.undo_import`,
       `memory.record.query`, `memory.record.history`, `memory.record.conflicts`,
       `memory.ask`, `curator.status`, `curator.opinions_request`, `namespace.taxonomy`,
