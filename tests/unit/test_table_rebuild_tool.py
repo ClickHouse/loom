@@ -631,6 +631,11 @@ _ERASED_AGAIN = (
 # `_ERASED` as the statement that runs it again, and the caveat its next step adds.
 _RAN = "DELETE WHERE (namespace = 'n') AND ('erasure:s1:aaa111' = 'erasure:s1:aaa111')"
 _AGAIN = " (a delete run again removes every row it matches then: run it before the application"
+# Two sends of `_ERASED` as `system.mutations` lists them, the tag followed by the 32
+# hexadecimal digits of each send; and the second as the statement that runs it again.
+_SENT = _ERASED.replace("aaa111", "aaa111" + "5e" * 16)
+_SENT_AGAIN = _ERASED.replace("aaa111", "aaa111" + "7c" * 16)
+_RAN_AGAIN = _RAN.replace("aaa111", "aaa111" + "7c" * 16)
 
 
 def _table(layout: tr.Layout, rows: int, engine: str = "ReplacingMergeTree") -> dict[str, Any]:
@@ -890,6 +895,9 @@ def _org_ran(tag: str) -> str:
             [_org_ran("a1"), _org_ran("b2")],
         ),
         ([], [], []),
+        ([(_SENT, 1), (_SENT_AGAIN, 1)], [], [_RAN_AGAIN]),
+        ([], [(_SENT, 1), (_SENT_AGAIN, 1)], [_RAN_AGAIN]),
+        ([(_SENT, 1)], [(_SENT_AGAIN, 1, 1)], []),
     ],
     ids=[
         "old-alone",
@@ -898,6 +906,9 @@ def _org_ran(tag: str) -> str:
         "live-after",
         "org-deletion-on-both-after",
         "none",
+        "old-alone-sent-twice",
+        "live-after-sent-twice",
+        "one-saga-on-both-under-other-digits",
     ],
 )
 def test_a_delete_around_the_exchange_that_the_live_table_lacks_stops_the_run(
@@ -906,17 +917,19 @@ def test_a_delete_around_the_exchange_that_the_live_table_lacks_stops_the_run(
     """A delete created between the last check and the exchange reaches the old table and
     not the twin, which is live once the exchange runs: the run stops after the swap and
     names it for the live table. One saga's delete that reached the twin too, as a code
-    purge's does, is none; an org deletion runs outside a saga, with a tag of its own on
-    each table, so its delete on the old table is named. A delete the live table takes
-    after the exchange ran before the rows the post-swap copies bring from the old table,
-    so it is named to run again. The next step goes on with what the swap leaves."""
+    purge's does, is none, under whichever digits each table lists it; an org deletion runs
+    outside a saga, with a tag of its own on each table, so its delete on the old table is
+    named. A delete the live table takes after the exchange ran before the rows the
+    post-swap copies bring from the old table, so it is named to run again. One a saga sent
+    to a table twice is one statement: counted once and named once, as its last listed
+    mutation reads. The next step goes on with what the swap leaves."""
     ch = _ErasedAtExchange(on_old, on_live, code_test_facets=_table(OLD, 5))
     assert _run(ch, "--yes") == (tool.TOUCHED if named else tool.OK)
     assert any(c.startswith("EXCHANGE") for c in ch.commands)
     if not named:
         return
     out = capsys.readouterr().out
-    if on_old and named[0] == tool.mutation_body(on_old[0][0]):
+    if on_old and named[0] == tool.mutation_body(on_old[-1][0]):
         assert (
             "1 delete(s) or update(s) reached loom.code_test_facets_pre_rebuild after the "
             "swapping run's last check and not loom.code_test_facets"
@@ -1017,6 +1030,38 @@ def test_a_live_listing_cut_after_its_last_read_is_named_as_cut(capsys: Any) -> 
     assert "`system.mutations` may have dropped a delete or update loom.code_test_facets" in out
 
 
+class _TakesBetweenReads(_ErasedAtExchange):
+    """The live table takes `_SENT_AGAIN` right after the first read of its whole listing,
+    before the read of what it took since the exchange."""
+
+    taken = False
+
+    def query(self, sql: str, parameters: Any = None, settings: Any = None) -> _Result:
+        result = super().query(sql, parameters, settings)
+        whole = sql.startswith("SELECT command, is_done FROM") and "create_time >=" not in sql
+        if whole and (parameters or {}).get("t") == self.live and not self.taken:
+            self.taken = True
+            self.t[self.live]["mutations"].append((_SENT_AGAIN, 1))
+        return result
+
+
+def test_a_statement_the_live_table_takes_between_its_two_reads_is_named_once(
+    capsys: Any,
+) -> None:
+    """The check after a swap reads the live table's listing twice, whole and then since the
+    exchange. A statement the second read alone lists is one the live table took: the old
+    table's mutation of it, under other digits, is not named for the live table beside it.
+    The statement is named once, to run again after the rows the post-swap copies brought."""
+    ch = _TakesBetweenReads([(_SENT, 1)], [], code_test_facets=_table(OLD, 5))
+    assert _run(ch, "--yes") == tool.TOUCHED and ch.taken
+    out = capsys.readouterr().out
+    assert "1 delete(s) or update(s) reached loom.code_test_facets before the post-swap" in out
+    assert "and not loom.code_test_facets" not in out
+    assert re.findall(r"run `([^`]+)`", _next(out)) == [
+        f"ALTER TABLE loom.code_test_facets {_RAN_AGAIN}"
+    ]
+
+
 def test_a_resume_whose_old_table_listing_may_be_cut_asks_for_the_check_by_hand(
     capsys: Any,
 ) -> None:
@@ -1108,6 +1153,32 @@ def test_a_delete_the_old_table_finishes_while_the_steps_run_is_named_to_run(
     assert tool.main([*argv, "--yes", "--history-checked"], ch=ch) == tool.TOUCHED
     step = _next(capsys.readouterr().out)
     assert re.findall(r"run `([^`]+)`", step) == [f"ALTER TABLE loom.edges {_RAN}"]
+    assert "each of these it did not take" not in step
+
+
+def test_a_statement_sent_again_after_the_steps_began_is_named_to_run_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: Any
+) -> None:
+    """The old table had not finished a saga's delete when the steps began, and lists it
+    finished beside a later finished send of it after them. The steps brought its rows
+    back, so with the live listing cut the statement is named to run, once and as its last
+    listed mutation reads, and not under the query log's condition."""
+    ch, argv = _swapped_edges(tmp_path)
+    # The old table keeps more than it lists, so its own listing is whole.
+    ch.t["edges_pre_rebuild"]["engine_full"] = f"{_KEEPS}100"
+    ch.t["edges_pre_rebuild"]["mutations"] = [(_SENT, 0)]
+    ch.t["edges"]["mutations"] = [("(MATERIALIZE INDEX i)", 1)]
+    ch.keep = 1
+    real = tool.Rebuild.run_steps
+
+    def run_steps(job: tool.Rebuild, src: str) -> None:
+        real(job, src)
+        ch.t["edges_pre_rebuild"]["mutations"] = [(_SENT, 1), (_SENT_AGAIN, 1)]
+
+    monkeypatch.setattr(tool.Rebuild, "run_steps", run_steps)
+    assert tool.main([*argv, "--yes", "--history-checked"], ch=ch) == tool.TOUCHED
+    step = _next(capsys.readouterr().out)
+    assert re.findall(r"run `([^`]+)`", step) == [f"ALTER TABLE loom.edges {_RAN_AGAIN}"]
     assert "each of these it did not take" not in step
 
 
@@ -2342,6 +2413,72 @@ def test_a_rollback_refuses_a_delete_the_new_layout_took_and_the_old_one_did_not
     assert _run(_CH(**tables), "--rollback", "--yes") == tool.OK
 
 
+def _sent_by_a_step() -> list[tuple[str, int]]:
+    """Two sends of one step's lightweight delete as `system.mutations` lists them, each
+    under the tag its send bound."""
+    listed = []
+    for _ in range(2):
+        send = _gone(erasure.run_lightweight_delete, "code_test_facets")
+        _, params = _erasure_step(send, saga="s1")
+        tag = next(v for v in params.values() if str(v).startswith("erasure:s1:"))
+        listed.append((f"(UPDATE _row_exists = 0 WHERE (ns = 'gone') AND ('{tag}' = '{tag}'))", 1))
+    return listed
+
+
+@pytest.mark.parametrize(
+    "listing",
+    [
+        lambda: [(_SENT, 1), (_SENT_AGAIN, 1)],
+        lambda: [(_ERASED, 1), (_SENT, 1)],
+        _sent_by_a_step,
+        lambda: [(_ERASED, 1), (_ERASED_THERE, 1)],
+    ],
+    ids=["two-sends", "the-tag-alone-then-a-send", "a-step-s-own-sends", "two-steps-of-the-saga"],
+)
+def test_a_rollback_counts_and_names_a_statement_one_saga_sent_more_than_once_once(
+    listing: Any, capsys: Any
+) -> None:
+    """The mutations of one statement that one saga sent to a table are one statement,
+    whatever follows the saga in each tag: the digits of a send after its digest, the digest
+    alone, or the digest of another of the saga's steps. The rollback counts it once and
+    names it once for the old table, as its last listed mutation reads, and goes ahead once
+    the old table took that statement."""
+    on_new = listing()
+    assert len({command for command, _ in on_new}) == 2
+    tables = _rolled_back_tables()
+    tables["code_test_facets"]["mutations"] = on_new
+    ch = _CH(**tables)
+    assert _run(ch, "--rollback", "--yes") == tool.REFUSED and _writes(ch) == []
+    out = capsys.readouterr().out
+    assert "1 delete(s) or update(s) ran on loom.code_test_facets and not on" in out
+    last = tool.mutation_body(on_new[-1][0])
+    assert re.findall(r"run `([^`]+)`", _next(out)) == [
+        f"ALTER TABLE loom.code_test_facets_pre_rebuild {last}"
+    ]
+    tables["code_test_facets_pre_rebuild"]["mutations"] = [(f"({last})", 0)]
+    assert _run(ch, "--rollback", "--yes") == tool.OK
+    assert "ROLLED BACK:" in capsys.readouterr().out
+
+
+def test_a_statement_stands_where_its_first_mutation_is_listed(capsys: Any) -> None:
+    """A statement sent twice with another between its two mutations is listed before the
+    other, where its first mutation is, and reads as its last one."""
+    tables = _rolled_back_tables()
+    tables["code_test_facets"]["mutations"] = [
+        (_SENT, 1),
+        ("(DELETE WHERE org = 'x')", 1),
+        (_SENT_AGAIN, 1),
+    ]
+    ch = _CH(**tables)
+    assert _run(ch, "--rollback", "--yes") == tool.REFUSED and _writes(ch) == []
+    out = capsys.readouterr().out
+    assert "2 delete(s) or update(s) ran on loom.code_test_facets and not on" in out
+    assert re.findall(r"run `([^`]+)`", _next(out)) == [
+        f"ALTER TABLE loom.code_test_facets_pre_rebuild {b}"
+        for b in (_RAN_AGAIN, "DELETE WHERE org = 'x'")
+    ]
+
+
 def test_a_rollback_whose_merges_did_not_start_fails_and_names_the_start(capsys: Any) -> None:
     """A delete the old table took while its merges were stopped runs once they start: a
     rollback that could not start them copies back, then fails with the start and its
@@ -3145,6 +3282,21 @@ def test_a_rollback_waits_for_a_delete_still_running_on_the_new_layout(
     )
 
 
+@pytest.mark.parametrize("done", [(0, 1), (1, 0)], ids=["first-running", "last-running"])
+def test_a_statement_is_done_once_each_of_its_mutations_is(
+    done: tuple[int, int], capsys: Any
+) -> None:
+    """A statement sent twice with one of its mutations still running is not done, in
+    either order of the listing: the rollback waits for it, counted once."""
+    tables = _rolled_back_tables()
+    tables["code_test_facets"]["mutations"] = [(_SENT, done[0]), (_SENT_AGAIN, done[1])]
+    tables["code_test_facets_pre_rebuild"]["mutations"] = [(_ERASED_THERE, 1)]
+    ch = _CH(**tables)
+    assert _run(ch, "--rollback", "--yes") == tool.REFUSED and _writes(ch) == []
+    out = capsys.readouterr().out
+    assert "1 delete(s) or update(s) on loom.code_test_facets are not done yet" in out
+
+
 def test_a_mutation_is_named_by_the_statement_that_runs_it_again() -> None:
     """`system.mutations` writes a lightweight delete as an update of `_row_exists`: given
     as `ALTER ... DELETE`, which a table takes while its merges are stopped and runs once
@@ -3166,6 +3318,10 @@ def test_a_mutation_is_named_by_the_statement_that_runs_it_again() -> None:
     assert key == "DELETE WHERE (namespace = 'n') AND ('erasure:s1' = 'erasure:s1')"
     assert tool.mutation_key(tool.mutation_body(_ERASED_THERE)) == key
     assert tool.mutation_key(tool.mutation_body(_ERASED_AGAIN)) != key
+    # Two sends of one statement: two texts, one key.
+    sent, again = tool.mutation_body(_SENT), tool.mutation_body(_SENT_AGAIN)
+    assert sent != again and again == _RAN_AGAIN
+    assert tool.mutation_key(sent) == tool.mutation_key(again) == key
     sagaless = "DELETE WHERE (org = 'a') AND ('erasure:9f2c' = 'erasure:9f2c')"
     assert tool.mutation_key(sagaless) == sagaless
 

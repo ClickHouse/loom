@@ -725,9 +725,20 @@ def _budget(answer: Mapping[str, Any]) -> list[str]:
     ]
 
 
+# What the state lines say in place of the figures of the newest pass, which the server
+# withholds from a caller whose labels may hide a row of the namespace, and of the newest
+# request, which it also withholds wherever the org may hold a labelled row.
+_LABELS_MAY_HIDE = "your labels may hide a row of the namespace"
+_WITHHELD = f"its figures are withheld: {_LABELS_MAY_HIDE}"
+_REQUEST_WITHHELD = (
+    "its figures are withheld: labels in this org may hide a proposal the request counted"
+)
+
+
 def _state(answer: Mapping[str, Any]) -> list[str]:
     """The state line and what the curator still needs, then the newest pass's line when
-    the namespace has one, then the budget's. A server on a build without the state
+    the namespace has one, then the budget's. A pass whose figures the server withholds
+    prints its id, start and status and says so. A server on a build without the state
     sends none, and no line is printed."""
     state = answer.get("state")
     if not state:
@@ -741,7 +752,12 @@ def _state(answer: Mapping[str, Any]) -> list[str]:
         out = [f"curator: {_line(state)}{mode}" + (f"; {words}" if words else "")]
     out += unmet
     last = answer.get("last_pass")
-    if isinstance(last, Mapping):
+    if isinstance(last, Mapping) and last.get("counts_withheld"):
+        out.append(
+            f"last run: {_line(last.get('run_id'))}, started {_line(last.get('started_at'))}, "
+            f"{_line(last.get('status'))}; {_WITHHELD}"
+        )
+    elif isinstance(last, Mapping):
         outcome = f" ({_line(last['outcome'])})" if last.get("outcome") else ""
         took = f", {_line(last['duration_ms'])} ms" if last.get("duration_ms") else ""
         counts = last.get("counts")
@@ -823,8 +839,9 @@ def _corrections(last: Mapping[str, Any]) -> list[str]:
 def _mirrored(answer: Mapping[str, Any]) -> list[str]:
     """For a namespace in `assist` mode with a mirrored source: the server's note on
     which searches count there, then how many questions of the newest pass wait for
-    searches recorded before the rule to expire. No line in another mode, without a
-    mirrored source, or from a server that sends no note; no waiting line at 0."""
+    searches recorded before the rule to expire, or that the count is withheld with the
+    pass's figures. No line in another mode, without a mirrored source, or from a server
+    that sends no note; no waiting line at 0."""
     note = answer.get("mirrored_source_note")
     if answer.get("mode") != "assist" or not answer.get("mirrored_source") or not note:
         return []
@@ -836,7 +853,12 @@ def _mirrored(answer: Mapping[str, Any]) -> list[str]:
         if isinstance(e, Mapping) and e.get("code") == "older_misses"
     )
     out = [_line(note)]
-    if waiting > 0:
+    if isinstance(last, Mapping) and last.get("counts_withheld"):
+        out.append(
+            "The count of questions waiting for searches recorded before this rule is"
+            f" withheld: {_LABELS_MAY_HIDE}."
+        )
+    elif waiting > 0:
         said = _plural(waiting, "question")
         out.append(f"Waiting for {said} recorded before this rule to expire.")
     return out
@@ -922,12 +944,15 @@ def _request(section: Mapping[str, Any]) -> list[str]:
     """The line of the namespace's newest request for opinions: its id and state, how
     many of the proposals it names were answered, and what its calls cost, which a
     `queued` request has none of. The model's words follow for a request that stopped
-    before its last proposal. No line for a namespace with no request, and none from a
+    before its last proposal. A request whose figures the server withholds prints its id
+    and state and says so. No line for a namespace with no request, and none from a
     server that sends none."""
     request = section.get("request")
     if not isinstance(request, Mapping):
         return []
     state = request.get("state")
+    if request.get("counts_withheld"):
+        return [f"request {_line(request.get('request_id'))}: {_line(state)}; {_REQUEST_WITHHELD}"]
     asked, answered = _count(request.get("asked")), _count(request.get("answered"))
     said = f"request {_line(request.get('request_id'))}: {_line(state)}, "
     said += f"{answered} of {asked} answered"

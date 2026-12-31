@@ -20254,6 +20254,7 @@ class CuratorLastPass(TypedDict, total=False):
     spend_usd: NotRequired[float]
     questions: NotRequired[list["CuratorQuestionCount"]]
     corrections: NotRequired[list["CuratorCorrectionCount"]]
+    counts_withheld: NotRequired[bool]
 
 
 class CuratorQuestionCount(TypedDict, total=False):
@@ -20443,6 +20444,7 @@ class CuratorRequest(TypedDict, total=False):
     usd: NotRequired[Optional[float]]
     model: NotRequired[str]
     model_title: NotRequired[str]
+    counts_withheld: NotRequired[bool]
 
 
 class CuratorBudget(TypedDict, total=False):
@@ -31333,9 +31335,9 @@ class KnowledgeSourceRevocation(TypedDict, total=False):
     learned_at: Required[str]
     due_by: Required[str]
     done_at: NotRequired[str]
-    removed: NotRequired[int]
-    purged: NotRequired[int]
-    deferred: NotRequired[int]
+    removed: NotRequired[Optional[int]]
+    purged: NotRequired[Optional[int]]
+    deferred: NotRequired[Optional[int]]
     hold_ids: NotRequired[Optional[list[str]]]
 
 

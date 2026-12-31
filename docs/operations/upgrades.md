@@ -3154,6 +3154,27 @@ Upgrading to the first release after 1.4 does not roll: it is
     `stale_term` worklist kind. Until every live replica runs the migration, a register
     that sends `code_refs` answers 503 `rollout_incomplete`
     ([rolling upgrades](../architecture/rolling-upgrades.md), rule 588).
+28. Moving to a build whose user and speaker erasures fold the spellings they bind with
+    `lowerUTF8`, a roll forward after a rollback included: once the newer build serves
+    alone, request again each user erasure and each speaker erasure that completed before
+    then and is still in the erasure ledger, which keeps a saga 90 days from its request.
+    Every older build compares a stored name folded with `lowerUTF8` with the spellings as
+    Python lowered them, and Python keeps a few capitals `lowerUTF8` lowers, U+A7DC among
+    them: for a user or person whose id or spelling holds one, its saga can complete with
+    their rows in place ([rolling upgrades](../architecture/rolling-upgrades.md),
+    rule 1324). Only an id or a spelling (a verified email or alias) that holds a
+    character beyond ASCII can be affected. With an org admin's token, once per org, list
+    them with `erasure.list` and `status: "completed"`: only that org-wide view lists the
+    `user_id` sagas. Each row carries its `scope_type` (`user_id`, `speaker`), its
+    `scope_value` and its `completed_at`. A speaker erasure's `scope_value` holds its
+    namespaces and identifier counts, never an address: its `requester`, with the ticket
+    in its `reference`, supplies the person's identifiers, which say whether it is
+    affected and make a new `erasure.speaker_preview` to request it again. A saga with an
+    empty `reference` and a service account as its `requester` names nobody: whoever runs
+    that service account supplies the identifiers, and `erasure.list` with `person_email`,
+    which matches an email's hash, confirms a candidate address; a saga no one can name
+    is not requested again. As in step 10, a user erasure requested again also erases what
+    the user wrote since.
 
 While a migration applies, the old build keeps serving: every migration is additive.
 The rules that let the two builds serve side by side are in
@@ -3184,12 +3205,16 @@ Most erasures reach one of the two tables alone, while an org deletion and a `co
 namespace purge reach both, so before its exchange, before each copy and after its last
 read the rollback checks that each delete or update `system.mutations` lists on one
 table ran on the other too, and that none still runs on the new layout. One erasure
-saga's delete on both tables reads as one, and a later erasure of the same rows as
-another; an org deletion's runs outside a saga, so the rollback names each table's for
-the other, which deletes nothing more there. On the old table it reads those since the
-new layout's metadata time: its creation, or a later `ALTER` of it (an index, a setting,
-a TTL), which leaves a delete on the old table before that `ALTER` uncompared. These
-times come from the replicas' clocks, which it takes to agree.
+saga's delete or update is one statement to these checks and to the swap's, on both
+tables or sent to one of them more than once: a refusal or a stop counts it as one and
+its `next:` line names it once for a table, as the last listed of its mutations reads,
+and it is done once each of its mutations is. A later erasure of the same rows is
+another statement, and so is an update sent again that sets another time; an org
+deletion's runs outside a saga, so the rollback names each table's for the other, which
+deletes nothing more there. On the old table it reads those since the new layout's
+metadata time: its creation, or a later `ALTER` of it (an index, a setting, a TTL),
+which leaves a delete on the old table before that `ALTER` uncompared. These times come
+from the replicas' clocks, which it takes to agree.
 
 A table keeps its last `finished_mutations_to_keep` finished mutations (100 by default, 0
 keeps all), so the rollback refuses once the new layout lists that many, or the old table
@@ -4421,6 +4446,10 @@ fed; request again each one run without `purge` once the newer build serves, as 
 An erasure the previous build runs leaves the user's principal and run on the usage
 labels, or the namespace's usage events; run it again once the newer build serves, as in
 step 19 (rule 72).
+
+A user or speaker erasure the previous build completes can leave the rows of a user or
+person whose id or spelling holds a capital Python keeps and `lowerUTF8` lowers; request
+it again once the newer build serves, as in step 28 (rule 1324).
 
 An erasure the previous build completes once entity types exist leaves the type rows in
 its scope, which hold entity names from the erased memories; once the newer build serves

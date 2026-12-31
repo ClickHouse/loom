@@ -379,7 +379,8 @@ def receipt_spellings(
 def _other_principal(value: str, spellings: Collection[str]) -> bool:
     """`value` names someone other than the person: no one, a bot or an unmapped id
     aside, a Loom user id. The person's end-user principal (`user:<s>`, an end-user
-    token's subject) names the person, as `predicates.SPEAKER_NAMES` reads it."""
+    token's subject) names the person, as `predicates.SPEAKER_NAMES` names them in
+    ClickHouse; here `value` is lowered by `str.lower()`, as `spellings` are."""
     folded = value.lower()
     return (
         value not in ("", "-")

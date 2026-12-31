@@ -1,15 +1,15 @@
 """A read that scans a namespace, with no key or id to locate (`memory.list`'s page and its
 counts, a search's candidate legs, a count of a namespace's rows, the worklist's citing
-read, ranking and served sum, the review queue's key pages), prunes by the namespace names
-alone and applies the label condition after it reads, so the rows and bytes it reads grow
-with a row the caller is not served: another label set's row in the derived shadow, or a row
-of the namespace carrying a removal the caller does not hold. Those figures reach the caller
-in the `ch` and `pg` parts of `Server-Timing` and the request's ledger row. So a request
-whose label scope can leave such a row out holds its store figures back
-(`request_work.withhold_store_parts_under`), decided by the scope and the org before the
-read. The plain filter holds them back too where the org may hold a labelled row: a
-namespace's merged granule holds its shadow's first rows beside its own last. In an org that
-holds none, a scan under the plain filter keeps them.
+read, ranking and served sum, the review queue's key pages, the summaries' served sums),
+prunes by the namespace names alone and applies the label condition after it reads, so the
+rows and bytes it reads grow with a row the caller is not served: another label set's row in
+the derived shadow, or a row of the namespace carrying a removal the caller does not hold.
+Those figures reach the caller in the `ch` and `pg` parts of `Server-Timing` and the
+request's ledger row. So a request whose label scope can leave such a row out holds its
+store figures back (`request_work.withhold_store_parts_under`), decided by the scope and the
+org before the read. The plain filter holds them back too where the org may hold a labelled
+row: a namespace's merged granule holds its shadow's first rows beside its own last. In an
+org that holds none, a scan under the plain filter keeps them.
 
 A defect these fail on: a scan under a scope that reads a label set of the shadow, or that
 leaves rows of the namespace out by their removals, whose figures differ between a world
@@ -259,6 +259,8 @@ READERS: dict[str, Read] = {
         ORG, NS, SINCE, 5, scope=WHOLE_NAMESPACE, ch=ch
     ),
     "worklist served sum": lambda ch: served.read_sum(ORG, NS, SINCE, ch=ch),
+    # namespace.summary's and the sharing summary's served figures
+    "summaries' served sums": lambda ch: served.read_sums(ORG, [NS], SINCE, ch=ch),
     "namespace.worklist, count_only": lambda ch: _worklist_count(),
     # memory.search's legs
     "vector legs": lambda ch: retrieval.vector_search(
