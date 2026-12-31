@@ -173,6 +173,7 @@ _VECTORS = "a nearest-vector read: Postgres stores no vector"
 _REWRITE = "a rewrite read: ClickHouse rows the write then tombstones or redacts"
 _CH_ROWS = "a sequential read of rows ClickHouse holds in both modes"
 _CH_FINAL = "a FINAL read of rows ClickHouse holds in both modes"
+_SEARCHED = "a FINAL read of the memory copy a search ranks, past its barrier"
 _BARRIER = "the barrier's read: rows Postgres committed, on every replica"
 _ERASE = "an erasure's ClickHouse steps: the user's rows ClickHouse holds in both modes"
 _IDENTITY = "the alias map's resolver: identity is graph state ClickHouse holds in both modes"
@@ -467,21 +468,6 @@ P_KEPT: tuple[Kept, ...] = (
         _seq("knowledge.app.anchoring.read", "document_parses", "document_open_marks"),
         _CH_ROWS,
     ),
-    # The edges naming a deleted or restored document: the pages built from it.
-    *_kept(
-        ("knowledge.delete",),
-        _seq(
-            "knowledge.app.writes.handle_knowledge_delete",
-            "document_link_targets",
-            "document_links",
-        ),
-        _CH_ROWS,
-    ),
-    *_kept(
-        ("knowledge.restore",),
-        _seq("knowledge.app.restore._restore", "document_link_targets", "document_links"),
-        _CH_ROWS,
-    ),
     # A deleted or restored document's own edges: a delete ends its replaces edges.
     *_kept(
         ("knowledge.delete", "knowledge.restore"),
@@ -541,6 +527,9 @@ P_KEPT: tuple[Kept, ...] = (
     # names it scans.
     *_kept(("memory.search",), ["final:session_summaries"], _VECTORS),
     *_kept(("memory.search",), ["final:memory_code_links"], _CH_FINAL),
+    # The ids of the hits' memories, which narrow that read of their links: from the same copy
+    # the search ranked, once its barrier has read what Postgres committed.
+    *_kept(("memory.search",), ["final:memory"], _SEARCHED),
     *_kept(("memory.search",), ["final:entity_summaries"], _SCAN),
     # The memories a user's correction contradicts, an events table of ClickHouse; a process
     # caches the read for a namespace, so the search that finds it cold sends it.
