@@ -34842,6 +34842,83 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `frontend/src/views/admin/ProposalOpinionsState.test.tsx` check N's side; the
       mixed-version gate does not check this rule.
 
+1322. **A `knowledge.get` notes what its marks read of the address noted only when it serves
+      the row there** (no migration, no setting, no stored form, no wire field;
+      `document_reads._marks_apart`). Both builds start the marks read of the address beside
+      the row's read. That read checks and reads the decisions the parse record there names,
+      whatever label columns the document carries. N keeps what it would note on the
+      request: a check that could not verify, a `degraded` entry such as
+      `knowledge: decisions_unread`, a platform grant's admission, an audience cut and the
+      mark of a read of a mirror. It notes them once the answer serves the row at the
+      address, and drops them when the answer serves a shadow's document, a mirror's copy or
+      no document. N-1 notes them whatever the answer serves. So while both builds serve, a
+      get of an address that holds a hidden document can, on N-1 alone, count as the
+      server's failure in its ledger row's `status_class`, list such an entry in `degraded`,
+      write a `namespace.platform_access` audit row for a platform operator, tick
+      `loom.read.audience` as `withheld`, answer as a marked call (its ledger row goes
+      through the required tail, and its entry in an MCP batch is refused), and ask a
+      source whether the caller may still read a copy past its recheck age, which files a
+      `live.leg` audit row and keeps the outcome for the request. N asks no source in that
+      read, and reads the marks again after the row's read when the answer serves the row
+      at the address and a check left a copy unasked. On N the read builds its label
+      scopes, gate checks and item loads in memos of its own and reads login handles and
+      collection limits in copies of the request's, so where it and another read of the
+      request take the same one, each reads it, and the request can send more statements
+      on N than on N-1. A rollback needs no step.
+      `tests/unit/test_get_marks_unserved_row.py` checks N's side; the mixed-version gate
+      does not check this rule.
+
+1323. **A decision's memory row reads its record's confidence by the rule a decision read
+      serves it by** (no migration, setting or wire field; the memory row of a mined
+      decision whose current version a settle changes differs by build). A settle of a
+      mined decision's versions writes the key's memory row from the stored record of the
+      version it makes current. N reads that record's confidence as a decision read serves
+      it, a finite number as a float and none for any other stored value, and the row
+      stores that number when it is above zero and 1.0 otherwise. N-1 writes a stored
+      positive infinity to the row as stored, and raises on a stored positive integer past
+      a float's range, writing no row. The builds differ only for a record that stores one
+      of those two, which no decision write composes; for every other record both builds
+      write the same row. A row either build wrote stays as written until the next write
+      of the key's row, and a decision read takes the confidence from the record,
+      whichever build wrote the row. `tests/unit/test_decision_revision.py` checks N's
+      side; the mixed-version gate does not check this rule.
+
+1324. **A user or person erasure folds the spellings it binds as it folds the stored name it
+      compares them with** (no migration, setting, stored form or wire field;
+      `ch_params.folded_names`, `ch_params.spelled`, `ch_params.spelled_in`). Wherever a
+      step or the census compares a stored id or principal folded with `lowerUTF8` with the
+      user's or person's spellings, which the saga lowers in Python, N folds the spellings
+      with `lowerUTF8` in the statement too, and so do the directory read that gives a
+      user's spellings (`alias_rows.holders_of`) and the check that keeps a Loom principal's
+      address out of a person erasure (`aliases.held_by_loom_principal`). N-1 compares them
+      as Python lowered them, and Python keeps a few capitals that `lowerUTF8` lowers, such
+      as U+A7DC: for a user or person whose id or spelling holds one, an N-1 step leaves the
+      rows those terms select and its census counts none of the rows that a step and the
+      census select by the same term, so a saga N-1 verifies can complete with them in
+      place. Where the census counts a table by the id as stored, as it counts
+      `loom.discussion_turns` and the seven living-document tables (`loom.document_parses`
+      and the others its user step deletes), the N-1 step leaves the rows and the census
+      fails the saga until an N replica runs the step again. One build runs the check of a
+      Loom principal's address and the person terms in a run of the saga. N's check folds as
+      its person terms do under either authority (under Postgres it folds the names the
+      heads read back with `lowerUTF8`: for the whole org in the ledger's statement; for an
+      administrator of some namespaces, the grant names in the counted statement bound to
+      those namespaces, beside the ledger, and the account names in a statement of their
+      own, run as private work), and so does N-1's under ClickHouse-only, so there neither
+      build's person erasure reaches a Loom user's rows. N-1 under Postgres compares the
+      heads' names by `str.lower()` while its person terms fold the stored column, so its
+      person erasure of an address spelled with U+019B can still reach the rows of a Loom
+      user stored with U+A7DC, as before the upgrade; N closes it. A saga completed with
+      such rows in place is not run again. The operator step: once every replica runs N, a
+      roll forward after a rollback included, request again each user and speaker erasure
+      the erasure ledger still holds as completed, with an org admin's token, once per org:
+      `erasure.list` with `status: "completed"` lists the `user_id` sagas in the org-wide
+      view alone ([upgrade procedure](../operations/upgrades.md#upgrade-procedure), step
+      28). Both builds read and write the same rows, so a rollback needs no other step.
+      `tests/unit/test_erasure_spelling_fold.py` and
+      `tests/unit/test_aliases_held_by_principal.py` check N's side; the mixed-version gate
+      does not check this rule.
+
 1322. **A write is judged beside no row that carries a lapsed removal entry** (no
       migration, setting, stored form or wire field; `label_scope.beside_write`, with
       `LabelScope.lapsed_held` from `namespace_labels._scope`, `pg_admission.absorb` and
