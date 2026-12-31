@@ -658,6 +658,8 @@ def _run(
     stages: dict[str, str] | None = None,
     per_pass: int = 2,
     passes: int = 1,
+    errors: int = 0,
+    lost_rounds: int = 0,
 ) -> tuple[list[tuple[list[str], frozenset[str] | None]], Any]:
     from server.code.app.index import ingest_pass as w
     from server.code.app.index import pass_budget as ingest_budget
@@ -674,7 +676,8 @@ def _run(
             chunks_new=0,
             chunks_moved=0,
             symbols_moved=0,
-            errors=0,
+            errors=errors,
+            lost_rounds=lost_rounds,
             identical=1,
             scoped=len(paths),
         )
@@ -835,6 +838,25 @@ def test_a_heal_goes_on_after_the_last_path_it_healed() -> None:
     with patch("server.code.app.index.ingest_pass._rechunk_batch", return_value=(0, 0)):
         _run(repo, stamp="s2", per_pass=2)
     assert repo.stamp_writes()[-1][2]["through"] == "src/c.cpp"
+
+
+def test_a_batch_whose_heal_lost_a_write_is_walked_again() -> None:
+    """A round that lost a write holds back the file rows behind it, and a walked path's
+    file row is already at head's blob, so no measure sends it again. Fails when the
+    cursor moves past the batch. A file that failed on its own does not hold it."""
+    repo = _Repo(
+        ["src/a.cpp", "src/b.cpp", "src/c.cpp"],
+        _state("s1", stages={"chunk": "c0", "symbol": "s1", "edge": "e1", "guard": "g1"}),
+    )
+    batches, result = _run(repo, stamp="s2", per_pass=2, errors=1, lost_rounds=1)
+    assert batches == [(["src/a.cpp", "src/b.cpp"], frozenset({"chunk"}))]
+    last = repo.stamp_writes()[-1][2]
+    assert (last["cursor"], last["through"], last["identical"]) == (0, "", 0)
+    assert result.rechunked == 2
+    batches, _ = _run(repo, stamp="s2", per_pass=2, errors=1)
+    assert batches == [(["src/a.cpp", "src/b.cpp"], frozenset({"chunk"}))]
+    last = repo.stamp_writes()[-1][2]
+    assert (last["cursor"], last["through"], last["identical"]) == (2, "src/b.cpp", 1)
 
 
 def test_a_heal_waits_while_a_dependents_step_is_owed_then_goes_on_after_its_last_path() -> None:

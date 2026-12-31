@@ -378,8 +378,61 @@ async def test_a_heal_round_that_lost_a_write_leaves_its_paths_for_the_next_meas
         show_file=show_file,
         round_files=3,
     )
-    assert out.errors == 2  # c.py, and the round's lost write
+    assert out.errors == 2 and out.lost_rounds == 1  # c.py, and the round's lost write
     assert repo.written == [("code_symbols", "a.py")]
+
+
+class _HangsInFlight(_Repo):
+    """The `code_symbols` INSERT does not return until it is cancelled."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.in_flight = asyncio.Event()
+
+    async def insert_rows(self, table: str, rows: list[dict[str, Any]]) -> None:
+        if table == "code_symbols":
+            self.in_flight.set()
+            await asyncio.Event().wait()
+        await super().insert_rows(table, rows)
+
+
+@pytest.mark.asyncio
+async def test_no_file_row_is_written_after_a_flush_cancelled_mid_insert() -> None:
+    """b.py's read flushes a.py's symbol rows, and while that INSERT is in flight a.py
+    buffers its file row. c.py's model call is held, which cancels b.py in the middle of
+    the flush. Fails when the round's last flush writes a.py's file row: the next measure
+    finds a.py at head's blob, and its symbols are never written."""
+    repo = _HangsInFlight()
+    buffered = asyncio.Event()
+
+    async def ingest_file(reads: Any, org: str, ns: str, *, path: str, **kw: Any) -> Any:
+        if path == "a.py":
+            await reads.insert_rows("code_symbols", [{"path": path}])
+            await repo.in_flight.wait()
+            await reads.insert_rows("code_files", [{"path": path}])
+            buffered.set()
+        elif path == "b.py":
+            await reads.flush()  # as a read of a.py's buffered rows does
+        else:
+            await buffered.wait()
+            raise customer.ModelCallsDisabled("o's model calls are switched off")
+        return types.SimpleNamespace(chunks_new=0, chunks_moved=0, symbols_moved=0)
+
+    async def show_file(git_dir: str, head: str, path: str, max_bytes: int = 0) -> bytes:
+        return b"x = 1\n"
+
+    with pytest.raises(customer.ModelCallsDisabled):
+        await reconcile.heal(
+            repo,
+            repo_config(org="o", namespace="n", git_dir="/x"),
+            "h" * 40,
+            PATHS,
+            embedder=types.SimpleNamespace(model_name="m"),
+            ingest_file=ingest_file,
+            show_file=show_file,
+            round_files=3,
+        )
+    assert repo.written == []
 
 
 @pytest.mark.asyncio
