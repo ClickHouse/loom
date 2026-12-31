@@ -1144,10 +1144,8 @@ says; then:
    namespace's release or the source's pass fails with the same 409 and runs again after the
    reconcile); the reconcile publishes it again. `knowledge.bulk_delete` from a caller who
    is not served that head, at an address where the caller is served no live document,
-   answers instead, as it does at that address without the head, but leaves the head's
-   own chunks, at or above its version, which the restore can keep without its row: it
-   neither counts nor retires them, and where ClickHouse holds no row of the source there
-   it retires as orphans only the older chunks past the orphan age
+   answers instead, as it does at that address without the head, but neither counts nor
+   retires a chunk there, which stays for whoever is served the head
    ([labels](../architecture/labels.md#one-current-version-per-key)).
    After a Postgres restore, the reconcile deletes the head of each document whose privacy
    removal record reads `purged`, with the deliveries and published copies of its address

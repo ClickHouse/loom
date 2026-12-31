@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
 from typing import Any
 
@@ -35,6 +36,7 @@ from server.knowledge.store import datasets as datasets_repo
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import pg_documents
 from server.knowledge.store.pg_documents import HeadMoved
+from tests.unit.document_store_fake import chunk_key
 from tests.unit.test_knowledge_bulk_entry_labels import calls as calls  # the fixture
 from tests.unit.test_knowledge_write_claims import _Claimed
 
@@ -61,6 +63,8 @@ class _Kept(_Claimed):
         monkeypatch.setattr(pg, "enabled", lambda: True)
         self.kept: dict[str, int] = {}
         self.kept_removed: dict[str, tuple[str, ...]] = {}  # the removals a kept head carries
+        self.kept_revision: dict[str, int] = {}  # the revision a kept head's text was written as
+        self.kept_deleted: set[str] = set()  # the kept heads that are deleted ones
         self.commits = 0  # how many commits were sent
         self.head_reads = 0  # how many times the heads' versions were read
 
@@ -75,7 +79,12 @@ class _Kept(_Claimed):
         heads = await super().document_heads(org, namespace, uris, **kw)
         return heads | {
             u: documents_repo.DocumentHead(
-                self.kept[u], "", "-", 0, reach_removed=self.kept_removed.get(u, ())
+                self.kept[u],
+                "",
+                "-",
+                self.kept_revision.get(u, 0),
+                deleted=u in self.kept_deleted,
+                reach_removed=self.kept_removed.get(u, ()),
             )
             for u in uris
             if u in self.kept
@@ -407,9 +416,11 @@ def test_a_bulk_delete_deletes_again_a_served_tombstone_below_a_head_it_is_not_s
 ) -> None:
     """ONE's row is a tombstone the caller is served, with chunks still live below it,
     and its head is one the read of the document leaves out that carries a removal the
-    caller does not hold. Fails when the call leaves that tombstone as it is, where the
-    same call with no head above it deletes it again: the answer, the chunks retired, the
-    versions whose datasets go and the governance records match that call's."""
+    caller does not hold. Fails when the call leaves that tombstone as it is, or counts or
+    retires those chunks: it deletes the tombstone again as the same call does with no
+    head above it and no chunk at ONE, so the answer, the chunks retired, the versions
+    whose datasets go, the governance records and the commits match that call's, and the
+    chunks stay for whoever is served the head."""
     _lacks_the_removal(monkeypatch)
     forgotten: list[tuple[str, dict[str, int]]] = []
 
@@ -421,39 +432,45 @@ def test_a_bulk_delete_deletes_again_a_served_tombstone_below_a_head_it_is_not_s
     row = store.documents[ONE]
     tombstone = row.model_copy(update={"superseded_at": row.ingested_at})
     store.documents[ONE] = tombstone
+    below = [c for c in store.chunks if c["source_uri"] == ONE]
+    store.chunks = [c for c in store.chunks if c["source_uri"] != ONE]
     before = set(store.retired)
 
     def call() -> tuple[Any, ...]:
         out = asyncio.run(_bulk_delete_op()).model_dump()
         seen = (out, store.retired - before, list(forgotten), _filed(records), store.commits)
-        store.retired = set(before)
         forgotten.clear()
         records.clear()
         return seen
 
     alone = call()
+    store.chunks.extend(below)
     store.kept[ONE], store.kept_removed[ONE] = HEAD, (REMOVAL,)
-    assert call() == alone
-    assert alone[0]["deleted"][0]["chunks_tombstoned"] > 0 and alone[2] == [
+    assert below and call() == alone
+    assert alone[0]["deleted"][0]["chunks_tombstoned"] == 0 and alone[2] == [
         ("a", {ONE: tombstone.version})
     ]
     assert store.documents[ONE] == tombstone
+    assert not {chunk_key(c) for c in below} & store.retired
 
 
-@pytest.mark.parametrize("older", [(1,), ()], ids=["an older orphan below", "none below"])
-def test_a_bulk_delete_leaves_the_chunks_of_a_head_it_is_not_served_and_retires_older_orphans(
+@pytest.mark.parametrize(
+    "deleted", [False, True], ids=["a live head served from older chunks", "a deleted head"]
+)
+def test_a_bulk_delete_counts_and_retires_no_chunk_under_a_head_it_is_not_served(
     store: _Kept,
     monkeypatch: pytest.MonkeyPatch,
     records: list[dict[str, Any]],
-    older: tuple[int, ...],
+    deleted: bool,
 ) -> None:
     """ONE holds no document row in ClickHouse, and its head is one the read of the
     document leaves out that carries a removal the caller does not hold. ClickHouse holds
-    that head's chunk at its version, as a restore whose backup caught the chunks before
-    the row keeps it, and with `older` a chunk below it older than the orphan age. Fails
-    when the call counts or retires the head's chunk: the answer, the chunks retired, the
-    governance records and the commits match the same call's with no head there and only
-    the older chunks, so the head's chunk stays live and an older one goes as an orphan."""
+    chunks of ONE below that head's version and older than the orphan age: those a live
+    head written as revision 3 and edited since without new text still serves, which
+    carry that revision, or the leftovers below a deleted head's tombstone. Fails when
+    the call counts or retires any of them: the answer, the chunks retired, the governance
+    records and the commits match the same call's over an address that holds no chunk,
+    and the chunks stay for whoever is served the head."""
     _lacks_the_removal(monkeypatch)
 
     async def mark_docs_superseded(
@@ -463,22 +480,29 @@ def test_a_bulk_delete_leaves_the_chunks_of_a_head_it_is_not_served_and_retires_
             store._retire(uri, below, when)
 
     monkeypatch.setattr(knowledge_repo, "mark_docs_superseded", mark_docs_superseded)
-    store.chunks.extend({"namespace": "a", "source_uri": ONE, "doc_version": v} for v in older)
-    before = set(store.retired)
 
     def call() -> tuple[Any, ...]:
         out = asyncio.run(_bulk_delete_op()).model_dump()
-        seen = (out, store.retired - before, _filed(records), store.commits)
-        store.retired = set(before)
+        seen = (out, set(store.retired), _filed(records), store.commits)
         records.clear()
         return seen
 
-    alone = call()
-    store.chunks.append({"namespace": "a", "source_uri": ONE, "doc_version": HEAD})
-    store.kept[ONE], store.kept_removed[ONE] = HEAD, (REMOVAL,)
-    assert call() == alone
-    assert alone[0]["deleted"][0]["chunks_tombstoned"] == len(older)
-    assert alone[1] == {("a", ONE, v) for v in older}
+    empty = call()
+    held = [
+        {
+            "namespace": "a",
+            "source_uri": ONE,
+            "doc_version": v,
+            "chunk_metadata": json.dumps({"revision": 3}),
+        }
+        for v in (5, 6)
+    ]
+    store.chunks.extend(held)
+    store.kept[ONE], store.kept_removed[ONE], store.kept_revision[ONE] = HEAD, (REMOVAL,), 3
+    if deleted:
+        store.kept_deleted.add(ONE)
+    assert call() == empty
+    assert empty[0]["deleted"][0]["chunks_tombstoned"] == 0 and empty[1] == set()
 
 
 def test_a_bulk_delete_refuses_an_unpublished_head_its_caller_is_served(

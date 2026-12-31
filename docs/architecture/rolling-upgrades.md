@@ -29925,11 +29925,11 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       the row the call's read answered, one ClickHouse does not hold, by the removals the
       head read returns. One the caller is not served refuses nothing on N: the address
       goes as it goes without that head, left as it is where the read answered a hidden
-      head, its orphan chunks retired where the read answered no row, and deleted again
-      where the read answered a deleted head the caller is served, but for that head's own
-      chunks, at or above its version, which N neither counts nor retires. N-1 refuses the
-      call 409 (`head_unpublished`, or the 409 of a moved head) whichever reader the head
-      serves. Both builds refuse over a head the caller is served, and over any such head
+      head, and deleted again where it answered a deleted head the caller is served. N
+      neither counts nor retires the chunks at an address under a head the caller is not
+      served, so the address answers as one that holds none. N-1 refuses the call 409
+      (`head_unpublished`, or the 409 of a moved head) whichever reader the head serves.
+      Both builds refuse over a head the caller is served, and over any such head
       at an address with a live document the caller is served under the target, where the
       same call without the head deletes the document: that residual stays on N. So does
       the dataset cleanup of a served deleted head deleted again below a head the caller

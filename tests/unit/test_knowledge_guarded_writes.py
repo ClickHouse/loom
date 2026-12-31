@@ -735,9 +735,7 @@ def test_a_delete_with_no_tombstone_records_before_it_retires_orphans(
     async def active_by_uri(_org: str, _ns: str, uris: list[str], **_k: Any) -> dict[str, int]:
         return dict.fromkeys(uris, 2)
 
-    async def retire_orphans(
-        _org: str, _ns: str, uris: list[str], _now: Any, **_k: Any
-    ) -> dict[str, int]:
+    async def retire_orphans(_org: str, _ns: str, uris: list[str], _now: Any) -> dict[str, int]:
         log.extend("orphans retired" for _ in uris)
         return dict.fromkeys(uris, 2)
 

@@ -394,21 +394,14 @@ _CLOCK_SKEW_MARGIN_S = 300  # not a setting: the orphan age setting widens the w
 
 
 async def _retire_orphans(
-    org: str,
-    namespace: str,
-    source_uris: list[str],
-    now: datetime,
-    *,
-    below: Mapping[str, int] | None = None,
+    org: str, namespace: str, source_uris: list[str], now: datetime
 ) -> dict[str, int]:
     """Retire the chunks of sources with no document row whose version (a `time_ns`
     stamp) is older than the orphan age, and answer how many each source had: every
     writer inserts a new source's chunks before its row, so a younger version may be a
     first write's still to commit, which keeps its chunks; one that fails retires its own.
     The age is LOOM_KNOWLEDGE_ORPHAN_CHUNK_MIN_AGE_SECONDS, never less than an ingest
-    pass and a margin for clock skew, the longest a writer holds chunks before its row.
-    `below`: sources whose head ClickHouse does not hold, each with that head's version;
-    their chunks at or above it are that head's own, which stay. One read for the list."""
+    pass and a margin for clock skew, the longest a writer holds chunks before its row."""
     if not source_uris:
         return {}
     age_s = max(
@@ -416,13 +409,10 @@ async def _retire_orphans(
         settings.knowledge_ingest_max_pass_seconds + _CLOCK_SKEW_MARGIN_S,
     )
     cut = time.time_ns() - int(age_s * 1_000_000_000)
-    heads = {u: below[u] for u in source_uris if below and u in below}
-    old = await knowledge_repo.count_active_by_uri(
-        org, namespace, source_uris, before_version=cut, below=heads
-    )
+    old = await knowledge_repo.count_active_by_uri(org, namespace, source_uris, before_version=cut)
     if old:
         with governance_journal.not_journalled("knowledge.reingest"):
-            superseded = {u: min(cut, heads.get(u, cut)) for u in old}
+            superseded = dict.fromkeys(old, cut)
             await knowledge_repo.mark_docs_superseded(org, namespace, superseded, when=now)
     return old
 
@@ -6809,14 +6799,13 @@ async def handle_knowledge_bulk_delete_op(
     An address where the caller is served no live document answers as a missing one: a
     document there the caller is not served is neither judged, deleted nor counted, a
     deleted head of the namespace's that the caller is not served is not deleted again
-    (its leftover chunks and datasets stay), and the namespace's chunks at the address
-    are not taken for orphans when such a head under the namespace, live or deleted,
-    holds them. Under the Postgres authority a head ClickHouse does not hold that the
-    caller is not served refuses nothing at such an address, which goes as it goes
-    without that head, but for that head's own chunks, at or above its version, which
-    are neither counted nor retired: where ClickHouse holds no row there, only the older
-    chunks are taken for orphans (`_bulk_delete_served`). In an org that may hold a
-    labelled row the request holds its store figures back from its first statement
+    (its leftover chunks and datasets stay), and no chunk of the namespace's at an
+    address whose newest head there, live or deleted, the caller is not served is
+    counted, retired or taken for an orphan: those chunks are left for whoever is served
+    that head. Under the Postgres authority such a head ClickHouse does not hold refuses
+    nothing at an address where the caller is served no live document, which goes as it
+    goes without that head but for its chunks (`_bulk_delete_served`). In an org that may
+    hold a labelled row the request holds its store figures back from its first statement
     (`request_work.withhold_store_parts_in`), as
     `knowledge.bulk_add`'s does: the hold check before the claims and the namespace's
     read under them take each address's head whatever label columns it carries, counted
@@ -6857,10 +6846,10 @@ async def _bulk_delete_served(
     is, and the figures dropped: no statement the call sends depends on that head. An
     address whose head under the namespace is one the read leaves out (`_heads_above`,
     under the Postgres authority) that the caller is not served (`_may_serve_head`), with no
-    live document served there, goes as it goes with no head above it: no refusal tells
-    that head from none, a deleted head the caller is served is deleted again, and orphan
-    chunks are retired. That head's own chunks, at or above its version, which a
-    ClickHouse restore can keep without its row, are neither counted nor retired."""
+    live document served there, goes as it goes with no head above it, no refusal telling
+    that head from none and a deleted head the caller is served deleted again, but for
+    its chunks: they are counted with the rest's and the figures dropped, and none is
+    retired, as under a head the caller is not served that the read answered."""
     # not served: a write's prior rows; the write serves no text
     org, ns = input.org, input.namespace
     target = naming.target_of(ns)
@@ -6907,7 +6896,8 @@ async def _bulk_delete_served(
     above = await _heads_above(org, ns, read)
     # A head above the read that the caller is not served, at an address with no live
     # document it is served under the namespace, refuses nothing, and the address goes as it
-    # goes with no head above it, but for that head's own chunks, which stay uncounted.
+    # goes with no head above it, but its chunks are neither answered nor retired: they are
+    # left for whoever is served that head.
     unseen = {
         u
         for u, head in above.items()
@@ -6915,8 +6905,7 @@ async def _bulk_delete_served(
     }
     if kept := min(above.keys() - unseen, default=None):
         raise await head_refusal(org, ns, kept)
-    counted = sorted(hidden)
-    below = {u: above[u].version for u in sorted(unseen)}
+    counted = sorted(hidden.keys() | unseen)
     stored_apart = apart[0].namespace if apart else ""
     if apart and (
         kept := await unpublished_head(org, stored_apart, {d.source_uri: d.version for d in apart})
@@ -6945,7 +6934,7 @@ async def _bulk_delete_served(
             except PublicationPending as e:  # committed: the lanes publish it
                 pending = e
         if here or counted:
-            counts |= await _delete_stored(org, ns, here, rows, counted=counted, below=below)
+            counts |= await _delete_stored(org, ns, here, rows, counted=counted)
     if pending is not None:
         raise pending
     return _bulk_delete_answer(input, counts)
@@ -7011,24 +7000,20 @@ async def _delete_stored(
     *,
     route: str = "knowledge.bulk_delete",
     counted: Sequence[str] = (),
-    below: Mapping[str, int] | None = None,
 ) -> dict[str, int]:
     """The delete of the sources `uris` of `namespace`, whose latest rows are `latest`,
     the live ones tombstoned, once judged, inside its removal, its effects under `route`:
-    the chunks each one retired, by source_uri. `counted`: addresses of `namespace` the
-    delete leaves, whose heads, live or deleted, its caller is not served: their chunks
-    are counted with the rest's, in one address order, and the figures dropped, so the
-    statements it sends do not depend on those heads. `below`: addresses of `namespace`
-    whose head ClickHouse does not hold its caller is not served, each with that head's
-    version: their chunks at or above it, that head's own, are neither counted nor
-    retired."""
+    the chunks each one retired, by source_uri. `counted`: addresses of `namespace` whose
+    newest head, live or deleted, its caller is not served: their chunks are counted with
+    the rest's, in one address order, and the figures dropped, and none is retired, so
+    the statements it sends do not depend on those heads. Such an address among `uris`,
+    under a head ClickHouse does not hold, goes otherwise as named: a deleted row the
+    caller is served there is deleted again, its datasets forgotten."""
     # not served: a write's prior row; the write serves no text
     now = datetime.now(UTC).replace(tzinfo=None)
     existing_docs = [d for d in latest if d.superseded_at is None]
     retired = {d.source_uri: d.version for d in latest}
-    counts = await knowledge_repo.count_active_by_uri(
-        org, namespace, sorted({*uris, *counted}), below=below
-    )
+    counts = await knowledge_repo.count_active_by_uri(org, namespace, sorted({*uris, *counted}))
     for u in counted:
         counts.pop(u, None)
     live_uris = {d.source_uri for d in existing_docs}
@@ -7039,7 +7024,7 @@ async def _delete_stored(
         # Written before the tombstones' commit, or with none to carry the record: it goes
         # first.
         await governance_journal.record_pending()
-    old = await _retire_orphans(org, namespace, orphans, now, below=below)  # as the delete's
+    old = await _retire_orphans(org, namespace, orphans, now)  # as the delete's
     for u in orphans:  # counted by what went: a first write's young chunks stay
         counts[u] = old.get(u, 0)
     for u in leftovers:
