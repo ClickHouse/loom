@@ -29546,9 +29546,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       N reads both versions of the watermark under the request's read scope and, for the
       namespace's rows, under its label scope: a request whose scope leaves out rows of
       the namespace (those carrying a lapsed removal entry it does not hold or, with the
-      removals unread, any entry it does not hold), and a token pinned to a user or a
-      request bound to a session, are answered the newest version among the rows they
-      read. N-1 answers the newest version of every row of the namespace, and the newest
+      removals unread, any entry it does not hold), and a request whose read scope is
+      narrowed to a user or a session, are answered the newest version among the rows
+      they read. N-1 answers the newest version of every row of the namespace, and the newest
       among the shadow rows the request's label scope reads, of every user and session.
       Every other request is answered the same value by both builds. A poll sends the
       value back as `known_version`, and each build answers `unchanged` only to the value

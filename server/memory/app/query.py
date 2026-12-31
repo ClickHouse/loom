@@ -273,15 +273,16 @@ def _record_read_exposure(operation: str, input: Any, keys: list[str]) -> None:
 # stored under a version below the one it would move (a write draws its version before its
 # insert), a delete that writes no version (an erasure, the retention window), and a
 # revision that adds an entry the request does not hold, which takes the row out of the
-# listing and stores a version the request does not read. The last leaves the total one
-# high for each such row until a write the request reads moves a version, ClickHouse's
-# merge of the row moves one (when the row's earlier version was the newest the request
-# read), the label scope changes or the UTC day ends.
+# listing and stores a version the request does not read. The last leaves the total and,
+# for a row created that UTC day, today one high for each such row until a write the
+# request reads moves a version, ClickHouse's merge of the row moves one (when the row's
+# earlier version was the newest the request read), the label scope changes or the UTC day
+# ends.
 # The total a list counts again under a scope serving every per-item row its caller's check
 # admits (`_counts_noting_left_out`) is an entry too, under that scope's label scope and
 # the request's own two versions: a per-item row the request leaves out is a shadow row it
 # does not read, so a write to one moves no part of that key, and the count of the rows
-# left out stays short until a write the request reads, or for the rest of the day.
+# left out stays off until a write the request reads, or for the rest of the day.
 # The scopes and the filters are one digest in the key, so a key does not follow the filters
 # and arguments a request sent; the org and the namespace stay as text.
 _list_counts_cache: TtlCache[tuple[Any, ...], tuple[int, int]] = TtlCache(

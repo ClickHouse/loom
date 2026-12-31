@@ -453,6 +453,8 @@ def _readers() -> list[Any]:
         reads.find_related_by_entities,
         reads.list_by_namespace,
         reads.count_by_namespace,
+        reads.namespace_version,
+        reads.readable_shadow_version,
         history.list_history,
         conflicts.list_conflicted,
         conflicts.count_review,

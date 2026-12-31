@@ -3789,13 +3789,14 @@ async def namespace_version(
     org: str,
     namespace: str,
     *,
+    scope: ReadFilters,
     label: LabelScope | None = None,
-    scope: ReadFilters = WHOLE_NAMESPACE,
     ch: _CHClient | None = None,
 ) -> int:
     """The namespace's newest memory version among its rows the request reads: those
     `label`, the request's label scope of the namespace, admits, inside its read scope
-    `scope`; of every row with neither, for a key of what every row holds. The change
+    `scope`; of every row with no label scope and `WHOLE_NAMESPACE`, for a key of what
+    every row holds. The change
     watermark for pollers: every write path inserts a row with a higher `version`, so
     `max(version)` moves on any set, update, delete, pin or restore of a row the request
     may read, and a write to a row its removals hide (`label_scope.removals_and`) or its
@@ -3819,8 +3820,8 @@ async def readable_shadow_version(
     org: str,
     label: LabelScope,
     *,
+    scope: ReadFilters,
     kept_sets: Sequence[int] = (),
-    scope: ReadFilters = WHOLE_NAMESPACE,
     ch: _CHClient | None = None,
 ) -> int:
     """The newest memory version among the rows of a namespace's derived shadow that a

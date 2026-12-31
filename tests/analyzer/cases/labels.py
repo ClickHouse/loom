@@ -396,17 +396,17 @@ async def _list_watermark(ch: RecordingCH, c: dict[str, Any]) -> None:
     reads, less those a removal entry the request does not hold leaves out, and among the
     rows of the sets it reads in the namespace's shadow and of a person's kept sets alone;
     each inside a read scope bound to a user's session, and with none."""
-    from server.identity.domain.read_scope import ReadFilters
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
     from server.memory.store import reads
 
     label = LabelScope(
         targets=(NS,), shadows={naming.shadow_of(NS): (3, 4)}, unheld={NS: ("team#0:everyone",)}
     )
     session = ReadFilters(scope="own_session", user_id="u1", session_id="s1")
-    for scope in ({}, {"scope": session}):
-        await reads.namespace_version(ORG, NS, label=label, **scope, ch=ch)
-        await reads.readable_shadow_version(ORG, label, **scope, ch=ch)
-        await reads.readable_shadow_version(ORG, label, kept_sets=(3,), **scope, ch=ch)
+    for within in (WHOLE_NAMESPACE, session):
+        await reads.namespace_version(ORG, NS, label=label, scope=within, ch=ch)
+        await reads.readable_shadow_version(ORG, label, scope=within, ch=ch)
+        await reads.readable_shadow_version(ORG, label, kept_sets=(3,), scope=within, ch=ch)
 
 
 def cases() -> list[Case]:

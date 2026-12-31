@@ -381,10 +381,11 @@ def test_the_poll_field_is_hidden_from_the_mcp_listing() -> None:
 @pytest.mark.asyncio
 async def test_the_watermark_read_has_no_final_and_no_value_column() -> None:
     """One statement over the namespace's rows, with no FINAL and no value column: with no
-    scope, of every row; under a label scope that leaves rows out, less those its removals
-    hide; inside a read scope, of its user's and session's rows alone."""
+    label scope and the whole namespace, of every row; under a label scope that leaves rows
+    out, less those its removals hide; inside a read scope, of its user's and session's rows
+    alone."""
     from server.core import label_scope
-    from server.identity.domain.read_scope import ReadFilters
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
     from server.memory.store import reads
 
     seen: list[tuple[str, dict[str, Any]]] = []
@@ -397,10 +398,11 @@ async def test_the_watermark_read_has_no_final_and_no_value_column() -> None:
     client: Any = _Client()
     hidden = label_scope.LabelScope(targets=("team",), unheld={"team": (REMOVED,)})
     session = ReadFilters(scope="own_session", user_id="u1", session_id="s1")
-    assert await reads.namespace_version("acme", "team", ch=client) == 4200
+    every_row = {"scope": WHOLE_NAMESPACE, "ch": client}
+    assert await reads.namespace_version("acme", "team", **every_row) == 4200
     plain = label_scope.LabelScope(targets=("team",))
-    assert await reads.namespace_version("acme", "team", label=plain, ch=client) == 4200
-    assert await reads.namespace_version("acme", "team", label=hidden, ch=client) == 4200
+    assert await reads.namespace_version("acme", "team", label=plain, **every_row) == 4200
+    assert await reads.namespace_version("acme", "team", label=hidden, **every_row) == 4200
     assert await reads.namespace_version("acme", "team", scope=session, ch=client) == 4200
     (every, _), (unhidden, _), (removed, removed_bound), (scoped, scoped_bound) = seen
     for sql, _bound in seen:
@@ -422,6 +424,7 @@ async def test_the_shadow_watermark_reads_the_rows_the_label_scope_admits() -> N
     sets alone when asked, with no FINAL and no value column: a version of another set
     never raises the answer."""
     from server.core import label_scope
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
     from server.memory.store import reads
 
     seen: list[tuple[str, dict[str, Any]]] = []
@@ -432,9 +435,9 @@ async def test_the_shadow_watermark_reads_the_rows_the_label_scope_admits() -> N
             return {"v": 4300}
 
     label = label_scope.LabelScope(targets=("team",), shadows={SHADOW: (3, 5)})
-    client: Any = _Client()
-    assert await reads.readable_shadow_version("acme", label, ch=client) == 4300
-    assert await reads.readable_shadow_version("acme", label, kept_sets=(3,), ch=client) == 4300
+    every_row = {"scope": WHOLE_NAMESPACE, "ch": _Client()}
+    assert await reads.readable_shadow_version("acme", label, **every_row) == 4300
+    assert await reads.readable_shadow_version("acme", label, kept_sets=(3,), **every_row) == 4300
     (every, bound), (kept, kept_bound) = seen
     for sql in (every, kept):
         assert sql.startswith("SELECT max(version) AS v FROM loom.memory WHERE org = {org:String}")

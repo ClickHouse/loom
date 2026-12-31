@@ -911,7 +911,7 @@ which leaves out the rows that carry a removal entry the request does not hold,
 rows of its shadow the request's scope reads (`reads.readable_shadow_version`); a
 `kept_only` list's is the newest among the rows of the person's kept sets alone. Both
 statements also keep to the request's read scope (`scope_where`), as the list's rows do: a
-token pinned to a user, or a request bound to a session, takes no other user's or
+request whose read scope is narrowed to a user or a session takes no other user's or
 session's version. A write stored in the shadow alone moves the watermark for the readers
 of that write and for no one else, and a write to a row of the namespace that the
 request's removals or read scope hide moves it for no reader the row is hidden from. So a
@@ -922,7 +922,8 @@ is tested on its own columns. The list's remembered counts key on the two versio
 watermark is the later of, since it names the later one alone, and on no version of a row
 the caller is not served, so no such write moves their key: whether a list counts again,
 and the statements and timings its answer reports, follow no write to a row the caller is
-not served.
+not served, beyond the order in which the bounded cache of counts drops its entries, which
+other callers' keys move.
 
 The watermark names a newest version, so a `known_version` poll can be answered `unchanged`
 after a change that leaves that version where it was; a list sent without `known_version` is
@@ -944,13 +945,14 @@ version: each can change what a caller lists and leave its watermark where it wa
   shadow for a shadow row), or after such a hard delete, for the rest of its UTC day at
   most;
 - a revision that adds an entry the caller does not hold to a row it counted: the total
-  stays one high for each such row until a write the caller reads moves a version, the
-  merge above moves the watermark, the caller's label scope changes, or the UTC day ends.
+  and, for a row created that UTC day, `today` stay one high for each such row until a
+  write the caller reads moves a version, the merge above moves the watermark, the
+  caller's label scope changes, or the UTC day ends.
 
 The total a list counts again under a scope serving every per-item row its caller's check
 admits ([access lists](access-lists.md)), from which it takes its `left_out`, is remembered
 under the request's own two versions: a per-item row the request leaves out is a shadow row
-it does not read, so a write to one leaves `left_out` short until a write the request reads,
+it does not read, so a write to one leaves `left_out` off until a write the request reads,
 for the rest of the UTC day at most.
 
 The agent list skips `FINAL` while the condition names the namespaces alone, which every
