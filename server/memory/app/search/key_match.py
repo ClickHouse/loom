@@ -11,7 +11,7 @@ import re
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from server.core import label_scope, tenant_slots
+from server.core import label_scope, request_work, tenant_slots
 from server.core.background import create_deferred_task
 from server.core.hashing import hash_text
 from server.core.vectors.private_first import each
@@ -345,6 +345,7 @@ async def _key_match_rows(
 
     async def _rows_for_ns(ns: str) -> tuple[str, list[dict[str, Any]], bool]:
         label = await label_scope.scope(input.org, [ns])
+        await request_work.withhold_store_parts_under(input.org, label)
         leg = leg_input(input, ns)
         # A key holds a row per writer and session. Read as many as the window keeps.
         per_key = rows_per_key(ctx.query_shape) or limit

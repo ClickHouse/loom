@@ -775,6 +775,24 @@ def test_moving_a_source_to_observed_access_restricts(old: str) -> None:
     assert not found.widening and not found.unlisted
 
 
+@pytest.mark.parametrize("rights", exposure.RIGHTS)
+def test_removing_a_sources_upstream_rights_declaration_restricts(rights: str) -> None:
+    table = "loom.knowledge_sources"
+    field = "upstream_rights"
+    declared = {**_source({}), "options_json": json.dumps({field: {"value": rights}})}
+    absent = {**_source({}), "options_json": "{}"}
+    removed = classify(table, declared, absent)
+    assert removed.restrictive == {field: {"old": rights, "new": None}}
+    assert not removed.widening and not removed.unlisted and not removed.unclassified
+    assert not classify(table, None, absent).unlisted
+
+
+def test_an_empty_upstream_rights_value_is_not_a_missing_declaration() -> None:
+    empty = {**_source({}), "options_json": json.dumps({"upstream_rights": {"value": ""}})}
+    found = classify("loom.knowledge_sources", _source({}), empty)
+    assert found.unlisted == (("upstream_rights", ""),)
+
+
 def test_a_value_a_per_value_rule_does_not_list_records_nothing() -> None:
     found = classify("loom.knowledge_sources", _source({}), _source({}, "elsewhere"))
     assert found.unlisted == (("access", "elsewhere"),)

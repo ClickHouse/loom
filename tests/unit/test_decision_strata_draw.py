@@ -21,6 +21,7 @@ from server.auth import machines
 from server.auth.context import set_current_auth
 from server.core import label_scope, per_item_scope, request_work
 from server.core.ch import sequential_reads_active
+from server.core.diagnostics import codes_only
 from server.core.errors import (
     BackendUnavailableError,
     NotFoundError,
@@ -46,7 +47,7 @@ from server.memory.app.decision_sample import Review
 from server.memory.app.decision_trust import ActiveRecord
 from server.memory.domain.decision_people import People
 from server.memory.domain.decision_scope import decision_key, item_key
-from server.memory.domain.lineage import EXTRACTOR_AGENT, ITEM_TYPES, origin_of
+from server.memory.domain.lineage import EXTRACTOR_AGENT, EXTRACTOR_WRITER, ITEM_TYPES, origin_of
 from server.memory.store import decision_sample as sample_store
 from server.memory.store.records import DecisionRecord, JudgedRecord
 from tests.unit.test_decision_review import MID, SHA, _World
@@ -595,6 +596,15 @@ def item_lists(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     return world
 
 
+def _head(key: str, **fields: Any) -> SimpleNamespace:
+    """The extractor's live row at `key`, as `own_heads_by_ids` returns it."""
+    agent, user_id, session_id = EXTRACTOR_WRITER
+    row = {"sensitivity": "normal", "expires_at": None, **fields}
+    return SimpleNamespace(
+        memory_key=key, agent=agent, user_id=user_id, session_id=session_id, **row
+    )
+
+
 @pytest.fixture
 def drawn(
     held: list[tuple[str, bool]], item_lists: dict[str, Any], monkeypatch: pytest.MonkeyPatch
@@ -614,6 +624,13 @@ def drawn(
         "withheld_of": [],
         "aliases": {},
         "reviews_read": [],
+        # The extractor's rows the caller's label scope admits, by store and memory id.
+        "heads": {
+            ("policies", "m1"): _head("decision:adopt"),
+            (MIRROR, "m2"): _head("decision:drop"),
+            ("policies", "m3"): _head("decision:hidden"),
+        },
+        "heads_read": [],
     }
 
     async def withheld(org: str, namespaces: list[str], **_: Any) -> Withheld:
@@ -676,6 +693,10 @@ def drawn(
         }
         return {ref: stated[ref] for ref in refs if ref in stated}
 
+    async def own_heads_by_ids(org: str, namespace: str, ids: Sequence[str]) -> dict[str, Any]:
+        seen["heads_read"].append((namespace, list(ids), codes_only()))
+        return {i: seen["heads"][namespace, i] for i in ids if (namespace, i) in seen["heads"]}
+
     async def document_candidates(
         org: str, namespaces: list[str], sources: Sequence[str], **kw: Any
     ) -> list[dict[str, Any]]:
@@ -733,6 +754,7 @@ def drawn(
     monkeypatch.setattr(app.decision_sample, "mined_candidates", mined_candidates)
     monkeypatch.setattr(app.decision_sample, "people_stated", people_stated)
     monkeypatch.setattr(app.store, "document_candidates", document_candidates)
+    monkeypatch.setattr(app.decision_sample, "own_heads_by_ids", own_heads_by_ids)
     monkeypatch.setattr(app.documents, "revision_heads", revision_heads)
     monkeypatch.setattr(app.item_links_read, "with_keys", with_keys)
     monkeypatch.setattr(app.store, "linked_addresses", linked_addresses)
@@ -939,6 +961,49 @@ async def test_a_precision_item_names_the_document_it_was_first_said_in(
     assert not _items(drawn["rows"], "labelling")
 
 
+@pytest.mark.parametrize("unserved", ["label", "retention", "new_id"])
+@pytest.mark.parametrize(
+    ("store", "memory_id", "key", "left"),
+    [
+        ("policies", "m1", "decision:adopt", "decision:drop"),
+        (MIRROR, "m2", "decision:drop", "decision:adopt"),
+    ],
+)
+async def test_a_decision_whose_own_row_the_caller_is_not_served_is_not_drawn(
+    drawn: dict[str, Any], store: str, memory_id: str, key: str, left: str, unserved: str
+) -> None:
+    """Fails when the draw asks only whether the caller reads the active record of a
+    decision's key (`people_stated`, which answers for both keys here), as another
+    writer's record may be, and not whether it reads the extractor's row the item names:
+    the task would count and name a decision every listing of it hides from the drawer."""
+    if unserved == "label":
+        del drawn["heads"][store, memory_id]
+    elif unserved == "retention":
+        drawn["heads"][store, memory_id] = _head(
+            key, sensitivity="high", expires_at=datetime(2020, 1, 1)
+        )
+    else:
+        drawn["heads"][store, memory_id] = _head("decision:other")
+    await app.draw(_input("draw", rule=SampleRuleIn(documents_per_origin=0, seed=3)))
+    assert [r["memory_key"] for r in _items(drawn["rows"], "precision")] == [left]
+    assert key not in json.dumps(drawn["rows"], default=str)
+
+
+async def test_a_draw_reads_the_mirrors_rows_as_private_work_once_admitted(
+    drawn: dict[str, Any], item_lists: dict[str, Any]
+) -> None:
+    """Fails when the read of a sampled row the mirror stores counts in the draw's
+    statements, or is made for a candidate the caller's list refuses."""
+    rule = SampleRuleIn(documents_per_origin=0, seed=3)
+    await app.draw(_input("draw", rule=rule))
+    own = ("policies", ["m1", "m3"], False)
+    assert drawn["heads_read"] == [own, (MIRROR, ["m2"], True)]
+    drawn["heads_read"].clear()
+    item_lists["open"] = set()
+    await app.draw(_input("draw", rule=rule))
+    assert drawn["heads_read"] == [own]
+
+
 async def test_a_per_item_decision_in_the_live_mirror_is_drawn_through_its_admission(
     drawn: dict[str, Any], item_lists: dict[str, Any]
 ) -> None:
@@ -1076,6 +1141,7 @@ async def test_a_drawer_its_list_refuses_reads_as_one_with_no_candidate_in_the_m
         (decision_mirror, "active_decision_records"),
         (app.decision_sample, "mined_candidates"),
         (app.decision_sample, "people_stated"),
+        (app.decision_sample, "own_heads_by_ids"),
         (app.decision_sample, "reviews"),
         (app.store, "insert_rows"),
     ):
@@ -1151,6 +1217,7 @@ async def test_a_decision_moved_from_the_mirror_is_drawn_as_the_namespaces(
         asked.append(list(refs))
         return {ref: {"maker": True, "owner": False, "due": False} for ref in refs}
 
+    drawn["heads"]["policies", "m4"] = _head("decision:moved")
     monkeypatch.setattr(app.decision_sample, "mined_candidates", mined_candidates)
     monkeypatch.setattr(app.decision_sample, "people_stated", people_stated)
     await app.draw(_input("draw", rule=SampleRuleIn(documents_per_origin=0, seed=3)))
@@ -1206,6 +1273,7 @@ async def test_a_drawn_per_item_decision_reviewed_counts_only_for_a_caller_its_l
         found = await drawn_by_stub(*args, **kw)
         return [r | {"memory_id": MID} if r["namespace"] == MIRROR else r for r in found]
 
+    drawn["heads"][MIRROR, MID] = _head("decision:drop")
     monkeypatch.setattr(app.decision_sample, "mined_candidates", mined_candidates)
     await app.draw(_input("draw", rule=SampleRuleIn(documents_per_origin=0, seed=3)))
     (task,) = [r for r in drawn["rows"] if r["row_kind"] == "task"]

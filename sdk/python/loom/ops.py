@@ -9434,6 +9434,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "declassify_role": "",
         "default_label": "",
         "dry_run": "",
+        "embedding_route_host": "",
         "facet_person_grouping": "",
         "label_person_writes": "label_person_writes",
         "mine_uploads": "",
@@ -9512,6 +9513,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "document_repo": "document_rules",
         "document_review": "document_rules",
         "dry_run": "",
+        "embedding_route_host": "",
         "facet_person_grouping": "",
         "label_person_writes": "label_person_writes",
         "link_suggestions": "",
@@ -9924,6 +9926,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     },
     "namespace.worklist": {"upstream_key": "", "reply_offset": "", "audience": "audience"},
     "ops.capabilities": {"cursor": ""},
+    "org.set_embedding_endpoint": {"expected_generation": "generation", "audience": "audience"},
     "procedure.match": {"page": "", "audience": "audience"},
     "question.ask": {"per_item_outcome": "", "audience": "audience"},
     "question.answer": {"per_item_outcome": "", "dry_run": "dry_run", "audience": "audience"},
@@ -10316,6 +10319,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "ops.incidents": {"reply_offset": ""},
     "ops.projection_failures.list": {"audience": "audience"},
     "org.apply_ontology": {"audience": "audience"},
+    "org.embedding_endpoint": {"audience": "audience"},
     "org.export_ontology": {"reply_offset": "", "audience": "audience"},
     "org.list_ontology": {"reply_offset": "", "audience": "audience"},
     "org.model_calls": {"audience": "audience"},
@@ -13050,6 +13054,7 @@ class CrossRepoBlock(TypedDict, total=False):
     epistemic: NotRequired[Literal["lower_bound"]]
     causes: Required[list[str]]
     keys: NotRequired[int]
+    unread_members: NotRequired[list[str]]
     note: NotRequired[str]
 
 
@@ -17700,6 +17705,7 @@ class CollectionEntry(TypedDict, total=False):
     archived_down_rank_factor: NotRequired[Optional[float]]
     decision_categories: NotRequired[Optional[list[str]]]
     mine_uploads: NotRequired[Optional[bool]]
+    embedding_route_host: NotRequired[Optional[str]]
     assistant_default_namespaces: NotRequired[list[str]]
     attribution_opt_out: NotRequired[Optional[list["OptOutEntryOut"]]]
     facet_person_grouping: NotRequired[Optional[Literal["allow", "deny"]]]
@@ -17759,6 +17765,7 @@ class CollectionSettingsSetInput(TypedDict, total=False):
     archived_down_rank_factor: NotRequired[Optional[float]]
     decision_categories: NotRequired[Optional[list[str]]]
     mine_uploads: NotRequired[Optional[bool]]
+    embedding_route_host: NotRequired[Optional[str]]
     assistant_default_namespaces: NotRequired[Optional[list[str]]]
     attribution_opt_out_add: NotRequired[Optional[list[str]]]
     attribution_opt_out_remove: NotRequired[Optional[list[str]]]
@@ -17784,6 +17791,7 @@ class CollectionSettingsSetBody(TypedDict, total=False):
     archived_down_rank_factor: NotRequired[Optional[float]]
     decision_categories: NotRequired[Optional[list[str]]]
     mine_uploads: NotRequired[Optional[bool]]
+    embedding_route_host: NotRequired[Optional[str]]
     assistant_default_namespaces: NotRequired[Optional[list[str]]]
     attribution_opt_out_add: NotRequired[Optional[list[str]]]
     attribution_opt_out_remove: NotRequired[Optional[list[str]]]
@@ -17807,6 +17815,7 @@ class CollectionSettingsSetOutput(TypedDict, total=False):
     archived_down_rank_factor: NotRequired[Optional[float]]
     decision_categories: NotRequired[list[str]]
     mine_uploads: NotRequired[bool]
+    embedding_route_host: NotRequired[str]
     attribution_preview: NotRequired[Optional["AttributionPreview"]]
     label_person_writes: NotRequired[Optional[bool]]
     recall_per_item: NotRequired[Optional[Literal["", "any", "people", "off"]]]
@@ -18516,6 +18525,7 @@ class ContextPackInput(TypedDict, total=False):
     procedure_explore_rate: NotRequired[Optional[float]]
     token_budget: NotRequired[int]
     top_k: NotRequired[int]
+    overflow_pointers: NotRequired[bool]
     snippet_chars: NotRequired[Optional[int]]
     exclude_keys: NotRequired[list[str]]
     read_scope: NotRequired[Literal["namespace", "own_user", "own_session"]]
@@ -18580,6 +18590,7 @@ class ContextPackBody(TypedDict, total=False):
     procedure_explore_rate: NotRequired[Optional[float]]
     token_budget: NotRequired[int]
     top_k: NotRequired[int]
+    overflow_pointers: NotRequired[bool]
     snippet_chars: NotRequired[Optional[int]]
     exclude_keys: NotRequired[list[str]]
     read_scope: NotRequired[Literal["namespace", "own_user", "own_session"]]
@@ -45071,6 +45082,7 @@ class NamespaceGetOutput(TypedDict, total=False):
     archived_down_rank_factor: NotRequired[Optional[float]]
     decision_categories: NotRequired[Optional[list[str]]]
     mine_uploads: NotRequired[Optional[bool]]
+    embedding_route_host: NotRequired[Optional[str]]
     assistant_default_namespaces: NotRequired[Optional[list[str]]]
     assistant_max_namespaces: NotRequired[Optional[int]]
     attribution_opt_out: NotRequired[Optional[list["OptOutEntryOut"]]]
@@ -45925,6 +45937,7 @@ class NamespaceRegisterInput(TypedDict, total=False):
     archived_down_rank_factor: NotRequired[Optional[float]]
     decision_categories: NotRequired[Optional[list[str]]]
     mine_uploads: NotRequired[Optional[bool]]
+    embedding_route_host: NotRequired[Optional[str]]
     assistant_default_namespaces: NotRequired[Optional[list[str]]]
     attribution_opt_out_add: NotRequired[Optional[list[str]]]
     attribution_opt_out_remove: NotRequired[Optional[list[str]]]
@@ -46032,6 +46045,7 @@ class NamespaceRegisterBody(TypedDict, total=False):
     archived_down_rank_factor: NotRequired[Optional[float]]
     decision_categories: NotRequired[Optional[list[str]]]
     mine_uploads: NotRequired[Optional[bool]]
+    embedding_route_host: NotRequired[Optional[str]]
     assistant_default_namespaces: NotRequired[Optional[list[str]]]
     attribution_opt_out_add: NotRequired[Optional[list[str]]]
     attribution_opt_out_remove: NotRequired[Optional[list[str]]]
@@ -47985,25 +47999,27 @@ class OrgDomainVerifyOutput(TypedDict, total=False):
 class OrgEmbeddingEndpointInput(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
     org: Required[str]
-    role: NotRequired[Literal["served"]]
+    role: NotRequired[Literal["served", "content"]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class OrgEmbeddingEndpointBody(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
     org: NotRequired[str]
-    role: NotRequired[Literal["served"]]
+    role: NotRequired[Literal["served", "content"]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class OrgEmbeddingEndpointOutput(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
     org: Required[str]
-    role: NotRequired[Literal["served"]]
+    role: NotRequired[Literal["served", "content"]]
     base_url: NotRequired[str]
     has_key: NotRequired[bool]
     fallback_to_deployment: NotRequired[bool]
     concurrency: NotRequired[int]
+    model: NotRequired[str]
+    dims: NotRequired[int]
     spaces: NotRequired[list["VerifiedSpace"]]
     state: NotRequired[
         Literal["none", "verified", "not_verified", "failing", "held", "gateway_required"]
@@ -48012,6 +48028,7 @@ class OrgEmbeddingEndpointOutput(TypedDict, total=False):
     admitted_host: NotRequired[str]
     admitted_private: NotRequired[bool]
     note: NotRequired[str]
+    generation: NotRequired[int]
     updated_by: NotRequired[str]
     updated_at: NotRequired[Optional[str]]
 
@@ -48628,22 +48645,24 @@ class OrgScimRevokeOutput(TypedDict, total=False):
 class OrgSetEmbeddingEndpointInput(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
     org: Required[str]
-    role: NotRequired[Literal["served"]]
+    role: NotRequired[Literal["served", "content"]]
     base_url: NotRequired[str]
     api_key: NotRequired[Optional[str]]
     fallback_to_deployment: NotRequired[bool]
     concurrency: NotRequired[int]
+    expected_generation: NotRequired[Optional[int]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class OrgSetEmbeddingEndpointBody(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
     org: NotRequired[str]
-    role: NotRequired[Literal["served"]]
+    role: NotRequired[Literal["served", "content"]]
     base_url: NotRequired[str]
     api_key: NotRequired[Optional[str]]
     fallback_to_deployment: NotRequired[bool]
     concurrency: NotRequired[int]
+    expected_generation: NotRequired[Optional[int]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -52141,6 +52160,7 @@ class SkillDecideOutput(TypedDict, total=False):
     published_revision: NotRequired[int]
     operations: NotRequired[list["SkillOperation"]]
     self_published: NotRequired[bool]
+    restored: NotRequired[bool]
     dry_run: NotRequired[bool]
 
 
@@ -52354,6 +52374,7 @@ class SkillEvidenceEntry(TypedDict, total=False):
     namespace: Required[str]
     id: Required[str]
     available: Required[bool]
+    state: NotRequired[str]
 
 
 class SkillHistoryEntry(TypedDict, total=False):
@@ -52363,6 +52384,8 @@ class SkillHistoryEntry(TypedDict, total=False):
     actor: NotRequired[str]
     at: Required[str]  # date-time as ISO-8601 text
     note: NotRequired[str]
+    restored: NotRequired[bool]
+    replaced_revision: NotRequired[int]
 
 
 class SkillApproval(TypedDict, total=False):
@@ -52437,7 +52460,7 @@ class SkillRow(TypedDict, total=False):
 
 
 class SkillReviewInput(TypedDict, total=False):
-    "Approve another person's draft or publish your draft after an administrator approved it."
+    "Approve another person's draft or earlier published revision, or publish it after"
 
     org: Required[str]
     namespace: Required[str]
@@ -52445,10 +52468,11 @@ class SkillReviewInput(TypedDict, total=False):
     revision: Required[int]
     approved_sha256: Required[str]
     action: Required[Literal["approve", "publish"]]
+    note: NotRequired[str]
 
 
 class SkillReviewBody(TypedDict, total=False):
-    "Approve another person's draft or publish your draft after an administrator approved it."
+    "Approve another person's draft or earlier published revision, or publish it after"
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -52456,12 +52480,14 @@ class SkillReviewBody(TypedDict, total=False):
     revision: Required[int]
     approved_sha256: Required[str]
     action: Required[Literal["approve", "publish"]]
+    note: NotRequired[str]
 
 
 class SkillReviewOutput(TypedDict, total=False):
     revision: Required[int]
     admin_approved: Required[bool]
     published: Required[bool]
+    restored: NotRequired[bool]
 
 
 class SkillSaveInput(TypedDict, total=False):
@@ -52564,6 +52590,8 @@ class SkillUsage(TypedDict, total=False):
     published_at: NotRequired[Optional[str]]
     fetches: NotRequired[list["SkillFetches"]]
     stale: NotRequired[list[str]]
+    published_evidence_changed_count: NotRequired[int]
+    published_evidence_changed_positions: NotRequired[list[int]]
     statement: NotRequired[str]
     subjects: NotRequired[list["SkillFetchSubject"]]
 

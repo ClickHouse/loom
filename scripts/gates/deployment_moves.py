@@ -1466,10 +1466,20 @@ def _seed_owned_activity(team: Deployment, org: str) -> None:
     _call(team.url, token, "task.claim", {**base, "task_id": task_id, "lease_seconds": 3600})
 
 
-def _merge_with_history(central: Deployment, team: Deployment, work: Path, org: str) -> None:
-    """Bring a namespace into an org that already holds the source namespace's name."""
+def _history_map(org: str) -> str:
     from scripts.gates.deployment_scenario import vol_user
 
+    # The fixture uses one issuer for both installations. Each volume user keeps its id.
+    kept = "".join(f"  {org}/user:{vol_user('m', u)}: keep\n" for u in range(VOLUME["users"]))
+    return (
+        f"namespaces:\n  {org}/team: {{merge: team-west}}\n"
+        f"subjects:\n  {org}/viewer-m: drop\n  {org}/moves-gate: drop\n"
+        f"  {org}/user:reader: 'user:reader-west'\n{kept}"
+    )
+
+
+def _merge_with_history(central: Deployment, team: Deployment, work: Path, org: str) -> None:
+    """Bring a namespace into an org that already holds the source namespace's name."""
     bundle = work / "history-bundle"
     team.loom(
         "instance",
@@ -1484,14 +1494,7 @@ def _merge_with_history(central: Deployment, team: Deployment, work: Path, org: 
         str(bundle),
     )
     mapping = work / "history-map.yaml"
-    # The target org has end users of its own, so the plan asks whether each one of the
-    # bundle is the same person: one issuer names them all here.
-    kept = "".join(f"  {org}/user:{vol_user('m', u)}: keep\n" for u in range(VOLUME["users"]))
-    mapping.write_text(
-        f"namespaces:\n  {org}/team: {{merge: team-west}}\n"
-        f"subjects:\n  {org}/viewer-m: drop\n  {org}/moves-gate: drop\n"
-        f"  {org}/user:reader: 'user:reader-west'\n{kept}"
-    )
+    mapping.write_text(_history_map(org))
     merge = [
         "instance",
         "merge",

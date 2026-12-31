@@ -6,7 +6,7 @@
   loom repo-group set platform --add code-billing --remove code-web
   loom repo-group delete platform
 
-A repository group is a named set of 2 to 16 code namespaces of one org. A maintainer
+A repository group is a named set of 2 to 64 code namespaces of one org. A maintainer
 (admin) of every member, old and new, sets or deletes it; the server names each member
 you do not maintain.
 

@@ -255,11 +255,11 @@ def _gates(
             raise restricted
         return restricted
 
-    async def namespace_over_cap(org: str, ns: str, **kw: Any) -> bool:
+    async def operation_over_share(org: str, ns: str, **kw: Any) -> bool:
         assert kw == {
             "operation": "worker.curator",
             "share": float(settings.curator_cap_share),
-            "fail_open": False,
+            "serve": "uncached",
         }
         return over_cap
 
@@ -276,7 +276,7 @@ def _gates(
     monkeypatch.setattr(gates, "fleet_at", fleet_at)
     monkeypatch.setattr(gates.namespace_classification, "is_restricted", is_restricted)
     monkeypatch.setattr(gates, "no_model_error", lambda: no_model)
-    monkeypatch.setattr(gates, "namespace_over_cap", namespace_over_cap)
+    monkeypatch.setattr(gates, "operation_over_share", operation_over_share)
     monkeypatch.setattr(gates, "current_guide", current_guide)
     monkeypatch.setattr(settings, "knowledge_gaps_enabled", gaps)
     monkeypatch.setattr(gates.capture_consent, "level_uncached", answering(capture))
@@ -1140,7 +1140,7 @@ async def test_every_prerequisite_is_listed_once_with_who_changes_it(
         "fleet_at",
         "namespace_classification",
         "no_model_error",
-        "namespace_over_cap",
+        "operation_over_share",
         "current_guide",
         "document_reads",
         "source_access",
@@ -1210,9 +1210,7 @@ async def test_an_unreadable_prerequisite_is_unmet(monkeypatch: pytest.MonkeyPat
         monkeypatch.setattr(gates, "get_client", Unreadable)
 
     def spend() -> None:
-        # The real guard over a spend read that fails.
-        monkeypatch.setattr(gates, "namespace_over_cap", budget.namespace_over_cap)
-        monkeypatch.setattr(budget, "operation_over_share", failing)
+        monkeypatch.setattr(gates, "operation_over_share", failing)
 
     unread: dict[str, Any] = {
         "fleet_ready": fleet,
@@ -1248,6 +1246,7 @@ async def test_an_unreadable_prerequisite_is_unmet(monkeypatch: pytest.MonkeyPat
     # read as unmet; the others end in their own gate, as the worker's do.
     assert {code: notes for code, notes in noted.items() if notes} == {
         "mode": ["curator.status: prerequisite_unread (mode)"],
+        "under_cap": ["curator.status: prerequisite_unread (under_cap)"],
         "guide": ["curator.status: prerequisite_unread (guide)"],
         "capture_on": ["curator.status: prerequisite_unread (capture_on)"],
         "shared_documents": ["curator.status: prerequisite_unread (shared_documents)"],
