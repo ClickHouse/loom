@@ -4629,6 +4629,50 @@ def test_a_clickhouse_replay_runs_the_name_rewrite_its_restored_checkpoint_names
     assert "document_people.scrub" in checkpoints[-1]["steps_completed"]
 
 
+def test_a_clickhouse_replay_of_a_user_erasure_runs_the_cached_response_step_its_restored_checkpoint_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a replay of a user erasure leaves out `llm_response_cache.delete`
+    because the restored checkpoint names it: the step deletes cached model responses
+    alone, and a replay opens no step again by a count, so a replay runs it whatever the
+    checkpoint names, once and in saga order, and its pending row does not list it.
+    `memory.retire`, which the checkpoint names too, is left out."""
+    done = ["llm_response_cache.delete", "memory.retire"]
+    order, checkpoints, _ = _clickhouse_replay(monkeypatch, fail=False, done=done)
+    pending = checkpoints[0]
+    assert pending["status"] == "failed"
+    assert pending["steps_completed"] == ["memory.retire"]
+    assert pending["current_step"] == 1
+    ran = [n for n in order if n != "bump" and not n.startswith("checkpoint:")]
+    assert ran.count("llm_response_cache.delete") == 1 and "memory.retire" not in ran
+    at = ran.index("llm_response_cache.delete")
+    assert ran[at - 1 : at + 2] == [
+        "graph_links.delete",
+        "llm_response_cache.delete",
+        "ask_precedents.delete",
+    ]
+    assert checkpoints[-1]["status"] == "completed"
+    assert "llm_response_cache.delete" in checkpoints[-1]["steps_completed"]
+
+
+def test_a_clickhouse_replay_of_a_namespace_erasure_leaves_out_the_cached_response_step_its_restored_checkpoint_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a replay of a namespace erasure runs `llm_response_cache.delete` again
+    over a restored checkpoint that names it: a replay runs the step whatever the
+    checkpoint names for a user erasure alone, and the pending row of a namespace
+    erasure lists the step as its checkpoint does."""
+    order, checkpoints, _ = _clickhouse_replay(
+        monkeypatch,
+        fail=False,
+        done=["llm_response_cache.delete"],
+        scope_type="namespace",
+        scope_value="a",
+    )
+    assert checkpoints[0]["steps_completed"] == ["llm_response_cache.delete"]
+    assert "llm_response_cache.delete" not in order
+
+
 def test_a_clickhouse_replay_bounds_the_name_rewrite_alone_by_the_second_after_the_completion(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -4675,7 +4719,8 @@ def test_a_clickhouse_replay_keeps_a_name_set_after_the_second_the_erasure_compl
     second, which the ledger's whole seconds cannot tell from one set before the
     completion. The step is the saga's own, over a kept local ClickHouse and the heads
     and owed rows of a `DocumentPeopleConn`; the restored checkpoint names every other
-    step, so the replay runs the name rewrite alone."""
+    step, so the replay runs the name rewrite and, over empty tables, the cached-response
+    step."""
     from server.auth import aliases
     from server.erasure.app import saga_steps
     from server.erasure.store import ledger, steps_pg
@@ -4709,7 +4754,13 @@ def test_a_clickhouse_replay_keeps_a_name_set_after_the_second_the_erasure_compl
         text = at.replace(microsecond=0).isoformat()  # whole seconds, as `encode_row` keeps a head
         return {"namespace": "docs", "source_uri": uri, **key, column: ana, set_at: text}
 
-    ch = clickhouse_local.KeptCH(tmp_path, clickhouse_local.ddl("documents"))
+    ch = clickhouse_local.KeptCH(
+        tmp_path,
+        clickhouse_local.ddl("documents"),
+        clickhouse_local.ddl("memory"),
+        clickhouse_local.ddl("memory_versions"),
+        clickhouse_local.ddl("llm_response_cache"),
+    )
     asyncio.run(ch.insert("loom.documents", [version(uri, at) for uri, at in stored.items()]))
     heads = DocumentPeopleConn(
         {

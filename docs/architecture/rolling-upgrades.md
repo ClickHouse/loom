@@ -29915,11 +29915,11 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       erasure was recorded in (`predicates.NO_WINDOW_KEYS_UP_TO`). A row either build
       stored with no list holds an empty `window_keys`, which N's statement matches.
       `llm_response_cache.delete`, once either build recorded it as completed, is run
-      again only when the saga's last census counted a row of the table in the user scope,
-      so an erasure whose step ran on N-1 and whose census runs on N completes once a
-      replica on N runs the step, and one whose census runs on N-1 completes as on N-1. No
-      operator step is needed. A rollback restores N-1's statements, and nothing is left
-      behind. `tests/unit/test_erasure_cache_key_axis.py`,
+      again by a saga only when its last census counted a row of the table in the user
+      scope, so an erasure whose step ran on N-1 and whose census runs on N completes once
+      a replica on N runs the step, and one whose census runs on N-1 completes as on N-1.
+      No operator step is needed. A rollback restores N-1's statements, and nothing is
+      left behind. `tests/unit/test_erasure_cache_key_axis.py`,
       `tests/unit/test_erasure_repo.py` and `tests/unit/test_erasure_step_order.py` check
       N's side; the mixed-version gate does not check this rule.
 
@@ -30895,6 +30895,18 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       grow with a row the caller is not served. Both builds answer the same body and write
       the same rows. A rollback needs no step. `tests/unit/test_snapshot_hidden_heads.py`
       checks N's side; the mixed-version gate does not check this rule.
+
+1177. **A replay of a `user_id` erasure after a ClickHouse restore runs
+      `llm_response_cache.delete` whatever the restored checkpoint names** (no migration,
+      no wire field, no stored form; `server.erasure.app.replay`): a replay on N
+      (`loom reconcile`) runs the step whatever the restored checkpoint names, whichever
+      build wrote it, and a replay on N-1 runs it where the restored checkpoint does not
+      name it. Both builds run the step with the same statements. The pending row a replay
+      writes first lists the steps it leaves out, and N's never lists the step, so a
+      replay one build left pending and the other runs again runs the step. No operator
+      step is needed. A rollback restores N-1's replay, and nothing is left behind.
+      `tests/unit/test_restore_reconcile.py` checks N's side; the mixed-version gate does
+      not check this rule.
 
 ## What checks them
 
