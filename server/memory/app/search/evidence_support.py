@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any
 
-from server.core import label_scope
+from server.core import label_scope, request_work
 from server.core.ch import get_client
 from server.core.naming import target_of, target_sql
 from server.identity.app.request_scope import request_scope
@@ -90,7 +90,13 @@ async def _evidence_support_count(input: MemorySearchInput, hits: Sequence[Any])
     digest and an entity summary read no row, and a conversation chunk and an observation
     are keyed apart from their row (`_KEYED_APART`): they name none, and a page that names
     none sends no statement. A label scope or read scope that cannot be read raises before
-    any statement is sent, and a caller names the count it could not read."""
+    any statement is sent, and a caller names the count it could not read.
+
+    The statement prunes by the names and keys alone and judges the rows after, so the rows
+    and bytes it reads grow with a row at a hit's key the caller is not served and with its
+    links. Before it is sent, the request's store figures are held back by the scope it
+    reads under (`request_work.withhold_store_parts_under`): always where its condition
+    reads a label column, else where the org may hold a labelled row."""
     named: list[Any] = []
     copies: set[tuple[str, str]] = set()
     for hit in hits:
@@ -113,6 +119,7 @@ async def _evidence_support_count(input: MemorySearchInput, hits: Sequence[Any])
     copied = [copy_source_term(sorted(copies), input, params)] if copies else []
     labels = await label_scope.scope(input.org, sorted({target_of(name) for name in stored}))
     sql = fill_terms(_support_sql([*by_key, *by_id], copied, in_scope), labels, params)
+    await request_work.withhold_store_parts_under(input.org, labels)
     from server.observability.otel import traced
 
     with traced(

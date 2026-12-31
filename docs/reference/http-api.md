@@ -586,14 +586,15 @@ Loom omits the database details from `Server-Timing` if the request:
   deletes `memory.apply` and `memory.set_from_messages` make at the version they read),
   whose put-back of the chunks that version shares reads rows the caller may not be served;
 - sweeps with a blacklist pattern (`blacklist.sweep`, or `blacklist.add` with `sweep`);
-- reads memory by key, id or working-memory block under a label scope that can leave out a
-  version at the key;
+- reads memory by key, id or working-memory block, or the source links of the memories
+  search hits name (`memory.search`'s evidence support and `bodies: "source"`, `memory.ask`'s
+  deep pass), under a label scope that can leave out a version at the key;
 - reads the document `knowledge.get` serves at an address (as `knowledge.get`,
   `knowledge.outline`, `knowledge.synthesize`, `knowledge.bulk_add` and
   `knowledge.citations.check` do) under a label scope that can leave out a row there;
-- or, in an org that may hold a labelled row, reads memory by key, id or block, or such a
-  document, at all, a write's read of a key's head or versions and a change request's settling
-  included, or makes a knowledge write by address
+- or, in an org that may hold a labelled row, reads memory by key, id or block, such links
+  or such a document at all, a write's read of a key's head or versions and a change
+  request's settling included, or makes a knowledge write by address
   ([reading labelled rows](../architecture/labels.md#reading-labelled-rows)).
 
 The ledger row of a request keeps the store figures `Server-Timing` leaves out for a
