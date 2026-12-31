@@ -31040,6 +31040,25 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `source_worker/tests/test_sync_batches.py` check N's side; the mixed-version gate does
       not check this rule.
 
+1181. **A source's upload under the person rules whose run lost reads is refused as its
+      document** (no migration, no setting, no stored form, no wire field;
+      `labels._read_label`). On N, `knowledge.source.worker.put` and each entry of
+      `knowledge.source.worker.put_batch` under the person rules, into a target that labels
+      people's writes, whose run, a run it continues or the run it cites lost reads, answer
+      422 `derivation_required` with `cause: run_incomplete` and `labels.COPY_RUN_LOST_TEXT`,
+      which a source worker counts as that document failed while its turn goes on. N-1
+      answers the put 503 `derivation_pending`, not retryable, which ends the worker's turn,
+      and the batch entry `failed` `BACKEND_UNAVAILABLE` in the dependency class, retryable
+      after 30 seconds, which the worker waits out once before it ends its turn as a rate
+      limit; each later turn sends the document again. While both serve, the same upload
+      can end the turn or be counted failed by the replica that answers it. An upload
+      refused 422 `derived_from_mirror` for item reads a run lost carries `next_step`
+      `labels.UPLOAD_RUN_LOST_NEXT_STEP` on N and the reason's own step on N-1. Neither
+      stores a copy, and N reads nothing N-1 does not. No operator step is needed and a
+      rollback needs none. `tests/unit/test_per_item_write.py` and
+      `tests/unit/test_source_worker_put_batch.py` check N's side; the mixed-version gate
+      does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
