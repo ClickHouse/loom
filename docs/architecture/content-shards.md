@@ -1257,9 +1257,13 @@ serves again (`org_lists.after_shard_restore`): their sums may count members the
 rows lack, and the restored org list rows lack the chunks the replay brings back. As when a
 check drops a generation, the sets' own and complete rows go first and the rest once every
 writer and search has read the state again, so a writer that read it before still finds
-its lists. A cell move refuses an org whose documents live in content shards, so a set
-never moves. The deletes of sets and org rows run under the housekeeping path
-`knowledge.org_lists` of the governance journal.
+its lists. The restored shard's `vector_codes_org` rows of those orgs then go, whether or
+not they held a set, and so do the restored namespaces' rows on their other shards: no set
+holds them, and a training that reuses a dropped set's generation number deletes other
+generations' rows only on the shards where a namespace of the org serves, which the restored
+ones do not until the run ends. A move of an org between cells carries its sets as a
+`fenced` table ([moving an org](cells.md#content-shards)). The deletes of sets and org rows
+run under the housekeeping path `knowledge.org_lists` of the governance journal.
 
 ## A content search
 
@@ -2798,17 +2802,19 @@ namespaces are set `restoring` and fenced, and the run waits out the directory c
 staleness bound (`acl_watermark_max_stale_seconds`) and the read timeout, so no reader that
 still sees them `active` reaches a row the copy deletes. It restores the shard's backup into
 a scratch database of the run's own on the shard's service, so two orgs of a shard restore
-at once, deletes the org's rows from every table but `writer_epochs`, `metering` and
-`placement`, copies them back from the scratch database (`vectors` in `content_version`
-order, so the parts stay in write order), and drops it. The org's `metering` rows stay: they
-count the usage that happened, and its running counts are moved to exact reads (below). A
-ClickHouse Cloud backup restores only into a new service, so one org of a shard on
-ClickHouse Cloud is refused: such a shard restores whole.
+at once, deletes the org's rows from every table but `writer_epochs`, `metering`,
+`placement` and `vector_codes_org`, copies them back from the scratch database (`vectors` in
+`content_version` order, so the parts stay in write order), and drops it. The org's
+`metering` rows stay: they count the usage that happened, and its running counts are moved
+to exact reads (below). Its `vector_codes_org` rows are not copied, since they go once its
+sets do (below). A ClickHouse Cloud backup restores only into a new service, so one org of a
+shard on ClickHouse Cloud is refused: such a shard restores whole.
 
 Either way, once the rows are back and before any namespace serves, the sets of [org
-lists](#org-lists) of this cell's orgs with rows in the backup are dropped, and each org
-trains again. A whole shard's run drops them before any `placement` row changes, while
-each row still names its org.
+lists](#org-lists) of this cell's orgs with rows in the backup are dropped, then those orgs'
+org list rows on the restored shard and the restored namespaces' on their other shards, and
+each org trains again. A whole shard's run drops them before any `placement` row changes,
+while each row still names its org.
 
 Each namespace, under its writer leases:
 

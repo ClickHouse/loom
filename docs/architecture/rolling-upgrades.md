@@ -31672,6 +31672,24 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       rollback needs no step. `tests/unit/test_hidden_head_draft_work.py` checks N's side;
       the mixed-version gate does not check this rule.
 
+1206. **`memory.statuses` answers one entry for a memory that a namespace and its derived
+      shadow both hold** (no migration, setting or wire field; the answer differs by
+      build). One id has a row under each name after a labelled `memory.set` stores a
+      key's row under the other name, which keeps the memory's id and tombstones the row
+      it replaces, and while a person's kept version stands beside the shared row. N
+      answers one entry for such an id, of the entries the request's label condition
+      keeps: an undeleted one, then the newer, then the namespace's own, the order in
+      which a read by id that serves no deleted row picks between the two names' rows. N-1
+      answers an entry for each name. The curator status reads the same statement, and
+      under the ClickHouse memory authority so does the search's walk from a replaced fact
+      to the fact that replaced it: N judges such a memory by that one entry, N-1 by
+      either. An id held under one name answers the same on both builds, and a client that
+      maps the entries by id reads either answer. Nothing is stored: no fleet gate, and a
+      rollback leaves nothing behind.
+      `tests/unit/test_reads_by_id_version_tie_local_ch.py` and
+      `tests/unit/test_memory_keyed_label_reads.py` check N's side; the mixed-version gate
+      does not check this rule.
+
 1206. **An `insights.query` report reads under its caller's labels, and the analyst holds
       the label column** (no migration, no setting, no wire field; `Table.labels` in
       `server/insights/domain/analysis.py`): N's grants for `insights.query` add
