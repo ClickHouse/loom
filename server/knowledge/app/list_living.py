@@ -529,9 +529,7 @@ async def read_living(org: str, rows: Sequence[DocumentListRow], selection: Sele
 
 async def _page_drafts(org: str, own: Sequence[Key]) -> tuple[frozenset[str], list[OpenRow] | None]:
     """The namespaces of the page's own documents `own` the caller writes, and the open
-    drafts of those documents there; None, noted, when the read fails. A check that could
-    not verify leaves its drafts out, and the gate's mark of it reaches the request
-    through the private work a list with a mirror runs in (`fail_closed.keeping_unverified`)."""
+    drafts of those documents there; None, noted, when the read fails."""
     namespaces = sorted({ns for ns, _ in own})
     with keeping_unverified():
         reach = await asyncio.gather(

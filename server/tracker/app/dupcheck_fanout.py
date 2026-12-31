@@ -36,9 +36,7 @@ async def _may_read_tracker(
     `operator`: the operator's repositories (`binding.operator_repositories`) when the
     caller read them once for many trackers; None: `code_namespaces_linking` reads them.
     Refused where a grant could not be read and no other way admits: that marks the
-    request when `hides_answer`, else is noted (`identity: tracker_unverified`), unnamed.
-    Either mark, the gate's or this one, reaches the request through the private work a
-    search with a mirror runs its legs in (`fail_closed.keeping_unverified`)."""
+    request when `hides_answer`, else is noted (`identity: tracker_unverified`), unnamed."""
     from server.auth.authz import row_reach
     from server.auth.fail_closed import keeping_unverified, note_answered_unverified
     from server.observability import degradations

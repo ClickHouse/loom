@@ -184,9 +184,7 @@ class RecordView:
 async def readable_namespaces(org: str, namespaces: Iterable[str]) -> list[str]:
     """The namespaces among `namespaces` the caller may read, by name; none when no
     caller is bound while sign-in is on. One whose grant could not be verified is left
-    out and noted, naming no namespace, and the gate's mark of it reaches the request
-    through the private work a read with a mirror runs in
-    (`fail_closed.keeping_unverified`)."""
+    out and noted, naming no namespace."""
     if current_auth() is None and settings.auth_actually_required():
         return []
     with keeping_unverified():

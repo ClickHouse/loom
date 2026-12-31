@@ -1,10 +1,12 @@
 """The gate's label step marks the answer the server's when it could not read the caller's
-reach on a label's namespace (`namespace_labels._held`). A check over a namespace the
-caller is served, whose failure leaves part of the answer out, keeps that mark through
+reach on a label's namespace (`namespace_labels._held`). A check keeps that mark through
 the private work a request with a mirror runs its page reads in
-(`fail_closed.keeping_unverified`). A check over the namespace of a row a read found
-past rows the caller may not read leaves it dropped there, so the request's mark never
-depends on whether such a row exists."""
+(`fail_closed.keeping_unverified`) when its namespace is one the caller is served or
+names, or when the answer already notes the same unverified check (the namespaces that
+hold a page's marks, a source's overlaps, a consolidation's opened sources, the
+namespaces of a read's entities and a session start's kept count). A document's
+dependants, which a link read finds past rows the caller may not read, keep it through
+their caller (`item_links_read.uncounted`)."""
 
 from __future__ import annotations
 
@@ -96,10 +98,10 @@ async def _composite_cards(mp: pytest.MonkeyPatch) -> None:
     assert await composites.CompositeCards().cards(ORG, [HIDDEN]) == []
 
 
-async def _mark_namespaces(mp: pytest.MonkeyPatch, *, auth: object) -> None:
+async def _mark_namespaces(mp: pytest.MonkeyPatch) -> None:
     from server.knowledge.app import marks_read
 
-    mp.setattr(marks_read, "current_auth", lambda: auth)
+    mp.setattr(marks_read, "current_auth", object)
     assert await marks_read._namespace_reader(ORG)([HIDDEN, "team"]) == ["team"]
 
 
@@ -114,6 +116,12 @@ async def _entity_namespaces(mp: pytest.MonkeyPatch) -> None:
 
     mp.setattr(entity_read, "current_auth", object)
     assert await entity_read.readable_namespaces(ORG, [HIDDEN, "team"]) == ["team"]
+
+
+async def _guidance_sources(mp: pytest.MonkeyPatch) -> None:
+    from server.memory.app import use_guidance
+
+    assert await use_guidance._readable_documents(ORG, HIDDEN, {"doc://a"}) == set()
 
 
 async def _decision_sources(mp: pytest.MonkeyPatch) -> None:
@@ -227,11 +235,11 @@ _KEPT: dict[str, Callable[[pytest.MonkeyPatch], Awaitable[None]]] = {
     "consolidate_opened": _consolidate_opened,
     "overlap_shown": _overlap_shown,
     "composite_cards": _composite_cards,
-    "mark_namespaces_gate": lambda mp: _mark_namespaces(mp, auth=object()),
-    "mark_namespaces_auth_off": lambda mp: _mark_namespaces(mp, auth=None),
+    "mark_namespaces": _mark_namespaces,
     "code_link_namespaces": _code_link_namespaces,
     "entity_namespaces": _entity_namespaces,
     "decision_sources": _decision_sources,
+    "guidance_sources": _guidance_sources,
     "out_of_date_slot": _out_of_date_slot,
     "kept_count": _kept_count,
     "namespace_replacement": _namespace_replacement,
@@ -261,19 +269,36 @@ async def test_a_label_step_unverified_over_a_served_namespace_marks_through_pri
     assert work.answered_unverified
 
 
-@pytest.mark.parametrize("hidden_row", [True, False])
-async def test_a_found_row_check_leaves_the_request_unmarked_whether_the_row_exists(
-    work: request_work.RequestWork, monkeypatch: pytest.MonkeyPatch, hidden_row: bool
+async def test_a_dependant_s_unverified_label_marks_through_its_caller(
+    work: request_work.RequestWork, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """`link_targets.readable_rows` over rows a read found: a row in a namespace whose
-    label's reach could not be read answers as no row, and leaves the request unmarked
-    under private work, so neither tells whether such a row exists."""
-    from server.knowledge.app import copy_freshness, link_targets
+    """`links_read.derived_into` over a document with a page in a namespace whose label's
+    reach could not be read: the page is left out, and the mark of its check reaches the
+    request through the private work around the read, kept by the read's own block
+    (`item_links_read.uncounted`) rather than by `link_targets.readable_rows`."""
+    from server.knowledge.app import copy_freshness, links_read
+    from server.knowledge.store import document_links
 
+    doc = ("team", "doc://source")
+    pages = [("team", "doc://open"), (HIDDEN, "doc://hidden")]
+    edges = [
+        {
+            "namespace": ns,
+            "source_uri": uri,
+            "target_namespace": doc[0],
+            "target_uri": doc[1],
+            "target_revision": 1,
+            "state": "live",
+        }
+        for ns, uri in pages
+    ]
+    monkeypatch.setattr(document_links, "reverse_keys", AsyncMock(return_value={doc: [object()]}))
+    monkeypatch.setattr(document_links, "edges_at", AsyncMock(return_value=edges))
     served = AsyncMock(side_effect=lambda org, ns, uris: list(uris))
     monkeypatch.setattr(copy_freshness, "served", served)
-    found = {("team", "doc://a"), *([(HIDDEN, "doc://b")] if hidden_row else [])}
+    monkeypatch.setattr(links_read, "titles", AsyncMock(return_value={pages[0]: "Open"}))
     with private_work():
-        got = await link_targets.readable_rows(ORG, found)
-    assert got == {("team", "doc://a")}
-    assert not work.answered_unverified
+        got = await links_read.derived_into(ORG, [doc])
+    into, more = got[doc]
+    assert [(d.namespace, d.source_uri) for d in into] == [pages[0]] and not more
+    assert work.answered_unverified

@@ -100,10 +100,6 @@ class LiveReach:
         return await asyncio.shield(read)
 
     async def _read(self, namespace: str, role: Role) -> bool | None:
-        """`admits`'s read. A grant that could not be verified leaves the leg out, listed
-        `unavailable: reach_unverified`, and the gate's mark of it reaches the request
-        through the private work a read with a mirror runs its legs in
-        (`fail_closed.keeping_unverified`)."""
         try:
             # Outside the audience the namespace is refused with no grant read, a bot's
             # working namespace too, which the gate admits: `cut_for_audience` tells a

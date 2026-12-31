@@ -290,11 +290,8 @@ async def _gated(org: str, code_namespace: str, ns: str, *, hides_answer: bool) 
     Closed on any error. A refusal that could not be verified marks the request when
     `hides_answer`, else is noted (`identity: tracker_unverified`), since the answer
     lacks a tracker the caller may read; a gate that raised is noted too. Neither note
-    names the namespace. Either mark, the gate's or this one, reaches the request through
-    the private work a search with a mirror runs its legs in
-    (`fail_closed.keeping_unverified`). Its reads hold ordinary pool slots inside a
-    best-effort block (`ch.shared_work`): an authorization read is never refused as
-    best-effort work."""
+    names the namespace. Its reads hold ordinary pool slots inside a best-effort block
+    (`ch.shared_work`): an authorization read is never refused as best-effort work."""
     from server.observability import degradations
 
     try:

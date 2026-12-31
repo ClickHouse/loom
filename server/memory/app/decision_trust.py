@@ -947,10 +947,6 @@ async def _bounded[T](read: Awaitable[T], timeout_s: float | None) -> T:
 
 
 async def _reads(org: str, ns: str) -> bool:
-    """Whether the caller reads `ns`, the namespace of a document a decision cites. One
-    whose grant could not be verified reads as no and is noted, and the gate's mark of it
-    reaches the request through the private work a read with a mirror runs in
-    (`fail_closed.keeping_unverified`)."""
     with keeping_unverified():
         reach = await row_reach(org, ns, Role.VIEWER)
     if reach is None:
@@ -2139,8 +2135,7 @@ async def _roles(
     mirror, which opens to no token, is judged by the grants on its collection, whose
     per-item decisions it holds, and a derived shadow, which opens to none either, by the
     grants on its namespace. A grant that cannot be read answers no, named in
-    `degraded`, and the gate's mark of it reaches the request through the private work a
-    read with a mirror runs in (`fail_closed.keeping_unverified`)."""
+    `degraded`."""
     homes = await asyncio.gather(
         *(decision_mirror.collection_of(org, target_of(ns)) for ns in namespaces)
     )

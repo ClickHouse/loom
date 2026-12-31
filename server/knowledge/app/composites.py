@@ -539,9 +539,7 @@ class CompositeCards:
     ) -> list[CatalogCard]:
         """The card of each approved composite of `namespaces`, or of each named in
         `names`, in the namespaces the request's principal reads: one read, then one reach
-        check per namespace that holds one. A check that could not verify leaves its cards
-        out, noted, and marks the answer the server's through the private work a search
-        over a mirror runs its sections in (`fail_closed.keeping_unverified`)."""
+        check per namespace that holds one."""
         found = await _approved(org, namespaces, names)
         if not found:
             return []

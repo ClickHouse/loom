@@ -694,9 +694,7 @@ async def _opened(
     items it holds, at most CONSOLIDATE_OPENS_MAX, counted side by side: never the
     survivor, nor a registration the consolidation retires (`leaving`). A source read per
     item or by its owner alone is none: a grant opens of its copies only those an item's
-    list admits, and their count is a figure no caller is shown. A collection whose check
-    could not verify is left out, noted, and marks the answer the server's through the
-    private work a dry run over a mirror runs in (`fail_closed.keeping_unverified`)."""
+    list admits, and their count is a figure no caller is shown."""
     org = survivor.org
     under = await collection_readers.below(org, survivor.namespace)
     skipped = {survivor.source_id, *leaving}
