@@ -328,7 +328,9 @@ async def _grounded_answer(
     # but NEVER memoized: a cached junk answer is served forever. An answer grounded in
     # a non-public memory namespace is served to this caller and never memoized for the
     # next one. A memoized one names the memory it quoted, for the erasure saga.
-    answer, coverage = _split_coverage(answer)
+    answer, coverage = _split_coverage(
+        answer, question=question, marker_in_prompt=synthesis.marker_in_prompt
+    )
     result = AskResult(
         answer=answer,
         citations=citations,
@@ -644,6 +646,7 @@ class _SynthesisResult(NamedTuple):
     partial_reason: str
     refused: bool
     context_tokens: int
+    marker_in_prompt: bool
 
 
 @staged("code_answer")
@@ -679,7 +682,7 @@ async def _synthesize(
     stop = str(getattr(res, "stop_reason", "") or "")
     reason = "" if is_complete_stop(stop) else "synthesis limited by provider"
     refused = stop in {"content_filter", "refusal", "content_filtered", "guardrail_intervened"}
-    return _SynthesisResult(str(res.text).strip(), reason, refused, tokens)
+    return _SynthesisResult(str(res.text).strip(), reason, refused, tokens, "COVERAGE:" in prompt)
 
 
 class MemoryExcerpt(NamedTuple):
@@ -987,15 +990,44 @@ async def _memory_context_cacheable(org: str, memory: MemoryContext) -> bool:
         return False
 
 
-def _split_coverage(answer: str) -> tuple[str, str]:
-    """Strip the trailing self-grade line; default to 'partial' when the
-    model forgot it (cache rather than lose a probably-fine answer)."""
+def _split_coverage(
+    answer: str, *, question: str = "", marker_in_prompt: bool = False
+) -> tuple[str, str]:
+    """Only the requested final line can establish full coverage."""
     lines = answer.rstrip().splitlines()
     if lines and lines[-1].strip().upper().startswith("COVERAGE:"):
         grade = lines[-1].split(":", 1)[1].strip().lower()
         body = "\n".join(lines[:-1]).rstrip()
         return body, grade if grade in ("full", "partial", "none") else "partial"
-    return answer, "partial"
+
+    # A model can put the label first or join it to the last sentence.
+    # The same text can be literal output, including a line from an excerpt.
+    if (
+        answer.count("COVERAGE:") != 1
+        or marker_in_prompt
+        or "coverage" in question.casefold()
+        or re.search(
+            r"\b(?:verbatim|literal(?:ly)?|exact(?:ly)?|stdout|stderr|outputs?|"
+            r"print(?:s|ed|ing)?|emits?|logs?|quoted?|writes?)\b",
+            question,
+            re.I,
+        )
+        or "```" in answer
+        or "~~~" in answer
+    ):
+        return answer, "partial"
+    first = re.match(r"COVERAGE: (full|partial|none)\r?\n", answer)
+    if first:
+        body = answer[first.end() :].lstrip("\r\n")
+        grade = first[1]
+    else:
+        last = re.search(r"(?<=[.?!]) COVERAGE: (full|partial|none)\Z", answer)
+        if not last:
+            return answer, "partial"
+        body = answer[: last.start()]
+        grade = last[1]
+    # A misplaced declaration of missing evidence still bars shared reuse.
+    return body, "none" if grade == "none" else "partial"
 
 
 _CITE_MARKER_RE = re.compile(r"\[([^\[\]:]+):(\d+)")
