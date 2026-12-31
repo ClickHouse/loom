@@ -32701,7 +32701,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       and `tests/unit/test_rollback_removal_totals.py` check N's side; the mixed-version
       gate does not check this rule.
 
-1239. **`knowledge.bulk_delete` answers an address whose deleted head, or whose head
+1244. **`knowledge.bulk_delete` answers an address whose deleted head, or whose head
       ClickHouse does not hold, its caller is not served as it does without that head,
       holding no chunk, and holds its store figures back where the org may hold a labelled
       row** (no migration, no setting, no stored form, no wire field;
