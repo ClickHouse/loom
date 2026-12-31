@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 from server.code.app.index import gitrepo
 from server.code.app.index.mirrors import present_dir
 from server.code.app.search.entries import declared_entries, repository_name
@@ -285,12 +287,13 @@ async def _python_entries(
     scripts: dict[str, dict[str, str]] = {}
     if names:
         sources = await _source(repo, org, ns, model, names)
-        commands = package.python_scripts(
+        commands = await asyncio.to_thread(
+            package.python_scripts,
             {
                 p: "\n".join(lines[i] for i in sorted(lines))
                 for p, lines in sources.items()
                 if p in names and lines and min(lines) == 1 and max(lines) == len(lines)
-            }
+            },
         )
         if commands:
             probes = list(dict.fromkeys(p for command in commands for p in command.paths))[:500]
