@@ -741,20 +741,36 @@ goes on.
 
 `knowledge.restore` of a document restores, after the document, every decision the
 cascade retired from it alone within 14 days (`decision_lineage.restore_for_document`),
-counted in namespaces the caller may read: `decisions_restored` counts them, and
-`decisions_not_restored` says why the others stay (`expired`: retired more than 14 days
-ago; `replaced`: a newer row or another writer's holds the key, or a person deleted,
-blacklisted or redacted its text since). A restore that fails counts in neither, notes
-the degradation `decisions_deferred`, and the worker revives the row within the window
-(R3). An earlier incarnation's edge restores nothing, and a privacy-marked edge is
-never restored. A decision restored on its own (`memory.restore`) while its document is
-gone is kept with `kept_by = restored`.
+counted for the decisions whose row the caller is served: `decisions_restored` counts
+them, and `decisions_not_restored` says why the others stay (`expired`: retired more
+than 14 days ago; `replaced`: a newer row or another writer's holds the key, or a person
+deleted, blacklisted or redacted its text since). A restore that fails counts in
+neither, notes the degradation `decisions_deferred`, and the worker revives the row
+within the window (R3). An earlier incarnation's edge restores nothing, and a
+privacy-marked edge is never restored. A decision restored on its own (`memory.restore`)
+while its document is gone is kept with `kept_by = restored`.
 
 `knowledge.inspect` `decisions_of` previews what removing up to 50 addresses would do:
-per address, the served decisions mined from it alone that a removal would retire or
-delete (`decisions_unfrozen`) and those it would keep (`decisions_frozen`). The
-namespace report's `cascade` and `knowledge.source.inspect`'s `cascade` and `decisions`
-count the cascade's edges by state.
+per address, the decisions mined from it alone whose row the caller is served that a
+removal would retire or delete (`decisions_unfrozen`) and those it would keep
+(`decisions_frozen`). The namespace report's `cascade` and `knowledge.source.inspect`'s
+`cascade` and `decisions` count the cascade's edges by state.
+
+A caller is served a decision's row when it may read the decision's namespace and its
+label scope admits the row: a mined decision can carry a removal
+([mined decisions](labels.md#mined-decisions)), so once the removal's rule lapses, a
+reader who lacks the removed namespace is not served it, whatever its role on the
+decision's namespace. The restore counts, the decisions of a row of `knowledge.list`
+with `deleted_only` (`decision_lineage.restorable_counts`) and the removal previews
+(`decisions_of`, a retention or legal hold preview) leave such a decision out
+(`decision_lineage._served_heads`): it counts in no outcome, as a decision with no edge
+at the address does. A restore still restores it, and a failure to restore it notes no
+degradation. The edges at a document's address are of decisions in any namespace and of
+any label, and the heads read and the rows restored follow them, so each of these holds
+the request's store figures back before its first read: `Server-Timing` carries no `ch`
+or `pg` part. A worker and a call with auth off read the plain filter and count every
+decision. A document deleted in the derived shadow offers no decision: none is mined
+from a document stored there, and the edges at its address are the target's row's.
 
 ### Metrics
 

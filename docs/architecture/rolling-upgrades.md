@@ -30277,6 +30277,25 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_identity_key_reads_store_figures.py` checks N's side; the
       mixed-version gate does not check this rule.
 
+1158. **A decision count names no decision whose row its caller is not served, and holds
+      the request's store figures back** (no migration, no setting, no stored form, no
+      wire field; `decision_lineage._served_heads` and `_withhold_figures`). N counts, in
+      `knowledge.restore`'s `decisions_restored` and `decisions_not_restored`, in the
+      `decisions_retired`, `decisions_restorable`, `decisions_restorable_until` and
+      `decisions_restorable_ids` of `knowledge.list` with `deleted_only`, and in the
+      removal previews (`knowledge.inspect` `decisions_of`, a retention or legal hold
+      preview), only the decisions whose row the caller's label scope admits, notes
+      `decisions_deferred` only for a failed restore of one of those, and holds back the
+      `ch` and `pg` parts of `Server-Timing` and the ledger row's store figures before it
+      reads the edges at the document's address. N answers no decision for a document
+      deleted in the derived shadow on that list. N-1 counts every decision in a namespace
+      the caller may read, a decision that carries a removal the caller does not hold
+      included, counts the target's decisions at a shadow document's address, and keeps
+      the figures. While both serve, a request's counts and figures follow the build that
+      served it; both restore the same decisions and write the same rows. A rollback needs
+      no step. `tests/unit/test_decision_counts_served_rows.py` checks N's side; the
+      mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

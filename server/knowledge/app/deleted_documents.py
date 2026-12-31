@@ -23,6 +23,7 @@ from server.core.cursors import decode_bound_key, encode_bound_key
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.error_summary import error_summary
 from server.core.errors import CursorOrderChangedError, ValidationError
+from server.core.naming import is_shadow
 from server.knowledge.api.models_knowledge import (
     KnowledgeListInput,
     KnowledgeListOutput,
@@ -106,7 +107,7 @@ async def list_deleted(input: KnowledgeListInput) -> KnowledgeListOutput:
         if privacy_removal(records.get(r["source_uri"], []), record_doc_id(r["doc_id"])) is None
     ]
     counts = await decision_lineage.restorable_counts(
-        org, ns, {r["source_uri"]: r["deleted_at"] for r in kept}
+        org, ns, {r["source_uri"]: r["deleted_at"] for r in kept if not is_shadow(r["namespace"])}
     )
     why = await _why(org, ns, kept)
     past = await _past_retention(org, ns, kept, why.sources)
@@ -262,6 +263,10 @@ def _entry(
         # Restored where it went, never here: no restore here brings its decisions back.
         counts = RestorableCounts(retired=counts.retired)
         moved_to = event.moved_to if event is not None and event.moved_to in seen else ""
+    if is_shadow(r["namespace"]):
+        # No decision is mined from a document stored in the derived shadow, so its
+        # restore brings none back: the edges at its address are the target's row's.
+        counts = RestorableCounts()
     link, date = source_fields.served(r["source_link"], r["source_modified_at"])
     return _KnowledgeListEntry(
         namespace=r["namespace"],
