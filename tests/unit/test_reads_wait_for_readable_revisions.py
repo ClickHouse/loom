@@ -799,9 +799,10 @@ async def test_the_scope_a_wait_loads_notes_nothing_the_reads_did_not(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A read that loads its caller's label scope for the wait alone. Fails when that load
-    notes what the scope lets in (the shadows on the reply, the audience's cut, the
-    platform grants on the call's audit rows), which no read of the call served; a read
-    that takes the scope still notes it."""
+    notes what the scope lets in (the shadows on the reply, the platform grants on the
+    call's audit rows), which no read of the call served; a read that takes the scope still
+    notes it. The real loader's case, with an audience cut, is in
+    `test_namespace_labels_items.py`."""
     from server.auth import namespace_labels
 
     noted: list[label_scope.LabelScope] = []

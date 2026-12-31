@@ -123,8 +123,9 @@ async def _admit_whole(
 async def caller_scope(org: str, namespaces: Sequence[str]) -> LabelScope | None:
     """The current request's label scope over the targets of `namespaces`, what a wait a
     read makes for its caller follows (`admit`'s `scope`), loaded as one that serves no row
-    (`label_scope.unnoted_scope`): the wait notes nothing on the reply or the call's audit
-    rows, which stay those of the reads that serve rows. None without the Postgres
+    (`label_scope.unnoted_scope`): the wait notes no shadow on the reply and no platform
+    grant on the call's audit rows, which stay those of the reads that serve rows; a gate
+    check the load makes still notes the audience's cut. None without the Postgres
     authority, where nothing waits, so no scope is loaded for it."""
     if not pg.enabled():
         return None

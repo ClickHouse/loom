@@ -3093,10 +3093,10 @@ agree once a person verifies it or its value is written again.
 Under the Postgres authority `namespace.snapshot` reads the heads the authority holds,
 so a delete ClickHouse has not published, or never will (a parked delivery), is not
 snapshotted. `namespace.inventory`'s memory counts read ClickHouse once it holds every
-revision committed so far that the caller's label scope admits, at the barrier (503
-`PROJECTION_BEHIND` past its wait), and read it sequentially on the barrier's decision; a
-parked delivery is not waited for.
-`namespace.worklist` and `curator.status` read at the same barrier and fail the same
+revision committed so far that the caller's label scope admits (503 `PROJECTION_BEHIND`
+past its wait), and read it sequentially on the wait's decision; a parked delivery is not
+waited for.
+`namespace.worklist` and `curator.status` read after the same wait and fail the same
 way; after its per-kind limit the worklist lists a row only while the row is its key's
 live head at the version
 ClickHouse read, in the same redaction state, so a row the authority no longer serves
@@ -3162,14 +3162,14 @@ goes on with the run.
 `memory.bulk_get` (and the OKF export, which reads values through it) answers from the
 authority's heads, as `memory.get` does, and so does `erasure.export`'s memory section.
 `memory.list`, in either order, starts once ClickHouse holds every memory row the namespace
-committed that the caller's label scope admits, at the barrier (503 `PROJECTION_BEHIND`
-past its wait; a past-time read
-too, since the history it reads holds a write only once flushed), so a write is listed once
-it answered. It serves a ClickHouse row only while it is the authority's live head at that
-version, redacted or not alike (`lifecycle.served_rows`), so a delete, a rewrite or a
-redaction ClickHouse has not published is not read back. `memory.definitions.disputes` waits
-at the same barrier, finds in ClickHouse which definitions share a name, and serves each
-from the authority's head, so it compares the text `memory.get` serves.
+committed that the caller's label scope admits (503 `PROJECTION_BEHIND` past its wait;
+a past-time read too, since the history it reads holds a write only once flushed), so a
+write is listed once it answered. It serves a ClickHouse row only while it is the
+authority's live head at that version, redacted or not alike (`lifecycle.served_rows`), so
+a delete, a rewrite or a redaction ClickHouse has not published is not read back.
+`memory.definitions.disputes` waits the same way, finds in ClickHouse which
+definitions share a name, and serves each from the authority's head, so it compares the
+text `memory.get` serves.
 
 The background reads whose rows go to a model, or onto a plain derived row, keep to the
 same rule; two of them also keep ClickHouse's row while the authority's head is only a

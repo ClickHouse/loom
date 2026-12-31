@@ -2533,14 +2533,15 @@ what was committed ([the barrier](storage-authority.md#search)). A read made for
 passes its label scope to that wait (`pg_validation.admit`, `published_reads` and
 `admit_review_rows`, each with `scope`, the request's scope of the namespaces it reads). A
 read that loads the scope for the wait alone loads it as one that serves no row
-(`pg_validation.caller_scope`, `label_scope.unnoted_scope`), so the wait notes no shadow,
-audience cut or platform grant on the reply or the call's audit rows. A name the scope
-reads whole waits at its barrier, every revision of it included. A name whose rows it may
-leave out (`LabelScope.leaves_out`: the derived shadow, and the namespace itself where a
-removal entry the caller does not hold lapsed or the removals could not be read) waits for
-the revisions the scope admits alone (`pg_validation.admit_readable`). A wait over every
-namespace of the org, which no read made for a caller takes, waits at the barrier under a
-scope too.
+(`pg_validation.caller_scope`, `label_scope.unnoted_scope`), so the wait notes no shadow
+on the reply and no platform grant on the call's audit rows. A gate check that load makes
+still notes the namespaces the audience cut, as every gate check of the request does. A
+name the scope reads whole waits at its barrier, every revision of it included. A name
+whose rows it may leave out (`LabelScope.leaves_out`: the derived shadow, and the
+namespace itself where a removal entry the caller does not hold lapsed or the removals
+could not be read) waits for the revisions the scope admits alone
+(`pg_validation.admit_readable`). A wait over every namespace of the org, which no read
+made for a caller takes, waits at the barrier under a scope too.
 
 A probe first finds whether those names hold anything to judge
 (`pg_memory.unpublished_any`): one statement that stops at the first owed delivery, parked
