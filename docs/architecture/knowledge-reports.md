@@ -111,14 +111,17 @@ reports a `get` lists, the related reports a submit or an update names,
 `knowledge.reports.evidence`, a `report:` reference of a correction
 ([corrections](corrections.md)) and a report a suite case's origin names ([regression
 suites](regression-suites.md)). A maintainer reads every report, so their reads stay
-counted, except in `knowledge.reports.evidence`: it answers the reporter alone, so its
-read of the report is private work for every caller. A reporter who is no maintainer loses
-the figures of the reads of reports alone: their own report's and those of the reports it
+counted, with two exceptions. `knowledge.reports.evidence` answers the reporter alone, so
+its read of the report is private work for every caller. The read of the reports a suite
+case's origins name is one statement over all their namespaces, and is private work unless
+the caller administers every one of them. A reporter who is no maintainer loses the
+figures of the reads of reports alone: their own report's and those of the reports it
 relates. The role check does not depend on any report and stays counted, as does the rest
-of the request. A read of one report takes the label scope before the read, counted. Under
-ClickHouse `latest_many` and `reporters` take the scope inside the read, so where the
-request has not taken it before, its build is private work too; a check of it that cannot
-be verified still marks the answer the server's (`fail_closed.noting_unverified_private`).
+of the request. A read that serves one report (`served_report`) takes the label scope
+before the read, counted. Under ClickHouse `latest_many` and `reporters` take the scope
+inside the read, so where the request has not taken it before, its build is private work
+too; a check of it that cannot be verified still marks the answer the server's
+(`fail_closed.noting_unverified_private`).
 
 The caller must be able to read the target: a memory key is read as `memory.get` reads it
 under the body's identity tuple (`readable_version` in `server/memory/app/handlers.py`,
