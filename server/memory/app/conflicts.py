@@ -498,9 +498,12 @@ async def _peer_heads(
     """Stage B from the Postgres heads: each candidate's head of the write's type that is
     live as a peer (`_live_peer`: what `_PEER_ROWS_SQL` keeps, with a search document), that
     `label` admits and, for a check made once its own row is in, written before it
-    (`head_written_before`), as `peer_row` shapes it."""
+    (`head_written_before`), as `peer_row` shapes it. The heads are read whatever `label`
+    admits, so it decides the request's store figures first
+    (`request_work.withhold_store_parts_under`)."""
     from server.memory.store import pg_memory
 
+    await request_work.withhold_store_parts_under(params["org"], label)
     heads = await pg_memory.heads_by_keys([(params["org"], *_ident(c)) for c in candidates])
     return [
         peer_row(h)
@@ -1496,7 +1499,8 @@ async def mark_peers_conflicted(
     # row's write is still listed in the new row's `conflict_with` (the peer write
     # below skips it); closing that would need the new row's write confirmed, and
     # a mark is best effort.
-    heads = await memory_repo.heads_by_ids(org, namespace, peer_ids, strong=True)
+    # The namespace's own heads alone: no shadow row is flagged.
+    heads = await memory_repo.own_heads_by_ids(org, namespace, peer_ids, strong=True)
 
     live = [p for p in peer_ids if (row := heads.get(p)) is not None and row.status in _MARKABLE]
     # Strong: the row was just written (or revised under its own id), and a stale

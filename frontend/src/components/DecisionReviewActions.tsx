@@ -31,8 +31,9 @@ function skippedVersion(ignored: unknown): boolean {
 }
 
 // A person's review of a decision: Confirm, Edit and confirm…, Mark as wrong…, Withdraw my
-// confirmation (Reopen on a decision marked wrong), and Accept… or Decline… of a proposed
-// revision. What the caller may do, and why an action is closed to them, is the server's
+// confirmation (Withdraw my mark where their mark stands on an active decision, as a person's
+// edit after it leaves it, and Reopen on a decision marked wrong), and Accept… or Decline… of
+// a proposed revision. What the caller may do, and why an action is closed to them, is the server's
 // (`review_actions`, `review_refusals`, `review_refusal_text`): the dashboard keeps no
 // refusal sentence of its own, and Edit and confirm… is offered wherever the read offers
 // `correct`, whatever the decision's origin.
@@ -54,6 +55,9 @@ export const WITHDRAWN = "Confirmation withdrawn.";
 // A correction's withdraw keeps the edit, which Edit and confirm… changes again.
 export const WITHDRAWN_EDIT_STAYS = "Confirmation withdrawn. Your edit stays; use Edit and confirm… to change it.";
 export const WITHDRAW_EDIT_STAYS = "Withdraw my confirmation (your edit stays)";
+// The withdraw of the caller's own mark on a decision that is not marked wrong: it reopens nothing.
+export const WITHDRAW_MARK = "Withdraw my mark";
+export const MARK_WITHDRAWN = "Mark withdrawn.";
 export const MARKED_WRONG = "Marked as wrong.";
 export const REOPENED = "Decision reopened.";
 export const REOPENED_AS_ADMIN = "Decision reopened as namespace admin.";
@@ -233,6 +237,7 @@ export function DecisionReviewActions({
     const participant = r.participant ? " (participant)" : "";
     if (action === "withdraw") {
       if (r.reopened) toast(r.as_admin ? REOPENED_AS_ADMIN : REOPENED, "ok");
+      else if (fields.caller_review === "reject") toast(MARK_WITHDRAWN, "ok");
       else toast(fields.caller_review === "correct" ? WITHDRAWN_EDIT_STAYS : WITHDRAWN, "ok");
     } else if (action === "accept") toast(ACCEPTED, "ok");
     else if (action === "decline") toast(DECLINED, "ok");
@@ -246,6 +251,7 @@ export function DecisionReviewActions({
   const label = (action: RowAction) => {
     if (action !== "withdraw") return LABELS[action];
     if (rejected) return REOPEN;
+    if (fields.caller_review === "reject") return WITHDRAW_MARK;
     return fields.caller_review === "correct" ? WITHDRAW_EDIT_STAYS : LABELS.withdraw;
   };
   const flagsLine = confirmFlagsLine(fields.check_flags);

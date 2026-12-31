@@ -1978,15 +1978,18 @@ async def test_a_write_refused_after_it_removes_a_hidden_document_ends_none_of_i
 
 @pytest.mark.asyncio
 @pytest.mark.document_anchors  # the write's effects run
+@pytest.mark.parametrize("cut", ["store", "end"])
 async def test_a_write_cancelled_again_and_again_holds_its_claim_until_the_sources_are_back(
-    store: _Store, monkeypatch: pytest.MonkeyPatch
+    store: _Store, monkeypatch: pytest.MonkeyPatch, cut: str
 ) -> None:
     """Fails when a write over a deleted document its writer is not served, cancelled
-    while it stores and cancelled again at each await after (an anyio cancel scope),
-    stops waiting for the take-back of that document's derived_from edges: the source
-    claim would be released while the take-back insert runs, and a retry that takes the
-    claim and stores its row would then find the edges made live under it. The write
-    unwinds only once the edges are back, the claim held to the end."""
+    while it stores, or while the end of what that document left writes the rest of its
+    wave once its edges are in (the end then takes them back itself), and cancelled again
+    at each await after (an anyio cancel scope), stops waiting for the take-back of that
+    document's derived_from edges: the source claim would be released while the
+    take-back insert runs, and a retry that takes the claim and stores its row would then
+    find the edges made live under it. The write unwinds only once the edges are back,
+    holding the claim until then."""
     import anyio
 
     from tests.unit.document_store_fake import DocumentWrites
@@ -2002,6 +2005,14 @@ async def test_a_write_cancelled_again_and_again_holds_its_claim_until_the_sourc
         await asyncio.Event().wait()  # cancelled here: the row is never sent
         return 0
 
+    parses_in = document_parses.insert
+
+    async def end_waits(rows: Any, **kw: Any) -> None:
+        if not storing.is_set():  # the end's wave, its edges in: cancelled here
+            storing.set()
+            await asyncio.Event().wait()
+        await parses_in(rows, **kw)
+
     links_in = document_links.insert
 
     async def take_back_waits(rows: Any, **kw: Any) -> None:
@@ -2013,7 +2024,10 @@ async def test_a_write_cancelled_again_and_again_holds_its_claim_until_the_sourc
         held_after.append(frozenset(store.leases.held))
         return None
 
-    monkeypatch.setattr(writes.chunk_writes, "insert_chunks", chunks_in)
+    if cut == "store":
+        monkeypatch.setattr(writes.chunk_writes, "insert_chunks", chunks_in)
+    else:
+        monkeypatch.setattr(document_parses, "insert", end_waits)
     monkeypatch.setattr(document_links, "insert", take_back_waits)
     scopes: list[anyio.CancelScope] = []
 

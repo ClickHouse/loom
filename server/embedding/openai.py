@@ -8,6 +8,7 @@ from server.clients._http import get_model_client as _http_client
 from server.clients._http_errors import raise_for_status_with_detail as _raise_for_status
 from server.clients._retry import unavailable_after_retries
 from server.core.provider_keys import provider_key
+from server.embedding import routed
 from server.embedding._cache import cached_embed, last_tier
 from server.embedding._provider import (
     EmbedderInputTooLarge,
@@ -77,6 +78,10 @@ def _requests(
 class OpenAIEmbedder:
     # The module that reports this client's usage (usage meter).
     usage_reporter: ClassVar[str] = "server.embedding.openai"
+    # A route's answers are kept as the endpoint sends them (`routed`).
+    route_unit: ClassVar[bool] = False
+    # The role of the route that stands in for it: the deployment's embedder.
+    route_role: str = "served"
     # Not a setting: the share of the stated limit Loom keeps. cl100k is this model's own
     # tokenizer, so Loom's count is the provider's.
     COUNT_SHARE: ClassVar[float] = 1.0
@@ -93,9 +98,12 @@ class OpenAIEmbedder:
         model: str = "text-embedding-3-small",
         dim: int | None = None,
         api_key: str | None = None,
+        space: str = "",
     ) -> None:
         self.model_name = model
         self.dim = dim or self.DEFAULT_DIMS.get(model, 1536)
+        # The embedding space it serves, for an org's route (`routed`); '' for none.
+        self.space = space
         self._api_key = provider_key("openai") if api_key is None else api_key
         if not self._api_key and not gateway.keyless():
             raise RuntimeError(
@@ -114,6 +122,12 @@ class OpenAIEmbedder:
     def _pinned_width(self) -> int | None:
         """The width the request asks for; ada-002 takes no `dimensions`."""
         return self.dim if self.dim and self.model_name != "text-embedding-ada-002" else None
+
+    def route_model(self) -> str:
+        return self.model_name
+
+    def route_dimensions(self) -> int | None:
+        return self._pinned_width()
 
     def _payload(self, text: str | list[str]) -> dict[str, object]:
         payload: dict[str, object] = {"model": self.model_name, "input": text}
@@ -144,8 +158,12 @@ class OpenAIEmbedder:
         # is the caller's to fix, not a provider failure for /v1/health to report.
         who = await customer.require()
         check_size(text, self.max_input_tokens, self.model_name, count=self.count_tokens)
-        with unavailable_after_retries("openai", self.model_name), recording(_HEALTH):
-            return await self._embed_one_raw_inner(text, who)
+
+        async def deployment(texts: list[str]) -> list[list[float]]:
+            with unavailable_after_retries("openai", self.model_name), recording(_HEALTH):
+                return [await self._embed_one_raw_inner(texts[0], who)]
+
+        return (await routed.send(self, [text], deployment))[0]
 
     async def _embed_one_raw_inner(self, text: str, who: customer.Customer) -> list[float]:
         async for attempt in retrying("openai"):
@@ -159,9 +177,9 @@ class OpenAIEmbedder:
         text = fit_query(self, text)
         with embedding_span(provider="openai", model=self.model_name) as _emb:
             self._last_billed_tokens = 0
-            vec, was_hit = await cached_embed(
-                self.model_name, text, self._embed_one_raw, dim=self.dim
-            )
+            async with routed.call(self, query=True) as route_model:
+                model = self.model_name if route_model is None else route_model
+                vec, was_hit = await cached_embed(model, text, self._embed_one_raw, dim=self.dim)
             _emb.set_tier(last_tier())
             # The estimate only prices the cache saving; nothing was billed.
             _emb.record_usage(
@@ -177,7 +195,9 @@ class OpenAIEmbedder:
         """One span for the whole batch: a span per input would bury the trace
         under siblings that share one HTTP round trip."""
         with embedding_span(provider="openai", model=self.model_name) as _emb:
-            results, billed, hits = await self._embed_many_raw(texts)
+            async with routed.call(self, query=False) as route_model:
+                model = self.model_name if route_model is None else route_model
+                results, billed, hits = await self._embed_many_raw(texts, model)
             _emb.record_usage(
                 billed_tokens=billed,
                 cached_tokens=sum(self.count_tokens(t) for t in hits),
@@ -188,37 +208,53 @@ class OpenAIEmbedder:
             )
             return results
 
-    async def _embed_many_raw(self, texts: list[str]) -> tuple[list[list[float]], int, list[str]]:
-        """`(vectors in input order, billed_tokens, cache_hit_texts)`; misses go
-        to the API in `_requests`, one after another."""
+    async def _embed_many_raw(
+        self, texts: list[str], model: str
+    ) -> tuple[list[list[float]], int, list[str]]:
+        """`(vectors in input order, billed_tokens, cache_hit_texts)`; the process cache is
+        read and filled under `model`, misses go to the API in `_requests`, one after
+        another (or to the call's route, `routed.send`)."""
         who = await customer.require()  # before the cache: a hit must not hide a missed path
-        results, misses, hits = split_cached(self.model_name, texts)
+        results, misses, hits = split_cached(model, texts)
         billed = 0
-        for batch in _requests(misses, self):
-            sent = [t for _, t in batch]
-            try:
-                with unavailable_after_retries("openai", self.model_name), recording(_HEALTH):
-                    async for attempt in retrying("openai"):
-                        with attempt:
-                            data = await self._post(self._payload(sent), who)
-                    billed += _report_billed(self.model_name, data)
-                    self._store_batch(results, batch, list(data["data"]))
-            except Exception as e:  # a length answer to one input is that input's refusal
-                refuse_too_long(e, sent, self.model_name)
-                raise
+
+        async def deployment(sent: list[str]) -> list[list[float]]:
+            nonlocal billed
+            got: list[list[float]] = []
+            for batch in _requests(list(enumerate(sent)), self):
+                part = [t for _, t in batch]
+                try:
+                    with unavailable_after_retries("openai", self.model_name), recording(_HEALTH):
+                        async for attempt in retrying("openai"):
+                            with attempt:
+                                data = await self._post(self._payload(part), who)
+                        billed += _report_billed(self.model_name, data)
+                        got += self._in_order(len(part), list(data["data"]))
+                except Exception as e:  # a length answer to one input is that input's refusal
+                    refuse_too_long(e, part, self.model_name)
+                    raise
+            return got
+
+        sent = [t for _, t in misses]
+        vectors = await routed.send(
+            self,
+            sent,
+            deployment,
+            limit=self.max_input_tokens,
+            request_tokens=_MAX_REQUEST_TOKENS,
+        )
+        for (index, text), vec in zip(misses, vectors, strict=True):
+            store(model, results, index, text, vec)
         return filled(results), billed, hits
 
-    def _store_batch(
-        self,
-        results: list[list[float] | None],
-        batch: list[tuple[int, str]],
-        entries: list[dict[str, Any]],
-    ) -> None:
-        if len(entries) != len(batch):
+    def _in_order(self, sent: int, entries: list[dict[str, Any]]) -> list[list[float]]:
+        """The answer's vectors in the order of the `sent` inputs."""
+        if len(entries) != sent:
             raise MalformedEmbedding(
-                f"embedding batch size mismatch: sent {len(batch)}, got {len(entries)}"
+                f"embedding batch size mismatch: sent {sent}, got {len(entries)}"
             )
         width = self._pinned_width()
+        slots: list[list[float] | None] = [None] * sent
         # Map by the documented `index`, not position: memory.set batches
         # [value, memory_key], and a reordered response would silently put
         # the key's vector in the value column.
@@ -227,6 +263,7 @@ class OpenAIEmbedder:
                 slot = int(entry.get("index", pos))
             except (TypeError, ValueError):
                 slot = pos
-            if not 0 <= slot < len(batch):
+            if not 0 <= slot < sent:
                 slot = pos
-            store(self.model_name, results, *batch[slot], vector(entry["embedding"], width))
+            slots[slot] = vector(entry["embedding"], width)
+        return filled(slots)
