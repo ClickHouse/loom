@@ -505,25 +505,28 @@ async def test_a_hint_pass_under_a_source_claim_ends_inside_the_claims_block(
     store: Store, monkeypatch: pytest.MonkeyPatch, wait_s: float
 ) -> None:
     """Five keys, each held by 100 namespaces: the first holds a live row the writer reads,
-    and the read of each other's rows fails after `wait_s`, short as under load shedding or
-    longer than what the claim leaves past the walk's deadline, so a walk of all of them
-    outlasts the claim's 2 s block. Under the source's claim the walk stops
-    `_HINT_CLAIM_RESERVE_S` before the block ends, cutting the reads under way: the pass
-    ends inside the block, each of the four keys walked first names the holder it finished
-    reading, and the fifth, whose walk would start past that point, names none."""
+    the reads of the rest of the first batch fail at once, and those past it fail after
+    `wait_s`, short as under load shedding or longer than what the claim leaves past the
+    walk's deadline, so a walk of all of them outlasts the claim's 2 s block. Under the
+    source's claim the walk stops `_HINT_CLAIM_RESERVE_S` before the block ends, cutting
+    the reads under way: the pass ends inside the block, each of the four keys walked first
+    names the holder it finished reading, and the fifth, whose walk would start past that
+    point, names none: the time spent on the holders of the keys before it keeps it from
+    naming one."""
     claims = FakeLeases.install(monkeypatch)
     claims.real_ttl_s = 5.0  # a block of 2 s
     monkeypatch.setattr(rmt_carry, "send_bound_s", lambda: 0.0)
     monkeypatch.setattr(dt, "_HINT_CLAIM_RESERVE_S", 0.5)
     keys = [D, D2, D3, D4, "decision:" + "e" * 16]
     first, held = "n000", [f"n{i:03}" for i in range(100)]
+    slow = set(held[dt._HINT_HOLDERS_AT_ONCE :])
     store.holders = dict.fromkeys(keys, held)
     store.rows = {first: {k: [ScopedRow("-", "-", "human:ann", 1, True)] for k in keys}}
     rows_in_scope = store.rows_in_scope
 
     async def shed(org: str, namespace: str, keys: list[str], **kw: Any) -> Any:
         if namespace != first:
-            await asyncio.sleep(wait_s)
+            await asyncio.sleep(wait_s if namespace in slow else 0)
             raise ConnectionError("no connection within the pool wait")
         return await rows_in_scope(org, namespace, keys, **kw)
 
@@ -536,6 +539,35 @@ async def test_a_hint_pass_under_a_source_claim_ends_inside_the_claims_block(
         found = await dt.namespace_hints("o", keys, home_ns=NS, may_read_ns=reads)
     assert time.monotonic() - began < 2.0
     assert found == dict.fromkeys(keys[:4], (first,)) | {keys[4]: ()}
+
+
+async def test_a_holder_cut_at_the_deadline_drops_none_its_batch_finished(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """APART sorts before PEER in the walk's first batch, and its read runs past the walk's
+    deadline, while PEER's finishes at once. The deadline cuts APART's read alone: the hint
+    names PEER, as it does with no record at APART."""
+    monkeypatch.setattr(dt, "_HINT_WALK_S", 0.3)
+    hidden, peer = "apart", "peer"
+    store.rows = {peer: {D: [ScopedRow("-", "-", "human:ann", 1, True)]}}
+    rows_in_scope = store.rows_in_scope
+
+    async def slow(org: str, namespace: str, keys: list[str], **kw: Any) -> Any:
+        if namespace == hidden:
+            await asyncio.sleep(5)
+        return await rows_in_scope(org, namespace, keys, **kw)
+
+    async def reads(ns: str) -> bool:
+        return True
+
+    monkeypatch.setattr(records, "decision_rows_in_scope", slow)
+    got = {}
+    for case, holders in {"alone": [peer], "beside": [hidden, peer]}.items():
+        store.holders[D] = holders
+        began = time.monotonic()
+        got[case] = await dt.namespace_hints("o", [D], home_ns=NS, may_read_ns=reads)
+    assert time.monotonic() - began < 2.0
+    assert got["beside"] == got["alone"] == {D: (peer,)}
 
 
 @pytest.mark.parametrize("hidden_by", ["reach", "read scope"])

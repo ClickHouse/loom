@@ -502,10 +502,13 @@ async def namespace_hints(
     caller's labels admit (`records.namespaces_holding`), the first `_HINT_HOLDERS_MAX` of
     them in name order: those the caller cannot reach or whose rows lie outside its read
     scope are among them. The walk checks and reads them `_HINT_HOLDERS_AT_ONCE` at a time
-    and stops once it has named `ELSEWHERE_MAX`, so a holder it does not name takes the
-    place of none it names; past the bound it names no namespace. It also stops at its
-    deadline (`_walk_deadline`), cutting the checks and reads under way: it then names only
-    holders it finished checking and reading, never one it did not. What the pass reads
+    and stops once it has named `ELSEWHERE_MAX`, so before its deadline a holder it does
+    not name takes the place of none it names; past the bound it names no namespace. At
+    its deadline (`_walk_deadline`) it cuts the checks and reads under way and names, of
+    those, the holders whose check and read finished, never one whose did not. Past the
+    deadline, the time the walk spent on holders before a readable one, of its key and of
+    the keys walked before it, keeps the hint from naming that one: that time depends on
+    records the caller cannot read, as the request's wall time does. What the pass reads
     grows with records the caller cannot read, so inside a request it runs apart from it,
     as the lookup of an id's holders does (`id_namespace.apart_blocks`): none of its
     statements counts in the request's figures, it reads and fills copies of the request's
@@ -559,16 +562,24 @@ async def namespace_hints(
             unread.append((ns, error_summary(e)))
             return None
 
+    async def batch(key: str, part: tuple[str, ...], left: float) -> list[_Named | None]:
+        # The holders of `part` whose check and read finish within `left`, in name order;
+        # the rest are cut, and no sibling outlives the batch (as `gather_or_cancel`).
+        tasks = [asyncio.ensure_future(walked(key, ns)) for ns in part]
+        try:
+            await asyncio.wait(tasks, timeout=left)
+            return [t.result() if t.done() and not t.cancelled() else None for t in tasks]
+        finally:
+            for t in tasks:
+                t.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
     async def walk(key: str, held: list[str]) -> list[str]:
         found: list[str] = []
         for part in batched(held, _HINT_HOLDERS_AT_ONCE):
             if (left := deadline - time.monotonic()) <= 0:
                 break
-            try:
-                async with asyncio.timeout(left):
-                    checked = await gather_or_cancel(*(walked(key, ns) for ns in part))
-            except TimeoutError:  # `walked` raises none: the deadline cut the batch
-                break
+            checked = await batch(key, part, left)
             found += [h.namespace for h in checked if h is not None]
             if len(found) >= ELSEWHERE_MAX:
                 break
