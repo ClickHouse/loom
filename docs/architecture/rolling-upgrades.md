@@ -34835,8 +34835,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       request's line reads "The model is reading 0 proposals." or "0 of 0 proposals got
       an opinion.", which `loom curator status` prints as
       `0 of 0 answered, cost unknown`. Both builds write the same pass and request rows,
-      so a rollback leaves nothing behind and no operator step is needed. Rule 1322 says
-      what `run.get` and `run.list` serve of a pass row.
+      so a rollback leaves nothing behind and no operator step is needed. `run.get` and
+      `run.list` serve a pass row as before on both builds.
       `tests/unit/test_curator_status.py`,
       `tests/unit/test_cli_curator.py`, `frontend/src/views/admin/Curator.test.tsx` and
       `frontend/src/views/admin/ProposalOpinionsState.test.tsx` check N's side; the
@@ -34846,15 +34846,17 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       whose labels hide no row of the namespace** (no migration, no setting, no stored
       form; one wire field added, `counts_withheld` on a run row, absent unless true;
       `run_privacy.serves_pass_figures`, `run_privacy.withhold_pass_figures`,
-      `curator.pass_figures_served`, `runs.list_runs`). N decides from the request's label
-      scope, before it reads the ledger, whether it keeps every row of the namespace and
-      of its derived shadow, the rule `curator.status` applies to the newest pass (rule
-      1321): `run.list` on every call, `run.get` when the id has a pass's shape. A
-      request with no caller is served the figures. To any other caller, one whose label
-      state cannot be read included, N serves a pass row with `completed_at` "",
-      `duration_ms` 0, `metadata` holding only `mode` and `counts_withheld: true`,
-      answers `run.get`'s `elapsed_seconds` 0, and sorts the pass as 0 ms in
-      `duration_desc` and `duration_asc`. N-1 serves every pass row whole to every viewer
+      `curator.pass_figures_served`, `runs.list_runs`). From build N, `run.get` and
+      `run.list` withhold a pass row's figures, so rule 1321's "serve a pass row as before
+      on both builds" holds for N-1 alone. N decides from the request's label scope,
+      before it reads the ledger, whether it keeps every row of the namespace and of its
+      derived shadow, the rule `curator.status` applies to the newest pass (rule 1321):
+      `run.list` on every call, `run.get` when the id has a pass's shape. A request with
+      no caller is served the figures. To any other caller, one whose label state cannot
+      be read included, N serves a pass row with `completed_at` "", `duration_ms` 0,
+      `metadata` holding only `mode` and `counts_withheld: true`, answers `run.get`'s
+      `elapsed_seconds` 0, and sorts the pass as 0 ms in `duration_desc` and
+      `duration_asc`. N-1 serves every pass row whole to every viewer
       of the namespace and sorts it by its stored duration. While both builds serve, such
       a caller reads a pass's figures, and the order they put it in, from an N-1 replica
       and not from an N one, so the window serves nothing N-1 did not serve before the
