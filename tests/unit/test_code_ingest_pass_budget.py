@@ -595,7 +595,12 @@ class _ReadRepo:
         return {n: table[n] for n in names if n in table}
 
     async def name_candidate_views(
-        self, org: str, ns: str, names: list[str]
+        self,
+        org: str,
+        ns: str,
+        names: list[str],
+        *,
+        pending: dict[str, list[dict[str, Any]]] | None = None,
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         candidates = await self.name_candidates(org, ns, names)
         return candidates, candidates
@@ -736,6 +741,8 @@ def test_a_name_the_round_did_not_prefetch_is_read_on_the_miss_and_a_symbol_inse
         again = await reads.name_candidates("o", "code-ns", ["f"])
         await reads.insert_rows("code_symbols", [{"name": "f", "qualified_name": "f"}])
         after = await reads.name_candidates("o", "code-ns", ["f"])
+        assert not repo.inserts
+        await reads.flush()
         return {"first": first, "again": again, "after": after}
 
     out = asyncio.run(run())
