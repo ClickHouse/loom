@@ -1232,8 +1232,12 @@ counts in the pools where the request's own statements do. These are such writes
 - an embedding route's last error, stored or cleared (`embedding_route.last_error`).
 
 The two cache writes send no quota key, so every caller's writes to a cache share one
-async-insert buffer; the others send the request's, and the cost rollup charges them to
-its org. Work that serves many requests at once, or the process, counts against `-`
+async-insert buffer; the others send the request's on their ClickHouse statements. Under
+the Postgres authority, where the cost rollup charges a statement to the org of its quota
+key ([cost per org](../operations/billing.md#cost-per-org)), the namespace write key is
+not written, and a graph projection's end and a route's last error write Postgres: of
+these writes, the rollup charges the MCP session's run and the profile stubs to the
+request's org. Work that serves many requests at once, or the process, counts against `-`
 whichever request started it: the flushes that send the rows of many requests in one
 statement (the namespace and graph write marks, the events stream, the usage meter, the
 read batch sender), the process's loops, and a security canary round, of which one runs in

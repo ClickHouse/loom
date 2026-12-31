@@ -270,7 +270,8 @@ def namespaces_tag(ns_ids: Iterable[int]) -> AbstractContextManager[None]:
 # The ClickHouse `quota_key` of the current read: `<org>:<subject>` for a verified
 # caller (`server.auth.context.quota_key_for`, '' with auth off), `<org>:` for a read
 # the org's callers share (`org_quota_key`). Never taken from a request body; a write a
-# request moves off its path keeps its request's key (`background.callers_keys`).
+# request moves off its path keeps its request's key (`background.callers_keys`), unless it
+# sends none to share an async-insert buffer (`without_quota_key`).
 quota_key_var: ContextVar[str] = ContextVar("ch_quota_key", default="")
 
 

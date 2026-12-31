@@ -9,9 +9,10 @@ request's `log_comment`, request id and auth context.
 
 `detached_task` is `create_task` with a fresh `contextvars.Context()`, so a task started
 this way belongs to the process, not to the request that happened to start it. One with
-`keep_keys` is a write the request moves off its path: it keeps the request's tenant key
-and ClickHouse quota key (`callers_keys`) and nothing else, so its statements count in the
-pools' tenant reserve and against the quota where the request's own do. A deferred
+`keep_keys` is a write the request moves off its path: it starts with the request's tenant
+key and ClickHouse quota key (`callers_keys`) and nothing else, so its statements count in
+the pools' tenant reserve where the request's own do, and against the request's quota
+unless the write sends none (`server.core.ch.without_quota_key`). A deferred
 task keeps the request's context but not its ClickHouse `best_effort()`, `bulk_share()` or
 `stops_when_cut()` block (`server.core.ch.shared_context`): it outlives the block, so it
 takes neither the block's slots nor a `best_effort()` block's deadline. It does keep the
