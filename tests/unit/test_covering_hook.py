@@ -671,14 +671,15 @@ def _classed_inside_loom_s_words(monkeypatch: pytest.MonkeyPatch, lines: Iterabl
     """Both documents of the hook world hold, under a field class hidden from the caller,
     a value inside a word of their heading and values that lie inside the longer words
     Loom adds to a line: the code of each fence marker of `lines`, the marker's `data`,
-    the operation and argument names of a pointer's call, and a word of the label above
-    a text shown in place of a nearer one."""
+    the operation and argument names of a pointer's call, a word of the label above a
+    text shown in place of a nearer one, and the words a location names a copied
+    repository's file by."""
     classed = classed_world(
         monkeypatch,
         [Declaration(ns, "symbol", "customer_id", "facet:specs/symbol") for ns in (TRUNK, SESSION)],
     )
     codes = _inside_a_code(lines)
-    for value in ("valid", "ata", *codes):
+    for value in ("valid", "ata", "path", "nam", *codes):
         classed.value(AUTH, value, ns=TRUNK, field="symbol")
     for value in ("Round", "dat", "out", "edge", "name", "uri", "path", "poss", *codes):
         classed.value(BILLING, value, ns=SESSION, field="symbol")
@@ -691,11 +692,13 @@ async def test_a_hook_line_keeps_the_words_loom_adds_around_a_masked_section(
     """Fails when a line of the file hook reads `masked` in place of a longer word Loom
     adds to it that holds a value of a field class hidden from the caller (the code or
     the `data` of a fence marker, the operation or an argument name of the pointer's
-    call, a word of the label above a text shown in place of a nearer one), so a fenced
-    line no longer holds its marker; or when the word of a heading that holds a value
-    does not read `masked` in a line. A line's location and section path alone are read
-    as texts that spell cleaned headings, and the line composed around them by whole
-    words."""
+    call, a word of the label above a text shown in place of a nearer one, a word its
+    location names a copied repository's file by), so a fenced line no longer holds its
+    marker or a line that names the file by its field prints no path; or when the word
+    of a heading that holds a value does not read `masked` in a line. A line's location,
+    past the words that name a copied repository's file, and its section path alone are
+    read as texts that spell cleaned headings, and the line composed around them by
+    whole words."""
     copied_hook_world(monkeypatch)
     plain = await _hook()
     (section,) = plain.anchored[0].sections

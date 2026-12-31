@@ -116,7 +116,7 @@ from server.knowledge.domain.sections import (
     SectionLookup,
 )
 from server.knowledge.domain.sources import json_object
-from server.knowledge.domain.text_owner import Noted, TextOwner, noted, text_owner
+from server.knowledge.domain.text_owner import FIELD_NAMED_PATH, Noted, TextOwner, noted, text_owner
 from server.knowledge.store import document_anchors, documents, pg_documents
 from server.knowledge.store.documents import PageDocument
 from server.memory.domain import prompt_fence, provenance
@@ -755,7 +755,11 @@ def _named(masking: field_masking.PageMasking | None, key: Key, location: str) -
     text that spells cleaned headings under the item stored at `key`. The line itself is
     read by whole words, as the words Loom adds to it and the markers of a fence spell
     no heading."""
-    return location if masking is None else masking.text(key, location, cleaned=True)
+    if masking is None:
+        return location
+    # Loom's words for a copied repository's file spell no heading; `Noted.line` reads them.
+    words = FIELD_NAMED_PATH if location.startswith(FIELD_NAMED_PATH) else ""
+    return words + masking.text(key, location[len(words) :], cleaned=True)
 
 
 def _masked_lines(
