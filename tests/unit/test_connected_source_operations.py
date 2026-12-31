@@ -9,6 +9,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import datetime
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -18,7 +19,7 @@ from server.auth import delegation, machines
 from server.auth.context import current_auth
 from server.clients import gdrive
 from server.clients._checked_access import CheckedAccess
-from server.core import request_work
+from server.core import instances, request_work
 from server.core.errors import (
     AuthInsufficientError,
     BadConfigError,
@@ -36,7 +37,13 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceUpdateInput,
 )
 from server.knowledge.app import connected_accounts as accounts
-from server.knowledge.app import connected_sources, source_access, source_titles, sources
+from server.knowledge.app import (
+    connected_sources,
+    extractors,
+    source_access,
+    source_titles,
+    sources,
+)
 from server.knowledge.domain.connected_accounts import CREDENTIAL_PURPOSE
 from server.knowledge.domain.sources import (
     DISABLED_ACTION,
@@ -46,6 +53,7 @@ from server.knowledge.domain.sources import (
 from server.knowledge.store import mirrors, source_push, source_retirements
 from server.knowledge.store import sources as source_store
 from server.operations.base import Role, grant_rank
+from server.settings import settings
 from tests.unit.principals import acting_as
 from tests.unit.test_connected_source_authority import (
     _ACCESS,
@@ -480,8 +488,7 @@ async def _admin_add(world: Any, monkeypatch: pytest.MonkeyPatch, **fields: Any)
         kind="gdrive",
         credential_mode="connected",
         items=[{"type": "file", "id": _FILE}],
-        include=["pdf"],
-        **fields,
+        **{"include": ["pdf"], **fields},
     )
     with request_work.bind(bag), acting_as(_auth(roles=(Role.ADMIN,))):
         return await sources.handle_knowledge_source_add(add)
@@ -529,6 +536,137 @@ async def test_a_connected_add_refreshes_the_catalogue_index_of_its_namespace(
     await _admin_add(world, monkeypatch, dry_run=dry_run)
     assert started == ([] if dry_run else state.source_writes)
     assert len(state.source_writes) == (0 if dry_run else 1)
+
+
+def _transcriber(monkeypatch: pytest.MonkeyPatch, backend: str | None) -> None:
+    """Every replica transcribes a source's media, through a route of `backend` for each
+    format (None: no route takes any), with no price set."""
+
+    async def fleet_state(_migration: int) -> bool:
+        return True
+
+    async def media_route(_fmt: str, _media_type: str = "") -> Any:
+        return None if backend is None else SimpleNamespace(backend=backend, max_media_seconds=60)
+
+    monkeypatch.setattr(instances, "fleet_state_cached", fleet_state)
+    monkeypatch.setattr(extractors, "media_route", media_route)
+    monkeypatch.setattr(settings, "knowledge_stt_price_per_minute_usd", None)
+    monkeypatch.setattr(settings, "knowledge_stt_daily_audio_seconds", 3600)
+
+
+def _audio_file(state: _World) -> None:
+    state.native_answer = httpx.Response(
+        200,
+        json={
+            "id": _FILE,
+            "name": _TITLE,
+            "mimeType": "audio/mpeg",
+            "trashed": False,
+            "modifiedTime": "2020-01-01T00:00:00Z",
+        },
+    )
+
+
+def _assert_route_alone(transcription: Any, route: str | None) -> None:
+    """`transcription` names `route` and counts nothing, or is None when `route` is."""
+    if route is None:
+        assert transcription is None
+        return
+    assert transcription is not None and transcription.route == route
+    assert (transcription.files_counted, transcription.backfill_hours) == (0, 0.0)
+    assert transcription.audio_hours_per_window is None
+    assert (transcription.daily_quota_hours, transcription.fits) == (1.0, True)
+
+
+# Each case's include, transcriber route backend and the route the answer names (None: no
+# transcription).
+_MEDIA_CASES = pytest.mark.parametrize(
+    ("include", "backend", "route"),
+    [
+        (["audio"], None, "none"),
+        (["audio", "pdf"], "openai_compatible", "unpriced"),
+        (["audio"], "local", None),
+        (["pdf"], None, None),
+    ],
+    ids=["no-transcriber", "unpriced", "transcribed", "no-media"],
+)
+
+
+@_MEDIA_CASES
+async def test_a_connected_dry_run_flags_media_this_deployment_does_not_transcribe(
+    world,
+    monkeypatch: pytest.MonkeyPatch,
+    include: list[str],
+    backend: str | None,
+    route: str | None,
+) -> None:
+    """Fails when a connected Drive source naming audio or video is not told a route that
+    leaves it untranscribed, when its answer counts or lists more of the owner's
+    account than the probe read, or when a source naming no media is answered one."""
+    state, _ = world
+    _transcriber(monkeypatch, backend)
+    if "audio" in include:
+        _audio_file(state)
+    added = await _admin_add(world, monkeypatch, include=include, dry_run=True)
+    assert added.dry_run and state.source_writes == []
+    _assert_route_alone(added.transcription, route)
+    assert added.transcription_unread is False
+    assert _TITLE not in added.model_dump_json()
+    assert {r.url.path for r in state.native_requests} == {"/drive/v3/files/" + _FILE}
+
+
+async def test_a_connected_add_that_stores_answers_no_transcription(
+    world, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state, _ = world
+    _transcriber(monkeypatch, None)
+    _audio_file(state)
+    added = await _admin_add(world, monkeypatch, include=["audio"])
+    assert len(state.source_writes) == 1
+    assert (added.transcription, added.transcription_unread) == (None, False)
+
+
+@_MEDIA_CASES
+async def test_the_owners_check_flags_media_this_deployment_does_not_transcribe(
+    world,
+    monkeypatch: pytest.MonkeyPatch,
+    include: list[str],
+    backend: str | None,
+    route: str | None,
+) -> None:
+    """Fails when the owner's check of a connected Drive source naming audio or video is
+    not told a route that leaves it untranscribed, or counts what their account
+    lists."""
+    state, bag = world
+    assert state.source is not None
+    state.source = replace(state.source, config={"include": include})
+    _transcriber(monkeypatch, backend)
+    if "audio" in include:
+        _audio_file(state)
+    with request_work.bind(bag), acting_as(_auth()):
+        result = await sources.handle_knowledge_source_check(KnowledgeSourceCheckInput(**_SCOPE))
+        _private_answer(result, bag)
+    assert result.reachable and result.summary == "the connected source was reached"
+    assert (result.documents, result.sample) == (0, [])
+    _assert_route_alone(result.transcription, route)
+    assert result.transcription_unread is False
+    assert len(state.native_requests) == 1
+
+
+async def test_an_admin_check_of_a_connected_source_says_nothing_of_its_media(
+    world, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an administrator's check, which proves the connection's standing alone,
+    answers anything of the owner's selection."""
+    state, bag = world
+    assert state.source is not None
+    state.source = replace(state.source, config={"include": ["audio"]})
+    _transcriber(monkeypatch, None)
+    with request_work.bind(bag), acting_as(_operator()):
+        result = await sources.handle_knowledge_source_check(KnowledgeSourceCheckInput(**_SCOPE))
+    assert result.reachable and result.summary == "the connected credential was accepted"
+    assert (result.transcription, result.transcription_unread) == (None, False)
+    assert state.native_requests == []
 
 
 async def test_namespace_admin_cannot_choose_new_items_for_another_owners_account(world) -> None:
@@ -758,6 +896,7 @@ _CHECKED = {
     "acknowledgement": None,
     "public_grant": False,
     "acknowledgement_due_at": None,
+    "acknowledgement_needed": None,
     # Only a source assigned to a worker declares its upstream's rights.
     "upstream_rights": None,
     "upstream_rights_at": None,

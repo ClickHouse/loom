@@ -382,6 +382,11 @@ async def _language_pass_edges(
         edges.extend(await _lane_site_edges(repo, org, ns, pf))
     if pf.lang == "java":
         edges = await _java_edges(repo, org, ns, pf, edges, names.calls)
+    if pf.lang == "rust" and pf.includes and names.calls:
+        try:
+            edges = await _rust_edges(repo, org, ns, pf, edges, names.calls)
+        except Exception as exc:  # noqa: BLE001 — optional sibling reads must preserve parser edges
+            logger.warning("code ingest: Rust module calls failed for %s: %s", pf.path, exc)
     if pf.lang == "go" and edges:
         from server.code.domain.extract.lang_go import go_type_uses
 
@@ -389,6 +394,64 @@ async def _language_pass_edges(
     if pf.lang in _LANE_INCLUDE_LANGS and pf.symbols:
         edges.extend(await _simple_lane_edges(repo, org, ns, pf))
     return edges
+
+
+async def _rust_edges(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    pf: ParsedFile,
+    edges: list[Edge],
+    table: dict[str, list[tuple[str, str, str]]],
+) -> list[Edge]:
+    from server.code.domain.extract import rust_calls
+
+    sites = await off_loop(rust_calls.sites, pf, edges, table)
+    if not sites:
+        return edges
+    root = rust_calls.ROOT
+    live = await _live_paths(repo, org, ns, pf)
+    if not live or root not in live:
+        return edges
+    # Check both module layouts at the pinned revision. The path cache can
+    # predate a competing module or an additional binary crate.
+    required = {root, pf.path, *sites}
+    peers = {p[:-3] + "/mod.rs" for p in required if p != root}
+    if pf.path != root:
+        peers.add("src/main.rs")
+    present = await _git_blob_paths(required | peers)
+    if pf.path != root and root not in pf.includes and {pf.path, root} <= present:
+        # The next root or layout edit must also revisit a caller that lost its proof.
+        edges.append(rust_calls.root_dependency(pf.path))
+    if present != required:
+        return edges
+    cap = min(64 * 1024, settings.code_ingest_max_file_bytes or 64 * 1024)
+    source = pf.source
+    if pf.path != root:
+        library = await _git_text(org, ns, root, cap)
+        if not library or "\ufffd" in library:
+            return edges
+        source = library.encode()
+    if not (required - {root}).issubset(await off_loop(rust_calls.modules, pf, source)):
+        return edges
+    checked = {}
+    keys: set[tuple[str, str]] = set()
+    for path, calls in sites.items():
+        text = await _git_text(org, ns, path, cap)
+        if not text or "\ufffd" in text:
+            continue
+        definitions = await off_loop(rust_calls.definitions, path, text.encode())
+        for i, name, arity in calls:
+            target = definitions.get((name, arity))
+            edge = edges[i]
+            if not target or target[0] != edge.to_symbol_id:
+                continue
+            keys.add((edge.to_qualified_name, target[0]))
+            checked[i] = (path, target[1], target[2])
+    if not keys:
+        return edges
+    rows = await repo.symbols_by_keys(org, ns, sorted(keys))
+    return rust_calls.promote(edges, checked, rows)
 
 
 def _angular_relevant(pf: ParsedFile) -> bool:

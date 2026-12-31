@@ -904,23 +904,26 @@ async def member_count(
 
 
 async def reader_counts(
-    org: str, namespaces: list[str], *, ch: _CHClient | None = None
+    org: str, namespaces: list[str], *, public: bool, ch: _CHClient | None = None
 ) -> dict[str, int]:
     """For each of `namespaces` that holds one, its live, active grants whose subject is not
-    a service account or an operator: a person, everyone, a group or an agent. A namespace
-    with none has no entry. The sum over a lineage is zero exactly when `member_count`
-    answers (0, 0). One statement for the names one parameter carries (`ch_params`), and
-    one more for each further such list."""
+    a service account or an operator: a person, everyone, a group or an agent, and the
+    public when `public` holds, which the caller sets from the org's public grants switch.
+    A namespace with none has no entry. With `public`, the sum over a lineage is zero
+    exactly when `member_count` answers (0, 0). One statement for the names one parameter
+    carries (`ch_params`), and one more for each further such list."""
     if pg.enabled():
         found = await pg.fetch_rows(
             "SELECT namespace, count(*) AS readers FROM loom.namespace_grants"
             f" WHERE org = $1 AND namespace = ANY($2::text[]) AND {LIVE_GRANT}"
             " AND NOT starts_with(lower(subject), $3) AND NOT starts_with(lower(subject), $4)"
-            " GROUP BY namespace",
+            " AND ($5::boolean OR lower(subject) <> $6) GROUP BY namespace",
             org,
             namespaces,
             SERVICE_ACCOUNT,
             PLATFORM,
+            public,
+            PUBLIC,
         )
         return {str(r["namespace"]): int(r["readers"]) for r in found}
     client = ch or _default_client()
@@ -930,8 +933,17 @@ async def reader_counts(
             "SELECT namespace, count() AS readers FROM loom.namespace_grants FINAL "
             "WHERE org = {org:String} AND namespace IN {names:Array(String)} "
             f"AND {LIVE_GRANT} AND NOT startsWith(lowerUTF8(subject), {{sa:String}}) "
-            "AND NOT startsWith(lowerUTF8(subject), {platform:String}) GROUP BY namespace",
-            params={"org": org, "names": names, "sa": SERVICE_ACCOUNT, "platform": PLATFORM},
+            "AND NOT startsWith(lowerUTF8(subject), {platform:String}) "
+            "AND ({public:Bool} OR lowerUTF8(subject) != {pub:String}) "
+            "GROUP BY namespace",
+            params={
+                "org": org,
+                "names": names,
+                "sa": SERVICE_ACCOUNT,
+                "platform": PLATFORM,
+                "public": public,
+                "pub": PUBLIC,
+            },
         )
         counts.update((str(r["namespace"]), int(r["readers"])) for r in rows)
     return counts
@@ -991,6 +1003,42 @@ async def granted_spelling(org: str, subject: str, *, ch: _CHClient | None = Non
             params={"org": org, "sub": subject},
         )
     return None if row is None else str(row["subject"])
+
+
+# `grant_spellings_in_org` on the grants' head: per spelling, one probe of the subject index.
+_PG_GRANT_SPELLINGS = (
+    f"SELECT DISTINCT subject FROM {pg_grants.person_grants('subject', 'revoked_at IS NULL')}"
+    " AS g ORDER BY subject"
+)
+
+
+async def grant_spellings_in_org(
+    org: str, subjects: Sequence[str], *, ch: _CHClient | None = None
+) -> list[str]:
+    """Each subject, as stored, of an unrevoked grant on any namespace of `org` that matches
+    one of `subjects` in any case, ASCII letters folded as the grant reads fold them, in
+    order: what a revocation of a person's grants rewrites (`live_rows_of` matches one
+    exactly). Read past a grant another replica just wrote."""
+    from server.core.ascii_case import ascii_lower
+    from server.core.ch import own_write_reads
+
+    wanted = sorted({ascii_lower(s) for s in subjects})
+    if not wanted:
+        return []
+    if pg.enabled():
+        rows = await pg.fetch_rows(_PG_GRANT_SPELLINGS, org, wanted)
+    else:
+        with own_write_reads(), decision_reads():
+            rows = await (ch or _default_client()).query_all(
+                """
+                SELECT DISTINCT subject FROM loom.namespace_grants FINAL
+                WHERE org = {org:String} AND lower(subject) IN {subs:Array(String)}
+                  AND revoked_at IS NULL
+                ORDER BY subject
+                """,
+                params={"org": org, "subs": wanted},
+            )
+    return [str(r["subject"]) for r in rows]
 
 
 async def live_rows_of(

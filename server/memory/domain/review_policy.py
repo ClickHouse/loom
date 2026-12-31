@@ -17,6 +17,7 @@ from server.core.errors import AuthInsufficientError, OverloadedError
 from server.core.naming import is_shadow
 from server.core.principals import HUMAN_PREFIX
 from server.memory.domain.proposal_review import (
+    is_automatic,
     other_name,
     permitted,
     row_field,
@@ -69,25 +70,23 @@ REVIEW_REQUIRED = (
     "change shared memory here. Prepare a correction for an admin to accept, or have a "
     "person make the change."
 )
-# The refusal of a write derived from other namespaces that would be held for review: it
-# is stored apart from the namespace, where none of its reviewers may read it.
+# Proposals stay in the target namespace. A write restricted by its sources
+# would be stored separately, out of reach of the review queue.
 HELD_APART = (
-    "This write is derived from namespaces the reviewers of this namespace may not read, so "
-    "it cannot be held as a proposal for them: send it without proposed, into a namespace "
-    "whose review rule does not hold it."
+    "Loom cannot save this proposal because reviewers may lack access to its sources. "
+    "Keep the draft private with all source references. Ask a namespace admin to check "
+    "source access before proposing it again."
 )
-# The refusal of a capture held for its writer's review (`proposed`) that per-item reads
-# attribute: each of its facts would be stored apart, which nothing held for review is.
+# These facts would be stored apart from the queue even for personal review.
 CAPTURE_HELD_APART = (
-    "This capture draws on restricted items read for it, so none of its facts can be held "
-    "for review: send it without proposed, and each fact is stored as per_item_outcome asks."
+    "Loom cannot hold this capture for your review because it uses restricted sources. "
+    "Keep the capture private with all source references. Check source access before "
+    "trying again."
 )
-# The refusal of a capture into the namespace-wide scope that per-item reads attribute,
-# where the namespace's review rule would hold each fact it stores apart.
 CAPTURE_UNDER_RULE = (
-    "This capture draws on restricted items read for it, so none of its facts can be held "
-    "for this namespace's review: send it under a user or a session, or into a namespace "
-    "whose review rule does not hold it."
+    "This namespace requires review, but reviewers may lack access to this capture's "
+    "sources. Keep the capture private with all source references. Ask a namespace admin "
+    "to check source access before trying again."
 )
 # The refusal of a guide save by a writer who is not a person.
 GUIDE_ADMIN_REQUIRED = "Only an admin signed in directly can edit or restore this guide."
@@ -291,7 +290,7 @@ def enforce_policy(
         scope = rule_scope(row)
         if scope not in rules:
             raise OverloadedError(RULE_UNREAD, retry_after_s=1)
-        if is_person(writer) and rules[scope] != WRITER_PROPOSALS:
+        if not is_automatic() and is_person(writer) and rules[scope] != WRITER_PROPOSALS:
             continue
         if not rule_on(rules[scope]):
             continue
@@ -299,7 +298,7 @@ def enforce_policy(
         target = heads.get(other_name(row_identity(row))) if compared(row, rules) else None
         if any(is_served(h) and served_sha256(h) == served_sha256(row) for h in (head, target)):
             continue
-        if permitted(head, row):
+        if not is_automatic() and permitted(head, row):
             continue
         message = MEMBER_REQUIRED if rules[scope] == WRITER_PROPOSALS else REVIEW_REQUIRED
         raise AuthInsufficientError(message, reason="review_required")
@@ -408,6 +407,12 @@ ROUTES: tuple[Route, ...] = (
         "the shared scope with 403 review_required",
     ),
     Route(
+        COMMIT_CHECK,
+        ("run.grade",),
+        "records the grade. A team promotion rule may publish a matching copy only "
+        "when neither review rule holds it at commit.",
+    ),
+    Route(
         OP_REFUSAL,
         ("learnings.review", "memory.promote"),
         "adds a row to the shared tier, or promotes a candidate: refused before the first "
@@ -459,7 +464,6 @@ ROUTES: tuple[Route, ...] = (
             "memory.unpin",
             "memory.verify",
             "observe.crystallize",
-            "run.grade",
             "run.retract_credit",
             "stewardship.review",
         ),
@@ -471,6 +475,12 @@ ROUTES: tuple[Route, ...] = (
         ADDS_NOTHING,
         ("memory.delete_version",),
         "tombstones the head version it names and serves no earlier version in its place: allowed",
+    ),
+    Route(
+        ADDS_NOTHING,
+        ("decision.purge_orphaned",),
+        "marks per-item decisions no one can read, which the decision cascade then deletes: "
+        "allowed",
     ),
     Route(
         ADDS_NOTHING,
@@ -527,6 +537,7 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
         (
             "admin.users",
             "assistant.feedback.list",
+            "audit.mirror_purges",
             "compliance.export",
             "content.screen_terms.list",
             "credentials.list",
@@ -568,6 +579,7 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "ops.projection_failures.list",
             "org.domain.add",
             "org.domain.list",
+            "org.embedding_endpoint",
             "org.export_ontology",
             "org.get",
             "org.identity_source",
@@ -575,8 +587,10 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "org.list",
             "org.list_ontology",
             "org.model_calls",
+            "org.owner.get",
             "org.plan_ontology",
             "org.platform_grants",
+            "org.public_grants",
             "org.retention",
             "org.sso.get",
             "usage.month",
@@ -797,12 +811,15 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "org.domain.verify",
             "org.issuers.delete",
             "org.issuers.set",
+            "org.owner.set",
             "org.register_ontology",
             "org.scim.issue",
             "org.scim.revoke",
+            "org.set_embedding_endpoint",
             "org.set_identity_source",
             "org.set_inherited_ontology",
             "org.set_model_calls",
+            "org.set_public_grants",
             "org.set_retention",
             "org.sso.delete",
             "org.sso.set",
@@ -810,6 +827,7 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "person.alias_add",
             "person.alias_confirm",
             "person.alias_remove",
+            "person.remove",
             "policy.delete",
             "policy.set",
             "procedure.record_run",

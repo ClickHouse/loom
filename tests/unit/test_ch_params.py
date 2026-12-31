@@ -6,6 +6,7 @@ holds."""
 
 from __future__ import annotations
 
+import re
 import uuid
 from collections.abc import Callable
 from typing import Any
@@ -26,6 +27,7 @@ from server.core.ch_params import (
     none_of,
     one_of,
     one_of_by_statement,
+    one_of_unfolded,
     text,
     text_tuple,
     url_width,
@@ -269,6 +271,54 @@ def test_the_set_form_tests_each_element_against_one_in_list_per_parameter() -> 
     assert params == has_one_of("names", _LONG, "hidden")[1]
 
 
+def test_the_unfolded_form_tests_one_list_over_the_parameters_of_the_positive_form() -> None:
+    """Fails when the unfolded form binds a list in another text than one `has` over its
+    parameter, or cuts a longer list differently from `one_of`, so a statement that names
+    both binds two lists."""
+    assert one_of_unfolded("c", [7], "p", of="UInt64") == ("has({p:Array(UInt64)}, c)", {"p": [7]})
+    assert one_of_unfolded("c", [], "p")[1] == {"p": []}
+    sql, params = one_of_unfolded("c", _LONG, "hidden")
+    assert sql == "has(arrayConcat({hidden:Array(String)}, {hidden_1:Array(String)}), c)"
+    assert params == one_of("x", _LONG, "hidden")[1]
+
+
+@_binary
+def test_the_unfolded_form_holds_for_each_listed_value_and_an_empty_list_stays_planned() -> None:
+    """On the `clickhouse` binary the unfolded form holds for a value of each parameter and
+    for no other, and over an empty list it holds for none and stays in the plan as a
+    filter on its column, with no subquery. Fails when the form is bound inline: ClickHouse
+    folds `IN` over an empty list parameter to false, and a statement that leaves out what
+    the list names then reads none of that column, so the columns it reads tell whether
+    the list was empty. Fails too when the list is read through a subquery, since the
+    query condition cache keeps no filter that holds one."""
+    term, params = one_of_unfolded("name", _LONG, "p")
+    probes = [_LONG[0], _LONG[-1], "absent"]
+    rows = clickhouse_local.run(
+        [],
+        f"SELECT name, {term} AS listed FROM (SELECT arrayJoin({{probes:Array(String)}}) AS name)",
+        {**params, "probes": probes},
+    )
+    assert {r["name"]: bool(r["listed"]) for r in rows} == {
+        _LONG[0]: True,
+        _LONG[-1]: True,
+        "absent": False,
+    }
+    empty, none = one_of_unfolded("n", list[int](), "p", of="UInt64")
+    plan = [
+        r["explain"]
+        for r in clickhouse_local.run(
+            [
+                "CREATE TABLE loom.t (n UInt64, v UInt64) ENGINE = MergeTree ORDER BY v",
+                "INSERT INTO loom.t VALUES (1, 1), (2, 2)",
+            ],
+            f"EXPLAIN actions = 1 SELECT min(v) FROM loom.t WHERE NOT (v = 1 AND {empty})",
+            none,
+        )
+    ]
+    assert any("Filter column" in line and re.search(r"\bn\)", line) for line in plan), plan
+    assert not any("subquery" in line for line in plan), plan
+
+
 def test_pairs_are_bound_as_tuples_in_parameters_that_each_fit() -> None:
     """Fails when a pair list is measured as strings, or bound under a string type."""
     pairs = [("org-" + "o" * 5, name) for name in _LONG]
@@ -281,6 +331,39 @@ def test_pairs_are_bound_as_tuples_in_parameters_that_each_fit() -> None:
         "(org, namespace) NOT IN {ns_hidden:Array(Tuple(String, String))}",
         {"ns_hidden": pairs[:2]},
     )
+
+
+# 2,200 rows of a 64-character name and a number: three parameters.
+_ROWS = [(f"{i:04d}".ljust(64, "m"), i) for i in range(2200)]
+_PICKS = "SELECT tupleElement(p, 1) AS name, tupleElement(p, 2) AS n FROM (SELECT arrayJoin("
+
+
+def test_rows_past_one_field_are_one_table_over_every_parameter() -> None:
+    """Fails when the rows are cut into fields that do not fit, drop, repeat or reorder a
+    row, or read as a SELECT for each field: the server holds the bytes of a statement's
+    parameters for each of its subqueries."""
+    params: dict[str, Any] = {}
+    sql = ch_params.bound_rows(params, "r", ("name", "n"), ("String", "UInt32"), _ROWS)
+    assert list(params) == ["r0", "r1", "r2"] and all(map(fits, params.values()))
+    assert [row for part in params.values() for row in part] == _ROWS
+    bound = ", ".join(f"{{r{n}:Array(Tuple(String, UInt32))}}" for n in range(3))
+    assert sql == f"{_PICKS}arrayConcat({bound})) AS p)"
+
+
+def test_rows_one_field_carries_bind_it_alone_and_no_rows_one_empty_field() -> None:
+    for rows in (_ROWS[:2], []):
+        params: dict[str, Any] = {}
+        sql = ch_params.bound_rows(params, "r", ("name", "n"), ("String", "UInt32"), rows)
+        assert params == {"r0": rows}
+        assert sql == f"{_PICKS}{{r0:Array(Tuple(String, UInt32))}}) AS p)"
+
+
+@_binary
+def test_the_table_of_rows_past_one_field_reads_every_row_once() -> None:
+    params: dict[str, Any] = {}
+    table = ch_params.bound_rows(params, "r", ("name", "n"), ("String", "UInt32"), _ROWS)
+    rows = clickhouse_local.run([], f"SELECT name, n FROM ({table}) ORDER BY n", params)
+    assert [(r["name"], r["n"]) for r in rows] == _ROWS
 
 
 @pytest.mark.parametrize(

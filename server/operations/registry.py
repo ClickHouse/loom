@@ -27,6 +27,7 @@ from server.identity.api import ops_collections as collections
 from server.identity.api import ops_credentials as credentials
 from server.identity.api import ops_delegation as delegation
 from server.identity.api import ops_deployment as deployment
+from server.identity.api import ops_embedding_endpoint as embedding_endpoint
 from server.identity.api import ops_grants as grants
 from server.identity.api import ops_instance as instance
 from server.identity.api import ops_members_in as members_in
@@ -39,11 +40,14 @@ from server.identity.api import ops_org_domains as org_domains
 from server.identity.api import ops_org_identity as org_identity
 from server.identity.api import ops_org_issuers as org_issuers
 from server.identity.api import ops_org_ontology as org_ontology
+from server.identity.api import ops_org_owner as org_owner
 from server.identity.api import ops_org_retention as org_retention
 from server.identity.api import ops_org_scim as org_scim
 from server.identity.api import ops_org_sso as org_sso
+from server.identity.api import ops_person as person
 from server.identity.api import ops_platform_grants as platform_grants
 from server.identity.api import ops_policy as policy
+from server.identity.api import ops_public_grants as public_grants
 from server.identity.api import ops_skills as skills
 from server.insights.api import ops_agents as agents
 from server.insights.api import ops_analysis as analysis
@@ -193,6 +197,8 @@ _OPERATION_MODULES = (
     org_admin,
     org_admins,
     model_calls,
+    embedding_endpoint,
+    public_grants,
     org_ontology,
     org_retention,
     org_identity,
@@ -200,9 +206,11 @@ _OPERATION_MODULES = (
     org_scim,
     org_sso,
     org_issuers,
+    org_owner,
     org_domains,
     credentials,
     person_aliases,
+    person,
     delegation,
     members_in,
     facts,

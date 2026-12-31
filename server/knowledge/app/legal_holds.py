@@ -49,7 +49,7 @@ from server.core.errors import (
 from server.core.field_classes import MASKED
 from server.core.label_scope import LabelScope
 from server.core.listed_names import quoted_name
-from server.core.naming import is_mirror_name
+from server.core.naming import is_mirror_name, target_of
 from server.erasure.domain.scopes import HOLD_WAITS_MIGRATION
 from server.knowledge.api.models_legal_holds import (
     HeldDocument,
@@ -185,6 +185,18 @@ async def _active_holds(org: str, namespace: str) -> list[Hold]:
     except Exception as e:  # an unread hold state means every document is held
         raise HoldsUnreadable(type(e).__name__) from e
     return _holds_of(rows)
+
+
+# not a setting: an org.delete answer's bound on the holds it names
+ORG_HOLDS_LISTED = 1000
+
+
+async def active_in_org(org: str) -> list[tuple[str, str]]:
+    """The org's active holds, as (namespace, hold id), by namespace and number, at most
+    ORG_HOLDS_LISTED: what org.delete names, since an org's deletion takes them with it."""
+    with sequential_reads():
+        rows = await store.active_in_org(org, ORG_HOLDS_LISTED)
+    return [(str(r["namespace"]), hold_label(int(r["hold_no"]))) for r in rows]
 
 
 def _holds_of(rows: Sequence[Mapping[str, Any]]) -> list[Hold]:
@@ -920,13 +932,14 @@ async def _refuse_table_ttl(org: str, namespace: str) -> None:
 
 
 async def _refuse_key_step(org: str, namespace: str) -> None:
-    """Under the Postgres authority, refuse a placement while an erasure of a content
-    namespace the hold would keep is between its hold read and its key deletion
-    (`content_directory.begin_key_step`): it reads the holds under this directory row."""
+    """Under the Postgres authority, refuse a placement, or an update that adds targets,
+    while an erasure of a content namespace the hold would keep is between its hold read
+    and its key deletion (`content_directory.begin_key_step`): it reads the holds under this
+    directory row."""
     if pg.enabled() and await pg_legal_holds.in_key_step(org, namespace):
         raise ErasureRunningError(
-            "an erasure of this namespace is running: place the hold once it finishes "
-            "(erasure.status)"
+            "an erasure of this namespace is running: place the hold or add its targets once "
+            "it finishes (erasure.status)"
         )
 
 
@@ -1518,7 +1531,14 @@ async def handle_knowledge_legal_hold_update(
                 updated_at=naive_utc_now_ms(),
                 version=_version(hold),
             )
-            await store.write(hold_row(hold))
+            if add and pg.enabled():
+                # Added targets keep content documents as a placement's do: written under
+                # its claim, refused while a content erasure reads the holds.
+                async with _directory_row(org, ns):
+                    await _refuse_key_step(org, ns)
+                    await store.write(hold_row(hold))
+            else:
+                await store.write(hold_row(hold))
     if not changed:
         # A hold write whose record write failed fails the call, and the next pass of the
         # release leg records the stored row. The repeat of an update that changes nothing
@@ -1656,10 +1676,10 @@ async def _org_wide_scope(org: str) -> _ListScope:
     namespaces it holds no grant for, the repositories an org admin's reach does not cover
     and the collections it may not read."""
     auth = auth_context.current_auth()
-    if auth is not None and not authz.org_wide_admin(auth, org):
+    if auth is not None and not authz.org_reach(auth, org):
         raise AuthInsufficientError(
             "Listing legal holds across namespaces needs an org admin of org "
-            f"{quoted_name(org)} signed in itself, or a platform admin"
+            f"{quoted_name(org)} signed in itself"
         )
     scope = await auth_context.every_namespace_scope(org)
     if not scope.accessible:
@@ -1915,15 +1935,17 @@ def release_audit_subject(input: KnowledgeLegalHoldReleaseInput, response: Any) 
 
 
 async def admin_held_sets(org: str, namespaces: Iterable[str]) -> dict[str, HeldSet]:
-    """The held set of each namespace of `namespaces` the caller administers, from one
-    read of their active holds; none for a request narrowed to an audience, whoever the
-    caller and the audience are, as the hold ops answer no such request
-    (`NARROW_REFUSED_PREFIXES`). A namespace whose holds could not be read (all of them
-    when the read fails) is left out, logged and noted in `degraded`: a read never fails
-    on holds."""
+    """The held set of each namespace of `namespaces` whose target the caller administers,
+    keyed by the name asked, from one read of their targets' active holds: a target's
+    holds cover its documents under its derived shadow too, as a delete judges them. None
+    for a request narrowed to an audience, whoever the caller and the audience are, as the
+    hold ops answer no such request (`NARROW_REFUSED_PREFIXES`). A namespace whose holds
+    could not be read (all of them when the read fails) is left out, logged and noted in
+    `degraded`: a read never fails on holds."""
     if reach.narrowed():
         return {}
-    names = list(dict.fromkeys(namespaces))
+    asked = list(dict.fromkeys(namespaces))
+    names = list(dict.fromkeys(target_of(ns) for ns in asked))
     admin = await asyncio.gather(*(authz.row_reach(org, ns, Role.ADMIN) for ns in names))
     mine = [n for n, ok in zip(names, admin, strict=True) if ok]
     if not mine:
@@ -1943,7 +1965,7 @@ async def admin_held_sets(org: str, namespaces: Iterable[str]) -> dict[str, Held
             out[ns] = held_set_of(_holds_of(ns_rows))
         except HoldsUnreadable as e:
             _hold_fields_unread(ns, e)
-    return out
+    return {ns: out[target_of(ns)] for ns in asked if target_of(ns) in out}
 
 
 def _hold_fields_unread(namespaces: str, why: object) -> None:
@@ -1966,9 +1988,9 @@ async def fill_document_rows(
     org: str, rows: Sequence[Any], *, namespace: str | None = None
 ) -> None:
     """Set `on_hold` and `hold_ids` on each row (its `namespace`, or `namespace`, its
-    `source_uri` and `tags`) of a namespace the caller administers, on a request not
-    narrowed to an audience (`admin_held_sets`): at most one admin check and one held set
-    per namespace of the page."""
+    `source_uri` and `tags`) of a namespace whose target the caller administers, on a
+    request not narrowed to an audience (`admin_held_sets`): at most one admin check and
+    one held set per target of the page."""
     if not rows:
         return
     held = await admin_held_sets(org, [namespace or r.namespace for r in rows])

@@ -24,6 +24,7 @@ import pytest
 from pydantic import ValidationError as InputError
 
 from server.core import ch
+from server.core.diagnostics import codes_only
 from server.core.errors import (
     AuthInsufficientError,
     BackendUnavailableError,
@@ -47,6 +48,7 @@ from server.knowledge.store import documents
 from server.knowledge.store.documents import RevisionHead
 from server.memory.app import decision_sample
 from server.memory.app.decision_sample import Review
+from server.memory.domain.decision_scope import decision_key, item_key
 from server.memory.domain.review_state import ReviewOutcome, ReviewRecord
 from server.memory.store.decision_reviews import RecordsRead
 
@@ -409,6 +411,9 @@ class World:
     hidden: dict[tuple[str, str], str] = field(default_factory=dict)  # address -> hidden_json
     withheld: set[tuple[str, str]] = field(default_factory=set)  # copies the reads withhold
     reviews: dict[tuple[str, str], ReviewOutcome] = field(default_factory=dict)
+    # Each review read: its refs and whether it ran as private work.
+    reviews_read: list[tuple[list[tuple[str, str]], bool]] = field(default_factory=list)
+    mirror: str = "policies-mirror"  # the namespace's live mirror
     statements: list[str] = field(default_factory=list)
     texts_read: list[tuple[str, str]] = field(default_factory=list)
     maps_read: list[tuple[str, str, int]] = field(default_factory=list)
@@ -580,7 +585,12 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         ]
 
     async def reviews(org: str, refs: Iterable[tuple[str, str]]) -> dict:
+        refs = list(refs)
+        w.reviews_read.append((refs, codes_only()))
         return {ref: Review(w.reviews.get(ref, "pending")) for ref in refs}
+
+    async def item_mirror(org: str, collection: str) -> str:
+        return w.mirror if collection == NS else ""
 
     async def require_fleet() -> None:
         w.statements.append("fleet")
@@ -611,7 +621,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(app, "admitted", admitted)
     monkeypatch.setattr(strata_app, "live_heads", live_heads)
     monkeypatch.setattr(app, "turn_maps_many", turn_maps_many)
-    monkeypatch.setattr(app.decision_sample, "reviews", reviews)
+    monkeypatch.setattr(decision_sample, "reviews", reviews)
+    monkeypatch.setattr(strata_app.decision_mirror, "item_mirror", item_mirror)
     monkeypatch.setattr(app, "require_fleet", require_fleet)
     monkeypatch.setattr(app, "labeller_of", labeller_of)
     monkeypatch.setattr(strata_app.copy_freshness, "kept_at", kept_at)
@@ -1708,7 +1719,7 @@ async def test_a_sampled_decisions_review_reads_from_its_standing_records(
             frozenset(),
         )
 
-    monkeypatch.setattr(decision_sample, "heads_by_ids", heads_by_ids)
+    monkeypatch.setattr(decision_sample, "own_heads_by_ids", heads_by_ids)
     monkeypatch.setattr(decision_sample.decision_reviews, "records_of", records_of)
     refs = [(stored[m], m) for m in ids]
     out = await decision_sample.reviews(ORG, refs)
@@ -1716,3 +1727,85 @@ async def test_a_sampled_decisions_review_reads_from_its_standing_records(
         (stored[m], m): outcome for m, outcome in ids.items()
     }
     assert read == [refs], "one read of the records, whichever namespace stores each"
+
+
+async def test_a_mirrored_precision_item_reads_its_review_from_the_task_namespace(
+    world: World,
+) -> None:
+    mirrored = _item_row("p1", kind="precision", per_item=1)
+    world.add(mirrored)
+
+    claimed = await _call(ANA, "claim", item_kind="precision")
+    assert _states(claimed) == {"p1": "claimed"}
+
+    # Once a review stands on the decision in the task's namespace, list reports reviewed
+    # and a fresh claim skips an unheld mirrored precision item whose review already stands.
+    world.reviews[(NS, mirrored["memory_id"])] = "correct"
+    assert _states(await _call(ANA, "list", item_kind="precision")) == {"p1": "reviewed"}
+
+    mirrored2 = _item_row("p2", kind="precision", per_item=1)
+    world.add(mirrored2)
+    world.reviews[(NS, mirrored2["memory_id"])] = "correct"
+    assert (await _call(BO, "claim", item_kind="precision")).none_left
+
+
+async def test_a_review_the_mirror_stores_is_read_only_once_the_callers_read_admits_it(
+    world: World,
+) -> None:
+    """A per-item decision the mirror stores is reviewed there. Fails when its review is
+    not read in the mirror, so a held item never reads reviewed and a claim takes one a
+    review stands on; when the mirror is read outside private work; or when a claim reads
+    the mirror for an item the caller's read refuses, which would make what the claim
+    reads depend on a decision that caller's list hides."""
+    mirrored = _item_row("p1", kind="precision", per_item=1)
+    world.add(mirrored)
+    at_mirror = ("policies-mirror", mirrored["memory_id"])
+
+    world.unread[BO] = {"p1"}
+    assert (await _call(BO, "claim", item_kind="precision")).none_left
+    assert all(ns != "policies-mirror" for refs, _ in world.reviews_read for ns, _ in refs)
+
+    world.reviews[at_mirror] = "correct"
+    world.reviews_read.clear()
+    assert (await _call(CY, "claim", item_kind="precision")).none_left, "its review stands"
+    assert ([at_mirror], True) in world.reviews_read
+
+    del world.reviews[at_mirror]
+    assert _states(await _call(ANA, "claim", item_kind="precision")) == {"p1": "claimed"}
+    world.reviews[at_mirror] = "wrong"
+    assert _states(await _call(ANA, "list", item_kind="precision")) == {"p1": "reviewed"}
+
+
+# A key a narrowing leaves a decision of the namespace's own items at in the mirror: under
+# a list origin's digest; the namespace key, as an earlier build's move kept it; or the
+# namespace key with a scope's or a list origin's digest and an older build's digest after
+# it, where that build copies a part.
+_MIRROR_KEYS = {
+    "under a list origin": item_key("P", "Q?", "drive/a"),
+    "a plain key": decision_key("P", "Q?"),
+    "after a scope's key": f"{decision_key('P', 'Q?')}~s0123abcd~{'e' * 16}",
+    "after an item's key": f"{item_key('P', 'Q?', 'drive/a')}~{'e' * 16}",
+}
+
+
+@pytest.mark.parametrize("shape", sorted(_MIRROR_KEYS))
+async def test_a_namespace_items_decision_the_mirror_stores_is_reviewed_there(
+    world: World, shape: str
+) -> None:
+    """A narrowing moves or copies a decision into the mirror with its review records, its
+    edges naming the namespace's own documents, so its precision item is one of the
+    namespace's (`per_item` 0), listed while the list of the item it governs from admits
+    the caller (`admitted`), whatever its key. Fails when its review is read in the
+    namespace alone, so a held item never reads reviewed and a claim takes one a review
+    stands on, the key shapes no per-item read derives among them; or when the mirror is
+    read outside private work."""
+    copied = {**_item_row("p1", kind="precision"), "memory_key": _MIRROR_KEYS[shape]}
+    world.add(copied)
+    at_mirror = ("policies-mirror", copied["memory_id"])
+    world.reviews[at_mirror] = "correct"
+    assert (await _call(CY, "claim", item_kind="precision")).none_left, "its review stands"
+    assert ([at_mirror], True) in world.reviews_read
+    del world.reviews[at_mirror]
+    assert _states(await _call(ANA, "claim", item_kind="precision")) == {"p1": "claimed"}
+    world.reviews[at_mirror] = "wrong"
+    assert _states(await _call(ANA, "list", item_kind="precision")) == {"p1": "reviewed"}

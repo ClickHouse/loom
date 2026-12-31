@@ -200,16 +200,21 @@ granted with `cut.reason: cap` and the next offset, and one it grants no page of
 `live.query` fits its calls to the reply budget once every call has answered
 (`server/live/app/query.py`). The builder measures each row as it decodes it, so a
 call's need is a prefix sum over its rows in its format. The reply with no rows is
-measured once, with each call that can store its rows answered as a cut whose handle and
-`next` are at least as long as any it is given, so the cuts never take the budget past
-its end; a call that answers whole leaves that room unused. `fairshare.allocate` shares
-what the measure leaves by water-filling: from the smallest need up, each call takes the
-lower of its need and an equal part of what is left. A call over its share keeps the
-whole rows its share covers, found by bisection on the prefix sums. The filled reply is
-then measured with `units.reply_chars`, which equals MCP's measure and bounds HTTP's,
-with the clamp entry and `degraded` notes the transport adds; what it is over is taken
-from the largest previews, a whole row at a time, at most three times before every
-preview is emptied. A routed call arrives fitted to its own share and is never cut.
+measured first, with each call that can store its rows answered as a cut whose handle
+and `next` are at least as long as any it is given, so the cuts never take the budget
+past its end; a call that answers whole leaves that room unused. It is measured with
+every time it names at its widest (`widest_times`), so the measure is the same for the
+call sent again, and with each of two coverage blocks, its own and the one a reply that
+holds a row writes, keeping the larger measure: the sentence on an empty answer counts
+toward the block's bound, and can cut the legs of the first alone to their names.
+`fairshare.allocate` shares what the measure leaves by water-filling: from the smallest
+need up, each call takes the lower of its need and an equal part of what is left. A call
+over its share keeps the whole rows its share covers, found by bisection on the prefix
+sums. The filled reply is then measured the same way, by `units.reply_chars` with its
+times at their widest, which bounds MCP's measure and HTTP's, with the clamp entry and
+`degraded` notes the transport adds; what it is over is taken from the largest previews,
+a whole row at a time, at most three times before every preview is emptied. A routed
+call arrives fitted to its own share and is never cut.
 
 A cut call's rows go to `loom.live_handles` (`server/live/app/handles.py`), all of them,
 the preview's too, so a handle pages the whole result in order. The rows are split into
@@ -313,13 +318,14 @@ answer `cut_off` first; they are live legs of their own, with their breakers, in
 shares and receipts. A live part names no composite, so a composite never runs another.
 Each part runs under an equal share of the call's reply budget, at least 2,000
 characters, so its op fits its own answer; the router then measures the entry as
-`live.query` measures its reply and leaves out the last part's result first, measuring
-each result once and the entry again only when what it left out should cover what the
-entry is over. An entry still over its share with every result left out is refused
-`reply_budget_too_small`, with the `reply_chars` that serves it sent alone: the reply
-around the entry under the id its answer carries and with the request's `applied`, and
-the entry with every time it names at its widest. A part's handler writes the read
-receipts of its own answer, and only a part whose result the entry keeps passes them on
+`live.query` measures its reply, with every time it names at its widest, so an entry
+leaves out the same results whatever time its parts took, and leaves out the last part's
+result first, measuring each result once and the entry again only when what it left out
+should cover what the entry is over. An entry still over its share with every result left
+out is refused `reply_budget_too_small`, with the `reply_chars` that serves it sent alone:
+the reply around the entry under the id its answer carries and with the request's
+`applied`, and the entry as it was measured. A part's handler writes the read receipts of
+its own answer, and only a part whose result the entry keeps passes them on
 ([read receipts](read-receipts.md#what-gets-a-receipt)). Besides those receipts and the
 audit rows, the call writes nothing, and it stores no handle: a live part runs without
 handles (`query.without_handles`), its rows past its share answered with no `next`, since
@@ -779,8 +785,8 @@ plane imports the readers inside its functions.
   leg starts, `fresh._refusal` answers `not_permitted` to a read other than in the owner's
   own sign-in session or under their personal agent token with `live_accounts`
   (`connected_accounts.reading_subject`): anyone else's, one with no person, and the
-  owner's through any other token with no live session of its own (a minted, service,
-  password sign-in or acting-for token, or an expired one). An owner whose
+  owner's through any other token with no live session of its own (a minted, service or
+  acting-for token, or an expired one). An owner whose
   standing the directory, account, SCIM or revocation evidence no longer holds reads
   `not_permitted` there too. Around the call, `connected_accounts.resolve` and the
   checkout it hands the reader check the session, the owner's standing and the caller's

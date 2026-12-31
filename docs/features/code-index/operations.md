@@ -135,6 +135,34 @@ adoption report ([agent-use.md](agent-use.md#compare-repositories-from-the-termi
 | `code.map`                | you want an orientation map of the repository's modules                                                                                                                                                             |
 | `code.trace`              | you have a stack trace: each frame resolved to its unit                                                                                                                                                             |
 
+For a repository tour, call `code.context_pack` without a task or PR number.
+A whole-repository question such as `where does this project start?` in
+`task` also returns the map. A specific change still gets a task briefing.
+When the root map has no summaries or caller rankings yet, Loom looks for
+TypeScript and JavaScript package entries and conventional start files.
+It follows up to three levels of imports and re-exports and shows selected
+definitions, call paths, numbered source lines and related tests.
+Each arrow links a call line to a definition. A bare line number in
+parentheses stays in the caller's file. A file and line switch to that
+file for the next step. Each path shows up to three static calls.
+With paths from multiple files, the tour leads with up to four of them.
+If the tour exceeds the token budget, Loom puts up to three paths first.
+For large factory functions, the tour also lists selected local bindings
+with their declaration lines. These locations do not imply a call.
+A test can import the module or match a file or symbol name. For example,
+`request-queue.test.ts` can match `RequestQueue`. Neither link proves coverage.
+The map uses the indexed revision. Check local changes before editing.
+
+A coding client bound to a repository with `X-Loom-Code-Scope` can request
+`/mcp?toolset=coding&schema_profile=graph`. This profile lists one tool,
+`loom_op`. Use `{"op":"code.context_pack","arguments":{}}` for a tour.
+The profile changes tool discovery. Each operation keeps its permission checks.
+
+For an unpaged tour without a task or PR, the compact MCP result can include
+`evidence` and `next.action`. An action of `answer` means the tour includes
+call paths, nearby code and test examples and fits the budget. Check the
+revision and look up any details the question needs beyond those examples.
+
 `code.symbol` and `code.grep` start their answer with a `lead` block: what a
 text search cannot answer about the definition they found. It covers one
 definition: the first function, method, class or type definition outside test
@@ -303,9 +331,12 @@ model or retrieving history or memory.
   A `source_unverified` boundary means Loom could not verify the call in
   current source. A parser match can still name the wrong target. Coverage
   is a lower bound.
-- On `no_path` or `limit`, inspect `frontier` and `boundaries`. The latter lists
-  up to eight possible dispatch sites and gaps in the evidence. A literal key
-  can help locate the missing implementation. Neither status proves absence.
+- On `no_path` or `limit`, inspect `frontier` and `boundaries`. The frontier
+  lists up to eight symbols where the walk stopped, including callers whose
+  only calls lead back to visited symbols. Match a boundary's `owner` to a
+  symbol ID. The reply lists up to eight possible dispatch sites and gaps in
+  the evidence. A literal key can help locate the missing implementation.
+  Neither status proves absence.
   The walk stops at six hops, 512 symbol IDs, 2,048 edge rows or 24 source
   spans. `stop` names a bound that cut the read. A deadline returns
   `status: deadline`.
@@ -329,9 +360,10 @@ model or retrieving history or memory.
 `indexed_commit`. Its `source` prefixes each physical line with its one-based
 line number and a tab. Use `code.read` with that commit as `expected_commit`
 for raw text or `omitted_lines`. `include_related_source: false` limits
-numbered source to the starting definition. Compiler overrides of a method
-on the path appear separately as `siblings`. Three or more implementations
-of one method get signatures only outside the path. A flow with no positive
+numbered source to the starting definition. Exact, current compiler overrides
+of a method on the path appear separately as `siblings`. When the walk finds
+at least three distinct source ranges for implementations of one method,
+it returns only signatures for those outside the path. A flow with no positive
 `token_budget` uses 2,000 estimated tokens. If the evidence alone exceeds
 the budget, the error gives the minimum.
 
@@ -782,6 +814,15 @@ no site.
 `bodies: "none"` (spans and signatures only, the cheapest answer), `token_budget`,
 `expand` (one LLM hop to bridge wording to identifiers) and `cursor` for the next page.
 
+For a prose question, `code.search` favors implementation files over tests,
+benchmarks, lockfiles, CI workflows and documentation trees. A question that
+names a file or asks about one of those categories keeps its usual ranking.
+For a repository tour, search can lead with the source entry declared in the
+root `package.json` or a published workspace package. It favors a package whose
+directory matches the repository name. Path filters, exact symbol lookups and
+a reranker's picks keep their order. If search finds no matches, it skips the
+package lookup.
+
 A client that still sees inline source can pass `delivered_ranges` to
 `code.search` through HTTP or the SDK. Send at most 16 ranges. Each has a
 repository-relative `path`, inclusive `start_line` and `end_line` (1-based,
@@ -966,6 +1007,13 @@ The reply takes the first hit per file from the ranked page, up to three
 files in rank order. A plain question about an implementation can change
 which files fit.
 
+In a plain preview, a word that also names a symbol does not give that
+symbol's file an extra boost. Tests beside the implementation can point
+to the behavior you asked about. For example, when lexical and vector
+search both find the same test in `route_test.go`, the suffix alone
+does not lower its rank. Tests in test directories and benchmarks still
+lose rank. Repository tours keep their preference for package entries.
+
 If all three files are tests and you ask where the code does something,
 Loom keeps the highest-ranked test and looks at the next two distinct files
 on the page. A function that both lexical and vector search found in a
@@ -1022,11 +1070,15 @@ always keep the hint on each hit.
 Each `body` shows up to three lines from the start of the hit. A one-based
 file line number and a tab precede the original text. Loom skips lines
 longer than 144 characters. It checks the indexed blob in the local Git
-mirror and starts no clone. The checks share a two-million-byte limit and
-take at most half a second within the search deadline. If source cannot
-be verified or fit, the location remains with `elided: true`. The token
-budget pays for locations first, then one line per file at a time. A
-file's preview stops when the next line exceeds the remaining budget.
+mirror and starts no clone. The checks share a two-million-byte limit
+and have up to 500 ms by default. Raising `LOOM_LATENCY_BUDGET_MULTIPLIER`
+increases that limit to at most one second. If you set a deadline,
+verification leaves 50 ms for the final freshness check.
+
+If source cannot be verified or fit, the location remains with
+`elided: true`. The token budget pays for locations first, then one
+line per file at a time. A file's preview stops when the next line exceeds
+the remaining budget.
 
 Previews omit risk annotations, the history section and the shared reply
 cache. Pass `include_lessons: true` to request related lessons. A preview

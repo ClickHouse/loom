@@ -569,6 +569,7 @@ async def _not_landed(
             None,
             None,
             built_from="",
+            row=writes._RowSent(),
             held=held,  # type: ignore[arg-type]
         )
     return seen

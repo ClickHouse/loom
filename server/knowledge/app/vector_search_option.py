@@ -1229,14 +1229,15 @@ async def _mirror_scope(org: str, namespace: str, *, admin: bool) -> ScopeStatus
     """The documents scope `mirror` of a namespace with a live access mirror: its
     mirrored sources, read by compressed scan with the per-row access check, the one
     method no set changes (`methods.method_from`). It names the scope, never the
-    mirror. An admin's also holds its live chunk rows and the methods it refuses. None
+    mirror. An admin's also holds the methods it refuses. Its live chunk rows are read only
+    with auth off, since they count copies whose access lists may leave the caller out. None
     for a namespace with no mirror, and while its mirror cannot be read."""
     mirror = await _read("access mirror", mirrors.live_mirror(org, namespace))
     if not mirror:
         return None
     state = methods.method_from(None, mirror, "documents", rules.MIRROR_SCOPE)
     rows = None
-    if admin:
+    if admin and current_auth() is None:
         model = get_embedder().model_name
         rows = await _read("mirror rows", repo.live_chunks(org, mirror, model=model))
     return ScopeStatus(

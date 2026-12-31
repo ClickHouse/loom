@@ -10,13 +10,22 @@ stay. A push session's thread from a mailbox the guard does not admit is stored 
 and counted `mailbox_refused`, and the session's report of a mailbox, with no type and no
 credential reach, refuses it until a person admin acknowledges the credential. An
 attestation or an acknowledgement from a service token over HTTP, or from a
-person's token over MCP, is refused 403 `person_only` and writes nothing. Under the Postgres
-authority, the guard reads each person store that authority holds (the SCIM users, the
-accounts and the alias rows) from its head."""
+person's token over MCP, is refused 403 `person_only` and writes nothing. A thread of a
+mirrored mail source is stored with its list only when the list hashes to its mailbox's
+member report. A mail upload for a mailbox from a writer who is no admin of the namespace
+is refused 403, one an admin declares for a mailbox no mail source of the namespace names
+is refused 422 with its text, and one declared for none that holds no thread of the
+uploader's fails `mail_not_own`; none writes a document. An upload of a person's own
+thread is listed to them, signed in by their address, and to nobody else, and the same file
+uploaded again ends ready over the stored thread. Under the Postgres authority,
+the guard reads each person store that authority holds (the SCIM users, the accounts and
+the alias rows) from its head."""
 
 from __future__ import annotations
 
+import hashlib
 import json
+import time
 import uuid
 from datetime import UTC, datetime
 from typing import Any
@@ -28,11 +37,16 @@ from loom.push_session import PushDocument, PushSession
 from server.auth import alias_rows, scim
 from server.core import pg
 from server.erasure.domain.person_hash import person_hash
-from server.knowledge.app import mail_guard
+from server.knowledge.app import mail_access, mail_guard
 from server.knowledge.domain import email_thread
 from server.knowledge.domain import mail_guard as rules
 from tests.integration import _in_process
-from tests.integration._resources import register_rows, seed_namespaces, unique_org
+from tests.integration._resources import (
+    register_rows,
+    require_mirrored_sources,
+    seed_namespaces,
+    unique_org,
+)
 from tests.integration.test_push_contract import PUSH, _agent, _copies, _sync
 from tests.integration.test_source_worker_turn_ch import (
     DIGEST,
@@ -56,7 +70,8 @@ def _box(local: str) -> str:
 
 def _home(base: str, mint: Any, ch_client: Any, worker_source_org: Any, label: str) -> Any:
     """A fresh org whose agent home holds the worker subject's grant: the org, the host's
-    admin token (a service account's), the worker's token and a writer's token."""
+    admin token (a person's, who declares the upstream's rights), the worker's token
+    and a writer's token."""
     org = worker_source_org(unique_org(label))
     seed_namespaces(
         ch_client,
@@ -67,18 +82,25 @@ def _home(base: str, mint: Any, ch_client: Any, worker_source_org: Any, label: s
         [[org, HOME, WORKER, "admin", WORKER, 1]],
         column_names=["org", "namespace", "subject", "role", "granted_by", "version"],
     )
-    host = mint(org=org, namespaces=[HOME], roles=["admin"], subject=HOST)
+    host = mint(org=org, namespaces=[HOME], roles=["admin"], subject=HOST, is_service_account=False)
     worker = mint(org=org, namespaces=[HOME], roles=["writer"], subject=WORKER)
     writer = mint(org=org, namespaces=[HOME], roles=["writer"], subject="wes")
     return org, host, worker, writer
 
 
-def _assignment(org: str, *boxes: str, **mail: Any) -> dict[str, Any]:
+def _assignment(
+    org: str, *boxes: str, access: str | None = "namespace", **mail: Any
+) -> dict[str, Any]:
+    """The mail source's assignment, sent `access` (none for None, which a new mail source
+    reads as mirrored). The guard's cases check the mailboxes, not who reads a thread, so
+    they assign a source every reader of the namespace reads: it holds its threads to no
+    list, and a server with mirrored sources off takes it too."""
     return {
         "org": org,
         "namespace": HOME,
         "name": NAME,
         "worker_subject": WORKER,
+        **({"upstream_rights": "none"} if access == "namespace" else {}),
         "reader": "pages",
         "ref": "help-1",
         "generation": 1,
@@ -87,13 +109,30 @@ def _assignment(org: str, *boxes: str, **mail: Any) -> dict[str, Any]:
         "items": [{"id": "inbox"}],
         "shape": "email_thread",
         "mailboxes": list(boxes),
+        **({"access": access} if access is not None else {}),
         **mail,
     }
 
 
+def _confirmed(base: str, host: str, assignment: dict[str, Any]) -> dict[str, Any]:
+    """`assignment` with the preview_sha256 its preview answers, which a new mail source
+    every reader of the namespace reads is confirmed by, and the acknowledgement of who
+    reads it."""
+    preview = _post(base, host, "knowledge.source.worker_assign_preview", assignment)
+    assert preview.status_code == 200, preview.text[:400]
+    shown = preview.json()
+    return {
+        **assignment,
+        "preview_sha256": shown["preview_sha256"],
+        "collection_wide_ack": shown["ack_hash"],
+    }
+
+
 def _assigned(base: str, host: str, org: str, *boxes: str) -> list[dict[str, Any]]:
-    """The mail source assigned with `boxes`: the mailboxes its answer shows."""
-    made = _post(base, host, "knowledge.source.worker_assign", _assignment(org, *boxes))
+    """The mail source assigned with `boxes`, confirmed by its preview: the mailboxes its
+    answer shows."""
+    sent = _confirmed(base, host, _assignment(org, *boxes))
+    made = _post(base, host, "knowledge.source.worker_assign", sent)
     assert made.status_code == 200, made.text[:400]
     return list(made.json()["mailboxes"])
 
@@ -145,8 +184,10 @@ def _refused(answer: httpx.Response, reason: str) -> dict[str, str]:
     return {box["address"]: box["rule"] for box in detail["mailboxes"]}
 
 
-def _claimed(base: str, worker: str, org: str) -> dict[str, Any]:
-    answer = _post(base, worker, "knowledge.source.worker.claim", {"org": org, **POLL})
+def _claimed(base: str, worker: str, org: str, *features: str) -> dict[str, Any]:
+    """A claim of the source, listing `features` as the worker's protocol words."""
+    poll = {"org": org, **POLL, "features": list(features)}
+    answer = _post(base, worker, "knowledge.source.worker.claim", poll)
     assert answer.status_code == 200, answer.text[:400]
     turn = answer.json()
     assert turn["status"] == "claimed", answer.text[:400]
@@ -170,12 +211,12 @@ def _end(base: str, worker: str, org: str, turn: dict[str, Any], **report: Any) 
     assert done.status_code == 200, done.text[:400]
 
 
-def _next(base: str, worker: str, writer: str, org: str) -> dict[str, Any]:
+def _next(base: str, worker: str, writer: str, org: str, *features: str) -> dict[str, Any]:
     """The next turn, which a writer of the namespace asks for."""
     at = {"org": org, "namespace": HOME, "name": NAME}
     asked = _post(base, writer, "knowledge.source.sync_now", at)
     assert asked.status_code == 200, asked.text[:400]
-    return _claimed(base, worker, org)
+    return _claimed(base, worker, org, *features)
 
 
 def _evidence(address: str, type: str = "shared", **over: str) -> dict[str, str]:
@@ -198,7 +239,8 @@ def test_a_persons_address_in_any_store_is_refused_at_assignment(
     _erased(ch_client, org, erased)
     local, domain = person.split("@")
     for box in (person, f"{local}+desk@{domain}", departed, erased):
-        answer = _post(base, host, "knowledge.source.worker_assign", _assignment(org, shared, box))
+        sent = _confirmed(base, host, _assignment(org, shared, box))
+        answer = _post(base, host, "knowledge.source.worker_assign", sent)
         assert _refused(answer, "personal_mailbox") == {box: "person_address"}, box
         assert handle not in answer.text
     listed = _post(base, host, "knowledge.source.list", {"org": org, "namespace": HOME})
@@ -269,7 +311,8 @@ def test_an_erased_persons_email_and_alias_stay_refused(
     ).result_rows[0][0]
     assert kept == 1
     for box in (email, alias):
-        answer = _post(base, host, "knowledge.source.worker_assign", _assignment(org, shared, box))
+        sent = _confirmed(base, host, _assignment(org, shared, box))
+        answer = _post(base, host, "knowledge.source.worker_assign", sent)
         assert _refused(answer, "personal_mailbox") == {box: "person_address"}, box
         assert handle not in answer.text
 
@@ -372,12 +415,19 @@ def _record(mailbox: str, document_id: str) -> dict[str, Any]:
 
 
 def _thread(
-    base: str, worker: str, org: str, turn: dict[str, Any], mailbox: str, document_id: str
+    base: str,
+    worker: str,
+    org: str,
+    turn: dict[str, Any],
+    mailbox: str,
+    document_id: str,
+    **fields: Any,
 ) -> dict[str, Any]:
-    """The answer to a put of a one-message thread read from `mailbox`."""
+    """The answer to a put of a one-message thread read from `mailbox`, with the put's
+    other `fields` (its `access` list)."""
     text = json.dumps(_record(mailbox, document_id))
     at = {"org": org, "namespace": HOME, "name": NAME, "claim": turn["claim"]}
-    put = _upload(document_id, text, title="", mime_type=email_thread.MEDIA_TYPE)
+    put = _upload(document_id, text, title="", mime_type=email_thread.MEDIA_TYPE, **fields)
     answer = _post(base, worker, "knowledge.source.worker.put", {**at, **put})
     assert answer.status_code == 200, answer.text[:400]
     return dict(answer.json())
@@ -447,7 +497,8 @@ async def test_a_pushed_thread_from_a_mailbox_the_guard_does_not_admit_is_refuse
     base = control_plane_url
     org, host, worker, _writer = _home(base, mint_test_token, ch_client, worker_source_org, "mq")
     shared, unnamed = _box("help"), _box("sales")
-    made = _post(base, host, "knowledge.source.worker_assign", {**_assignment(org, shared), **PUSH})
+    sent = _confirmed(base, host, {**_assignment(org, shared), **PUSH})
+    made = _post(base, host, "knowledge.source.worker_assign", sent)
     assert made.status_code == 200, made.text[:400]
     async with _agent(base, org, worker) as agent:
         async with PushSession(agent, namespace=HOME, source=NAME) as push:
@@ -465,6 +516,50 @@ async def test_a_pushed_thread_from_a_mailbox_the_guard_does_not_admit_is_refuse
             second = await push.finish()
         assert (second.written, second.refused) == (0, {"mailbox_refused": 1})
     assert _copies(base, worker, org) == 0
+
+
+def test_a_mirrored_thread_is_stored_only_with_the_list_its_mailboxs_report_names(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """Fails when a thread of a mirrored mail source is written with a list its mailbox's
+    member report does not name, or when one whose list the report names is not stored
+    with that list beside its copy."""
+    base = control_plane_url
+    org, host, worker, writer = _home(base, mint_test_token, ch_client, worker_source_org, "mm")
+    require_mirrored_sources(base, host)
+    shared = _box("help")
+    members = ("ana@example.com", "ben@example.com")
+    # A new mail source sent no access is mirrored.
+    made = _post(
+        base, host, "knowledge.source.worker_assign", _assignment(org, shared, access=None)
+    )
+    assert made.status_code == 200, made.text[:400]
+    turn = _claimed(base, worker, org, mail_access.MEMBERS_FEATURE)
+    assert mail_access.FEATURE in turn["server_features"]
+    report = {
+        "address": shared,
+        "members_sha256": mail_access.members_sha256(members),
+        "members_n": len(members),
+        "complete": True,
+    }
+    _end(base, worker, org, turn, mailbox_evidence=[_evidence(shared)], mailbox_members=[report])
+
+    turn = _next(base, worker, writer, org, mail_access.MEMBERS_FEATURE)
+    checked_at = datetime.now(UTC).isoformat()
+    listed = {"emails": list(members), "checked_at": checked_at}
+    stored = _thread(base, worker, org, turn, shared, "conv-1", access=listed)
+    assert stored["status"] == "stored", stored
+    more = {"emails": [*members, "cy@example.com"], "checked_at": checked_at}
+    refused = _thread(base, worker, org, turn, shared, "conv-2", access=more)
+    assert refused["status"] == "access_mismatch", refused
+    assert _kept(base, worker, org, turn) == ["conv-1"]
+    rows = ch_client.query(
+        "SELECT access_json FROM loom.documents FINAL WHERE org = {org:String}"
+        " AND JSONExtractString(metadata, 'thread_key') != '' AND superseded_at IS NULL",
+        parameters={"org": org},
+    ).result_rows
+    assert [json.loads(row[0])["emails"] for row in rows] == [list(members)]
+    _end(base, worker, org, turn)
 
 
 def _mcp(base: str, token: str, op: str, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -510,6 +605,7 @@ def test_an_attestation_only_a_person_gives_over_http(
     _assigned(base, host, org, shared)
     before = _card_mail(ch_client, org)
     attest = {"address": shared, "purpose": "Support queue", "owner": "Support team"}
+    bot = mint_test_token(org=org, namespaces=[HOME], roles=["admin"], subject="sa:attester")
     acts: list[dict[str, Any]] = [
         {"mailbox_attestations": [attest]},
         {"mailbox_attestations": [{"address": shared, "withdraw": True}]},
@@ -521,7 +617,7 @@ def test_an_attestation_only_a_person_gives_over_http(
             ("knowledge.source.worker_assign", _assignment(org, shared, **act)),
             ("knowledge.source.update", {**at, **act}),
         ):
-            answer = _post(base, host, op, body)
+            answer = _post(base, bot, op, body)
             assert answer.status_code == 403, (op, act, answer.text[:400])
             detail = answer.json()["detail"]
             assert (detail["reason"], detail["refused_action"]) == (
@@ -538,7 +634,7 @@ def test_an_attestation_only_a_person_gives_over_http(
         assert "--attest-mailbox" in str(result), (act, result)
     assert _card_mail(ch_client, org) == before
 
-    # The preview takes an attestation from any admin and writes nothing.
+    # The preview takes the registrant's attestation and writes nothing.
     preview = _post(
         base,
         host,
@@ -605,3 +701,199 @@ async def test_under_the_postgres_authority_each_person_store_is_read_on_its_hea
         assert facts.readable
         found = {a for a in (*held, free) if a in facts.person_forms}
         assert found == set(held)
+
+
+def _eml(sender: str, to: str) -> bytes:
+    """One message from `sender` to `to`, as a `.eml` file."""
+    return (
+        f"From: {sender}\r\nTo: {to}\r\nDate: Tue, 3 Feb 2026 09:00:00 +0000\r\n"
+        f"Subject: Launch plan\r\nMessage-ID: <{uuid.uuid4().hex}@example.com>\r\n"
+        "Content-Type: text/plain\r\n\r\nShall we launch on Monday?\r\n"
+    ).encode()
+
+
+def _mail_upload(base: str, token: str, org: str, data: bytes) -> str:
+    """`data` uploaded as a `.eml` file into the agent home; its upload id."""
+    r = httpx.post(
+        f"{base}/v1/knowledge.upload",
+        params={
+            "org": org,
+            "namespace": HOME,
+            "filename": "thread.eml",
+            "content_type": "message/rfc822",
+            "sha256": hashlib.sha256(data).hexdigest(),
+        },
+        content=data,
+        headers={"Authorization": f"Bearer {token}"},
+        timeout=30.0,
+    )
+    assert r.status_code == 201, r.text[:300]
+    assert r.json()["format"] == "mail"
+    return str(r.json()["upload_id"])
+
+
+def _documents_under(base: str, token: str, org: str, prefix: str) -> list[str]:
+    listed = _post(base, token, "knowledge.list", {"org": org, "namespace": HOME, "limit": 200})
+    assert listed.status_code == 200, listed.text[:400]
+    return [r["source_uri"] for r in listed.json()["rows"] if r["source_uri"].startswith(prefix)]
+
+
+def _ended(base: str, token: str, org: str, asked: httpx.Response) -> dict[str, Any]:
+    """The status of the ingestion `asked` queued, once it stops running. The ingest
+    worker's pass runs here, a due job each: the server under test runs no worker."""
+    from server.knowledge.workers import ingest
+
+    assert asked.status_code == 200, asked.text[:400]
+    job = asked.json()["ingestion_id"]
+    status: dict[str, Any] = {}
+    for _ in range(120):
+        polled = _post(
+            base,
+            token,
+            "knowledge.ingest_status",
+            {"org": org, "namespace": HOME, "ingestion_id": job},
+        )
+        assert polled.status_code == 200, polled.text[:400]
+        status = polled.json()
+        if status["state"] not in ("pending", "processing"):
+            break
+        _in_process.run(ingest.run_pass)
+        time.sleep(0.5)
+    return status
+
+
+def test_a_mail_upload_for_an_unnamed_mailbox_or_of_nobody_s_thread_writes_nothing(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """Fails when a mail upload for a mailbox from a writer who is no admin of the
+    namespace is queued or answered other than 403, when one an admin declares for a
+    mailbox no mail source of the namespace names is queued, or answered without its text,
+    or when an upload for the uploader's own threads that holds none of theirs publishes a
+    document instead of failing `mail_not_own`."""
+    base = control_plane_url
+    org, host, _worker, _writer = _home(base, mint_test_token, ch_client, worker_source_org, "mu")
+    shared = _box("help")
+    _assigned(base, host, org, shared)
+
+    def signed_in(role: str) -> str:
+        """A person of the namespace holding `role`, who uploads and ingests the file: an
+        upload is ingested by its uploader alone."""
+        return str(
+            mint_test_token(
+                org=org,
+                namespaces=[HOME],
+                roles=[role],
+                subject=_box("wes"),
+                is_service_account=False,
+                session_id=str(uuid.uuid4()),
+            )
+        )
+
+    person, admin = signed_in("writer"), signed_in("admin")
+    # The copies are the source's, which every member of the mailbox reads: a writer is
+    # refused before any source is read.
+    refused = _post(
+        base,
+        person,
+        "knowledge.ingest",
+        {
+            "org": org,
+            "namespace": HOME,
+            "upload_id": _mail_upload(base, person, org, _eml(shared, shared)),
+            "source_uri": "mail/refused",
+            "mailbox": shared,
+            "mail_source": NAME,
+        },
+    )
+    assert refused.status_code == 403, refused.text[:400]
+    assert refused.json()["detail"]["message"].startswith(
+        "a namespace administrator uploads mail for a mailbox"
+    )
+    other = _box("sales")
+    asked = _post(
+        base,
+        admin,
+        "knowledge.ingest",
+        {
+            "org": org,
+            "namespace": HOME,
+            "upload_id": _mail_upload(base, admin, org, _eml(shared, shared)),
+            "source_uri": "mail/unnamed",
+            "mailbox": other,
+            "mail_source": NAME,
+        },
+    )
+    assert asked.status_code == 422, asked.text[:400]
+    detail = asked.json()["detail"]
+    assert detail["reason"] == "mailbox_unnamed", detail
+    assert detail["message"] == (
+        f"Mail source {NAME} does not name {other}; `loom knowledge source inspect "
+        f"--namespace {HOME} --name {NAME}` lists its mailboxes"
+    )
+    nobody = _post(
+        base,
+        person,
+        "knowledge.ingest",
+        {
+            "org": org,
+            "namespace": HOME,
+            "upload_id": _mail_upload(base, person, org, _eml(_box("ana"), shared)),
+            "source_uri": "mail/own",
+            "own_mail": True,
+        },
+    )
+    status = _ended(base, person, org, nobody)
+    assert (status["state"], status["error_code"]) == ("failed", "mail_not_own"), status
+    assert _documents_under(base, host, org, "mail/") == []
+    # Neither refused upload queued a job, so no copy of the source was written either.
+    queued = ch_client.query(
+        "SELECT count() FROM loom.knowledge_ingestions FINAL WHERE org = {org:String}"
+        " AND source_uri IN ('mail/refused', 'mail/unnamed')",
+        parameters={"org": org},
+    ).result_rows
+    assert queued == [(0,)]
+
+
+def test_an_own_mail_upload_is_read_back_by_its_uploader_alone_and_again_is_unchanged(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """Fails when a person signed in by their address cannot list the thread they uploaded
+    as their own, when another person of the namespace can, or when the same file
+    uploaded again fails instead of ending ready over the thread already stored."""
+    base = control_plane_url
+    org, _host, _worker, _writer = _home(base, mint_test_token, ch_client, worker_source_org, "mo")
+    address, other = _box("kim"), _box("lee")
+    _person(ch_client, org, address)
+
+    def signed_in(subject: str) -> str:
+        return str(
+            mint_test_token(
+                org=org,
+                namespaces=[HOME],
+                roles=["writer"],
+                subject=subject,
+                is_service_account=False,
+                session_id=str(uuid.uuid4()),
+            )
+        )
+
+    kim, lee = signed_in(address), signed_in(other)
+    data = _eml(address, other)
+    for run in range(2):
+        asked = _post(
+            base,
+            kim,
+            "knowledge.ingest",
+            {
+                "org": org,
+                "namespace": HOME,
+                "upload_id": _mail_upload(base, kim, org, data),
+                "source_uri": "mail/kim",
+                "own_mail": True,
+            },
+        )
+        status = _ended(base, kim, org, asked)
+        assert status["state"] == "ready", (run, status)
+        assert status["coverage"]["threads"] == 1, (run, status)
+        assert len(_documents_under(base, kim, org, "mail/")) == 1, run
+    assert _documents_under(base, lee, org, "mail/") == []

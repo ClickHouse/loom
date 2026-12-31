@@ -38,6 +38,7 @@ from server.memory.domain.lineage import (
     ERASURE_CAUSE,
     EXTRACTOR_AGENT,
     EXTRACTOR_ROWS_SQL,
+    ORPHANED_CAUSE,
     PR_ADDRESS_PATTERN,
     LineageEdge,
     MemoryKey,
@@ -309,14 +310,18 @@ async def edges_of_source(
     *,
     after: tuple[str, str] = ("", ""),
     limit: int,
+    uri_suffix: str = "",
     ch: _CHClient | None = None,
 ) -> list[LineageEdge]:
     """The extractor's edges in `namespace` citing `source_name`'s documents of the same
-    namespace, any state but `deleted`, in (memory_key, source_uri) order past `after`, at
-    most `limit`: one keyset page over the table's sort-key prefix."""
+    namespace whose address ends in `uri_suffix` (a mirrored source's `#<id>`, by which a
+    mirror's documents are its own), any state but `deleted`, in (memory_key, source_uri)
+    order past `after`, at most `limit`: one keyset page over the table's sort-key
+    prefix."""
     rows = await (ch or _default_client()).query_all(
         f"""SELECT {_COLUMNS} FROM loom.decision_sources FINAL
         WHERE {_PREFIX} AND doc_namespace = {{ns:String}} AND source_name = {{name:String}}
+          AND endsWith(source_uri, {{suffix:String}})
           AND state != 'deleted' AND (memory_key, source_uri) > ({{key:String}}, {{uri:String}})
         ORDER BY memory_key, source_uri
         LIMIT {{lim:UInt32}}""",
@@ -324,6 +329,7 @@ async def edges_of_source(
             "org": org,
             "ns": namespace,
             "name": source_name,
+            "suffix": uri_suffix,
             "key": after[0],
             "uri": after[1],
             "lim": limit,
@@ -966,7 +972,9 @@ async def kept_edges(
                 AND status IN {{decidable:Array(String)}})
         ORDER BY changed_at DESC
         LIMIT {{limit:UInt32}}"""
-    sql = await label_scope.filled(sql, params, org=org, targets=[namespace])
+    sql = await label_scope.filled(
+        sql, params, org=org, targets=[namespace], table="loom.memory", requested=False
+    )
     rows = await (ch or _default_client()).query_all(sql, params)
     return [_decode(org, r) for r in rows]
 
@@ -1166,6 +1174,8 @@ HAVING
                AND ((row_live = 1 AND NOT settled)
                     OR (row_live = 0 AND live = 1
                         AND changed_at > now64(3) - INTERVAL 14 DAY))) > 0
+       -- the orphaned purge's mark, own or earlier, whatever the head
+    OR countIf(state = 'retired' AND cause = {{orphaned:String}}) > 0
 ORDER BY fresh DESC, sipHash64(memory_key, {{rotation:UInt64}})
 LIMIT {{limit:UInt32}}
 SETTINGS join_use_nulls = 0"""
@@ -1199,9 +1209,10 @@ async def candidates(
     ch: _CHClient | None = None,
 ) -> list[Candidate]:
     """The namespace's decision keys the cascade has work for, keys with a fresh gone
-    document first, the rest in an order `rotation` re-seeds, at most `limit`. A missing
-    document reads gone, except a PR's description (`decision_causes.is_pr_description`),
-    and a missing head reads as none."""
+    document first, the rest in an order `rotation` re-seeds, at most `limit`: a key the
+    orphaned purge marked is selected on every pass until its edges read `deleted`. A
+    missing document reads gone, except a PR's description
+    (`decision_causes.is_pr_description`), and a missing head reads as none."""
     rows = await (ch or _default_client()).query_all(
         _CANDIDATES,
         {
@@ -1210,6 +1221,7 @@ async def candidates(
             "doc_nss": sorted(set(doc_namespaces)),
             "privacy": list(PRIVACY_CAUSES),
             "decidable": list(DECIDABLE_STATUSES),
+            "orphaned": ORPHANED_CAUSE,
             "pr": PR_ADDRESS_PATTERN,
             "rotation": rotation,
             "limit": limit,
@@ -1303,7 +1315,9 @@ async def source_decisions(
                     WHERE {_SERVED_PREFIX} AND tombstoned_at IS NULL
                       AND status IN {{decidable:Array(String)}}) AS m
         USING (memory_key, memory_id)"""
-    sql = await label_scope.filled(sql, params, org=org, targets=[namespace])
+    sql = await label_scope.filled(
+        sql, params, org=org, targets=[namespace], table="loom.memory", requested=False
+    )
     rows = await (ch or _default_client()).query_all(sql, params)
     r = rows[0] if rows else {"unfrozen": 0, "frozen": 0}
     return int(r["unfrozen"]), int(r["frozen"])

@@ -814,7 +814,8 @@ async def _run_steps(
         scope: str | list[str] = input.scope_value
         if input.scope_type == "namespace_list":
             scope = parse_namespace_list(input.scope_value)
-        if input.scope_type == "user_id":
+        # As the user and the namespace saga move it, around the steps; a session's none.
+        if input.scope_type != "session":
             await marks.bump(input.org, marks.ORG_WIDE, "erasure")
         with (
             erasure_mutations.saga_scope(erasure_id),
@@ -841,6 +842,8 @@ async def _run_steps(
                                 await step(input.org, expanded)
                     except Exception as e:
                         raise ErasureStepError(name, e) from e
+        if input.scope_type != "session":
+            await marks.bump(input.org, marks.ORG_WIDE, "erasure")
 
 
 async def requeue(entry: Mapping[str, Any], restored: Restored, point: datetime) -> None:

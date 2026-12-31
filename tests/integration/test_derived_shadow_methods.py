@@ -47,7 +47,7 @@ import httpx
 import pytest
 
 from server.auth import namespace_labels
-from server.core import ch, instances, label_scope
+from server.core import ch, instances, label_scope, ratelimit
 from server.core.retention_stamps import STAMP_COLUMNS
 from server.core.vectors.index import budget, methods
 from server.core.vectors.index import build as index_build
@@ -500,7 +500,12 @@ def cluster_scale(monkeypatch: pytest.MonkeyPatch) -> None:
 async def clustered_pages(s: Served, bot: str, label: str, *, mark: str = "") -> list[str]:
     """`SET_ROWS` pages of the target, each of one of `TOPICS` in turn, written by `bot`
     from a read of `label` alone, so each is stored in the shadow in that label set; the
-    addresses. `mark` is a word of the first page alone."""
+    addresses. `mark` is a word of the first page alone. The pages outnumber the burst of
+    the op's rate limit, so the target's and the org's are raised first."""
+    limiter, limit = ratelimit.get_limiter(), ratelimit.Limit(capacity=1000, rate=100)
+    op_class = ratelimit.op_class_for("knowledge.upsert")
+    limiter.set_namespace_limit(s.c, op_class, limit)
+    limiter.set_org_limit(s.org, op_class, limit)
     uris = []
     for i in range(SET_ROWS):
         uri = f"notes/{label}/{i:02d}.md"
@@ -815,6 +820,8 @@ async def test_clusters_on_a_memory_shadow_serve_its_label_sets_once_their_recal
         assert lo <= int(r["cid"]) <= hi, r
     sets = {str(r["memory_key"]): int(r["set_id"]) for r in stored}
     set_1, set_2 = sets[first[0]], sets[second[0]]
+    # A process keeps the state it read for a time: the build's end shows at once here.
+    index_state.forget(MEMORY_INDEX, s.org)
     status = (await s.scopes(admin, "memory"))["memory/derived"]
     assert (status["configured"], status["serving"]) == (vi.IVF, vi.IVF), status
 

@@ -380,7 +380,8 @@ out first, then the channels read from offers (`follow_capped`, their copies kep
 before any channel the follow item reads; a later sync reads a channel read from an
 offer again once a place is free, ahead of the follow item's waiting ones. Removing the
 propose item drops its offers. The `knowledge.source.update` audit row names the
-confirmed offers by id in `proposed_channels`, beside `confirmed_channels`.
+confirmed offers its answer names by id in `proposed_channels`, beside
+`confirmed_channels`.
 
 ## Change how far back a source reads
 
@@ -704,19 +705,18 @@ confirmed, as for a public channel.
   copies admit nobody. A followed one stops after two syncs, its copies retired, and is
   read again if the app rejoins. To remove a deleted channel's copies, remove the channel
   from the source.
-- On `knowledge.source.list` and `inspect`, a member of a private channel sees that
-  channel and its item in full, with the copies they may read in `documents`, and a
-  platform admin sees every channel, with every copy counted. A namespace admin sees each
-  other channel's id, name, status, follow state, waiting and confirmation times and
-  access list state, without a document count, so they can confirm a waiting channel,
-  and the items with each channel's id alone. Anyone else sees neither the channel nor
-  its id, and the follow item's counts without its patterns or the names of the channels
-  past the follow limit or read by an older source. With namespace access every reader
-  of the namespace sees the channels it reads, and only an admin sees a followed channel
-  it does not read: one waiting for its notice, past the follow limit before it was read,
-  read by an older source, or stopped
-  ([channels per viewer](../features/knowledge.md#channels-per-viewer)). With sign-in
-  off every caller is that admin, as for confirming a waiting channel.
+- On `knowledge.source.list` and `inspect`, a member of a private channel sees that channel
+  and its item in full, with the copies they may read in `documents`. A namespace admin sees
+  each other channel's id, name, status, follow state, waiting and confirmation times and
+  access list state, without a document count, so they can confirm a waiting channel, and
+  the items with each channel's id alone. Anyone else sees neither the channel nor its id,
+  and the follow item's counts without its patterns or the names of the channels past the
+  follow limit or read by an older source. With namespace access every reader of the
+  namespace sees the channels it reads, and only an admin sees a followed channel it does
+  not read: one waiting for its notice, past the follow limit before it was read, read by an
+  older source, or stopped ([channels per
+  viewer](../features/knowledge.md#channels-per-viewer)). With sign-in off every caller is
+  that admin, as for confirming a waiting channel.
 - The work list names a private source's waiting channels to the namespace's admins, as
   for a public source.
 - The incident for a private channel waiting for its notice names the source and how long

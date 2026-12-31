@@ -80,7 +80,10 @@ its list admits the reader and is younger than the source's bound
 `access_lists` among its `server_features`, only once every live process stores lists,
 and `discoverability`, a list's class, once every live process reads that too. The claim
 lists `person_listing` once every live process reads a report that names the word, so a
-worker sends that result only then.
+worker sends that result only then. A claim of a mirrored mail source from a worker that
+lists `mail_members` among its `features` is recorded in the sync state
+(`mail_access.MEMBERS_TURN_KEY`), and only that turn's threads are held to their
+mailbox's member report (`mail_access.check_access`).
 
 A claim is `w1.<row version>.<32 random bytes>`, or `i1.` for an identity turn, which
 reads a source's users and groups (`identity_stream`) and ends with the last page of
@@ -132,7 +135,7 @@ from server.auth.context import current_auth, current_caller
 from server.core import ch_params, instances, leases, naming, request_work, source_context
 from server.core.background import create_deferred_task
 from server.core.ch import decision_reads, own_write_reads, sequential_reads
-from server.core.datetimes import iso_utc_ms, utc_now
+from server.core.datetimes import iso_utc_ms, parse_iso_aware, utc_now
 from server.core.errors import (
     ChecksRequiredError,
     ClaimLostError,
@@ -195,6 +198,7 @@ from server.knowledge.app import (
     item_links_write,
     leak_probe,
     legal_holds,
+    mail_access,
     mail_guard,
     mirror_access_sets,
     mirrors,
@@ -212,6 +216,7 @@ from server.knowledge.app import (
     source_state_notices,
     source_tiers,
     source_unread,
+    source_windows,
     suppression,
     writes,
 )
@@ -229,6 +234,7 @@ from server.knowledge.domain import (
     hidden_text,
     issue_thread,
     media,
+    rolling,
 )
 from server.knowledge.domain import source_exclusions as exclusions
 from server.knowledge.domain import source_passes as passes
@@ -250,6 +256,7 @@ from server.knowledge.domain.assigned_source import (
     copy_uri,
     decode_assigned_source,
 )
+from server.knowledge.domain.contract_choice import CardContract
 from server.knowledge.domain.discussion import TurnMap
 from server.knowledge.domain.document_gate import HeldDocument
 from server.knowledge.domain.facets import UNDECLARED_COUNT
@@ -263,6 +270,7 @@ from server.knowledge.domain.mail_guard import (
 from server.knowledge.domain.source_contract import (
     PERSON_LISTING,
     WORDS,
+    Terms,
     WordResult,
     check_link_pattern,
 )
@@ -278,9 +286,11 @@ from server.knowledge.domain.source_controls import (
 from server.knowledge.domain.source_fields import (
     BYTES_KEY,
     DATE_KEY,
+    DERIVED_AT_KEY,
     DOCUMENT_ID_KEY,
     ITEM_TYPE_KEY,
     PARTITION_KEY,
+    TERMS_KEY,
     stamped,
     stored_date,
     stored_link,
@@ -394,6 +404,11 @@ def copy_bound_s(src: KnowledgeSource, config: AssignedSourceConfig) -> int:
 # controls at most 30 s old.
 _turn_controls: TtlCache[tuple[str, str, str, str, str], TurnControls] = TtlCache(
     30, name="knowledge.worker_turn_controls"
+)
+# A turn's card contract, by source and holder (`turn_card`): its puts read the terms in
+# force from it once, and a change of the card's terms reaches them within 30 s.
+_turn_cards: TtlCache[tuple[str, str, str, str, str], CardContract] = TtlCache(
+    30, name="knowledge.worker_turn_cards"
 )
 # A turn's profile reads, by source and holder (`turn_profiles`): its puts' derives read
 # the source's stored profile once, and a profile change reaches them within 30 s.
@@ -629,6 +644,8 @@ async def handle_knowledge_source_worker_claim(
         features.append(email_thread.PUT_FEATURE)
     if await instances.fleet_at_cached(conformance.PERSON_LISTING_MIGRATION):
         features.append(PERSON_LISTING)
+    if await mail_access.mail_terms_open():
+        features.append(mail_access.FEATURE)
     answer.server_features = [*WORKER_FEATURES, *features]
     return answer
 
@@ -908,17 +925,18 @@ async def _under_lease(
     excluded documents are retired, the upstream ids of the exclusion list read here, a
     mail source's mailboxes, the share of `want_rps` reserved for the turn after every
     read that can fail, the turn's item floor, and the qualification it runs and the
-    spec it binds, which the worker's `features` and the digests it `held` decide; None
-    when that state is not `claimable`, for a source whose exclusion list, controls or
-    mail fields cannot be read, or whose stale access probe unread legal holds or a hold
-    placed since the read keep back, which joins `waiting`, and once the claim no longer
-    holds the lease.
+    spec it binds, which the worker's `features` and the digests it `held` decide, as
+    `features` decides whether a mirrored mail source's turn holds its threads to their
+    mailbox's member report (`mail_access.MEMBERS_FEATURE`); None when that state is not
+    `claimable`, for a source whose exclusion list, controls or mail fields cannot be
+    read, or whose stale access probe unread legal holds or a hold placed since the read
+    keep back, which joins `waiting`, and once the claim no longer holds the lease.
     The qualification is judged at the lease's taking, the instant the turn's last commit
     records as its claim, so a request made since waits for the next turn there too. A
-    qualification with an access probe or bound to a revision is recorded in the sync
-    state (`_qualify_noted`) before the count, which then holds no stale probe. Nobody
-    was told the claim yet, so a read or a write that fails or is cancelled gives the
-    lease back, to the end, before it raises."""
+    qualification with an access probe or bound to a revision, and a member check, are
+    recorded in the sync state (`_qualify_noted`) before the count, which then holds no
+    stale probe. Nobody was told the claim yet, so a read or a write that fails or is
+    cancelled gives the lease back, to the end, before it raises."""
     src = found.src
     try:
         stored = await source_ops._read_state(src)
@@ -948,11 +966,28 @@ async def _under_lease(
         claimed_at = await _lease_taken_at(src, claim)
         if claimed_at is None:
             return None
+        # Each pass decides a mail source's mailboxes again, on fresh facts: a person found
+        # since the last pass withholds their mailbox from this one. Before the budget's
+        # share, which a read that fails here would hold until its lease ends.
+        try:
+            mailboxes = await mail_guard.claim_mailboxes(src, detail)
+        except MailUnreadable:
+            waiting.append(_blocked(src, MAIL_UNREADABLE))
+            return None
+        # A worker that does not list the word reports no member, so its turn's threads
+        # are held to no member report; the turn's puts read the claim's record of it.
+        members = (
+            mailboxes is not None
+            and src.access == MIRRORED_ACCESS
+            and mail_access.MEMBERS_FEATURE in features
+        )
         qualify, digest = _qualify_turn(src, found.config, detail, features, held, claimed_at)
-        if _noted(qualify) or any(k in detail for k in _CLAIM_KEYS):
+        if _noted(qualify) or members or any(k in detail for k in _CLAIM_KEYS):
             stale = detail.get(conformance.TURN_KEY)
             try:
-                await _qualify_noted(src, claim, stale, qualify, digest, claimed_at=claimed_at)
+                await _qualify_noted(
+                    src, claim, stale, qualify, digest, claimed_at=claimed_at, members=members
+                )
             except HoldsUnreadableError:
                 # The stale probe stays named for a later claim; only the holds of this
                 # source's home keep it back (unread, or one placed since the read), so
@@ -965,14 +1000,6 @@ async def _under_lease(
         with sequential_reads():  # a replica behind the last turn's uploads
             home = await mirrors.assigned_home(src)
             copies = await store.count_assigned_copies(src.org, home, src.source_id) if home else 0
-        # Each pass decides a mail source's mailboxes again, on fresh facts: a person found
-        # since the last pass withholds their mailbox from this one. Before the budget's
-        # share, which a read that fails here would hold until its lease ends.
-        try:
-            mailboxes = await mail_guard.claim_mailboxes(src, detail)
-        except MailUnreadable:
-            waiting.append(_blocked(src, MAIL_UNREADABLE))
-            return None
         if passes.running_turn(detail) is not None:
             await _fold_lapsed(fresh, home)
         budget = None
@@ -1030,8 +1057,13 @@ def _qualify_turn(
     return qualify, digest
 
 
-# The sync-state keys a claim records its qualification in, which the next claim drops.
-_CLAIM_KEYS: Final = (conformance.TURN_KEY, conformance.REVISION_TURN_KEY)
+# The sync-state keys a claim records its qualification and its member check in, which
+# the next claim drops.
+_CLAIM_KEYS: Final = (
+    conformance.TURN_KEY,
+    conformance.REVISION_TURN_KEY,
+    mail_access.MEMBERS_TURN_KEY,
+)
 
 
 def _noted(qualify: KnowledgeSourceWorkerQualify | None) -> bool:
@@ -1068,17 +1100,20 @@ async def _qualify_noted(
     digest: str,
     *,
     claimed_at: datetime,
+    members: bool,
 ) -> None:
     """Record in the sync state the qualification `qualify` the new turn `claim`, claimed
     at `claimed_at`, runs when it names an access probe (`TURN_KEY`) or binds the
-    revision `digest` (`REVISION_TURN_KEY`, and the claim as the revision's try), in
-    place of the records an earlier turn left, whose access probe (`stale`) is retired
-    first: the copy a last commit keeps named, or the probe of a claim that was lost or a
-    turn that timed out. A retirement that fails raises before the write, so the probe
-    stays named for the next claim: HoldsUnreadableError when unread legal holds or a hold
-    placed since the read keep it back, which skips the source (`_under_lease`). One
-    write under the sources lease, on the state read again there, which a commit writes
-    under the same lease, so neither loses the other's keys."""
+    revision `digest` (`REVISION_TURN_KEY`, and the claim as the revision's try), and,
+    when `members`, that its threads are held to their mailbox's member report
+    (`mail_access.MEMBERS_TURN_KEY`), in place of the records an earlier turn left, whose
+    access probe (`stale`) is retired first: the copy a last commit keeps named, or the
+    probe of a claim that was lost or a turn that timed out. A retirement that fails
+    raises before the write, so the probe stays named for the next claim:
+    HoldsUnreadableError when unread legal holds or a hold placed since the read keep it
+    back, which skips the source (`_under_lease`). One write under the sources lease, on
+    the state read again there, which a commit writes under the same lease, so neither
+    loses the other's keys."""
     if stale_id := _canary_id(stale):
         turn = await current(src.org, src.namespace, src.name, claim)
         await retire_uris(turn, [copy_uri(turn.src, stale_id)])
@@ -1096,6 +1131,8 @@ async def _qualify_noted(
         if qualify is not None and qualify.revision:
             after[conformance.REVISION_TURN_KEY] = {"holder": _holder(claim), "digest": digest}
             after = conformance.revision_claimed(after, digest, claimed_at=claimed_at)
+        if members:
+            after[mail_access.MEMBERS_TURN_KEY] = {"holder": _holder(claim)}
         await store.write_state(
             src.org,
             src.namespace,
@@ -1471,12 +1508,8 @@ async def current(
             # tier rewrites the row, ended above): the turn ends here, and the lease with it.
             await _release(lease_name, holder)
             raise source_tiers.claim_lost()
-        stored = await source_ops._read_state(src)
-        home = await mirrors.assigned_home(src)
-    if src.access == MIRRORED_ACCESS and home:
-        src = dataclasses.replace(src, mirror=home)  # `domain.home` reads it
-    bound = copy_bound_s(src, config)
-    detail = domain.json_object(stored.get("detail", ""))
+    turn = await turn_at(src, config, holder, claimed)
+    detail = turn.detail
     if claimed == IDENTITIES:
         identities = schedule.identity_state(detail)
         ended = identities.turn == _turn_id(version, holder) and identities.done
@@ -1488,7 +1521,7 @@ async def current(
         # until it lapses, and a turn that ended lists and uploads nothing.
         if ended_ok:
             source_context.note(src.source_id)
-            return Turn(src, config, holder, None, stored, detail, home, bound, claimed)
+            return turn
         raise _lost()
     try:
         row = await store.turn_holder(lease_name)
@@ -1499,7 +1532,23 @@ async def current(
         raise _lost()
     # The call's ledger row books to the source whose turn it proved.
     source_context.note(src.source_id)
-    return Turn(src, config, holder, row.acquired_at, stored, detail, home, bound, claimed)
+    return turn._replace(claimed_at=row.acquired_at)
+
+
+async def turn_at(
+    src: KnowledgeSource, config: AssignedSourceConfig, holder: str, kind: TurnKind = DOCUMENTS
+) -> Turn:
+    """A turn of `src` under its assignment `config`, held as `holder` and recorded as no
+    lease's (`claimed_at` None): its sync state and where its copies live read at
+    sequential consistency, a mirrored source's mirror set from that home (`domain.home`
+    reads it), and its bound on a list."""
+    with sequential_reads():
+        stored = await source_ops._read_state(src)
+        home = await mirrors.assigned_home(src)
+    if src.access == MIRRORED_ACCESS and home:
+        src = dataclasses.replace(src, mirror=home)
+    detail = domain.json_object(stored.get("detail", ""))
+    return Turn(src, config, holder, None, stored, detail, home, copy_bound_s(src, config), kind)
 
 
 async def _release(lease_name: str, holder: str) -> None:
@@ -1554,10 +1603,11 @@ def _contract_report(
 ) -> dict[str, Any]:
     """The table contract a turn's last commit reports, stored with the profile it ran on
     and when, which the source shows while it stays assigned on that profile
-    (`sources._table_contract`); {} keeps what the last turn sent."""
+    (`sources._table_contract`); {} keeps what the last turn sent. Its `acl_columns` goes
+    to the source's card (`_acl_reported`)."""
     if not input.done or input.table_contract is None:
         return {}
-    reported = input.table_contract.model_dump()
+    reported = input.table_contract.model_dump(exclude={"acl_columns"})
     at = now.replace(microsecond=0).isoformat()
     return {"table_contract": {**reported, "profile_digest": profile_digest, "at": at}}
 
@@ -1673,9 +1723,10 @@ async def _commit(
         _refuse_absence_cut(
             turn, input, full=full, absent_before=state.absent_seen if same_turn else 0
         )
-        # Before anything is written: a card a later build wrote refuses the commit. A
-        # revoked one stores no evidence, so no mail read keeps its copies served.
-        mail_state = {} if revoked else await _mailboxes_reported(src, detail, input)
+        # Before anything is written: a card a later build wrote, or one that cannot be
+        # read, refuses the commit. A revoked one stores no evidence, so no mail read keeps
+        # its copies served.
+        mail_state = {} if revoked else await _card_reports(src, detail, input)
         whole = _whole_listing(turn, input, full=full)
         # Whether every copy the listing did not name was judged: a listing whose
         # absence check did not run, as one resumed from a checkpoint, judged none.
@@ -2048,15 +2099,38 @@ def _api_version_noted(
 async def _mailboxes_reported(
     src: KnowledgeSource, detail: Mapping[str, Any], input: KnowledgeSourceWorkerCommitInput
 ) -> dict[str, Any]:
-    """The sync state's mailbox entries of a mail source, decided on the evidence a turn's
-    last commit reports (`mail_guard.reported`); {} for another commit or source. A card
-    a later build wrote answers 503 `rollout_incomplete`, so `_commit` reads it before
-    any write: the refused commit leaves the turn, its lease and its copies as they
-    were."""
-    if not input.done or input.mailbox_evidence is None:
+    """The sync state's mailbox entries of a mail source, decided on the evidence and the
+    member report a turn's last commit carries (`mail_guard.reported`); {} for another
+    commit or source. A card a later build wrote answers 503 `rollout_incomplete`, so
+    `_commit` reads it before any write: the refused commit leaves the turn, its lease and
+    its copies as they were."""
+    if not input.done or (input.mailbox_evidence is None and input.mailbox_members is None):
         return {}
-    entries = await mail_guard.reported(src, detail, input.mailbox_evidence)
+    entries = await mail_guard.reported(src, detail, input.mailbox_evidence, input.mailbox_members)
     return {} if entries is None else {mail_guard.STATE_KEY: entries}
+
+
+async def _card_reports(
+    src: KnowledgeSource, detail: Mapping[str, Any], input: KnowledgeSourceWorkerCommitInput
+) -> dict[str, Any]:
+    """What an unrevoked commit reports that the source's card decides, before any other
+    write: the mailbox entries of a mail source (`_mailboxes_reported`), which it answers,
+    then the table's access columns (`_acl_reported`), where a table that ignores them
+    withholds a source no person acknowledged."""
+    entries = await _mailboxes_reported(src, detail, input)
+    await _acl_reported(src, input)
+    return entries
+
+
+async def _acl_reported(src: KnowledgeSource, input: KnowledgeSourceWorkerCommitInput) -> None:
+    """What the commit's table contract says of the profile's access columns, recorded on
+    the source's card and stamping a source no person acknowledged due
+    (`collection_wide_ack.table_reported`); nothing for a commit that reports none, as an
+    older worker's or a reader without a table contract."""
+    contract = input.table_contract
+    if contract is None or contract.acl_columns is None:
+        return
+    await collection_wide_ack.table_reported(src, contract.acl_columns, done=input.done)
 
 
 def _unread(
@@ -2341,9 +2415,13 @@ def _ends_with_set_upkeep(turn: Turn) -> bool:
 async def _keep_sets(turn: Turn) -> None:
     """The access sets of the mirror the turn's copies live in kept after its last
     commit (`mirror_access_sets.upkeep`), under the turn's own lease, so no move of
-    the source's documents runs beside those of the audit, then that lease given up,
-    to the end even when the task is cancelled. The lease is never renewed: the audit's
-    moves end before it is about to lapse."""
+    the source's documents runs beside those of the audit, then, for a mail source, the
+    lists of the threads mail uploads wrote renewed from their mailboxes'
+    (`mail_ingest.keep_lists`), then that lease given up, to the end even when the task
+    is cancelled. The lease is never renewed: the audit's moves end before it is about to
+    lapse."""
+    from server.knowledge.app import mail_ingest  # it builds on this module
+
     src = turn.src
     assert turn.claimed_at is not None  # a retry of the last commit starts no upkeep
     # The lease's TTL runs from its taking, on the lease store's clock; this process's
@@ -2352,6 +2430,7 @@ async def _keep_sets(turn: Turn) -> None:
     lapses_at = time.monotonic() + settings.knowledge_source_sync_max_pass_seconds - age_s
     try:
         await mirror_access_sets.upkeep(src.org, turn.home, src.source_id, lapses_at=lapses_at)
+        await mail_ingest.keep_lists(turn, lapses_at=lapses_at)
     finally:
         await shielded(
             _release(domain.turn_lease_name(src.org, src.namespace, src.name), turn.holder),
@@ -2903,11 +2982,15 @@ async def _threads_listed(turn: Turn, rows: Sequence[Mapping[str, Any]]) -> list
     """Whether `stored` lists each of `rows` searchable, None for one it leaves out: an
     email thread is listed once, at its first part, searchable only while the copy of
     every later part is live, searchable and at the first part's revision, so the worker
-    sends the thread again when a cut or stopped write left any part unwritten. One read
-    of the later parts of the threads whose first part `rows` hold."""
+    sends the thread again when a cut or stopped write left any part unwritten. A thread a
+    mail upload wrote is never listed: no upstream holds it, so the worker would report
+    it absent, and it is the upload's to write again. One read of the later parts of the
+    threads whose first part `rows` hold."""
     src = turn.src
     firsts: dict[str, Mapping[str, Any]] = {}  # each later part's address: its first part
     for row in rows:
+        if row.get("uploaded"):
+            continue
         for n in range(1, email_thread.parts_of(_thread_place(row))):
             firsts[copy_uri(src, email_thread.part_id(row["document_id"], n))] = row
     current: set[str] = set()
@@ -2919,7 +3002,7 @@ async def _threads_listed(turn: Turn, rows: Sequence[Mapping[str, Any]]) -> list
     cut = {str(first["source_uri"]) for uri, first in firsts.items() if uri not in current}
     return [
         None
-        if email_thread.later_part(_thread_place(row))
+        if row.get("uploaded") or email_thread.later_part(_thread_place(row))
         else bool(row["searchable"]) and row["source_uri"] not in cut
         for row in rows
     ]
@@ -3823,6 +3906,30 @@ class CopyWriter(NamedTuple):
     op: str = WORKER_PUT
     # The `monotonic()` time the batch's fetches start by, taken at its first fetch.
     unfurl_by: Callable[[], float] | None = None
+    # Of a source under a rolling window (`rederive_before`): a held copy derived before
+    # this time, or naming no derivation, is written anew even when unchanged; every copy
+    # written says when it was derived, and one derived at its write embeds its text again
+    # (`keeps_derivation`). None for a source under no window.
+    rederive_before: datetime | None = None
+
+
+async def turn_card(turn: Turn) -> CardContract:
+    """The contract columns of the turn's source's card (`source_windows.card_of`), read
+    once a turn for 30 s. A card that cannot be read raises, so no copy is written as if
+    its terms kept more."""
+    src = turn.src
+    key = (src.org, src.namespace, src.name, src.source_id, turn.holder)
+    card = _turn_cards.get(key)
+    if card is None:
+        card = await source_windows.card_of(src)
+        _turn_cards.put(key, card)
+    return card
+
+
+async def turn_terms(turn: Turn) -> Terms:
+    """The terms in force of the turn's source (`conformance.worker_terms`): its spec's
+    declared contract the turn's state holds, tightened by its card's terms (`turn_card`)."""
+    return conformance.worker_terms(turn.src, turn.detail, (await turn_card(turn)).terms)
 
 
 async def turn_writer(
@@ -3849,7 +3956,54 @@ async def turn_writer(
         unfurl=controls.unfurl,
         op=op,
         unfurl_by=unfurl_by,
+        rederive_before=await rederive_before(turn, now),
     )
+
+
+async def rederive_before(turn: Turn, now: datetime) -> datetime | None:
+    """For a source under a rolling window (`source_windows.window`, under the terms in
+    force: `turn_card`), the time before which a held copy was derived too long ago to be
+    left as it is: its window's re-derive age before `now`. None for a source under no
+    window."""
+    window = source_windows.window(turn.src, turn.detail, await turn_card(turn))
+    if window is None:
+        return None
+    margin = timedelta(hours=int(settings.knowledge_source_rolling_margin_hours))
+    return now - window.rederive_age(margin)
+
+
+def rederive_due(before: datetime | None, held: Mapping[str, Any]) -> bool:
+    """Whether `held`, a copy of a source under a rolling window, is to be derived anew:
+    derived before `before` (`rederive_before`), or naming no derivation. A worker holds
+    the content, so the next put of it is the only way to derive it again."""
+    if before is None:
+        return False
+    derived = parse_iso_aware(held.get("derived_at"))
+    return derived is None or derived < before
+
+
+def keeps_derivation(
+    before: datetime | None, held: dict[str, Any], seen: screening.Screened
+) -> bool:
+    """Whether a copy written over `held` with the text the screen left of an upload
+    (`seen`) keeps the derivation `held` holds: `held` holds that text (`same_content`)
+    and is not due to be derived anew (`rederive_due`). Such a write keeps `held`'s
+    `derived_at` and the vectors its chunks hold, whatever else of the copy changes (its
+    revision, its list, the bytes it was read from). Any other write of a copy of a
+    source under a rolling window derives it at the write and embeds its text again: a
+    stored vector is of a copy derived earlier."""
+    return same_content(held, seen) and not rederive_due(before, held)
+
+
+def rolling_stamped(
+    before: datetime | None, metadata: Mapping[str, Any], derived_at: str
+) -> dict[str, Any]:
+    """`metadata` of a copy of a source under a rolling window (`before` set) with the
+    stamp that says so and when the copy was derived (`derived_at`), from which the window
+    counts; as it is for any other source."""
+    if before is None:
+        return dict(metadata)
+    return {**metadata, TERMS_KEY: rolling.TERMS, DERIVED_AT_KEY: derived_at}
 
 
 CopyStatus = Literal["stored", "unchanged", "over_cap", "over_budget"]
@@ -3917,22 +4071,23 @@ async def write_copy(
     seen = await screened_upload(src, copy.uri, copy.text, copy.title, w.policy)
     read_from = copy.metadata.get(BYTES_KEY)
     held = await held_copy(src.org, copy)
+    # The held copy when the write keeps its derivation (`keeps_derivation`): its time and
+    # the vectors its chunks hold; None for a copy derived at this write.
+    kept = held if held is not None and keeps_derivation(w.rederive_before, held, seen) else None
+    derived_at = w.now.replace(microsecond=0).isoformat() if kept is None else kept["derived_at"]
+    metadata = rolling_stamped(w.rederive_before, copy.metadata, derived_at)
     with sequential_reads():  # a replica behind the turn's own writes would say room
         # `unchanged` is the server's call: the hash the row builder would write equals
         # that of a copy that can be searched, read from the same bytes when it was read
         # from a file, and either the revision, the partition and the list are the copy's
         # too, and nothing is written, or the title, text and tags are, and the row alone
         # is.
-        if (
-            held is not None
-            and same_content(held, seen)
-            and (read_from is None or read_from == held["bytes_sha256"])
-        ):
+        if kept is not None and (read_from is None or read_from == kept["bytes_sha256"]):
             partition = copy.metadata.get(PARTITION_KEY, "")
             if (
                 not copy.row_stale
                 and same_copy(
-                    w.bound_s, held, copy.revision, copy.access, w.now, partition=partition
+                    w.bound_s, kept, copy.revision, copy.access, w.now, partition=partition
                 )
             ) or (
                 await keeps_chunks(
@@ -3941,7 +4096,7 @@ async def write_copy(
                     w.guard,
                     copy.uri,
                     (seen.title, seen.content, copy.tags),
-                    {**copy.metadata, "source_worker_subject": src.worker_subject},
+                    {**metadata, "source_worker_subject": src.worker_subject},
                     access=copy.access,
                     item_sha256=item_digest(seen),
                     route=w.op,
@@ -3970,7 +4125,7 @@ async def write_copy(
         # the item's own text, not the pages it quotes
         description=convert.description_without_hidden(seen.content, seen.remapped(hidden)),
         tags=copy.tags,
-        metadata=copy.metadata,
+        metadata=metadata,
         source_class="imported",
     )
     request._label_columns = write_labels.label_columns(label)
@@ -3984,6 +4139,8 @@ async def write_copy(
                 duplicate_hints=False,  # no caller reads a sync write's answer
                 review_route=w.op,
                 embed_path="worker_put",
+                # A rolling copy derived at this write embeds its text again.
+                reuse_vectors=kept is not None or w.rederive_before is None,
                 before_store=record,
                 screened=stored,
                 hidden=hidden,

@@ -52,10 +52,21 @@ def test_type_and_property_tests_cannot_own_implementation_answers() -> None:
         source("pkg/merge.test-d.ts", "mergeValues"),
         source("pkg/merge.spec-d.mts", "mergeValues"),
         source("pkg/merge.test-prop.ts", "mergeValues"),
+        source("test-d/merge.ts", "mergeValues"),
+        source("pkg/test-d/inputs/merge.tsx", "mergeValues"),
+        source("pkg/test-d/merge.mts", "mergeValues"),
+        source("pkg/test-d/merge.cts", "mergeValues"),
         source("pkg/merge.ts", "mergeValues"),
         source("pkg/merge.test-data.ts", "buildData"),
+        source("pkg/test-d/driver.js", "runDriver"),
+        source("pkg/contest-d/retry.ts", "retry"),
     )
-    assert catalog.source_paths == ("pkg/merge.ts", "pkg/merge.test-data.ts")
+    assert catalog.source_paths == (
+        "pkg/merge.ts",
+        "pkg/merge.test-data.ts",
+        "pkg/test-d/driver.js",
+        "pkg/contest-d/retry.ts",
+    )
     assert catalog.shortlist("mergeValues", expected_commit=_HEAD) == ("pkg/merge.ts",)
 
 
@@ -502,6 +513,25 @@ def test_a_declaration_can_support_the_subject_even_if_the_filename_comes_later(
     module = _file("pkg/ledger.py", _symbol("ledger"), _symbol("reconciliation"))
     query = "Find the reconciliation process that checks each ledger for duplicates."
     assert _catalog(module).shortlist(query, expected_commit=_HEAD) == ("pkg/ledger.py",)
+
+
+@pytest.mark.parametrize(
+    ("question", "supported"),
+    [
+        ("What checks the address and packs the parcel?", False),
+        ("Who packs the parcel and checks the address?", False),
+        ("What signs the payload and packs the parcel?", True),
+        ("Who packs the parcel and the receipt?", True),
+    ],
+)
+def test_a_filename_matching_one_verb_cannot_answer_both_actions(
+    question: str, supported: bool
+) -> None:
+    module = _file("pkg/pack.py", _symbol("pack_payload"), _symbol("sign_payload"))
+    catalog = _catalog(module, _file("pkg/queue.py", _symbol("submit")))
+    query = "My outgoing parcel has no tracking number. " + question
+    expected = ("pkg/pack.py",) if supported else ()
+    assert catalog.shortlist(query, expected_commit=_HEAD) == expected
 
 
 @pytest.mark.parametrize(
@@ -1304,3 +1334,14 @@ def test_an_infinitive_can_ask_about_a_single_operation(verb: str, pattern: str)
     action = "open channels" if verb == "channel" else verb
     query = pattern.format(action)
     assert _catalog(module).shortlist(query, expected_commit=_HEAD) == ("lib/transit.py",)
+
+
+def test_a_filename_and_declaration_for_one_object_only_count_once() -> None:
+    module = _file("pkg/parcel.py", _symbol("pack_parcel"))
+    catalog = _catalog(module, _file("pkg/queue.py", _symbol("submit")))
+    query = (
+        "My outgoing parcel has no tracking number. What checks the address and packs the parcel?"
+    )
+    assert not catalog.shortlist(query, expected_commit=_HEAD)
+    supported = _file("pkg/parcel.py", _symbol("pack_parcel"), _symbol("check_address"))
+    assert _catalog(supported).shortlist(query, expected_commit=_HEAD) == ("pkg/parcel.py",)

@@ -5,16 +5,19 @@ user's loom.memory rows after them."""
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import datetime
+from functools import partial
 from typing import Any, NamedTuple
 
 from server.core.ch import sequential_reads
 from server.core.ch_params import chunks
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.store.mutations import (
+    current_saga,
     delete_scoped,
     namespaces_of,
+    step_scope,
     tombstone_scoped,
 )
 from server.erasure.store.predicates import (
@@ -23,24 +26,31 @@ from server.erasure.store.predicates import (
     CONFLICT_RECORD_IDS_IN,
     CONSOLIDATED_IN,
     MEMORY_KEYS_IN,
+    NO_WINDOW_KEYS,
     NS_EQ,
     NS_IN,
     PARENT_KEYS_IN,
     PRECEDENT_KEYS_IN,
+    PRECEDENT_NS_EQ,
     RECORD_IDS_IN,
     SUMMARY_IDS_IN,
     SUMMARY_VECTORS_IN,
+    TARGET_KEYS_PARAM,
     UID,
     USER_COMMUNITY_ENTITIES,
     USER_GRAPH_KEYS,
     USER_RECORDS_SUBQ,
     WINDOW_KEYS_IN,
+    chunk_source_user,
 )
 from server.erasure.store.scope_reads import (
     consolidated_slices,
     hashes,
     slices_or_one_empty,
+    under_targets,
+    user_hit_keys,
     user_key_pairs,
+    user_listed_keys,
     user_quoted_keys,
     user_summary_rows,
 )
@@ -52,6 +62,9 @@ from server.erasure.store.steps_memory import (
     delete_shared_embeddings_by_user,
     delete_shared_versions_by_user,
     rebuild_spellings_by_user,
+    tombstone_memory_chunks_by_user,
+    tombstone_shared_by_user,
+    user_copy_keys,
     user_namespaces,
 )
 
@@ -101,16 +114,25 @@ async def delete_source_links_by_user(
     ch = ch or _default_client()
     keys = await user_key_pairs(org, user_id, ch=ch)
     total = 0
-    for t in _SOURCE_LINK_TABLES:
-        for part in chunks(keys):
-            total += await delete_scoped(
-                t,
-                org=org,
-                scope_where=PARENT_KEYS_IN,
-                params={"keys": part},
-                tombstoned_by=tombstoned_by,
-                ch=ch,
-            )
+    for part in chunks(keys):
+        total += await delete_scoped(
+            "loom.memory_belief_sources",
+            org=org,
+            scope_where=PARENT_KEYS_IN,
+            params={"keys": part, "uid": user_id},
+            tombstoned_by=tombstoned_by,
+            ch=ch,
+        )
+    # A chunk link's key is matched under its target (`chunk_source_user`).
+    for part in slices_or_one_empty(under_targets(keys)):
+        total += await delete_scoped(
+            "loom.memory_chunk_sources",
+            org=org,
+            scope_where=chunk_source_user(TARGET_KEYS_PARAM),
+            params={"target_keys": part, "uid": user_id},
+            tombstoned_by=tombstoned_by,
+            ch=ch,
+        )
     return total
 
 
@@ -418,6 +440,19 @@ async def delete_summaries_by_user(
     return total
 
 
+async def tombstone_summaries_by_user(
+    org: str, user_id: str, *, ch: _CHClient | None = None
+) -> int:
+    """Stamp `tombstoned_at` on the session digests and entity summaries
+    `delete_summaries_by_user` deletes, by its predicate. Returns the rows counted."""
+    total = 0
+    for t in _SUMMARY_TABLES:
+        total += await tombstone_scoped(
+            t, org=org, scope_where=UID, params={"uid": user_id}, ch=ch, final=False
+        )
+    return total
+
+
 async def delete_summary_embeddings_by_user(
     org: str,
     user_id: str,
@@ -529,10 +564,107 @@ async def tombstone_consolidated_dependents_by_user(
     return total
 
 
+async def delete_answers_listing(org: str, keys: Sequence[str], *, ch: _CHClient) -> int:
+    """The cached `memory.ask` answers and the precedents of the org that list one of
+    `keys`, a slice of the keys at a time."""
+    total = 0
+    for part in chunks(keys):
+        total += await delete_scoped(
+            "loom.llm_response_cache",
+            org=org,
+            scope_where=WINDOW_KEYS_IN,
+            params={"keys": part},
+            ch=ch,
+        )
+        total += await delete_scoped(
+            "loom.memory_ask_precedents",
+            org=org,
+            scope_where=PRECEDENT_KEYS_IN,
+            params={"keys": part},
+            ch=ch,
+        )
+    return total
+
+
+_UserRead = Callable[..., Awaitable[list[str]]]
+_UserStep = Callable[..., Awaitable[int]]
+
+
+async def _rows_and_answers(
+    org: str,
+    user_id: str,
+    stamp: _UserStep,
+    keys: _UserRead,
+    rows: _UserStep,
+    *,
+    ch: _CHClient | None,
+) -> int:
+    """In order: `stamp` stamps `tombstoned_at` on the rows its docstring names, among
+    those `rows` deletes; `keys` reads the key a window lists each of the step's rows
+    under, a stamped row's too; the answers that list one are deleted; `rows` deletes the
+    rows; those answers are deleted again under `<step>#after`. Returns the answers of
+    both passes and the rows."""
+    ch = ch or _default_client()
+    await stamp(org, user_id, ch=ch)
+    listed = await keys(org, user_id, ch=ch)
+    total = await delete_answers_listing(org, listed, ch=ch)
+    total += await rows(org, user_id, ch=ch)
+    # The second pass sends the first's statements with the first's bound values: under a
+    # step name of its own its mutations carry tags of their own (`mutation_tag`).
+    with step_scope(f"{current_saga()[1]}#after"):
+        total += await delete_answers_listing(org, listed, ch=ch)
+    return total
+
+
+async def delete_shared_and_answers_by_user(
+    org: str, user_id: str, *, ch: _CHClient | None = None
+) -> int:
+    """The shared copies of the user's memories, stamped, then deleted between the two
+    deletes of the cached answers and precedents that list a copy's key."""
+    return await _rows_and_answers(
+        org, user_id, tombstone_shared_by_user, user_copy_keys, delete_shared_by_user, ch=ch
+    )
+
+
+async def delete_memory_chunks_and_answers_by_user(
+    org: str, user_id: str, *, ch: _CHClient | None = None
+) -> int:
+    """The user's verbatim chunks, stamped, then deleted between the two deletes of the
+    cached answers and precedents that list one (`chunk:<session_id>:<chunk_index>`)."""
+    keys = partial(user_hit_keys, "memory_chunks.tombstone")
+    return await _rows_and_answers(
+        org, user_id, tombstone_memory_chunks_by_user, keys, delete_memory_chunks_by_user, ch=ch
+    )
+
+
+async def delete_summaries_and_answers_by_user(
+    org: str, user_id: str, *, ch: _CHClient | None = None
+) -> int:
+    """The user's session digests and entity summaries, stamped, then deleted between the
+    two deletes of the cached answers and precedents that list one
+    (`summary:<session_id>`, `entity_summary:<entity>`)."""
+    keys = partial(user_hit_keys, "summaries.tombstone")
+    return await _rows_and_answers(
+        org, user_id, tombstone_summaries_by_user, keys, delete_summaries_by_user, ch=ch
+    )
+
+
+async def delete_records_and_answers_by_user(
+    org: str, user_id: str, *, ch: _CHClient | None = None
+) -> int:
+    """The user's records, stamped, then deleted between the two deletes of the cached
+    answers and precedents that list one: under its memory's key, or
+    `record:<schema_name>:<record_id>` where it has none."""
+    keys = partial(user_hit_keys, "records.tombstone")
+    return await _rows_and_answers(
+        org, user_id, tombstone_records_by_user, keys, delete_records_by_user, ch=ch
+    )
+
+
 _SUMMARY_DERIVED_STEPS = (
-    delete_shared_by_user,
+    delete_shared_and_answers_by_user,
     delete_shared_versions_by_user,
-    delete_memory_chunks_by_user,
+    delete_memory_chunks_and_answers_by_user,
     delete_entity_vectors_by_user,
     delete_graph_links_by_user,
     delete_memory_versions_by_user,
@@ -626,15 +758,25 @@ async def delete_records_by_user(
     return total
 
 
+async def tombstone_records_by_user(org: str, user_id: str, *, ch: _CHClient | None = None) -> int:
+    """Stamp `tombstoned_at` on the loom.memory_records rows `delete_records_by_user`
+    deletes, by its predicate. The fields, conflicts and version history of a record
+    are not stamped. Returns the rows counted."""
+    return await tombstone_scoped(
+        "loom.memory_records", org=org, scope_where=UID, params={"uid": user_id}, ch=ch, final=False
+    )
+
+
 async def delete_ask_precedents_by_namespace(
     org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
-    """Precedent answers quote the namespace's memories; no user axis, no
-    soft-delete column → ALTER DELETE."""
+    """The precedents asked in the namespace and those whose window names a memory row
+    of it: both quote the namespace's memories. No user axis, no soft-delete column →
+    ALTER DELETE."""
     return await delete_scoped(
         "loom.memory_ask_precedents",
         org=org,
-        scope_where="namespace = {ns:String}",
+        scope_where=PRECEDENT_NS_EQ,
         params={"ns": namespace},
         ch=ch,
     )
@@ -692,11 +834,13 @@ async def delete_entity_communities_by_namespace(
 async def delete_llm_response_cache_by_user(
     org: str, user_id: str, *, ch: _CHClient | None = None
 ) -> int:
-    """Cached answers whose rendered window held any of the user's memory keys, or the
-    key of a summary built from them."""
+    """Cached answers whose rendered window held any of the user's memory keys, the key
+    of a summary built from them, or a current-state observation of either
+    (`observation:<key>`); then every cached response of the org that lists no key, which
+    names no user."""
     ch = ch or _default_client()
     total = 0
-    for part in chunks(await user_quoted_keys(org, user_id, ch=ch)):
+    for part in chunks(await user_listed_keys(org, user_id, ch=ch)):
         total += await delete_scoped(
             "loom.llm_response_cache",
             org=org,
@@ -704,17 +848,20 @@ async def delete_llm_response_cache_by_user(
             params={"keys": part},
             ch=ch,
         )
-    return total
+    return total + await delete_scoped(
+        "loom.llm_response_cache", org=org, scope_where=NO_WINDOW_KEYS, params={}, ch=ch
+    )
 
 
 async def delete_ask_precedents_by_user(
     org: str, user_id: str, *, ch: _CHClient | None = None
 ) -> int:
-    """Precedent answers whose window or citations held any of the user's keys, or the
-    key of a summary built from them."""
+    """Precedent answers whose window or citations held any of the user's keys, the key
+    of a summary built from them, or a current-state observation of either
+    (`observation:<key>`)."""
     ch = ch or _default_client()
     total = 0
-    for part in chunks(await user_quoted_keys(org, user_id, ch=ch)):
+    for part in chunks(await user_listed_keys(org, user_id, ch=ch)):
         total += await delete_scoped(
             "loom.memory_ask_precedents",
             org=org,

@@ -1,6 +1,7 @@
 """The statements on a content shard's `postings`, `term_df` and recount marks
-(docs/architecture/content-shards.md#postings-and-term-counts). The rows are built in
-`server.knowledge.domain.content_postings`.
+(docs/architecture/content-shards.md#postings-and-term-counts), and the recount's reads of
+the live documents and chunks without a vector its `metering` counts correct. The rows are
+built in `server.knowledge.domain.content_postings`.
 
 Every statement goes through the shard's `ch.ContentShardClient`, which sends it with the
 decision settings and under sequential consistency."""
@@ -10,8 +11,10 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import Any, NamedTuple
 
 from server.core import ch
+from server.knowledge.domain.content_metering import DOCUMENTS
 from server.knowledge.domain.content_postings import (
     CORPUS_TERM,
     LAST_TERM,
@@ -20,9 +23,13 @@ from server.knowledge.domain.content_postings import (
     full_keys,
 )
 from server.knowledge.store import shard_writes
+from server.knowledge.store.content_metering import COUNT_HOUR
+from server.knowledge.store.content_vectors import LIVE_CHUNKS, LIVE_VERSIONS
 
-# The `pass_marks` pass of the daily recount's mark.
+# The `pass_marks` passes of the daily recount's marks: its walk of the namespace's term
+# counts and live documents, and its count of the namespace's chunks without a vector.
 RECOUNT = "recount"
+UNEMBEDDED = "unembedded"
 
 
 async def insert_postings(c: ch.ContentShardClient, rows: Sequence[Posting]) -> None:
@@ -41,16 +48,16 @@ async def insert_term_counts(
 async def mark_recount(
     c: ch.ContentShardClient, *, org_id: int, ns_id: int, org: str, namespace: str
 ) -> None:
-    """Mark a namespace for the daily recount of its `term_df`: a writer that recovers from
-    a crash or an `outcome_unknown` batch, an erasure step that retries, and an erasure that
-    writes heads with no count correction call it, since a delta retried past the
-    deduplication window, or never sent, leaves the counts off. A caller marks after the
-    last attempt of the write it covers: a pass that read before an attempt landed, and
-    wrote after it, would clear a mark written before it."""
-    await c.insert(
-        "pass_marks",
-        [{"org_id": org_id, "ns_id": ns_id, "pass": RECOUNT, "org": org, "namespace": namespace}],
-    )
+    """Mark a namespace for the daily recount of its `term_df`, of its live documents and of
+    its chunks without a vector, one mark each (`RECOUNT`, `UNEMBEDDED`): a writer that
+    recovers from a crash or an `outcome_unknown` batch, one that ends a live version, an
+    erasure step that retries, and an erasure that writes heads with no count correction
+    call it, since a delta retried past the deduplication window, or never sent, leaves the
+    counts off, and the chunks of an ended version that never got a vector keep counting. A
+    caller marks after the last attempt of the write it covers: a pass that read before an
+    attempt landed, and wrote after it, would clear a mark written before it."""
+    names = {"org_id": org_id, "ns_id": ns_id, "org": org, "namespace": namespace}
+    await c.insert("pass_marks", [{**names, "pass": p} for p in (RECOUNT, UNEMBEDDED)])
 
 
 @dataclass(frozen=True)
@@ -66,14 +73,14 @@ class Mark:
     age_s: int
 
 
-async def marks(c: ch.ContentShardClient) -> list[Mark]:
-    """The namespaces of the shard marked for the recount."""
+async def marks(c: ch.ContentShardClient, pass_name: str = RECOUNT) -> list[Mark]:
+    """The namespaces of the shard marked for the recount's `pass_name`."""
     rows = await c.query_all(
         "SELECT org_id, ns_id, org, namespace, ins_time, "
         "greatest(dateDiff('second', ins_time, now64(3)), 0) AS age_s "
         "FROM pass_marks FINAL WHERE pass = {pass:String} AND cleared = 0 "
         "ORDER BY org_id, ns_id",
-        {"pass": RECOUNT},
+        {"pass": pass_name},
     )
     return [
         Mark(
@@ -94,14 +101,14 @@ def as_utc(at: datetime) -> datetime:
     return at.replace(tzinfo=UTC) if at.tzinfo is None else at
 
 
-async def clear_mark(c: ch.ContentShardClient, mark: Mark) -> None:
-    """Clear `mark` with a row of the same key and `ins_time`: of two equal versions the one
-    inserted last wins, so this one hides the mark read, and a mark written since, whose
-    `ins_time` is later, stays."""
+async def clear_mark(c: ch.ContentShardClient, mark: Mark, pass_name: str = RECOUNT) -> None:
+    """Clear `mark` of `pass_name` with a row of the same key and `ins_time`: of two equal
+    versions the one inserted last wins, so this one hides the mark read, and a mark written
+    since, whose `ins_time` is later, stays."""
     row = {
         "org_id": mark.org_id,
         "ns_id": mark.ns_id,
-        "pass": RECOUNT,
+        "pass": pass_name,
         "cleared": 1,
         "org": mark.org,
         "namespace": mark.namespace,
@@ -336,6 +343,92 @@ async def written_since(c: ch.ContentShardClient, org_id: int, ns_id: int, since
     milliseconds, the shard's clock)."""
     row = await c.query_one(WRITTEN_SQL, {"org_id": org_id, "ns_id": ns_id, "since": since_ms})
     return row is not None
+
+
+# A `metering` running count of a namespace, read by key.
+_COUNTED = (
+    "(SELECT sum(value) FROM metering WHERE org_id = {org_id:UInt64} "
+    "AND ns_id = {ns_id:UInt64} AND hour = {count_hour:DateTime('UTC')} "
+    "AND metric = {metric:String}) AS counted"
+)
+# The namespace's live documents on the shard, beside their running count.
+_DOCUMENTS = (
+    "/* content:documents_recount */ SELECT (SELECT count() FROM ("
+    f"{LIVE_VERSIONS})) AS found, {_COUNTED}"
+)
+# A namespace's running count of chunks without a vector under the model, and whether any
+# of its chunks is queued under the model: two reads by key.
+_UNEMBEDDED_STATE = (
+    f"/* content:unembedded_state */ SELECT {_COUNTED}, (SELECT count() FROM ("
+    "SELECT 1 FROM embed_queue WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} "
+    "AND model = {model:String} LIMIT 1)) AS queued"
+)
+# The namespace's live chunks on the shard without a vector under the model, beside their
+# running count, its chunks queued under the model, and the shard's clock as the statement
+# starts, in epoch milliseconds (the clock a head row's `ins_time` is set by).
+_UNEMBEDDED = (
+    f"/* content:unembedded_recount */ SELECT countIf(vec = 0) AS found, {_COUNTED}, "
+    "(SELECT count() FROM embed_queue WHERE org_id = {org_id:UInt64} "
+    "AND ns_id = {ns_id:UInt64} AND model = {model:String}) AS queued, "
+    "toUnixTimestamp64Milli(now64(3)) AS at_ms FROM ("
+    "SELECT max(v) AS vec FROM ("
+    f"SELECT doc_key, content_version, chunk, 1 AS s, 0 AS v {LIVE_CHUNKS} "
+    "UNION ALL SELECT doc_key, content_version, chunk, 0, 1 FROM vectors "
+    "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} AND model = {model:String}"
+    ") GROUP BY doc_key, content_version, chunk HAVING max(s) = 1)"
+)
+
+
+class Count(NamedTuple):
+    """A namespace's count read from its rows, beside its running count in `metering`."""
+
+    found: int
+    counted: int
+
+
+class Unembedded(NamedTuple):
+    """A namespace's live chunks without a vector under a model beside their running count,
+    its chunks queued under the model, and the shard's clock as the read started, in epoch
+    milliseconds."""
+
+    found: int
+    counted: int
+    queued: int
+    at_ms: int
+
+
+async def documents(c: ch.ContentShardClient, org_id: int, ns_id: int) -> Count:
+    """The namespace's live documents on the shard, beside their running count."""
+    params = {"org_id": org_id, "ns_id": ns_id, "count_hour": COUNT_HOUR, "metric": DOCUMENTS}
+    (r,) = await c.query_all(_DOCUMENTS, params)
+    return Count(int(r["found"]), int(r["counted"] or 0))
+
+
+def _unembedded_params(org_id: int, ns_id: int, model: str, metric: str) -> dict[str, Any]:
+    return {
+        "org_id": org_id,
+        "ns_id": ns_id,
+        "model": model,
+        "count_hour": COUNT_HOUR,
+        "metric": metric,
+    }
+
+
+async def unembedded_state(
+    c: ch.ContentShardClient, org_id: int, ns_id: int, model: str, metric: str
+) -> tuple[int, bool]:
+    """The namespace's running count `metric` of chunks without a vector under `model`, and
+    whether any of its chunks is queued under the model."""
+    (r,) = await c.query_all(_UNEMBEDDED_STATE, _unembedded_params(org_id, ns_id, model, metric))
+    return int(r["counted"] or 0), bool(r["queued"])
+
+
+async def unembedded(
+    c: ch.ContentShardClient, org_id: int, ns_id: int, model: str, metric: str
+) -> Unembedded:
+    """`_UNEMBEDDED` of the namespace under `model`, `metric` its running count."""
+    (r,) = await c.query_all(_UNEMBEDDED, _unembedded_params(org_id, ns_id, model, metric))
+    return Unembedded(int(r["found"]), int(r["counted"] or 0), int(r["queued"]), int(r["at_ms"]))
 
 
 # The keys of `keys` held by a document whose head changed after `since`: its batch may have

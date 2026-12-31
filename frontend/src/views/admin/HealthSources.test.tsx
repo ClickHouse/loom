@@ -249,7 +249,7 @@ const listedSync = (first_full_at: string) => ({ first_full_at, documents_seen: 
  *  `knowledge.source.list` entry `s`: the words the tab's Progress cell must equal. */
 function libraryProgress(s: KnowledgeSource): { row: string; coverage: string } {
   const row = sourceColumns(s).find((c) => c.key === "progress")?.text ?? "";
-  const caller = { subject: undefined, admin: false, writer: false, platformAdmin: false, closed: false };
+  const caller = { subject: undefined, admin: false, writer: false, orgAdmin: false, closed: false };
   const channels = {
     busy: null,
     expired: false,
@@ -1674,16 +1674,19 @@ describe("Health → Sources → Duplicates", () => {
 
   // Fails when a dry run that could not check a namespace for its caller, and so lists
   // none of that namespace's sources under an offer (`identity: source_opens_unverified`),
-  // shows the offers without saying so, or when a dry run without the note says so.
+  // shows the offers without saying so, or when a dry run that carries another note alone
+  // says so.
   it("says a grant may open more sources than listed when the dry run could not check a namespace", async () => {
     const unverified =
-      "Loom couldn't check which namespaces you can read, so a grant may open more sources than listed. Reopen this dialog to retry.";
+      "Loom couldn't check whether you can read every namespace, so a grant may open more sources than listed. Reopen this dialog to retry.";
     const dialog = await openConsolidate(
       dryRun({ offers: [offer()], degraded: ["identity: source_opens_unverified"] }),
     );
     expect(await within(dialog).findByText(unverified)).toBeTruthy();
     vi.mocked(confirmAction).mockResolvedValueOnce(true);
-    vi.mocked(consolidateSources).mockResolvedValueOnce(dryRun({ offers: [offer({ subject: "person:cy" })] }));
+    vi.mocked(consolidateSources).mockResolvedValueOnce(
+      dryRun({ offers: [offer({ subject: "person:cy" })], degraded: ["knowledge: mirror_unread"] }),
+    );
     await userEvent.click(within(dialog).getByRole("button", { name: "Grant" }));
     expect(await within(dialog).findByText(/^Grant person:cy reader on col-company/)).toBeTruthy();
     expect(within(dialog).queryByText(unverified)).toBeNull();

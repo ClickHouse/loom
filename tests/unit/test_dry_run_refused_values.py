@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 
 from server.core import pg
-from server.core.errors import BackendUnavailableError, ValidationError
+from server.core.errors import BackendUnavailableError, ErasureUnfinished, ValidationError
 from server.memory.api.models_bulk import MemoryBulkSetInput, _BulkSetEntry
 from server.memory.app import bulk_set
 from server.memory.app import write as write_mod
@@ -147,7 +147,7 @@ async def test_a_dry_run_waits_for_an_unfinished_erasure_as_the_write_does(
         await write_mod.handle_memory_set(_input(value=KEPT))
     with pytest.raises(BackendUnavailableError) as dry:
         await write_mod.handle_memory_set(_input(value=KEPT, dry_run=True))
-    assert type(dry.value) is type(written.value) is refusals.ErasureUnfinished
+    assert type(dry.value) is type(written.value) is ErasureUnfinished
     assert ch.inserts == []
 
 

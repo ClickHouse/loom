@@ -85,7 +85,14 @@ def test_hits_carry_key_source_session_and_label() -> None:
 
 async def _pending_for(question: str) -> list[Any]:
     return await P.pending_evidence_for(
-        question, org="o", namespace="n", agent="a", user_id=None, held_out=True
+        question,
+        org="o",
+        namespace="n",
+        agent="a",
+        user_id=None,
+        held_out=True,
+        session_id=None,
+        session_ids=[],
     )
 
 
@@ -152,10 +159,17 @@ def _queued(
     )
 
 
-async def _waiting_read(*batches: str, max_batches: int = 20, held: bool = True) -> list[str]:
+async def _waiting_read(
+    *batches: str,
+    max_batches: int = 20,
+    held: bool = True,
+    session: str | None = None,
+    sessions: tuple[str, ...] = (),
+) -> list[str]:
     """The keys of the waiting turns the ask's read hands the pool, over a queue that
     holds `batches`, of which it reads the newest `max_batches`; `held` is whether the
-    ask holds `external` rows out of its pool."""
+    ask holds `external` rows out of its pool, and `session` and `sessions` what the ask
+    is bounded to."""
     hits = await P.pending_evidence_for(
         CAP_QUESTION,
         org=ORG,
@@ -165,6 +179,8 @@ async def _waiting_read(*batches: str, max_batches: int = 20, held: bool = True)
         held_out=held,
         max_batches=max_batches,
         ch=LocalCH(ddl("memory_extraction_queue"), *batches),
+        session_id=session,
+        session_ids=list(sessions),
     )
     return sorted(h.memory_key for h in hits)
 
@@ -347,3 +363,49 @@ async def test_no_waiting_turn_is_read_when_the_reach_cannot_be_read(
             "memory.ask: pending_evidence_dropped"
             " (BACKEND_UNAVAILABLE: the namespace directory could not be read)"
         ]
+
+
+# ---- the session an ask is bounded to ----------------------------------------
+
+
+@needs_clickhouse
+@pytest.mark.parametrize(
+    ("bound", "read"),
+    [
+        ({}, ["pending:q1:0", "pending:q2:0", "pending:q3:0"]),
+        ({"session": "s1"}, ["pending:q1:0"]),
+        ({"sessions": ("s1", "s3")}, ["pending:q1:0", "pending:q3:0"]),
+        ({"session": "s2", "sessions": ("s1", "s2")}, ["pending:q2:0"]),
+        ({"session": "s9"}, []),
+    ],
+    ids=["unbounded", "session", "session_set", "both", "another_session"],
+)
+async def test_a_waiting_turn_is_read_inside_the_sessions_the_ask_is_bounded_to(
+    monkeypatch: pytest.MonkeyPatch, bound: dict[str, Any], read: list[str]
+) -> None:
+    """The waiting-batch statement run on the table, where the caller reads every
+    session: an ask bounded to a session, to a set of sessions or to both reads the
+    waiting turns of those sessions alone, and one bounded to neither every session's.
+    Fails when a waiting turn of another session joins the pool."""
+    with reader_of(monkeypatch, ORG, TEAM, recording=True) as me:
+        got = await _waiting_read(
+            _queued("q1", session="s1", owner=me),
+            _queued("q2", session="s2", owner=me),
+            _queued("q3", session="s3", owner=me),
+            **bound,
+        )
+    assert got == read
+
+
+async def test_the_waiting_reads_refuse_a_call_that_names_no_session_bound() -> None:
+    """The session bounds are required keywords of the read and of the hits built from
+    it: a caller that names neither fails at the call instead of reading every session's
+    batches."""
+    with pytest.raises(TypeError, match="session_id"):
+        await P.pending_batches(
+            org=ORG, namespace=TEAM, scope=WHOLE_NAMESPACE, reach=None, held_out=True
+        )
+    with pytest.raises(TypeError, match="session_id"):
+        await P.pending_evidence_for(
+            CAP_QUESTION, org=ORG, namespace=TEAM, agent=None, user_id=None, held_out=True
+        )

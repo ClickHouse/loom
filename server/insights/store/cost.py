@@ -275,7 +275,7 @@ def summary_where(
 
 def _unpriced(include_marked: bool) -> str:
     """The rows of an op that called a model with no price: a marked op's only with
-    `include_marked`, since a marked op's model goes to a platform admin alone."""
+    `include_marked`, since a marked op's model goes to an org admin of the org alone."""
     return "unpriced_calls > 0" + ("" if include_marked else " AND mirror_marked = 0")
 
 
@@ -763,6 +763,13 @@ async def recorded_turn_times(
     return {r["message_id"]: r["recorded_at"].replace(tzinfo=UTC) for r in rows}
 
 
+# Sent, not left to a profile's default: `FINAL` reads no skip index without it, and an
+# org-wide scope skips the reserved namespaces' granules through `reserved_namespace_minmax`.
+# Exact mode is not needed, since the index is a function of a sort-key column and every
+# version of a key shares its value.
+_FINAL_SKIPS_RESERVED: Final = {"use_skip_indexes_if_final": 1}
+
+
 async def agent_summary_rows(
     org: str,
     from_date: date,
@@ -815,4 +822,4 @@ async def agent_summary_rows(
         ORDER BY cost_usd DESC
         LIMIT 5000
     """
-    return list(await ch.query_all(sql, params=params))
+    return list(await ch.query_all(sql, params=params, settings=_FINAL_SKIPS_RESERVED))

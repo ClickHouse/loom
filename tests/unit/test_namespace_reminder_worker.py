@@ -155,7 +155,7 @@ def test_the_worker_is_built_with_the_curator_off(monkeypatch: pytest.MonkeyPatc
     assert "namespace_reminder" in names and "curator" not in names
     (row,) = [w for w in registry._WORKERS if w.name == "namespace_reminder"]
     assert (row.enabled, row.also_requires) == (None, None)
-    spec = registry._spec_for(row)
+    spec = registry.worker_spec("namespace_reminder")
     assert (spec.interval_seconds, spec.deadline_seconds()) == (3600, 900.0)
     assert spec.pass_callable is namespace_reminder.run_pass
     assert namespace_reminder.WORKER == app.WORKER == "namespace_reminder"

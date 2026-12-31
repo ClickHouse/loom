@@ -17,7 +17,9 @@ import ast
 import asyncio
 import dataclasses
 import inspect
+import runpy
 import textwrap
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -33,7 +35,7 @@ from server.core.errors import AuthInsufficientError
 from server.core.label_scope import ItemRef
 from server.identity.domain.read_scope import honours_read_scope
 from server.memory.api.models_labels import Disclosure
-from server.memory.app import disclosure
+from server.memory.app import decision_mirror, decision_review, disclosure
 from server.operations import registry
 from server.operations.base import Operation, Role
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
@@ -42,10 +44,11 @@ from tests.unit.nesting_transports import probe
 from tests.unit.test_ledger_row_handler_namespace import (
     _ASKS_THE_RULES,
     _FINDS_IT_FOR,
+    _FINDS_THE_NAMESPACE,
     _MID,
+    _NOTES_FOR_THE_LOOKUPS,
     _UNHELD,
     _function_of,
-    _source_that_finds_the_row,
 )
 from tests.unit.test_restricted_access_row_by_id import (
     _BY_KEY,
@@ -491,10 +494,13 @@ def _called(call: ast.Call) -> str:
 
 def _checks_of_the_rows_namespace(op: Operation) -> list[ast.Call]:
     """Each call in the functions that find the namespace of the row `op` acts on that
-    looks the id's namespace up or passes `files_row=True` to its check. The functions
-    are the handler, or the lookup `_FINDS_THE_ROW_IN` names for it, every other function
-    `_ASKS_THE_RULES` lists for the op, and the finders `_FINDS_IT_FOR` lists for any of
-    those, or for a finder already among them. A function of `_ONLY_REFUSES_THERE` or of
+    notes that namespace: of a lookup (`_FINDS_THE_NAMESPACE`), of a function the lookups
+    answer through (`_NOTES_FOR_THE_LOOKUPS`), of `note_row_namespace` itself, or of a
+    check that passes `files_row` as anything but the constant `False` (a check written
+    `False` files no note): one handed on from a caller, or computed, may be true. The
+    functions, each read once, are every function `_ASKS_THE_RULES` lists for the op, its
+    handler among them, and the finders `_FINDS_IT_FOR` lists for any of those, or for a
+    finder already among them. A function of `_ONLY_REFUSES_THERE` or of
     `_READS_THE_ROW_THERE` is left out: a case of its own checks each."""
     handler = inspect.unwrap(op.handler)
     where = (inspect.getmodule(handler).__name__.replace(".", "/") + ".py", handler.__name__)  # type: ignore[union-attr]
@@ -503,8 +509,8 @@ def _checks_of_the_rows_namespace(op: Operation) -> list[ast.Call]:
     while more := {f for f, callers in _FINDS_IT_FOR.items() if callers & read} - read:
         read |= more
     reviewed = {*_ONLY_REFUSES_THERE, *_READS_THE_ROW_THERE}
-    sources = [_source_that_finds_the_row(op)]
-    sources += [inspect.getsource(_function_of(f)) for f in sorted(read - reviewed - {where})]
+    sources = [inspect.getsource(_function_of(f)) for f in sorted(read - reviewed)]
+    notes = (*_FINDS_THE_NAMESPACE, *_NOTES_FOR_THE_LOOKUPS, "note_row_namespace")
     calls: list[ast.Call] = []
     for source in sources:
         for node in ast.walk(ast.parse(textwrap.dedent(source))):
@@ -512,20 +518,39 @@ def _checks_of_the_rows_namespace(op: Operation) -> list[ast.Call]:
                 continue
             files_row = any(
                 keyword.arg == "files_row"
-                and isinstance(keyword.value, ast.Constant)
-                and keyword.value.value is True
+                and not (isinstance(keyword.value, ast.Constant) and keyword.value.value is False)
                 for keyword in node.keywords
             )
-            if _called(node) == "namespace_for_id" or files_row:
+            if _called(node) in notes or files_row:
                 calls.append(node)
     return calls
 
 
+def _notes_at_another_role(op: Operation) -> list[str]:
+    """The calls `_checks_of_the_rows_namespace` counts for `op` that name no role or
+    another than the op's own, as source. A call names the roles it writes out: a lookup
+    left to its default role names none, and neither does a call of `note_row_namespace`,
+    whose check this file does not read. Whoever adds one decides how it is held to the
+    op's role."""
+    return [
+        ast.unparse(call)
+        for call in _checks_of_the_rows_namespace(op)
+        if {
+            node.attr
+            for node in ast.walk(call)
+            if isinstance(node, ast.Attribute)
+            and isinstance(node.value, ast.Name)
+            and node.value.id in ("Role", "_Role")
+        }
+        != {op.required_role.name}
+    ]
+
+
 def test_every_op_by_id_that_stores_an_answer_notes_the_rows_namespace() -> None:
     """Fails when the ops addressed by a row's id that keep a stored answer are not these
-    seven; when the handler of one finds the row's namespace by no lookup of the id and no
-    check that passes `files_row=True`, or by one that asks another role than the op's
-    own, which is the role a repeat is checked at; or when one is served to a token
+    seven; when the handler of one finds the row's namespace by no call that notes it
+    (`_checks_of_the_rows_namespace`), or by one that names no role or another than the
+    op's own, which is the role a repeat is checked at; or when one is served to a token
     narrowed below the namespace. A lookup that only refuses the call
     (`_ONLY_REFUSES_THERE`) asks a role of its own and is left out: no stored answer
     records its namespace as the row's. A lookup for a call its caller need only read the
@@ -556,17 +581,8 @@ def test_every_op_by_id_that_stores_an_answer_notes_the_rows_namespace() -> None
         "memory.verify",
     ]
     for op in keeps:
-        calls = _checks_of_the_rows_namespace(op)
-        assert calls, op.name
-        for call in calls:
-            roles = {
-                node.attr
-                for node in ast.walk(call)
-                if isinstance(node, ast.Attribute)
-                and isinstance(node.value, ast.Name)
-                and node.value.id in ("Role", "_Role")
-            }
-            assert roles == {op.required_role.name}, (op.name, ast.unparse(call))
+        assert _checks_of_the_rows_namespace(op), op.name
+        assert _notes_at_another_role(op) == [], op.name
         assert not honours_read_scope(op.name), op.name
     for name in (
         "memory.instructions_sync",
@@ -578,6 +594,70 @@ def test_every_op_by_id_that_stores_an_answer_notes_the_rows_namespace() -> None
     ):
         unkept = OPERATIONS_BY_NAME[name]
         assert (unkept.row_scoped, unkept.idempotent, unkept.replays) == (True, True, False), name
+
+
+# The functions of `decision.review` a note is planted in below, each with its module: the
+# handler, and the finder of the collection a per-item decision is reviewed through.
+_PLANTED_IN = {"handle_decision_review": decision_review, "collection_of_id": decision_mirror}
+# The calls planted: the function called, and what the call passes after its arguments. A
+# check counts for the `files_row` it passes: `True`, one handed on, or one computed.
+_PLANTED_NOTES = [
+    *((called, "") for called in (*_FINDS_THE_NAMESPACE, *_NOTES_FOR_THE_LOOKUPS)),
+    ("note_row_namespace", ""),
+    ("row_in_scope", ", files_row=True"),
+    ("row_in_scope", ", files_row=files_row"),
+    ("row_in_scope", ", files_row=memory_id == held"),
+]
+
+
+@pytest.mark.parametrize("function", _PLANTED_IN)
+@pytest.mark.parametrize("arguments", ["org, memory_id, Role.WRITER", "org, memory_id"])
+@pytest.mark.parametrize(("called", "passes"), _PLANTED_NOTES)
+def test_a_note_that_names_another_role_or_none_is_listed(
+    called: str,
+    passes: str,
+    arguments: str,
+    function: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `_notes_at_another_role` leaves out a call that notes the row's
+    namespace in the handler of `decision.review`, whose own role is viewer, or in a
+    finder of it, and names writer or no role: of a lookup, of a function the lookups
+    answer through, of `note_row_namespace` itself, or of a check that passes `files_row`
+    as `True`, hands one on or computes one. The case above would pass that function. The
+    stand-in takes the place of the function `_PLANTED_IN` names."""
+    call = f"{called}({arguments}{passes})"
+    planted = tmp_path / "planted.py"
+    planted.write_text(f"async def {function}(org, memory_id):\n    return await {call}\n")
+    monkeypatch.setattr(_PLANTED_IN[function], function, runpy.run_path(str(planted))[function])
+    review = OPERATIONS_BY_NAME["decision.review"]
+    assert review.required_role is Role.VIEWER
+    assert call in _notes_at_another_role(review)
+
+
+@pytest.mark.parametrize("arguments", ["org, memory_id, Role.WRITER", "org, memory_id"])
+def test_a_check_written_files_row_false_is_not_listed(
+    arguments: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `_notes_at_another_role` lists a check in the handler of
+    `decision.review` that writes `files_row=False` out, at writer or with no role: such a
+    check files no note of the row's namespace (`authz.row_in_scope`), so no stored answer
+    records that namespace as the row's and the case has no role to hold the check to. The
+    same check written `files_row=True` beside it is listed: the stand-in is read."""
+    unfiled, filed = (f"row_in_scope({arguments}, files_row={flag})" for flag in (False, True))
+    planted = tmp_path / "planted.py"
+    planted.write_text(
+        "async def handle_decision_review(org, memory_id):\n"
+        f"    await {unfiled}\n    return await {filed}\n"
+    )
+    stand_in = runpy.run_path(str(planted))["handle_decision_review"]
+    monkeypatch.setattr(decision_review, "handle_decision_review", stand_in)
+    review = OPERATIONS_BY_NAME["decision.review"]
+    assert review.required_role is Role.VIEWER
+    listed = _notes_at_another_role(review)
+    assert filed in listed
+    assert unfiled not in listed
 
 
 def _awaits(statement: ast.stmt, name: str) -> bool:

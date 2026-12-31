@@ -330,7 +330,7 @@ MECHANISMS: tuple[Mechanism, ...] = (
         protects="an unconfirmed failover is reconciled before Loom starts again",
         code=("server/cli/restore.py",),
         tests=("tests/integration/test_restore_reconcile.py", *_DRILLS),
-        cases=_on(_PG, "F1b", "I1", "R"),
+        cases=_on(_PG, "F1b", "I1", "I2", "R"),
     ),
     # Content-shard workers no invariant rests on, which hold no lease of their own.
     Mechanism(
@@ -399,6 +399,36 @@ MECHANISMS: tuple[Mechanism, ...] = (
         leases=("content-writer",),
         owner="content-writers",
     ),
+    # The embedding drain's shard leases and its worker, whose cases (cases.PLAN) land with
+    # the content profile; the worker also steps the model switches under a lease.
+    Mechanism(
+        name="content embedding drain",
+        protects=(
+            "one process drains a shard's queue at a time, and a vector reaches its writer only"
+            " for a version whose head is still live"
+        ),
+        code=("server/knowledge/app/embed_drain.py",),
+        tests=(),
+        cases={},
+        leases=("content-drain", "content-model-switch"),
+        workers=("content_embed_drain",),
+        owner="ingest-pipeline-at-scale",
+    ),
+    # A content namespace's source sync: its turns' pause on the org's backlog and its org's
+    # turn slots, whose cases (cases.PLAN) land with the content profile.
+    Mechanism(
+        name="content source sync",
+        protects=(
+            "an org's sync turns wait while its embedding or extraction backlog passes its"
+            " bound, losing no change, and a killed turn's slot frees when its lease lapses"
+        ),
+        code=("server/knowledge/app/content_sync.py",),
+        tests=(),
+        cases={},
+        leases=("content-turn-slot",),
+        workers=("knowledge_source_sync", "knowledge_source_requests"),
+        owner="ingest-pipeline-at-scale",
+    ),
     # The content shard tables no case covers yet, each with the change whose cases will.
     *(
         Mechanism(
@@ -457,6 +487,21 @@ MECHANISMS: tuple[Mechanism, ...] = (
             ),
         )
     ),
+    # The org lists' code rows and their check's lease, whose cases land with the vector
+    # search's.
+    Mechanism(
+        name="org lists",
+        protects=(
+            "an org list's sums hold each re-listed member once, and its rows are read only"
+            " where a search's slices could read them"
+        ),
+        code=("server/knowledge/app/org_lists.py",),
+        tests=(),
+        cases={},
+        shard_tables=("vector_codes_org",),
+        leases=("content-org-lists",),
+        owner="resident-vector-search",
+    ),
     # The masking and compaction passes, whose cases (cases.PLAN) land with the content
     # profile.
     Mechanism(
@@ -481,6 +526,46 @@ MECHANISMS: tuple[Mechanism, ...] = (
             "it only reads which orgs hold a content namespace and sends nothing to a shard,"
             " and a failed read stamps none of the receipts it was read for"
         ),
+    ),
+    # The release leg's part on content shards, whose cases (cases.PLAN) land with the
+    # content profile.
+    Mechanism(
+        name="content legal hold release",
+        protects=(
+            "a released hold's versions are erased before its keys go, and a user erasure a"
+            " hold delayed runs once no hold names the document"
+        ),
+        code=("server/knowledge/app/content_holds.py", "server/knowledge/app/content_erasure.py"),
+        tests=(),
+        cases={},
+        workers=("knowledge_source_governance",),
+        owner="legal-holds-on-content-shards",
+    ),
+    # An org deletion's steps on content shards, whose case (cases.PLAN) lands with the
+    # content profile.
+    Mechanism(
+        name="org deletion on content shards",
+        protects=(
+            "a deleted org's sealed bytes open nowhere from one commit, and its content rows,"
+            " dedicated databases and directory rows go, a deletion stopped anywhere resuming"
+        ),
+        code=("server/erasure/app/org_delete_content.py",),
+        tests=(),
+        cases={},
+        workers=("org_delete",),
+        owner="erasure-at-pb",
+    ),
+    # The backups of the shards Loom backs up, whose cases (cases.PLAN) land with the
+    # restore.
+    Mechanism(
+        name="content shard backups",
+        protects="a content shard restores to any time in the backup window",
+        code=("server/knowledge/app/content_backups.py",),
+        tests=(),
+        cases={},
+        leases=("content-backup",),
+        workers=("content_backups",),
+        owner="content-backup-restore",
     ),
 )
 

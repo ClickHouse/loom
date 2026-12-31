@@ -10,6 +10,7 @@ of the shadow."""
 from __future__ import annotations
 
 import inspect
+from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
@@ -17,6 +18,9 @@ import pytest
 from server.memory import store as memory_repo
 
 SHADOW = "team~derived"
+# The time the list reads while a case runs: the key of its remembered counts ends in the
+# UTC day, so the lists of one case fall on one day.
+NOON = datetime(2031, 5, 1, 12)
 
 
 class _Calls:
@@ -70,9 +74,10 @@ class _Shadow:
 
 @pytest.fixture(autouse=True)
 def _fakes(monkeypatch: pytest.MonkeyPatch):
-    from server.memory.app.query import reset_list_counts_cache
+    from server.memory.app import query
 
-    reset_list_counts_cache()
+    query.reset_list_counts_cache()
+    monkeypatch.setattr(query, "naive_utc_now", lambda: NOON)
     _Calls.version, _Calls.lists, _Calls.counts = 0, 0, 0
 
     async def namespace_version(org: str, ns: str, **kw: Any) -> int:
@@ -124,6 +129,22 @@ async def test_a_stale_or_absent_known_version_gets_the_full_answer_with_the_wat
     assert out2.unchanged is False and out2.namespace_version == "4200"
     # The same version remembers its two counts
     assert (_Calls.lists, _Calls.counts) == (2, 2)
+
+
+@pytest.mark.asyncio
+async def test_the_counts_are_read_again_on_the_next_utc_day(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`today` counts the rows created since UTC midnight, so the key of the remembered
+    counts ends in the UTC day: the first list of the next day counts again."""
+    from server.memory.app import query
+
+    for _ in range(2):
+        assert (await query._handle_memory_list(_listed(), None)).namespace_version == "4200"
+    assert _Calls.counts == 2, "the same version on the same day remembers the counts"
+    monkeypatch.setattr(query, "naive_utc_now", lambda: NOON + timedelta(days=1))
+    assert (await query._handle_memory_list(_listed(), None)).namespace_version == "4200"
+    assert _Calls.counts == 4, "the next UTC day: counted again"
 
 
 @pytest.mark.asyncio
@@ -189,6 +210,29 @@ async def test_a_namespace_write_below_a_readable_shadow_row_counts_again(
 
 
 @pytest.mark.asyncio
+async def test_two_lists_that_differ_in_the_readable_shadow_version_count_apart(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A row the request reads can be stored in the shadow under a version below the
+    namespace's newest and below the newest of the whole shadow, which a row for other
+    readers holds: the watermark and those two versions stay as they are. The counts are
+    remembered under the newest version among the shadow rows the request reads as well,
+    so the next list counts again."""
+    from server.memory.app.query import _handle_memory_list
+
+    store = _Shadow(monkeypatch, own=4300, shadow=4100)
+    store.write(4250, read=False)
+    for _ in range(2):
+        assert (await _handle_memory_list(_listed(), None)).namespace_version == "4300"
+    assert _Calls.counts == 2, "the same versions remember the counts"
+    store.readable = 4200
+    assert (await _handle_memory_list(_listed(), None)).namespace_version == "4300"
+    assert _Calls.counts == 4, "the readable shadow version moved: counted again"
+    assert (await _handle_memory_list(_listed(), None)).namespace_version == "4300"
+    assert _Calls.counts == 4, "the same versions remember the counts"
+
+
+@pytest.mark.asyncio
 async def test_a_namespace_write_below_the_watermark_during_the_page_read_serves_no_version(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -209,6 +253,26 @@ async def test_a_namespace_write_below_the_watermark_during_the_page_read_serves
 
 
 @pytest.mark.asyncio
+async def test_a_shadow_write_below_the_watermark_during_the_page_read_serves_no_version(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The check after the rows compares the newest version among the shadow rows the
+    request reads as well: a row the request reads, stored in the shadow while the page is
+    read under a version below the namespace's newest, leaves the watermark as it was and
+    the answer with no version rather than one that covers rows it does not."""
+    from server.memory.app.query import _handle_memory_list
+
+    store = _Shadow(monkeypatch, own=4300, shadow=4100)
+
+    async def list_by_namespace(identity: Any, **kw: Any) -> list[Any]:
+        store.write(4200, read=True)
+        return []
+
+    monkeypatch.setattr(memory_repo, "list_by_namespace", list_by_namespace)
+    assert (await _handle_memory_list(_listed(), None)).namespace_version == ""
+
+
+@pytest.mark.asyncio
 async def test_an_empty_namespace_never_answers_unchanged(monkeypatch: pytest.MonkeyPatch) -> None:
     from server.memory.api.models_crud import MemoryListInput
     from server.memory.app.query import _handle_memory_list
@@ -221,6 +285,41 @@ async def test_an_empty_namespace_never_answers_unchanged(monkeypatch: pytest.Mo
         MemoryListInput(org="acme", namespace="team", agent="*", limit=100, known_version=0), None
     )
     assert out.unchanged is False and _Calls.lists == 1
+
+
+@pytest.mark.asyncio
+async def test_a_poll_under_an_instruction_state_filter_reads_the_page(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A sync writes the refs an `instruction_state` filter matches and no version of the
+    namespace, so the memories the list matches change while its watermark stands: a
+    `known_version` poll under the filter is never answered `unchanged`. The request
+    notes nothing its per-item scope leaves out, so the refs probe answers the empty
+    page (`query._notes_left_out`)."""
+    from server.core import per_item_scope
+    from server.memory.app import instruction_hide
+    from server.memory.app.query import _handle_memory_list
+    from server.memory.store import instructions as refs_store
+
+    declined: list[str] = []
+
+    async def org_has_refs(org: str) -> bool:
+        return True
+
+    async def any_memory_in_state(org: str, ns: str, states: Any, **kw: Any) -> bool:
+        return bool(declined)
+
+    monkeypatch.setattr(instruction_hide, "org_has_refs_cached", org_has_refs)
+    monkeypatch.setattr(refs_store, "any_memory_in_state", any_memory_in_state)
+    per_item_scope.bind(per_item_scope.UNBOUND)
+    empty = await _handle_memory_list(_listed(instruction_state="declined"), None)
+    assert (empty.namespace_version, _Calls.lists) == ("4200", 0), "no memory in the state"
+    declined.append("a line a sync declined")
+    polled = await _handle_memory_list(
+        _listed(instruction_state="declined", known_version="4200"), None
+    )
+    assert polled.unchanged is False and polled.namespace_version == "4200"
+    assert _Calls.lists == 1, "the poll read the page"
 
 
 @pytest.mark.asyncio

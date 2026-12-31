@@ -13,13 +13,24 @@ already at its key.
 
 An experiment's row holds its status (`kind-status:planned` or `done`). It then writes, in
 one insert, an evidence edge to each hypothesis it tests that the caller can read
-(`supports`, `refutes`, or `tests` for an inconclusive outcome), removing any other
-evidence edge it held to that hypothesis, and recomputes the status of each hypothesis
-whose edge it wrote, or whose rows do not read an edge it restates, as after a recompute
-that failed. Each edge names the record's assessment id (`record_kinds.ASSESSMENT`),
-which the record keeps while its result and evidence do, so a done experiment writes a
-live edge again, as a new assessment, only when either changed. A planned experiment
-supports or refutes nothing.
+(`supports`, `refutes`, or `tests` for an inconclusive outcome), removing the caller's own
+row of any other evidence edge to that hypothesis, and recomputes the status of each
+hypothesis whose edge it wrote, or whose rows do not read an edge it restates, as after a
+recompute that failed. Each author's row of an edge is its author's, as an experiment
+record is its writer's: another author's row stays, and the caller's outcome is held by a
+row of its own. The author is the token subject (`caller_in`), not the writer identity, so
+the writers under one subject (an agent's sessions, the users one service token writes
+for, every writer with auth off) share one row of an edge.
+
+Each edge names the record's assessment id (`record_kinds.ASSESSMENT`), which the record
+keeps while its result and evidence do. A done experiment writes a live outcome edge
+again, as a new assessment declared now, when it changes the result or evidence of its
+writer's done record, or when the assessment the edge names stands for another result or
+evidence (`_restated`). The edge's assessment is read from the caller's own row of it,
+or, when the caller holds none, from its newest live row, and one that no record the
+caller can read holds counts as another result. An outcome that stands on other authors'
+rows alone gets a row of the caller's that keeps the edge's declaration, so it assesses
+nothing anew. A planned experiment supports or refutes nothing.
 
 `memory.set_aside` writes the set-aside tags, or with `restore` removes them, on every live
 row at a key that the caller may change (`may_write`): a team row or one of the caller's
@@ -50,8 +61,9 @@ from fastapi import HTTPException
 
 from server.core import label_scope, pg, pg_lease
 from server.core.ch import get_client, own_write_reads, sequential_reads
-from server.core.datetimes import utc_now
+from server.core.datetimes import end_of_second, utc_now
 from server.core.errors import AuthInsufficientError, OverloadedError, ValidationError
+from server.core.listed_names import quoted_name
 from server.core.naming import SENTINEL, named
 from server.core.ttl_cache import TtlCache
 from server.identity.app.request_scope import request_scope
@@ -127,7 +139,7 @@ from server.memory.store import (
 )
 from server.memory.store.lifecycle import CONTENDED_TRIES, is_live
 from server.memory.store.pg_memory import AdmissionContendedError
-from server.memory.store.reads import heads_by_ids, kind_heads
+from server.memory.store.reads import kind_heads, own_heads_by_ids
 
 log = logging.getLogger(__name__)
 
@@ -301,12 +313,15 @@ async def checked_text(
 
 
 async def set_kind_row(input: MemorySetInput) -> MemorySetOutput | None:
-    """memory.set for a decision or kind row. Returns None when it raised
-    PublicationPending: the row is committed but not yet published (under Postgres only a
-    'high' row waits for publication), so the caller still writes the record and the rest of
-    the call, then raises the pending."""
+    """memory.set for a decision or kind row, refused 422 `label_too_wide` (cause `record`)
+    when the label it stores, joined with that of the version it is served, is stored
+    apart: its record is stored in the namespace (`write._set_fetch_existing`). Returns
+    None when it raised PublicationPending: the row is committed but not yet published
+    (under Postgres only a 'high' row waits for publication), so the caller still writes
+    the record and the rest of the call, then raises the pending."""
     from server.memory.app.write import handle_memory_set
 
+    input._kind_row = True
     try:
         return await handle_memory_set(input)
     except pg_lease.PublicationPending:
@@ -385,7 +400,8 @@ async def record_kind(
     if head is not None and head.memory_type != spec.kind:
         # A silent retype would turn a fact into a kind.
         raise ValidationError(
-            f"{key} is a {head.memory_type} row; record the {spec.kind} under another key",
+            f"{quoted_name(key)} is a {quoted_name(head.memory_type)} row; record the "
+            f"{spec.kind} under another key",
             reason="field_invalid",
             field="memory_key",
         )
@@ -668,15 +684,16 @@ async def handle_memory_set_aside(input: MemorySetAsideInput) -> MemorySetAsideO
     kinds = [h for h in heads if h.memory_type in KIND_TYPES]
     if not kinds:
         raise ValidationError(
-            f"{key} is a {heads[0].memory_type} row; only a requirement, hypothesis, "
-            "experiment or decision can be set aside",
+            f"{quoted_name(key)} is a {quoted_name(heads[0].memory_type)} row; only a "
+            "requirement, hypothesis, experiment or decision can be set aside",
             reason="not_a_kind",
         )
     # On the row, not on the caller's role: an admin cannot set aside another person's row.
     permitted = [h for h in kinds if may_write(h.user_id, scope=scope, declared_user=input.user_id)]
     if not permitted:
         raise AuthInsufficientError(
-            f"{key} belongs to another person; ask them to set it aside", reason="not_permitted"
+            f"{quoted_name(key)} belongs to another person; ask them to set it aside",
+            reason="not_permitted",
         )
     # Read before the write, which settles them: a row's new state run starts after each,
     # unless it is already set aside or refuted (refuted wins). A restore ends only the
@@ -886,8 +903,8 @@ async def adopt_kinds(
     out |= {mid: Adopted(*want[mid][1:], changed=True) for mid in written}
     if rest := [mid for mid in want if mid not in written]:
         # Left by the write: another acceptor's kind on the text read is no change; any
-        # other kind or text is None.
-        heads = await heads_by_ids(org, namespace, rest, strong=True)
+        # other kind or text is None. Read as the write reads: the namespace's own rows.
+        heads = await own_heads_by_ids(org, namespace, rest, strong=True)
         for mid in rest:
             head, (read, kind, status) = heads.get(mid), want[mid]
             same = (
@@ -937,10 +954,10 @@ async def _check_note(org: str, namespace: str, note: str) -> None:
 
 def no_live_row(key: str) -> HTTPException:
     """The answer for a key with no live row the caller can read, as memory.move's: it never
-    says whether the key holds a row outside the caller's read scope."""
-    return HTTPException(
-        status_code=404, detail={"code": "NOT_FOUND", "message": f"no live row under {key!r}"}
-    )
+    says whether the key holds a row outside the caller's read scope. It writes the key as
+    an answer writes a name (`quoted_name`)."""
+    message = f"no live row under {quoted_name(key)}"
+    return HTTPException(status_code=404, detail={"code": "NOT_FOUND", "message": message})
 
 
 def _reads_outcome(heads: Sequence[KindHead], key: str, experiment: str, relation: str) -> bool:
@@ -980,7 +997,8 @@ def _assessed(fields: Mapping[str, Any]) -> tuple[str, ...]:
 
 async def _restated(
     input: ExperimentRecordInput,
-    held: Mapping[str, Mapping[str, list[str]]],
+    held: Mapping[str, Mapping[str, Mapping[str, Any]]],
+    own: Mapping[tuple[str, str], Mapping[str, Any]],
     readable: set[str],
     fields: Mapping[str, Any],
     done: RecordedKind,
@@ -993,16 +1011,19 @@ async def _restated(
     assessment it names held another result, whichever writer or key wrote it (an edge is
     its key pair's, and memory.move carries it), so a resend after a failed edge insert
     still restates and another writer's same result does not, nor does an edge that names
-    none (memory.link wrote it). An assessment no record the caller can read holds is
-    restated: an erasure purged it, or it is another user's, whose result a match would
-    tell."""
+    none (memory.link wrote it). The assessment is read from the caller's own row of the
+    edge (in `own`), else from its newest row: another author's newer row of the same
+    outcome tells nothing of the caller's. An assessment no record the caller can read
+    holds is restated: an erasure purged it, or it is another user's, whose result a match
+    would tell."""
     if input.status != "done":
         return set()
     stated: dict[str, str | None] = {}  # the assessment each standing outcome names, by key
     for t in input.tests:
         want, live = OUTCOME_RELATION[t.outcome], held.get(t.key, {})
         if t.key in readable and want in live:
-            stated[t.key] = _assessment(live[want])
+            row = own.get((t.key, want)) or live[want]
+            stated[t.key] = _assessment(row["evidence"])
     after, prior = _assessed(fields), done.prior_fields or {}
     if prior.get("status") == "done" and _assessed(prior) != after:
         return set(stated)
@@ -1020,32 +1041,34 @@ async def _restated(
 
 
 async def _held_evidence(
-    org: str, namespace: str, key: str
-) -> tuple[dict[str, dict[str, list[str]]], dict[tuple[str, str], list[str]]]:
-    """The experiment `key`'s live evidence edges by hypothesis and relation, with what each
-    asserts, and the authors of each, whose rows a changed outcome removes. Read
-    sequentially, as every read that decides a write: a lagging replica could miss the edge
-    a resend replaces."""
-    held: dict[str, dict[str, list[str]]] = {}
-    holders: dict[tuple[str, str], list[str]] = {}
+    org: str, namespace: str, key: str, author: str
+) -> tuple[dict[str, dict[str, dict[str, Any]]], dict[tuple[str, str], dict[str, Any]]]:
+    """The experiment `key`'s live evidence edges by hypothesis and relation, each as its
+    newest live author row (`operator_edges.collapse`), and the live row `author` holds of
+    each edge it holds, by hypothesis and relation: the read answers each author's row of
+    an edge once, as its last write. Read sequentially, as every read that decides a
+    write: a lagging replica could miss the edge a resend replaces."""
+    held: dict[str, dict[str, dict[str, Any]]] = {}
     with own_write_reads():
         stored = await operator_edges.author_rows_out(
             org, namespace, [key], relations=EVIDENCE_RELATIONS
         )
     standing = [r for r in stored if r["tombstoned_at"] is None]
     for r in operator_edges.collapse(standing):
-        held.setdefault(str(r["to_key"]), {})[str(r["relation"])] = list(r["evidence"])
-    for r in standing:
-        holders.setdefault((str(r["to_key"]), str(r["relation"])), []).append(r["author"])
-    return held, holders
+        held.setdefault(str(r["to_key"]), {})[str(r["relation"])] = r
+    own = {
+        (str(r["to_key"]), str(r["relation"])): r for r in standing if str(r["author"]) == author
+    }
+    return held, own
 
 
 async def handle_experiment_record(input: ExperimentRecordInput) -> ExperimentRecordOutput:
     """Record an experiment: its row with its status, its writer's record and its
-    depends_on edges, then an evidence edge to each hypothesis it tests that the caller can
-    read, and the status of each hypothesis whose edge it wrote or that does not read an
-    edge it restates (`_reads_outcome`). A planned experiment takes only inconclusive
-    outcomes, and is refused over a live outcome edge of its own."""
+    depends_on edges, then the caller's row of an evidence edge to each hypothesis it tests
+    that the caller can read, in place of the caller's rows of the others, and the status of
+    each hypothesis whose edge it wrote or that does not read an edge it restates
+    (`_reads_outcome`). A planned experiment takes only inconclusive outcomes, and is
+    refused over a live outcome edge of its own."""
     from server.auth.context import caller_in
     from server.memory.app.ops import edge_row, link_edge
 
@@ -1063,10 +1086,11 @@ async def handle_experiment_record(input: ExperimentRecordInput) -> ExperimentRe
             keys=again,
         )
     org, namespace = input.org, input.namespace
+    author, run_id = caller_in(org), named(input.run_id) or SENTINEL
     # Before anything is written: what the tests change, and for a planned record the
     # outcomes that would stand.
-    held, holders = (
-        await _held_evidence(org, namespace, key)
+    held, own = (
+        await _held_evidence(org, namespace, key, author)
         if input.tests or input.status == "planned"
         else ({}, {})
     )
@@ -1076,7 +1100,8 @@ async def handle_experiment_record(input: ExperimentRecordInput) -> ExperimentRe
         # The stored outcome stands until its link is removed.
         raise ValidationError(
             f"{PLANNED_HAS_OUTCOME}; or remove its supports, validates or refutes links first "
-            "with memory.link(tombstone=true)",
+            "with memory.link(tombstone=true), which removes the caller's own row of each: "
+            "another author's row stays until that author removes it",
             reason="planned_has_outcome",
             field="status",
         )
@@ -1101,9 +1126,8 @@ async def handle_experiment_record(input: ExperimentRecordInput) -> ExperimentRe
     with own_write_reads():
         heads = await kind_heads(org, namespace, tested, scope=scope)
     readable = {h.memory_key for h in heads}
-    restated = await _restated(input, held, readable, fields, done, scope)
+    restated = await _restated(input, held, own, readable, fields, done, scope)
     aid = done.record_fields[ASSESSMENT]
-    author, run_id = caller_in(org), named(input.run_id) or SENTINEL
     rows: list[dict[str, Any]] = []
     written: list[str] = []
     stale: list[str] = []
@@ -1111,13 +1135,19 @@ async def handle_experiment_record(input: ExperimentRecordInput) -> ExperimentRe
         if t.key not in readable:
             continue
         want, live = OUTCOME_RELATION[t.outcome], held.get(t.key, {})
-        if want in live and t.key not in restated:
-            # The edge stands. A hypothesis that does not read it, as after this call's
-            # recompute failed once the edge landed, has its status set again.
+        # Each author's row of an edge is that author's: a changed outcome removes the
+        # caller's own rows of the edges it replaces, and another author's stay.
+        mine = {rel for rel in live if (t.key, rel) in own}
+        replaced = [rel for rel in live if rel != want and rel in mine]
+        stands = want in live and t.key not in restated
+        kept = stands and want in mine  # the caller's own row of the outcome stands
+        if kept and not replaced:
+            # A hypothesis that does not read the edge, as after this call's recompute
+            # failed once the edge landed, has its status set again.
             if not _reads_outcome(heads, t.key, key, want):
                 stale.append(t.key)
             continue
-        for rel in [*(r for r in live if r != want), want]:
+        for rel in replaced if kept else [*replaced, want]:
             link = edge_input(
                 org,
                 namespace,
@@ -1131,13 +1161,17 @@ async def handle_experiment_record(input: ExperimentRecordInput) -> ExperimentRe
                 tombstone=rel != want,
             )
             row = edge_row(link, key, t.key, rel, author)
-            if rel == want:
-                rows.append(row)
-            else:
-                rows += [row | {"author": a} for a in holders[(t.key, rel)]]
+            if rel == want and stands:
+                # The same assessment stands on other authors' rows alone: the caller's
+                # own row of it keeps the edge's declaration, so it assesses nothing anew,
+                # and stays when those authors remove theirs.
+                row["declared_at"] = live[want]["declared_at"] or end_of_second(
+                    live[want]["created_at"]
+                )
+            rows.append(row)
         written.append(t.key)
     if rows:
-        # One insert: each outcome removed lands with the edge that replaces it.
+        # One insert: each row the caller removes lands with the rows it writes.
         await link_edge(*rows)
     status_set = (
         await kind_status.recompute(org, namespace, [*written, *stale], actor=writer_actor())

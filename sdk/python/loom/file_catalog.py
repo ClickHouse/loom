@@ -18,6 +18,7 @@ from loom import (
     file_factory_defaults,
     file_field_writes,
     file_path_builders,
+    file_query_values,
 )
 from loom.file_annotations import names_annotation
 from loom.file_behaviors import _available
@@ -50,6 +51,7 @@ from loom.file_selection import (
     _complete,
     _is_package_reference,
     _locations,
+    _missing_action,
     _ordered_anchors,
     class_request,
     definition_reference,
@@ -333,6 +335,7 @@ class FileCatalog:
     _locals: tuple[LocalFunction, ...] | None = field(default=(), repr=False)
     _orders: tuple[OrderSite, ...] = field(default=(), repr=False)
     _links_omitted: bool = field(default=False, repr=False)
+    _excluded_python: frozenset[str] = field(default_factory=frozenset, repr=False)
 
     def _matches(self, name: str, *, stored: bool = False) -> list[_Declaration]:
         leaf = name.rsplit(".", 1)[-1]
@@ -553,6 +556,7 @@ class FileCatalog:
         query = join_locations(query)
         if (
             file_dispatch.needs_order(query)
+            or file_query_values.query_request(original, self) is not None
             or response_header(query, self)
             or needs_recovery(query, self)
             or file_composition.requested(self, query)
@@ -610,6 +614,10 @@ class FileCatalog:
         answer = _locations(original, match(self._modules, query)) or _locations(
             original, connected(query, (), self._owners, self._links)
         )
+        if len(answer) == 1 and any(
+            m.path == answer[0] and _missing_action(query, m.stem, m.names) for m in self._modules
+        ):
+            return ()
         # A lowercase request can match the filename of the contract itself.
         if self._missing_class(query, answer) or (
             implementation and any(self._contract_at(path, name) for path in answer)
@@ -744,6 +752,7 @@ def from_files(
     modules: list[Topic] = []
     by_file: list[list[_Declaration]] = []
     paths: set[str] = set()
+    excluded_python: set[str] = set()
     count = 0
     for row in files:
         checked = _file(row)
@@ -767,6 +776,9 @@ def from_files(
             modules.append(_module(path, records, row))
             for record in records:
                 owners[record.name].append(record)
+        elif include_links and path.endswith(".py"):
+            # A file omitted from ranking can still shadow an import.
+            excluded_python.add(path)
     if not owners:
         return None
     by_name = MappingProxyType({k: tuple(v) for k, v in owners.items()})
@@ -787,4 +799,5 @@ def from_files(
         _links_omitted=include_links
         and not path_prefix
         and all("links" not in row for row in files),
+        _excluded_python=frozenset(excluded_python),
     )

@@ -25,6 +25,7 @@ from typing import Any, Literal
 
 from server.knowledge.domain import recording_scope, slack
 from server.knowledge.domain.assigned_source import (
+    MAPPED_READERS,
     PUSH_READER,
     TABLE_READER,
     AssignedSourceRefused,
@@ -32,6 +33,7 @@ from server.knowledge.domain.assigned_source import (
 )
 from server.knowledge.domain.kinds import linear, notion
 from server.knowledge.domain.mcp_worker_source import worker_copied
+from server.knowledge.domain.source_worker_schedule import WITHHELD_PUTS
 from server.knowledge.domain.sources import (
     MIRRORED_ACCESS,
     NAMESPACE_ACCESS,
@@ -49,8 +51,6 @@ Trigger = Literal["schedule", "request", "hint", "qualify", "full"]
 Status = Literal["ok", "partial", "failed", "held"]
 Scope = Literal["all", "admitted"]
 
-# The worker readers that read an upstream through an approved mapping.
-MAPPED_READERS = frozenset({"mcp_mapped", "http_mapped"})
 # The sync state's keys: the current listing's progress, and of the worker turn whose
 # commits wrote the state's `counts`, that turn (none once a claim folded in the counts
 # of one that lapsed), when it was claimed and the estimate its listing sent. A turn bound
@@ -146,6 +146,10 @@ def status_of_worker(error: str, listing: str, absent_held: int) -> Status:
     return "partial" if listing == "partial" else "ok"
 
 
+# The worker counts of documents not written for a reason of their own, not a failure.
+_WITHHELD = ("over_cap", *WITHHELD_PUTS)
+
+
 def worker_counts(counts: Mapping[str, Any], retired: int) -> dict[str, int]:
     """A worker, table or push turn's record counts, from the counts its commits carried
     and the copies they retired."""
@@ -156,10 +160,7 @@ def worker_counts(counts: Mapping[str, Any], retired: int) -> dict[str, int]:
         "unchanged": n.get("unchanged", 0),
         "retired": retired,
         "failed": n.get("failed", 0) + n.get("too_large", 0) + n.get("over_budget", 0),
-        "withheld": sum(
-            n.get(k, 0)
-            for k in ("over_cap", "access_missing", "acl_stale", "withheld_n1", "mailbox_refused")
-        ),
+        "withheld": sum(n.get(k, 0) for k in _WITHHELD),
     }
 
 
@@ -432,11 +433,26 @@ def _tracker(detail: Mapping[str, Any], src: KnowledgeSource) -> KindProgress:
     return KindProgress(sum(read), len(read)) if read else KindProgress()
 
 
+# The sync-state key of a Drive source's reconciliation in a content namespace while it runs
+# (`source_sync_content`): a listing over as many turns as it takes.
+CONTENT_RECONCILE = "content_reconcile"
+
+
+def _folder(detail: Mapping[str, Any], src: KnowledgeSource) -> KindProgress:
+    """A Drive source's items: of one in a content namespace, its reconciliation, not done
+    while it runs (CONTENT_RECONCILE), so its listing ends with its last turn; any other
+    names none."""
+    if isinstance(detail.get(CONTENT_RECONCILE), Mapping):
+        return KindProgress(0, 1)
+    return KindProgress()
+
+
 # Each native kind's own progress signal; a kind without one shows its documents alone.
 PROGRESS_SIGNALS: Mapping[str, Callable[[Mapping[str, Any], KnowledgeSource], KindProgress]] = {
     "slack": _chat,
     "notion": _wiki,
     "linear": _tracker,
+    "gdrive": _folder,
 }
 
 
@@ -537,7 +553,7 @@ def progress_view(
     now: str,
 ) -> ProgressView:
     """What a reader is shown at `now` of a source's progress. `shown` (a source whose
-    counts every reader sees, or any source to a platform admin): its listing, a worker
+    counts every reader sees): its listing, a worker
     turn still running counted as if it ended now, the rate of its passes and its kind's
     items. Otherwise only the documents the reader may read (`admitted_documents`)."""
     if not shown:

@@ -218,9 +218,11 @@ P_KEPT: tuple[Kept, ...] = (
         ["final:entity_canonical_map", "final:entity_decisions", "keeper:namespace_write_keys"],
         _IDENTITY,
     ),
-    # The nearest vectors of a write's peer candidates, and of a promotion's shared rows.
+    # The nearest vectors of a write's peer candidates, and of a promotion's shared rows. A
+    # new decision's verdict follows its answer (`set_after_answer`) and reads its peers
+    # itself, with no commit admitted against them.
     *_kept(
-        ("memory.set.if_match", "memory.pin", *_UPDATE, "memory.promote", _ACCEPT),
+        ("memory.set.if_match", "memory.pin", *_UPDATE, "memory.promote", _DECISION, _ACCEPT),
         ["final:memory_embeddings"],
         _VECTORS,
     ),
@@ -270,7 +272,7 @@ P_KEPT: tuple[Kept, ...] = (
     # The verdict's peers, the triples a revision links, a batch's keepers, and the
     # chunks, datasets and supersessions of a document.
     *_kept(
-        (*_SET, _PROPOSED, _DECISION, _ACCEPT),
+        (*_SET, _PROPOSED, _ACCEPT),
         _seq("memory.app.set_commit._pg_peer_rows", "memory_embeddings"),
         _VECTORS,
     ),
@@ -370,12 +372,14 @@ P_KEPT: tuple[Kept, ...] = (
     ),
     *_kept(
         ("knowledge.delete",),
-        _seq(
-            "knowledge.app.writes.handle_knowledge_delete",
-            "chunks",
-            "datasets",
-            "chunk_supersessions",
-        ),
+        _seq("knowledge.app.writes.handle_knowledge_delete", "chunks", "chunk_supersessions"),
+        _CH_ROWS,
+    ),
+    # The ids of the deleted document's datasets, which key the snapshot rows its delete
+    # names: the read's own scope, whichever caller deletes snapshots.
+    *_kept(
+        ("knowledge.delete",),
+        _seq("knowledge.store.datasets._ids", "datasets"),
         _CH_ROWS,
     ),
     *_kept(
@@ -565,16 +569,6 @@ P_KEPT: tuple[Kept, ...] = (
     # no key: they have no head and live in ClickHouse alone.
     *_kept(("memory.record.query",), ["final:memory_records"], _SCAN),
     *_kept(
-        _GET,
-        _seq("memory.app.handlers.handle_memory_get", "memory_instruction_refs"),
-        _CH_ROWS,
-    ),
-    *_kept(
-        ("memory.list",),
-        _seq("memory.app.query.handle_memory_list", "memory_instruction_refs"),
-        _CH_ROWS,
-    ),
-    *_kept(
         ("memory.list",),
         _seq("memory.app.query.handle_memory_list", "memory", "memory_usage_totals"),
         _BARRIER,
@@ -648,6 +642,9 @@ P_KEPT: tuple[Kept, ...] = (
                 "learnings_supporters",
             ),
             *_seq("erasure.store.ledger.open_user_erasures", "erasure_requests"),
+            # the same user's erasures that wait for a replay: this one takes their pinned
+            # hashes and ends those it covers
+            *_seq("erasure.store.ledger.waiting", "erasure_requests"),
             *_seq(
                 "erasure.store.refusals._record_sources",
                 "entity_summaries",
@@ -830,8 +827,7 @@ _SPELLING_SETTINGS = (
 # Scans a process caches, named by statement: whichever request first finds the cache
 # cold sends them, whatever its op, and another FINAL read of their tables is flagged.
 # They read ClickHouse's own rows, the copy of the memory rows that search and advice read
-# in both modes, or both: the org's memory and vector class index states (ClickHouse's,
-# for `STATE_CACHE_SECONDS`), an agent's mentor profile (its runs and the memory copy, for
+# in both modes, or both: an agent's mentor profile (its runs and the memory copy, for
 # `mentor_ttl_seconds`) and the spellings of a search's words (the memory copy, for a
 # minute).
 CACHED_SCANS: frozenset[str] = frozenset(
@@ -868,19 +864,6 @@ CACHED_SCANS: frozenset[str] = frozenset(
         " AS episodic_blobs FROM loom.memory FINAL WHERE (org = 'o') AND (namespace = 'n')"
         " AND (agent = 'a') AND (tombstoned_at IS NULL)",
         f"SELECT * FROM ({' UNION ALL '.join([_SPELLING_WORD] * 4)}){_SPELLING_SETTINGS}",
-        *(
-            "SELECT namespace, slot, value, detail, JSONExtractString(detail, 'model') AS model,"
-            " JSONExtractUInt(detail, 'total') AS total, written_at"
-            f" FROM loom.{table} FINAL WHERE org = 'o'"
-            for table in (
-                "memory_vector_state",
-                "code_vector_state",
-                "conversations_vector_state",
-                "entities_vector_state",
-                "tracker_vector_state",
-                "other_vector_state",
-            )
-        ),
     )
 )
 

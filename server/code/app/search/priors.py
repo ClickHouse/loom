@@ -20,6 +20,12 @@ from server.code.domain.extract.lang_detect import detect_by_extension
 from server.code.domain.extract.tokenize import code_tokens
 from server.code.domain.extract.treesitter import lang_for_path
 from server.code.domain.idents import embedded_idents
+from server.code.domain.index.package_entries import is_ci_or_docs_path
+from server.code.domain.index.test_conventions import (
+    TS_TEST_VARIANT,
+    in_type_test_dir,
+    is_test_unit_path,
+)
 from server.code.domain.search_scope import glob_to_re2, split_globs
 from server.code.domain.units import CodeUnit
 from server.code.store.index import is_generated_path
@@ -84,14 +90,64 @@ def _dir_match(path: str, recent_dirs: list[str]) -> bool:
 # a conceptual question the implementation should outrank its tests — demote, never
 # drop.
 _NOISE_DIR_RE = re.compile(r"(?:^|/)(?:tests?|examples?|fuzzers|benchmarks)(?:/|$)")
-
-
 _NOISE_FILE_RE = re.compile(r"(?:^|/)(?:test_[^/]+|[^/]+_(?:test|fuzz))\.(?:h|hpp|cpp|cc|cxx)$")
+_PROSE_NOISE_DIR_RE = re.compile(r"(?:^|/)(?:bench|__tests__|__mocks__)(?:/|$)")
+# Test runners can use any source extension. Also protect mirrored test modules.
+_TEST_SUPPORT = re.compile(
+    r"(?:^|/)(?:e2e|cypress|__tests__|(?:[^/]+[_-])?(?:tests?|specs?))(?:/|\.[^/]+$)", re.I
+)
+_PROSE_NOISE_RE = re.compile(
+    r"(?:^|/)(?:test_[^/]+|[^/]+_(?:test|fuzz))\.(?:py|go|rs|ts|js)$"
+    r"|\.(?:test|spec|servertest|clienttest|stories|bench)\.(?:ts|tsx|js|jsx|mjs|cjs)$"
+)
 
 
-def _noise_path(path: str) -> bool:
-    """A test, example, fuzzer or benchmark path: what the noise penalty demotes."""
-    return bool(_NOISE_DIR_RE.search(path) or _NOISE_FILE_RE.search(path))
+def _noise_path(path: str, *, prose: bool = False, preview_match: bool = False) -> bool:
+    """Tests and benchmarks alongside the implementation lose rank on prose searches."""
+    if _NOISE_DIR_RE.search(path) or _NOISE_FILE_RE.search(path):
+        return True
+    if not prose:
+        return False
+    if _PROSE_NOISE_DIR_RE.search(path) or in_type_test_dir(path):
+        return True
+    if not (_PROSE_NOISE_RE.search(path) or TS_TEST_VARIANT.search(path)):
+        return False
+    # A test beside the source can identify the implementation even when its name differs.
+    return not (
+        preview_match
+        and is_test_unit_path(path)
+        and not _TEST_SUPPORT.search(path, 0, path.rfind("/") + 1)
+    )
+
+
+_LOCKFILE_RE = re.compile(
+    r"(?:^|/)(?:package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|"
+    r"bun\.lockb?|Cargo\.lock|poetry\.lock|composer\.lock|Gemfile\.lock|go\.sum)$"
+)
+_LOCK_PENALTY = 0.1
+_AUX_PENALTY = 0.25
+_ORIENT_AUX = 0.1
+_ENTRY_LIFT = 0.2
+_SYMBOL_LIFT = 0.35
+_BENCH_INTENT = frozenset({"bench", "benchmark", "benchmarks", "benchmarking"})
+_LOCK_INTENT = frozenset({"lock", "lockfile", "lockfiles", "yarn", "pnpm", "shrinkwrap"})
+_PROJECT = r"(?:(?:this|the|our|a) )?(?:codebase|repository|repo|project)"
+_ORIENTATION_RE = re.compile(
+    rf"(?:please )?(?:(?:can|could) you )?(?:"
+    rf"(?:(?:(?:give|show) me |provide )?(?:an? )?(?:tour|overview|orientation)(?: of| to| for)?"
+    rf"|walk me through) {_PROJECT}"
+    rf"|where does {_PROJECT} (?:start|begin)"
+    rf"|how is {_PROJECT} (?:organized|structured)"
+    rf"|(?:(?:what|where) is )?{_PROJECT}(?:'s)? (?:tour|overview|orientation|entry point|layout)"
+    rf"|(?:what|where) is the entry point (?:of|for) {_PROJECT}"
+    r")[.?!]*",
+    re.I,
+)
+
+
+def _project_question(query: str) -> bool:
+    # A suffix such as "this project start?" can follow a specific subject.
+    return bool(_ORIENTATION_RE.fullmatch(" ".join(query.split())))
 
 
 # 0.35 with tests/ and ci/ in the corpus: a grid on the C++ conceptual fixture (penalty
@@ -284,24 +340,80 @@ def _is_long(tokens: list[str]) -> bool:
     return 0 < cap < len(tokens)
 
 
-def _intent_lexemes(tokens: list[str]) -> frozenset[str]:
+_CI_REPORT = re.compile(
+    r"^(?:\[ci(?= (?:crash|error|failure)\][ \t]+\S)"
+    r"|(?=[^.!?\r\n]*\blocally,? (?:but|yet) )"
+    r"[^.!?\r\n]*\b(?:in|on) ci(?=[.!][ \t]+(?:how|what|when|where|which|why)\b))",
+    re.IGNORECASE | re.ASCII,
+)
+_CI_TOPIC = re.compile(
+    r"^_*(?:(?:re|unit|doc|py|g|conf|server|client)?test|"
+    r"(?:ci|jobs?|builds?|stages?|steps?|actions?|checks?|logs?|runners?|pipelines?|"
+    r"suites?|harness(?:es)?|workflows?|specs?|assertions?|mocks?|coverage|"
+    r"jest|vitest|mocha|junit|rspec|cypress|playwright|e2e)_*$)"
+)
+
+
+def _intent_head(tokens: list[str]) -> frozenset[str]:
     """Those of a question's lexemes (`tokens`) that can say what it asks for: all of
     them, or the first `_INTENT_HEAD_LEXEMES` when the question is long enough to be an
     issue body. The length is the question's own: a request's `extra_terms`, which the
     long question trim counts with it, say nothing of what is asked."""
-    if _is_long(tokens):
-        tokens = tokens[:_INTENT_HEAD_LEXEMES]
-    return frozenset(tokens)
+    return frozenset(tokens[:_INTENT_HEAD_LEXEMES] if _is_long(tokens) else tokens)
+
+
+def _intent_lexemes(query: str, tokens: list[str]) -> frozenset[str]:
+    if "ci" in tokens and not _is_long(tokens) and (report := _CI_REPORT.match(query)):
+        # Only the matched occurrence names the setting. A second CI reference,
+        # even inside an identifier, can still ask for the job itself.
+        end = report.end()
+        rest = code_tokens(query[: end - 2] + query[end:])
+        if not any(_CI_TOPIC.match(word) for word in rest):
+            return frozenset(tokens) - {"ci"}
+    return _intent_head(tokens)
 
 
 def asks_for_tests(query: str) -> bool:
     """True when `query` asks for test or CI code (see `_TEST_INTENT_TOKENS`)."""
-    return bool(_intent_lexemes(code_tokens(query)) & _TEST_INTENT_TOKENS)
+    return bool(_intent_lexemes(query, code_tokens(query)) & _TEST_INTENT_TOKENS)
 
 
 def asks_for_docs(query: str) -> bool:
     """True when `query` asks for documentation (see `_DOC_INTENT_TOKENS`)."""
-    return bool(_intent_lexemes(code_tokens(query)) & _DOC_INTENT_TOKENS)
+    return bool(_intent_lexemes(query, code_tokens(query)) & _DOC_INTENT_TOKENS)
+
+
+def asks_for_implementation(query: str, intent: frozenset[str] | None = None) -> bool:
+    """Explicit requests for a file or auxiliary code keep their order."""
+    if intent is None:
+        intent = _intent_lexemes(query, code_tokens(query))
+    return not (
+        intent & (_TEST_INTENT_TOKENS | _DOC_INTENT_TOKENS | _LOCK_INTENT | _BENCH_INTENT)
+        or query_names_file(query)
+    )
+
+
+def package_lookup_allowed(query: str) -> bool:
+    """A CI observation can change the order without paying for manifest reads."""
+    return asks_for_implementation(query, _intent_head(code_tokens(query)))
+
+
+def is_orientation_query(query: str) -> bool:
+    """A question about the repository as a whole, such as where it starts."""
+    return _project_question(query) and asks_for_implementation(query)
+
+
+def _implementation_factor(
+    unit: CodeUnit, keywords: frozenset[str], entry_paths: frozenset[str], *, orient: bool
+) -> float:
+    """Lift an entry file or a named definition once, even when both match."""
+    if _LOCKFILE_RE.search(unit.path):
+        return _LOCK_PENALTY
+    if is_ci_or_docs_path(unit.path):
+        return _ORIENT_AUX if orient else _AUX_PENALTY
+    if unit.symbol and unit.symbol.rsplit("::", 1)[-1].lstrip("_~").lower() in keywords:
+        return 1.0 + _SYMBOL_LIFT
+    return 1.0 + _ENTRY_LIFT if unit.path in entry_paths else 1.0
 
 
 def _apply_fusion_signals(
@@ -312,6 +424,9 @@ def _apply_fusion_signals(
     catalogue_penalty: float = 1.0,
     prose_penalty: float = 1.0,
     generated_penalty: float = 1.0,
+    prose: bool = True,
+    file_preview: bool = False,
+    entry_paths: frozenset[str] = frozenset(),
 ) -> list[CodeUnit]:
     """Path-noise penalty, stem affinity, embedded-identifier boost, file coherence —
     and, when `prior_cap` > 0, the fan-in prior: x(1 + cap * log1p(fan_in) / log1p(max
@@ -321,21 +436,32 @@ def _apply_fusion_signals(
     unaffected. Default cap 0 = the prior is not computed."""
     if not ranked:
         return ranked
-    tokens = code_tokens(query)  # read once, for the keywords and for both intents
-    q_tokens, intent = frozenset(tokens), _intent_lexemes(tokens)
+    tokens = code_tokens(query)
+    q_tokens, intent = frozenset(tokens), _intent_lexemes(query, tokens)
     test_intent = bool(intent & _TEST_INTENT_TOKENS)
     if intent & _DOC_INTENT_TOKENS:
         prose_penalty = 1.0
     keywords = frozenset(t for t in q_tokens if len(t) > 2 and t not in _QUERY_STOPWORDS)
     embedded = embedded_idents(query)
+    implementation = prose and asks_for_implementation(query, intent)
+    orient = implementation and _project_question(query)
+    # A preview chooses files before declarations. A common word matching one
+    # symbol can otherwise displace a better match for the whole question.
+    compare_files = file_preview and implementation and not orient
+    symbol_keywords = frozenset() if compare_files else keywords
+    # Coherence adds up evidence by file. Apply the same path penalty to all
+    # its matches once both legs agree on at least one unit in the file.
+    supported = {u.path for u in ranked if u.via == "both"} if compare_files else set()
     max_fan_in = max((u.fan_in for u in ranked), default=0) if prior_cap > 0 else 0
     path_parts: dict[str, frozenset[str]] = {}
     scored: list[tuple[CodeUnit, float]] = []
     for u in ranked:
         s = u.score
-        noisy = _noise_path(u.path)
-        if not test_intent and noisy:
-            s *= _NOISE_PENALTY
+        noisy = _noise_path(u.path, prose=implementation, preview_match=u.path in supported)
+        if not test_intent and noisy and not (prose and intent & _BENCH_INTENT):
+            s *= _ORIENT_AUX if orient else _NOISE_PENALTY
+        if implementation and not noisy:
+            s *= _implementation_factor(u, symbol_keywords, entry_paths, orient=orient)
         if catalogue_penalty != 1.0 and _CATALOGUE_FILE_RE.search(u.path):
             s *= catalogue_penalty
         if prose_penalty != 1.0 and is_prose_path(u.path):
@@ -459,10 +585,7 @@ _STRUCTURAL_KIND_TOKENS: dict[str, str] = {
 
 
 _FILE_MENTION_RE = re.compile(
-    r"(?:^|[\s\"'`(])((?:[\w./-]*/)?[\w.-]+\."
-    r"(?:h|hpp|cpp|cc|cxx|inl|ipp|py|sql|sh|go|rs|ts|tsx|js|java|kt|kts|scala|sc|cs|swift|php|md|xml|yaml|yml))"
-    r"(?::\d+)?(?=$|[\s\"'`),;:?!])",
-    re.I,
+    r"""(?:^|[\s"'`(])([\w./-]+\.\w+)(?::\d+)?(?=\.?(?:$|[\s"'`),;:?!]))"""
 )
 
 
@@ -479,9 +602,15 @@ def _kind_prior_table(requested: str | None) -> dict[str, float] | None:
 
 
 def query_names_file(query: str) -> bool:
-    """True when the query carries a file name or path with a code extension
+    """A qualified path with any extension, or a file name with a known extension
     ("WriteBufferFromS3.cpp", "src/IO/ReadBufferFromS3.h:40")."""
-    return bool(_FILE_MENTION_RE.search(query))
+    return any(
+        "/" in name
+        or lang_for_path(name)
+        or detect_by_extension(name)
+        or name.lower().endswith((".lock", ".lockb", ".sum"))
+        for name in _FILE_MENTION_RE.findall(query)
+    )
 
 
 # The language tags of a path whose units keep the table's score under functions first.
@@ -563,7 +692,8 @@ def _function_report(table: dict[str, float] | None, tokens: list[str]) -> bool:
 def preview_caller_boost_allowed(query: str, table: dict[str, float] | None) -> bool:
     """Caller counts cannot undo the report's function order or rank tests by usage."""
     tokens = code_tokens(query)
-    intent = _intent_lexemes(tokens)
+    # Like package entries, caller counts require a separate lookup.
+    intent = _intent_head(tokens)
     if intent & _TEST_INTENT_TOKENS:
         return False
     return not _function_report(table, tokens) or bool(intent & _DOC_INTENT_TOKENS)
@@ -581,8 +711,8 @@ def _apply_kind_prior(
     label = next((k for k, v in _KIND_PRIOR_TABLES.items() if v is table), "custom")
     if not ranked:
         return ranked, f"kind_prior={label}"
-    tokens = code_tokens(query)  # read once: the length, both intents and the kind word
-    intent = _intent_lexemes(tokens)
+    tokens = code_tokens(query)
+    intent = _intent_lexemes(query, tokens)
     report = not reranked and _function_report(table, tokens)
     functions_first = report and not intent & _DOC_INTENT_TOKENS
     if not functions_first and query_names_file(query):

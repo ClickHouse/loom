@@ -257,10 +257,14 @@ class WorklistEntry(BaseModel):
     open_drafts: list[OpenDraftOut] | None = None
     # Under `entity_suggestion`, the entity kind's open suggestions; under
     # `decision_owner_inactive`, the person's open decisions: those not superseded,
-    # rejected, deleted, expired or past their stated validity, with no known outcome;
-    # under `kept_person_inactive`, on the person's first entry, the live memories kept for
-    # the person in the namespace. Absent under every other kind and on the person's other
-    # entries.
+    # rejected, deleted, expired or past their stated validity, with no known outcome, a
+    # floor when the kind is `capped`; under `kept_person_inactive`, on the person's first
+    # entry, the live memories kept for the person in the namespace; under
+    # `decision_orphaned`, the collection's orphaned decisions, a floor when the entry's
+    # `state` is `capped`; under `decision_owner_unadmitted`, the collection's private
+    # decisions you review whose owner their item's list no longer admits (the entry names
+    # no person or decision), a floor when the entry's `state` is `capped`. Absent under
+    # every other kind and on the person's other entries.
     open_count: int | None = None
 
     @model_serializer(mode="wrap")

@@ -28,6 +28,21 @@ const REDIRECTED: MemoryDetail = {
   ...LIVE,
   status: "duplicate",
   canonical_key: "prefs/coffee",
+  duplicate_of: "m-2",
+};
+
+const ORIGINAL = {
+  found: true,
+  memory_id: "m-2",
+  namespace: "team-alerts",
+  memory_key: "prefs/coffee",
+  agent: "cafe",
+  user_id: "lee",
+  session_id: "s-9",
+  value: "dark roast",
+  version: 1,
+  pinned: false,
+  created_at: null,
 };
 
 const MOVED: MemoryMoveResult = {
@@ -61,6 +76,7 @@ vi.mock("../api", async (importOriginal) => {
   return {
     ...actual,
     getMemory: vi.fn(async () => LIVE),
+    getMemoryById: vi.fn(),
     setMemory: vi.fn(),
     deleteMemory: vi.fn(),
     pinMemory: vi.fn(),
@@ -90,9 +106,9 @@ vi.mock("../api", async (importOriginal) => {
     listMine: vi.fn(async () => []),
   };
 });
-import { deleteMemory, getMemory, moveMemory, pinMemory, setMemory } from "../api";
+import { deleteMemory, getMemory, getMemoryById, moveMemory, pinMemory, setMemory } from "../api";
 import { ApiError } from "../lib/errors";
-import { toast } from "./Toast";
+import { toast, toastError } from "./Toast";
 import { toastCommitted } from "../lib/errorWords";
 
 const row = (namespace: string, role: MyNamespaceEntry["role"]): MyNamespaceEntry => ({
@@ -143,6 +159,7 @@ describe("MemoryInspector rename with redirect", () => {
     vi.clearAllMocks();
     resetNamespaceRoleCache();
     vi.mocked(getMemory).mockResolvedValue(LIVE);
+    vi.mocked(getMemoryById).mockResolvedValue(ORIGINAL);
   });
   afterEach(() => {
     cleanup();
@@ -152,6 +169,8 @@ describe("MemoryInspector rename with redirect", () => {
       identity: null,
       inspectedMemoryKey: null,
       inspectedOwner: null,
+      inspectedAgent: "",
+      inspectedScope: null,
     });
   });
 
@@ -209,7 +228,10 @@ describe("MemoryInspector rename with redirect", () => {
     expect(onChanged).toHaveBeenCalled();
     await waitFor(() => expect(getMemory).toHaveBeenCalledTimes(2));
     const badge = await screen.findByTestId("redirect-badge");
-    expect(badge).toHaveTextContent("redirects to prefs/coffee");
+    expect(badge).toHaveTextContent("Open original");
+    const target = screen.getByRole("region", { name: "Original memory" });
+    expect(within(target).getByText("prefs/coffee")).toBeVisible();
+    expect(within(target).getByText("ID m-2")).toBeVisible();
     expect(toast).toHaveBeenCalledWith("Renamed to prefs/coffee — the old key redirects to it", "ok");
   });
 
@@ -336,8 +358,7 @@ describe("MemoryInspector rename with redirect", () => {
     );
     await screen.findByText("black");
     await act(async () => finish({ ...MOVED, redirected: false }));
-    // The drawer still shows morning_routine, and followMoved did not run: the store still
-    // holds the key seed() opened.
+    // The late move cannot replace the newly opened memory.
     expect(screen.getByText("black")).toBeInTheDocument();
     expect(useStore.getState().inspectedMemoryKey).toBe("coffee_pref");
     expect(toast).toHaveBeenCalledWith("Renamed coffee_pref to prefs/coffee — the old key was deleted", "ok");
@@ -387,22 +408,188 @@ describe("MemoryInspector rename with redirect", () => {
     await waitFor(() => expect(moveMemory).toHaveBeenCalledTimes(1));
     expect(vi.mocked(moveMemory).mock.calls[0][3]).toEqual({ keepRedirect: false, dryRun: false });
     await waitFor(() => expect(useStore.getState().inspectedMemoryKey).toBe("prefs/coffee"));
+    expect(useStore.getState()).toMatchObject({
+      inspectedAgent: LIVE.agent,
+      inspectedScope: { memoryId: MOVED.memory_id, exact: true, namespace: identity.namespace },
+    });
   });
 
-  it("a duplicate row with canonical_key wears the redirect badge; clicking it opens the canonical", async () => {
+  it.each([LIVE.agent, ""])("opens a rename without a redirect in Graph under writer %j", async (agent) => {
+    seed("admin");
+    const onInspectMemory = vi.fn();
+    vi.mocked(getMemory).mockResolvedValue({ ...LIVE, agent, user_id: "ada", session_id: "s-7" });
+    render(
+      <MemoryInspector
+        identity={{ ...identity, agent: "*" }}
+        memoryKey="coffee_pref"
+        onInspectMemory={onInspectMemory}
+        onClose={() => {}}
+        onChanged={() => {}}
+      />,
+    );
+    await screen.findByText("oat milk, no sugar");
+    await openRename();
+    const form = screen.getByTestId("rename-form");
+    await userEvent.click(within(form).getByRole("checkbox", { name: "Keep old key readable (redirect)" }));
+    const input = within(form).getByLabelText("New key");
+    await userEvent.clear(input);
+    await userEvent.type(input, "prefs/coffee");
+    await userEvent.click(within(form).getByRole("button", { name: "Rename" }));
+    await waitFor(() =>
+      expect(onInspectMemory).toHaveBeenCalledWith(MOVED.to_key, {
+        identity: { ...identity, agent, user_id: "ada", session_id: "s-7" },
+        memoryId: MOVED.memory_id,
+      }),
+    );
+    expect(vi.mocked(moveMemory).mock.calls[0][0]).toMatchObject({ agent, user_id: "ada", session_id: "s-7" });
+    expect(useStore.getState().inspectedMemoryKey).toBe("coffee_pref");
+  });
+
+  it("opens the original by ID under its own writer, even when the dashboard has the same key", async () => {
     vi.mocked(getMemory).mockResolvedValue(REDIRECTED);
     seed("viewer");
     await open();
     const badge = screen.getByTestId("redirect-badge");
-    expect(badge).toHaveTextContent("redirects to prefs/coffee");
-    expect(badge).toHaveAccessibleName("Redirects to prefs/coffee; open it");
+    expect(badge).toHaveTextContent("Open original");
+    const target = screen.getByRole("region", { name: "Original memory" });
+    expect(within(target).getByText("prefs/coffee")).toBeVisible();
+    expect(within(target).getByText("ID m-2")).toBeVisible();
+    expect(badge).toHaveAccessibleName("Open original");
+    expect(getMemoryById).not.toHaveBeenCalled();
     await userEvent.click(badge);
-    expect(useStore.getState().inspectedMemoryKey).toBe("prefs/coffee");
+    await waitFor(() => expect(useStore.getState().inspectedMemoryKey).toBe("prefs/coffee"));
+    expect(getMemoryById).toHaveBeenCalledWith("dev", "m-2", expect.objectContaining({ omit_high_value: true }));
+    expect(useStore.getState()).toMatchObject({
+      inspectedAgent: "cafe",
+      inspectedOwner: { user_id: "lee", session_id: "s-9" },
+      inspectedScope: { memoryId: "m-2", namespace: identity.namespace, exact: true },
+    });
   });
 
-  it("a renamed row opened under its user keeps that writer; a redirect's target opens as any row", async () => {
+  it.each([
+    { found: false },
+    { namespace: "elsewhere" },
+    { memory_id: "other" },
+    { memory_key: "other" },
+    { agent: undefined },
+  ])("keeps the copy open if the redirect target no longer matches %j", async (patch) => {
+    vi.mocked(getMemory).mockResolvedValue(REDIRECTED);
+    vi.mocked(getMemoryById).mockResolvedValue({ ...ORIGINAL, ...patch });
+    seed("viewer");
+    await open();
+    await userEvent.click(screen.getByTestId("redirect-badge"));
+    expect(useStore.getState().inspectedMemoryKey).toBe("coffee_pref");
+    expect(toast).toHaveBeenCalledWith(expect.stringContaining("verify the original"), "error");
+  });
+
+  it.each(["", "another"])("checks the listed writer %j on the copy's redirect", async (agent) => {
+    vi.mocked(getMemory).mockResolvedValue(REDIRECTED);
+    seed("viewer");
+    render(
+      <MemoryInspector
+        identity={identity}
+        listedOriginal={{ memoryId: "m-2", memoryKey: "prefs/coffee", agent }}
+        memoryKey="coffee_pref"
+        onClose={() => {}}
+        onChanged={() => {}}
+      />,
+    );
+    await userEvent.click(await screen.findByTestId("redirect-badge"));
+    expect(getMemoryById).toHaveBeenCalledWith("dev", "m-2", expect.objectContaining({ omit_high_value: true }));
+    expect(useStore.getState().inspectedMemoryKey).toBe("coffee_pref");
+    expect(toast).toHaveBeenCalledWith(expect.stringContaining("original"), "error");
+  });
+
+  it.each([
+    { memoryId: "m-3", memoryKey: "prefs/coffee" },
+    { memoryId: "m-2", memoryKey: "" },
+  ])("disables a changed redirect in a listed copy (%j)", async (original) => {
+    vi.mocked(getMemory).mockResolvedValue(REDIRECTED);
+    seed("viewer");
+    render(
+      <MemoryInspector
+        identity={identity}
+        listedOriginal={{ ...original, agent: "cafe" }}
+        memoryKey="coffee_pref"
+        onClose={() => {}}
+        onChanged={() => {}}
+      />,
+    );
+    expect(await screen.findByText(/link to the original changed/i)).toBeVisible();
+    expect(screen.queryByTestId("redirect-badge")).toBeNull();
+    expect(getMemoryById).not.toHaveBeenCalled();
+  });
+
+  it("opens the original by ID even if the writer and key are blank", async () => {
+    vi.mocked(getMemory).mockResolvedValue({ ...REDIRECTED, canonical_key: "" });
+    vi.mocked(getMemoryById).mockResolvedValueOnce({ ...ORIGINAL, memory_key: "", agent: "" });
+    seed("viewer");
+    await open();
+    const target = screen.getByRole("region", { name: "Original memory" });
+    expect(within(target).getByText("ID m-2")).toBeVisible();
+    await userEvent.click(within(target).getByRole("button", { name: "Open original" }));
+    await waitFor(() =>
+      expect(useStore.getState()).toMatchObject({
+        inspectedMemoryKey: "",
+        inspectedAgent: "",
+        inspectedScope: { exact: true, memoryId: ORIGINAL.memory_id },
+      }),
+    );
+  });
+
+  it("never follows just the name when a duplicate has no target ID", async () => {
+    vi.mocked(getMemory).mockResolvedValue({ ...REDIRECTED, duplicate_of: "" });
+    seed("viewer");
+    await open();
+    expect(screen.queryByTestId("redirect-badge")).toBeNull();
+    expect(screen.getByText(/original memory ID is unavailable/)).toBeVisible();
+    expect(getMemoryById).not.toHaveBeenCalled();
+  });
+
+  it("can retry a failed redirect lookup without leaving the copy", async () => {
+    vi.mocked(getMemory).mockResolvedValue(REDIRECTED);
+    vi.mocked(getMemoryById).mockRejectedValueOnce(new Error("offline"));
+    seed("viewer");
+    await open();
+    const badge = screen.getByTestId("redirect-badge");
+    await userEvent.click(badge);
+    expect(toastError).toHaveBeenCalled();
+    expect(useStore.getState().inspectedMemoryKey).toBe("coffee_pref");
+    await userEvent.click(badge);
+    await waitFor(() => expect(useStore.getState().inspectedMemoryKey).toBe("prefs/coffee"));
+    expect(getMemoryById).toHaveBeenCalledTimes(2);
+  });
+
+  it("ignores a second press and a late answer after leaving the copy", async () => {
+    vi.mocked(getMemory).mockResolvedValue(REDIRECTED);
+    let reply: () => void = () => {};
+    vi.mocked(getMemoryById).mockReturnValueOnce(
+      new Promise((resolve) => {
+        reply = () => resolve(ORIGINAL);
+      }),
+    );
+    seed("viewer");
+    await open();
+    const badge = screen.getByTestId("redirect-badge");
+    await userEvent.click(badge);
+    expect(badge).toHaveAttribute("aria-busy", "true");
+    await userEvent.click(badge);
+    expect(getMemoryById).toHaveBeenCalledTimes(1);
+    cleanup();
+    useStore.getState().inspect("unrelated");
+    await act(async () => reply());
+    expect(useStore.getState().inspectedMemoryKey).toBe("unrelated");
+  });
+
+  it("a rename keeps the writer while an existing redirect can point to another writer", async () => {
     const owned = { ...identity, agent: "claude-code", user_id: "ada", session_id: "-" };
     seed("admin");
+    vi.mocked(getMemory).mockResolvedValue({
+      ...LIVE,
+      agent: owned.agent,
+      user_id: owned.user_id,
+      session_id: owned.session_id,
+    });
     render(<MemoryInspector identity={owned} memoryKey="coffee_pref" onClose={() => {}} onChanged={() => {}} />);
     await screen.findByText("oat milk, no sugar");
     await openRename();
@@ -416,13 +603,18 @@ describe("MemoryInspector rename with redirect", () => {
     expect(useStore.getState()).toMatchObject({
       inspectedAgent: "claude-code",
       inspectedOwner: { user_id: "ada", session_id: "-" },
+      inspectedScope: { memoryId: MOVED.memory_id, exact: true },
     });
     cleanup();
 
     vi.mocked(getMemory).mockResolvedValue(REDIRECTED);
     render(<MemoryInspector identity={owned} memoryKey="coffee_pref" onClose={() => {}} onChanged={() => {}} />);
     await userEvent.click(await screen.findByTestId("redirect-badge"));
-    expect(useStore.getState()).toMatchObject({ inspectedMemoryKey: "prefs/coffee", inspectedOwner: null });
+    expect(useStore.getState()).toMatchObject({
+      inspectedMemoryKey: "prefs/coffee",
+      inspectedAgent: "cafe",
+      inspectedOwner: { user_id: "lee", session_id: "s-9" },
+    });
   });
 
   it("a live row has no badge, and a viewer's rename is unavailable", async () => {

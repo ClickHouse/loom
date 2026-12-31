@@ -153,7 +153,7 @@ async def test_the_rule_admits_its_three_writes_and_never_a_read(
     included, only the three writes are admitted."""
 
     async def check_authorized(auth, required_role, org=None, namespace=None, **kw):
-        if "allow_repository_read" not in kw:  # the op's own check, not the member's read
+        if "allow_trunk_read" not in kw:  # the op's own check, not the member's read
             raise PermissionError("the gate's own refusal")
 
     monkeypatch.setattr(authz, "check_authorized", check_authorized)
@@ -537,7 +537,7 @@ async def test_memory_update_by_key_checks_the_author(monkeypatch: pytest.Monkey
     row = _row("human:alice")
 
     async def _candidates(_inp: Any, _ch: Any) -> list[dict[str, Any]]:
-        return [{"memory_id": row.memory_id}]
+        return [row.model_dump()]
 
     async def _by_id(*_: Any, **__: Any) -> memory_repo.MemoryRow:
         return row

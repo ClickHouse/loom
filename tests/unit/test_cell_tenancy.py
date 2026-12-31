@@ -365,8 +365,19 @@ def test_admit_org_refuses_a_foreign_org_before_the_tenancy_check(
 
     monkeypatch.setattr(tenancy, "ensure_held", _held)
     with pytest.raises(HTTPException):
-        asyncio.run(admit_org(_auth("acme", Role.ORG_ADMIN), "other", "mint a token for"))
-    asyncio.run(admit_org(_auth("acme", Role.ORG_ADMIN), "acme", "mint a token for"))
+        asyncio.run(
+            admit_org(_auth("acme", Role.ORG_ADMIN), "other", "mint a token for", platform=False)
+        )
+    # platform_admin crosses orgs on a platform route alone.
+    with pytest.raises(HTTPException):
+        asyncio.run(
+            admit_org(
+                _auth("acme", Role.PLATFORM_ADMIN), "other", "mint a token for", platform=False
+            )
+        )
+    asyncio.run(
+        admit_org(_auth("acme", Role.ORG_ADMIN), "acme", "mint a token for", platform=False)
+    )
     assert checked == ["acme"]
 
 
@@ -397,7 +408,7 @@ def test_admit_org_refuses_a_subject_the_gate_refuses_before_the_cells_check(
     monkeypatch.setattr(authz, "check_acted_for", _acted_for_refused)
     admin = _auth("ops", Role.PLATFORM_ADMIN)
     with pytest.raises(HTTPException) as refused:
-        asyncio.run(admit_org(admin, org, "mint a token for"))
+        asyncio.run(admit_org(admin, org, "set a quota for", platform=True))
     assert refused.value.status_code == 403
     assert refused.value.detail["code"] == "AUTH_INSUFFICIENT"
     assert "us-1" not in str(refused.value.detail)
@@ -420,7 +431,7 @@ def test_admit_org_checks_a_body_org_the_cell_does_not_check(
 
     monkeypatch.setattr(authz, "check_acted_for", _acted_for)
     calls = _router(monkeypatch, {"cell": "eu-1", "deployment_id": "dep-eu-1"})
-    asyncio.run(admit_org(_auth("ops", Role.PLATFORM_ADMIN), org, "mint a token for"))
+    asyncio.run(admit_org(_auth("ops", Role.PLATFORM_ADMIN), org, "set a quota for", platform=True))
     assert seen == [acted_in]
     assert calls == [] and cell_pg.writes == []
 
@@ -502,6 +513,59 @@ def test_an_in_flight_cap_for_another_cells_org_is_refused_and_not_stored(
     assert tenant_slots._inflight_overrides == {"held": 3}
 
 
+@pytest.mark.parametrize(
+    ("route", "model", "body", "kept_in"),
+    [
+        (
+            "admin_content_embedding_set",
+            "ContentEmbeddingSetInput",
+            {"daily_tokens": 3},
+            "server.core.embed_controls._controls",
+        ),
+        (
+            "admin_tenant_quota_set",
+            "TenantQuotaSetInput",
+            {"unit": "code_repos", "limit": 3},
+            "server.core.org_quota._limits",
+        ),
+    ],
+    ids=["content_embedding.set", "tenant_quota.set"],
+)
+def test_an_orgs_override_for_another_cells_org_is_refused_and_neither_read_nor_stored(
+    cell_pg: _PG,
+    monkeypatch: pytest.MonkeyPatch,
+    route: str,
+    model: str,
+    body: dict[str, Any],
+    kept_in: str,
+) -> None:
+    """A cell sets an org's embedding controls, or its quota, only for an org it holds: for
+    another cell's org no stored override is read, nothing is written and no process
+    changes."""
+    from server.auth import authz
+    from server.core import runtime_overrides
+    from server.insights.app import admin_routes
+
+    monkeypatch.setattr(authz, "check_acted_for", AsyncMock())
+    load, put, clear = AsyncMock(return_value={}), AsyncMock(), AsyncMock()
+    monkeypatch.setattr(runtime_overrides, "load", load)
+    monkeypatch.setattr(runtime_overrides, "put", put)
+    monkeypatch.setattr(runtime_overrides, "clear", clear)
+    # What the answering process keeps of each org's override.
+    in_process: dict[Any, Any] = {}
+    monkeypatch.setattr(kept_in, in_process)
+    tenancy._elsewhere.put("placed-elsewhere", "us-1")
+    admin = _auth("ops", Role.PLATFORM_ADMIN)
+    handler, input_model = getattr(admin_routes, route), getattr(admin_routes, model)
+    assert asyncio.run(handler(input_model(org="held", **body), admin)).ok
+    kept = dict(in_process)
+    assert (load.await_count, put.await_count, len(kept)) == (1, 1, 1)
+    with pytest.raises(errors.WrongCellError):
+        asyncio.run(handler(input_model(org="placed-elsewhere", **body), admin))
+    assert (load.await_count, put.await_count, clear.await_count) == (1, 1, 0)
+    assert in_process == kept
+
+
 @pytest.mark.parametrize("first", [False, True])
 def test_a_rate_limit_for_a_configured_org_not_placed_yet_is_refused_as_any_unheld_org(
     cell_pg: _PG, monkeypatch: pytest.MonkeyPatch, first: bool
@@ -535,7 +599,8 @@ def test_a_rate_limit_for_a_configured_org_not_placed_yet_is_refused_as_any_unhe
 
 
 # Each platform-admin route that acts in, or reads, the org its body names: its module,
-# input model and body.
+# input model and body. The census refuses a "named" route behind `require_admin` whose
+# body model has an `org` field and no key here.
 _ACCOUNTS = "server.identity.app.admin_account_routes"
 _INSIGHTS = "server.insights.app.admin_routes"
 _ADMIN_ROUTE_BODIES: dict[str, tuple[str, str, dict[str, Any]]] = {
@@ -553,6 +618,7 @@ _ADMIN_ROUTE_BODIES: dict[str, tuple[str, str, dict[str, Any]]] = {
     "sso_password_link": (_ACCOUNTS, "EmailInput", {"email": "a@example.com", "org": "beta"}),
     "bots_create": (_ACCOUNTS, "BotInput", {"name": "b", "org": "beta", "namespace_roles": []}),
     "bots_list": (_ACCOUNTS, "BotsListInput", {"org": "beta"}),
+    "model_calls_set": (_ACCOUNTS, "ModelCallsLockInput", {"org": "beta", "enabled": False}),
     "revoke_subject": (
         _ACCOUNTS,
         "RevokeSubjectInput",
@@ -573,6 +639,8 @@ _ADMIN_ROUTE_BODIES: dict[str, tuple[str, str, dict[str, Any]]] = {
         "TenantInflightSetInput",
         {"org": "beta", "per_process": 10},
     ),
+    "admin_content_embedding_set": (_INSIGHTS, "ContentEmbeddingSetInput", {"org": "beta"}),
+    "admin_vector_search_report": (_INSIGHTS, "VectorSearchReportInput", {"org": "beta"}),
 }
 
 
@@ -946,6 +1014,9 @@ _EVERY_ORG_LISTINGS = {
     "bots_list": "test_the_bot_listing_keeps_to_the_orgs_that_admit_the_caller",
     "revocations": "test_the_revocations_leave_out_the_rows_that_name_a_refusing_org",
     "admin_tenant_quota_list": "test_the_quota_listing_leaves_out_an_org_that_refuses_the_caller",
+    "admin_vector_search_report": (
+        "test_the_vector_search_report_keeps_to_the_orgs_that_admit_the_caller"
+    ),
 }
 
 
@@ -1431,6 +1502,8 @@ ROUTES: dict[str, str] = {
     "/org/claim GET": "the claim form: no data",
     "/org/claim POST": "named",
     "/org/claim/redeem POST": "named",
+    "/org/deletion GET": "the form: no data",
+    "/org/deletion POST": "named",
     "/org/find GET": "the form: no data",
     "/org/find POST": "mails an email the orgs it has accounts in: no cell row",
     "/org/signup/verify GET": "the confirmation page: no data",
@@ -1469,6 +1542,8 @@ ROUTES: dict[str, str] = {
     "/v1/admin/cell.blacklist_global_list POST": "the cell's exact global policy rows",
     "/v1/admin/claim_release POST": "named",
     "/v1/admin/consumers POST": "named",
+    "/v1/admin/content_embedding.set POST": "named",
+    "/v1/admin/credentials.list POST": "every org: each org's entries its view holds",
     "/v1/admin/events.tail POST": "named",
     "/v1/admin/fleet.cost POST": "every org",
     "/v1/admin/models GET": "the cell's model configuration",
@@ -1477,6 +1552,7 @@ ROUTES: dict[str, str] = {
     "/v1/admin/models/retry POST": "the cell's model configuration",
     "/v1/admin/models/discard POST": "the cell's model configuration",
     "/v1/admin/models/validate POST": "the cell's model configuration",
+    "/v1/admin/model_calls.set POST": "named",
     "/v1/admin/namespace.adopt POST": "named",
     "/v1/admin/requests.alerts POST": "named",
     "/v1/admin/prompts.evaluate POST": "evaluates prompts: no org's data",
@@ -1493,6 +1569,7 @@ ROUTES: dict[str, str] = {
     "/v1/admin/tenant_quota.list POST": "every org",
     "/v1/admin/tenant_quota.set POST": "named",
     "/v1/admin/tenant_inflight.set POST": "named",
+    "/v1/admin/vector_search.report POST": "named",
     "/v1/admin/sso.adopt POST": "named",
     "/v1/admin/sso.link POST": "named",
     "/v1/admin/sso.password_link POST": "named",
@@ -1587,6 +1664,7 @@ _NO_PRINCIPAL = {
     "signed in by the page with no token",
     "/org/claim POST": "an owner claim, checked against the org's row: writes nothing",
     "/org/claim/redeem POST": "an owner claim: the account does not exist yet",
+    "/org/deletion POST": "a deletion receipt, checked against the org's row: writes nothing",
     "/v1/auth/agent-signup POST": "a sign-up: the account does not exist yet",
     "/v1/auth/security-events POST": "a security event signed by a configured transmitter",
     "/v1/auth/self-signup POST": "a sign-up: the account does not exist yet",
@@ -1610,6 +1688,7 @@ _ORG_OPTIONAL = {
     "/v1/admin/sso.adopt POST": _ACTION_ON_EACH_ORG,
     "/v1/admin/sso.password_link POST": _ACTION_ON_EACH_ORG,
     "/v1/admin/sso.unlink POST": _ACTION_ON_EACH_ORG,
+    "/v1/admin/vector_search.report POST": "every org",
     "/v1/auth/agent-signup POST": _SIGN_UP,
     "/v1/auth/self-signup POST": _SIGN_UP,
 }
@@ -1690,21 +1769,39 @@ def _checks(endpoint: Any, checks: set[str]) -> bool:
     return False
 
 
-def _org_optional(endpoint: Any) -> bool:
-    """Whether a route's body model has an `org` field the body may leave out."""
+def _org_fields(endpoint: Any) -> list[Any]:
+    """The `org` field of each body model a route's handler takes."""
     import typing
 
     from pydantic import BaseModel
 
     hints = typing.get_type_hints(endpoint)
     hints.pop("return", None)
-    return any(
-        isinstance(model, type)
-        and issubclass(model, BaseModel)
-        and "org" in model.model_fields
-        and not model.model_fields["org"].is_required()
+    return [
+        model.model_fields["org"]
         for model in hints.values()
-    )
+        if isinstance(model, type) and issubclass(model, BaseModel) and "org" in model.model_fields
+    ]
+
+
+def _org_optional(endpoint: Any) -> bool:
+    """Whether a route's body model has an `org` field the body may leave out."""
+    return any(not field.is_required() for field in _org_fields(endpoint))
+
+
+def _behind(routes: list[Any], gate: Any) -> set[Any]:
+    """The handlers of the routes that run `gate` before the handler: a dependency of the
+    route's router, of the route or of a parameter of the handler."""
+    from fastapi.routing import APIRoute
+
+    from tests.unit.served_routes import flattened
+
+    return {
+        route.endpoint
+        for route in flattened(routes)
+        if isinstance(route, APIRoute)
+        and any(dependency.call is gate for dependency in route.dependant.dependencies)
+    }
 
 
 def _assert_every_route_is_tenancy_checked_or_org_free() -> None:
@@ -1760,6 +1857,22 @@ def _assert_every_route_is_tenancy_checked_or_org_free() -> None:
     assert optional == set(_ORG_OPTIONAL), (
         f"list in _ORG_OPTIONAL exactly the named routes whose body may leave the org out: "
         f"{sorted(optional ^ set(_ORG_OPTIONAL))}"
+    )
+    from server.insights.app.admin_routes import require_admin
+
+    # The cases that drive a platform admin's route by the org its body names read
+    # _ADMIN_ROUTE_BODIES.
+    platform_admin = _behind(app.routes, require_admin)
+    by_body_org = {
+        endpoints[key].__name__
+        for key in named
+        if endpoints[key] in platform_admin and _org_fields(endpoints[key])
+    }
+    assert by_body_org, "the census finds no route behind `require_admin` with an `org` field"
+    untabled = sorted(by_body_org - set(_ADMIN_ROUTE_BODIES))
+    assert not untabled, (
+        f"these platform-admin routes act in, or read, the org their body names: give each "
+        f"its module, input model and body in _ADMIN_ROUTE_BODIES: {untabled}"
     )
     every = sorted(
         [key for key, how in ROUTES.items() if how == "every org"]
@@ -1980,8 +2093,8 @@ _FORGE = (
     "which keeps the stored value"
 )
 _ORG_READABLE = (
-    "a flag, not an org: whether every member of the entry's own org reads the index; a "
-    "platform admin's to turn on, and on `code.repo.update` to name "
+    "a flag, not an org: whether every member of the entry's own org reads the index; an "
+    "org admin's to turn on, and on `code.repo.update` to name "
     "(repo_admin._require_reach_admin)"
 )
 # Every op input field other than `org` whose name holds `org`, and how it is checked.
@@ -2837,8 +2950,9 @@ def test_the_mcp_pre_check_checks_the_caller_org_a_tracker_call_acts_in(
 def test_the_mcp_pre_check_checks_the_org_the_tracker_handler_gets(
     monkeypatch: pytest.MonkeyPatch, args: dict[str, Any]
 ) -> None:
-    """Over `_call_tool`, the org the pre-check resolves (and checks when it is the
-    caller's own) is the one the handler runs in: the caller's for a call naming none."""
+    """Over `_call_tool`, the org the pre-check resolves (and checks when it is the caller's
+    own) is the one the handler runs in: the caller's for a call naming none, the named one
+    otherwise."""
     import dataclasses
 
     from server.operations.registry import OPERATIONS_BY_NAME
@@ -2868,10 +2982,12 @@ def test_the_mcp_pre_check_checks_the_org_the_tracker_handler_gets(
     monkeypatch.setitem(
         mcp_call.TOOLS_BY_NAME, op.mcp_tool_name, dataclasses.replace(op, handler=_handler)
     )
-    admin = _auth("o", Role.PLATFORM_ADMIN)
+    reader = dataclasses.replace(
+        _auth(args.get("org", "o"), Role.VIEWER), namespaces=("tracker-acme",)
+    )
     arguments = {"namespace": "tracker-acme", "numbers": [1], **args}
     params = {"name": op.mcp_tool_name, "arguments": arguments}
-    result = asyncio.run(mcp_call._call_tool(1, params, admin, None, "", "tracker"))["result"]
+    result = asyncio.run(mcp_call._call_tool(1, params, reader, None, "", "tracker"))["result"]
     assert result["isError"] is False, result
     assert ran == checked == [args.get("org", "o")]
 

@@ -43,8 +43,10 @@ from server.knowledge.domain.access_groups import (
 )
 from server.knowledge.domain.content_vectors import code_scores, dot, int8_of, sign_code
 from server.knowledge.domain.vector_lists import COARSE, FINE, Candidate, Slice
+from server.knowledge.store import content_metering
 from server.knowledge.store import content_search as search_store
 from server.knowledge.store import vector_codes as store
+from server.knowledge.store.content_vectors import unembedded_metric
 from server.settings import settings
 from server.settings.catalog import PROBE_COARSE_CEILING, KnowledgeSettings, parse_probe_table
 from tests.unit import clickhouse_local
@@ -71,6 +73,7 @@ class Shard:
         "vectors",
         "pass_marks",
         "placement",
+        "metering",
     )
 
     def __init__(self, path: Path) -> None:
@@ -522,6 +525,22 @@ async def test_the_slices_plan_reads_its_generations_mark_and_bitmap_counts(
     shard.insert("pass_marks", [{**mark, "probes": 40, "cleared": 1}])
     cleared = await store.slice_stats(client, ORG, {NS: "m"}, _scope(ANA))
     assert cleared[NS].raised == 0
+
+    # The namespace's count of chunks without a vector under its serving model: the sum of
+    # its signed deltas under the count's hour, and none below 0, which a count's drift
+    # could leave. A row in another hour is no delta of it.
+    def count(ns_id: int, model: str, delta: int) -> dict[str, Any]:
+        return content_metering.count_row(ORG, ns_id, "o", "n", unembedded_metric(model), delta)
+
+    elsewhere = {**count(NS, "m", 100), "hour": "2026-01-01 00:00:00"}
+    shard.insert(
+        "metering",
+        [count(NS, "m", 3), count(NS, "m", -1), count(NS, "n", 5), count(MIRROR, "m", -2)]
+        + [elsewhere],
+    )
+    counted = await store.slice_stats(client, ORG, {NS: "m", MIRROR: "m"}, _scope(ANA))
+    assert (counted[NS].unembedded, counted[MIRROR].unembedded) == (2, 0)
+    assert (await store.slice_stats(client, ORG, {NS: "n"}, _scope(ANA)))[NS].unembedded == 5
     assert all(s == ch.SHARD_KEYED_READ for _, s in shard.sent)
 
 
@@ -678,7 +697,12 @@ def _recorded(rounds: list[list[int]]) -> Any:
 
 
 async def _rounds(
-    monkeypatch: pytest.MonkeyPatch, shards: Sequence[Any], *, size: int, limit: int
+    monkeypatch: pytest.MonkeyPatch,
+    shards: Sequence[Any],
+    *,
+    size: int,
+    limit: int,
+    least: int = 0,
 ) -> tuple[list[vl.Rescored], list[list[int]]]:
     """Rescore `shards` where each candidate's int8 score is its code score."""
     monkeypatch.setattr(settings, "content_rescore_round", size)
@@ -687,7 +711,8 @@ async def _rounds(
     rounds: list[list[int]] = []
 
     monkeypatch.setattr(vector_leg, "rescore_round", _recorded(rounds))
-    return (await vector_leg.rescore_rounds(shards, send=_unsent)).rescored, rounds
+    found = await vector_leg.rescore_rounds(shards, send=_unsent, least=least)
+    return found.rescored, rounds
 
 
 async def test_rescoring_runs_in_rounds_until_the_best_unrescored_cannot_reach_the_tenth(
@@ -704,6 +729,21 @@ async def test_rescoring_stops_at_the_limit(monkeypatch: pytest.MonkeyPatch) -> 
     shards = [_returned(1, range(30, 0, -1))]
     _, rounds = await _rounds(monkeypatch, shards, size=5, limit=7)
     assert rounds == [[30, 29, 28, 27, 26], [25, 24]]
+
+
+async def test_rescoring_runs_past_the_stopping_rule_until_the_fusion_depth_is_sent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    shards = [_returned(1, range(30, 15, -1)), _returned(2, range(15, 0, -1))]
+    # The rule alone stops after two rounds; a depth of 12 takes a third.
+    _, rounds = await _rounds(monkeypatch, shards, size=5, limit=100, least=12)
+    assert rounds == [[30, 29, 28, 27, 26], [25, 24, 23, 22, 21], [20, 19, 18, 17, 16]]
+    # The limit still bounds it.
+    _, rounds = await _rounds(monkeypatch, shards, size=5, limit=13, least=20)
+    assert rounds == [[30, 29, 28, 27, 26], [25, 24, 23, 22, 21], [20, 19, 18]]
+    # A depth past the union rescores the union and stops.
+    _, rounds = await _rounds(monkeypatch, shards, size=10, limit=100, least=50)
+    assert sum(len(r) for r in rounds) == 30
 
 
 async def test_a_drained_shards_bound_counts_as_its_best_unrescored(

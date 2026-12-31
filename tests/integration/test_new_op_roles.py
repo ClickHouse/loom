@@ -11,9 +11,10 @@ org-wide id is asked, whatever its scope, by a token of the org on namespace B a
 row's own role, which the gate admits: it answers that caller for a real row of namespace
 A as it answers a random id, below 500 and with the same status, code and answer, but for
 the ids the caller sent, echoed in a field or named in a message (`answer_but_ids`); the
-row's own admin is then answered by it, so the row the caller was asked about is there.
-An op only a person's own sign-in session calls (`_SESSION_ONLY`) is asked by sessions, and
-one that answers a person only for their own row by the person who holds it (`_HOLDERS`).
+row's own admin, or the person `_HOLDERS` names, is then answered by it, so the row the caller was
+asked about is there. An op only a person's own sign-in session calls (`_SESSION_ONLY`) is asked by
+sessions, and one that answers a person only for their own row by the person who holds it
+(`_HOLDERS`).
 
 Bodies are built from each op's input model (`tests/integration/_payloads.py`), with the
 fields `_PAYLOADS` gives and those `_NAMESPACED` builds from the namespace; a body the
@@ -27,6 +28,7 @@ from __future__ import annotations
 import json
 import uuid
 from collections.abc import Callable
+from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -35,6 +37,8 @@ from typing import Any
 import httpx
 import pytest
 
+from server.core.ch import get_client
+from server.knowledge.domain.access_list import AccessList
 from server.knowledge.domain.observed import NOTICE_VERSION
 from server.knowledge.domain.sources import OBSERVED_ACCESS, KnowledgeSource
 from server.knowledge.store import presenters
@@ -42,15 +46,25 @@ from server.knowledge.store import sources as source_store
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.transport import gates
+from tests.integration import _mirrored_copy
 from tests.integration._answer_fixtures import finished_answer, label_of, seed_answer, seed_rows
+from tests.integration._audience_world import person_accounts
+from tests.integration._eventually import acl_change_adopted
 from tests.integration._in_process import run
+from tests.integration._mirrored_copy import MirroredCopy
 from tests.integration._payloads import (
     _post,
     _synth_payload,
     answer_but_ids,
     phantom_seed,
 )
-from tests.integration._resources import auth_on_sync, unique_org
+from tests.integration._resources import (
+    auth_on_sync,
+    ch_client_from_env,
+    grant_row,
+    grant_rows,
+    unique_org,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 ROWS: list[dict[str, Any]] = json.loads((ROOT / "tests/unit/new_op_roles.json").read_text())
@@ -92,11 +106,20 @@ _LABELER = "labeler@example.com"
 _PRESENTER = "presenter@example.com"
 # The ops only a person's own primary sign-in session calls: any other token is refused
 # before a row is read, so the callers `_answers_as_missing` asks are sessions. A person
-# presents their own connected account from their own sign-in session alone.
-_SESSION_ONLY: frozenset[str] = frozenset({"knowledge.source.presenter_set"})
+# presents their own connected account from their own sign-in session alone, and a kept
+# memory is a person's.
+_SESSION_ONLY: frozenset[str] = frozenset(
+    {"knowledge.source.presenter_set", "memory.publish_decline", "memory.publish_request"}
+)
+# Whom a kept memory is kept for, and whom its publication request asks.
+_ASKER, _HOLDER = "census-asker", "census-holder"
 # Op → the subject of the person who holds the row its seed writes, for an op that answers
 # a person only for their own row: the holder `_answers_as_missing` asks is that person.
-_HOLDERS: dict[str, str] = {"knowledge.source.presenter_set": _PRESENTER}
+_HOLDERS: dict[str, str] = {
+    "knowledge.source.presenter_set": _PRESENTER,
+    "memory.publish_decline": _HOLDER,
+    "memory.publish_request": _ASKER,
+}
 # Op → the fields that make the body built from its input model one the op accepts: a list
 # the model wants filled, a field with a pattern, or a field the builder leaves out.
 _PAYLOADS: dict[str, dict[str, Any]] = {
@@ -181,8 +204,6 @@ _PAYLOADS: dict[str, dict[str, Any]] = {
     # The synthesised operation is an op name, which no catalogue operation's pattern takes.
     "live.catalogue.confirm": {"source_name": "canary", "operation": "accounts"},
     "live.source.approve": {"digest": "a" * 64},
-    # Only a dry run may leave the target out, which the builder does not fill.
-    "memory.publish_request": {"target": "canary"},
     # A value takes any JSON, which the builder does not fill.
     "memory.set": {"agent": "a", "memory_key": "canary", "value": "canary"},
     "memory_schema.register": {"fields": [{"name": "canary"}]},
@@ -195,12 +216,15 @@ _PAYLOADS: dict[str, dict[str, Any]] = {
 _NAMESPACED: dict[str, Callable[[str], dict[str, Any]]] = {
     # A call addresses `<namespace>/<live source>/<operation>`.
     "live.query": lambda namespace: {"calls": [{"op": f"{namespace}/canary/canary"}]},
+    # Only a dry run may leave the target out, which the builder does not fill.
+    "memory.publish_request": lambda namespace: {"target": namespace},
 }
 
 
 @dataclass(frozen=True)
 class Ctx:
-    """The org the census calls in, its two namespaces and the token minter."""
+    """The org the census calls in, its two namespaces, the token minter and namespace
+    A's mirrored copy."""
 
     base: str
     org: str
@@ -208,6 +232,7 @@ class Ctx:
     ns_b: str
     mint: Callable[..., str]
     ch_client: Any
+    copy: MirroredCopy
 
     def token(
         self,
@@ -253,6 +278,21 @@ def _answer_run(ctx: Ctx) -> dict[str, Any]:
     return {"run_id": answer.run_id}
 
 
+def _decision_of_a(ctx: Ctx) -> dict[str, Any]:
+    """A decision of namespace A an agent recorded, and the content hash a confirm of it
+    names: the census body's action, which its admin may take."""
+    writer = ctx.token("writer", namespaces=[ctx.ns_a])
+    ident = {"org": ctx.org, "namespace": ctx.ns_a, "agent": "a"}
+    scenario = f"census {uuid.uuid4().hex[:8]}"
+    body = {**ident, "category": "census", "scenario": scenario, "reasoning": scenario}
+    r = _post(ctx.base, writer, "decision.record", {**body, "outcome": "held"})
+    assert r.status_code == 200, r.text
+    got = _post(ctx.base, writer, "memory.get", {**ident, "memory_key": r.json()["memory_key"]})
+    assert got.status_code == 200, got.text
+    row = got.json()
+    return {"memory_id": row["memory_id"], "if_match_sha256": row["content_sha256"]}
+
+
 def _memory_of_a(ctx: Ctx) -> dict[str, Any]:
     """A memory of namespace A, written by its admin."""
     admin = ctx.token("admin", namespaces=[ctx.ns_a], person=True)
@@ -261,6 +301,31 @@ def _memory_of_a(ctx: Ctx) -> dict[str, Any]:
     r = _post(ctx.base, admin, "memory.set", body)
     assert r.status_code == 200, r.text
     return {"memory_id": r.json()["memory_id"]}
+
+
+def _kept_memory(ctx: Ctx) -> dict[str, Any]:
+    """A memory of namespace A kept for the asker, who wrote it after reading the mirrored
+    copy (`census_copy`)."""
+    asker = ctx.token("writer", namespaces=[ctx.ns_a], person=True, session=True, subject=_ASKER)
+    scope = {"org": ctx.org, "namespace": ctx.ns_a}
+    read = _post(ctx.base, asker, "knowledge.get", {**scope, "source_uri": ctx.copy.public_uri})
+    assert read.status_code == 200 and ctx.copy.content in read.text, read.text
+    body = {**scope, "agent": "a", "memory_key": f"census-{uuid.uuid4().hex[:8]}"}
+    body |= {"value": "The east door stays shut.", "per_item_outcome": "kept"}
+    r = _post(ctx.base, asker, "memory.set", {**body, "wait_for_verdict": True})
+    assert r.status_code == 200 and r.json()["withheld"]["kept_in"], r.text
+    # Another worker reads the row once it has the label set the write stored.
+    acl_change_adopted()
+    return {"memory_id": r.json()["memory_id"]}
+
+
+def _open_publication_request(ctx: Ctx) -> dict[str, Any]:
+    """The asker's open request that the holder publish a kept memory to namespace A."""
+    asker = ctx.token("writer", namespaces=[ctx.ns_a], person=True, session=True, subject=_ASKER)
+    body = {"org": ctx.org, "target": ctx.ns_a, **_kept_memory(ctx)}
+    r = _post(ctx.base, asker, "memory.publish_request", body)
+    assert r.status_code == 200 and r.json()["requested"] is True, r.text
+    return {"request_id": r.json()["request"]["request_id"]}
 
 
 def _presented_source(ctx: Ctx) -> dict[str, Any]:
@@ -297,8 +362,12 @@ def _presented_source(ctx: Ctx) -> dict[str, Any]:
 _SEEDS: dict[str, Callable[[Ctx], dict[str, Any]]] = {
     "assistant.feedback.close": _answer_run,
     "assistant.feedback.submit": _answer_run,
+    "decision.review": _decision_of_a,
     "erasure.status": _erasure_of_a_session,
     "memory.get_by_id": _memory_of_a,
+    "memory.publish_decline": _open_publication_request,
+    "memory.publish_request": _kept_memory,
+    "memory.update_by_id": _memory_of_a,
     "knowledge.source.presenter_set": _presented_source,
 }
 
@@ -324,15 +393,38 @@ def census_org() -> tuple[str, str, str]:
     return unique_org("op-roles"), f"roles-a-{suffix}", f"roles-b-{suffix}"
 
 
+@pytest.fixture(scope="module")
+def census_copy(census_org: tuple[str, str, str]) -> MirroredCopy:
+    """A mirrored copy in namespace A that the asker and the holder of a publication
+    request read, the holder an admin of A who could publish what is drawn from it. Seeded
+    before any call names the namespace, so no worker holds its mirrors as none."""
+    org, ns_a, _ = census_org
+    with closing(ch_client_from_env(settings={"async_insert": 0})) as ch:
+        person_accounts(ch, org, _HOLDER)
+    text = f"the census note {uuid.uuid4().hex} names the east door"
+    access = AccessList(owner=_ASKER, emails=(f"{_HOLDER}@example.com",))
+    # A reader of A the list leaves out, for whom a write drawn from the copy is kept.
+    roles = {_ASKER: "writer", _HOLDER: "admin", "census-reader": "viewer"}
+    grants = [grant_row(org, ns_a, who, role) for who, role in roles.items()]
+
+    async def seed() -> MirroredCopy:
+        copy = await _mirrored_copy.install(org, ns_a, text, access, embed=text)
+        await grant_rows(get_client(), grants)
+        return copy
+
+    return run(seed)
+
+
 @pytest.fixture
 def ctx(
     control_plane_url: str,
     census_org: tuple[str, str, str],
+    census_copy: MirroredCopy,
     mint_test_token: Callable[..., str],
     ch_client: Any,
 ) -> Ctx:
     """The module's org and namespaces, with the suite's minter of tokens the server trusts."""
-    return Ctx(control_plane_url, *census_org, mint_test_token, ch_client)
+    return Ctx(control_plane_url, *census_org, mint_test_token, ch_client, census_copy)
 
 
 def census_body(org: str, namespace: str, op: str) -> dict[str, Any]:
@@ -385,8 +477,9 @@ def _below(ctx: Ctx, row: dict[str, Any]) -> str | None:
 def _answers_as_missing(ctx: Ctx, row: dict[str, Any], body: dict[str, Any]) -> None:
     """A token of the org on namespace B, at the row's role, passes the gate of an op an
     org-wide id alone addresses; the handler answers it for a real row of namespace A as for
-    a random id, and with no error of its own. An admin of namespace A is then answered
-    otherwise for the real row, which proves it is there to be hidden."""
+    a random id, and with no error of its own. An admin of namespace A, or the row's holder
+    (`_HOLDERS`), is then answered for the real row otherwise than for the random id, which
+    proves it is there to be hidden."""
     op = row["op"]
     assert op in _SEEDS, f"{op}: add the body naming a real row to _SEEDS"
     session = op in _SESSION_ONLY
@@ -403,9 +496,10 @@ def _answers_as_missing(ctx: Ctx, row: dict[str, Any], body: dict[str, Any]) -> 
     holder = ctx.token(
         "admin", namespaces=[ctx.ns_a], person=True, session=session, subject=_HOLDERS.get(op, "")
     )
-    held = _send(ctx, holder, op, real)
+    absent, held = _send(ctx, holder, op, random), _send(ctx, holder, op, real)
     assert _checked(op, "holder", held)[0] == 200, (op, held.text[:300])
-    assert answer_but_ids(held, seeded) != answer_but_ids(missing, unused), op
+    # Its own answer for the random id: the two callers' answers may differ by namespace.
+    assert answer_but_ids(held, seeded) != answer_but_ids(absent, unused), op
 
 
 def _outside(ctx: Ctx, row: dict[str, Any]) -> tuple[str, str | None]:

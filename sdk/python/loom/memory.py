@@ -609,6 +609,9 @@ class MemorySearchHit:
     # name's own spellings (another name of its cluster in the namespace's identity);
     # None otherwise.
     entity_via: str | None = field(default=None, kw_only=True)
+    # When the query names something only a replaced memory mentions and this hit replaced
+    # it, that memory's key; None otherwise.
+    matched_via_superseded: str | None = field(default=None, kw_only=True)
     version: int = 0
     # The exact decimal revision, when the server sent one; "" otherwise.
     version_text: str = field(default="", kw_only=True)
@@ -665,7 +668,9 @@ class MemorySearchHit:
     fact_scope_label: str = field(default="", kw_only=True)
     fact_scope_ended: bool = field(default=False, kw_only=True)
     entities: tuple[str, ...] = ()
-    # Digest hits: the keys the digest compressed.
+    # Digest hits: the keys the digest compressed. Current-state observation hits: the
+    # key of the memory row the observation repeats. Derived aggregate hits: the keys of
+    # the memories whose derived facts the excerpt lists or reads a sum's unit from.
     derived_from: tuple[str, ...] = ()
     # True on a row served short: a bodies "unit" or "source" value over the body budget
     # or one no read returned, or a summary served by its head (`short_summaries`).
@@ -999,6 +1004,7 @@ def _parse_search_hit(r: dict[str, Any]) -> MemorySearchHit:
         superseded_at=_opt_str(r.get("superseded_at")),
         resolved_from=_opt_str(r.get("resolved_from")),
         entity_via=_opt_str(r.get("entity_via")),
+        matched_via_superseded=_opt_str(r.get("matched_via_superseded")),
         version=int(r.get("version") or 0),
         version_text=str(r.get("version_text") or ""),
         created_at=str(r.get("created_at") or ""),
@@ -2215,12 +2221,13 @@ class MemoryClient:
         *,
         decision: Literal["keep_canonical", "keep_duplicate", "keep_both"],
         confirm_canonical_key: str,
+        if_match_pair: str = "",
     ) -> MemoryDedupResolveOutput:
         """Resolve one duplicate pair (ADMIN role), named by the two memory
         ids of a `dedup_list` cluster.
 
-        `confirm_canonical_key` must equal the canonical row's key —
-        mid-weight defense mirroring memory.clear's `confirm_subject`.
+        Repeat the original's key in `confirm_canonical_key`. Pass the copy's
+        `pair_revision` in `if_match_pair` to refuse changes since the preview.
         """
         payload: dict[str, Any] = {
             "org": self._agent.org,
@@ -2230,6 +2237,8 @@ class MemoryClient:
             "decision": decision,
             "confirm_canonical_key": confirm_canonical_key,
         }
+        if if_match_pair:
+            payload["if_match_pair"] = if_match_pair
         return cast(
             "MemoryDedupResolveOutput",
             await self._agent.transport.post("/v1/memory.dedup_resolve", payload),
@@ -2375,6 +2384,7 @@ class MemoryClient:
         as_of: datetime | None = None,
         stated_dates_only: bool = False,
         with_entity_types: bool = False,
+        include_review_text: bool = False,
     ) -> MemoryGetByIdOutput | None:
         """Fetch a memory by opaque UUID — the one returned from
         `memory.set` (or surfaced by an external system that received
@@ -2385,9 +2395,12 @@ class MemoryClient:
         `known_as_of`, `as_of` and `stated_dates_only` read the version history
         of the id's key, as on `get`: with one the whole answer is returned,
         never None, with its `verdict` and `coverage`. `with_entity_types=True`
-        also returns `entity_types`, as on `get`.
+        also returns `entity_types`, as on `get`. Set `include_review_text` to read
+        the current text of a decision you may correct.
         """
         payload: dict[str, Any] = {"org": self._agent.org, "memory_id": memory_id}
+        if include_review_text:
+            payload["include_review_text"] = True
         at_a_time = _time_fields(payload, known_as_of, as_of, None, stated_dates_only)
         if with_entity_types:
             payload["with_entity_types"] = True
@@ -2939,8 +2952,9 @@ class MemoryClient:
         long for this request's blacklist regexes: send it in a smaller
         request), `pinned`, `memory_protected`, `locked`, `rejected` (close to
         a pinned row; `pinned_blocker_id` names the row that refused the entry for
-        `pinned`, `memory_protected` and `rejected`), `checks_required` or
-        `review_required`. When independent review or writer proposals
+        `pinned`, `memory_protected` and `rejected`), `checks_required`,
+        `review_required` or `write_refused` (the write failed or was refused; `next`
+        says why and what to do). When independent review or writer proposals
         require this caller to submit proposals, the batch also answers
         `proposed` (keys stored for an admin to review) and
         `skipped_review_required` (keys already holding an accepted fact).
@@ -2957,7 +2971,11 @@ class MemoryClient:
         (e.g. a hash of the memory_keys) so the server collapses retries;
         omitting it lets the transport mint a fresh per-call uuid (no
         retry protection). Batch backfills that retry on transient failure
-        MUST pass one.
+        MUST pass one. The same key never writes an entry the first call left
+        out: send the `write_refused` entries of an answer, and the
+        `refused_entries` of a 503 `PUBLICATION_PENDING`, as a call of their
+        own under a new key, after reading the key of one that may be stored
+        (`next` says so; reason `outcome_unknown` or `not_tried`).
         """
         payload: dict[str, Any] = self._identity(user_id, session_id)
         payload["entries"] = entries

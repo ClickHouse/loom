@@ -234,13 +234,16 @@ an inference whose callers have all been gone for one search bound
 (`LOOM_MEMORY_SEARCH_EMBED_BOUND_S`) when its turn comes does not run (`_on_query_lane`
 in `server/embedding/local.py`).
 
-`loom code backfill --embed` is the one caller that does not batch. Each of its
-processes embeds one text per inference, each inference on one thread, as many side by
-side as its share of the CPUs, and every file in flight feeds them
+A full `loom code backfill --embed` writes the structural index first. The command
+reports that lexical search can serve it, then fills the embeddings in its own process.
+That fill, and `loom code backfill --phase embed`, embed one text per inference for a
+local model, each inference on one thread, as many side by side as the process's share
+of the CPUs
 ([code index operations](../operations/code-index-operations.md#first-index)). A model
 with a token budget declines those streams and keeps one inference at a time, on the
-process's share of the CPUs, and a backfill that names no worker count starts no worker
-for it. A server process keeps one session with up to one thread per CPU in its share.
+process's share of the CPUs. A repair that embeds such a model inline and names no
+worker count starts no worker for it. A server process keeps one session with up to
+one thread per CPU in its share.
 On arm64 macOS, `local:bge-small` (also `local`) uses at most four threads per session.
 Larger thread pools can slow down both short queries and document batches.
 
@@ -903,24 +906,73 @@ them. `LOOM_LLM_ANTHROPIC_EFFORT` sends a thinking effort to Claude models.
 (7-day TTL). The key is per model, over the org the client serves, the system prompt, user
 prompt, `max_tokens`, `response_format` and extra arguments, so one org is never served
 another's answer; a client built with no org calls the provider. Only a non-empty answer
-from the requested model is stored, so a fallback answer is never cached. Each row records
-the memory keys whose text the prompt carried (`window_keys`), so erasure and redaction can
-delete it by key. A user erasure also deletes the rows that carried a summary of the
-user's memories (tagged `consolidated` and `src:<key>`), since that summary quotes them
-under another identity's key. A `memory.ask` whose plan source access marks answers
-under [private work](live-broker.md#private-work) and `llm.cache.bypass()`, so its calls
-neither read nor write the cache (`server/memory/app/ask/source_context.py`), as [the
-mirror's rule](document-sources.md#the-mirror) asks of every cache shared across readers. A
-model call of `memory.ask` whose prompt holds a raw session turn (a turn read from the
-evidence rows or from a batch still waiting for extraction), a source passage, the
+from the requested model is stored, so a fallback answer is never cached. Each row lists
+the memory keys its prompt was written from (`window_keys`), so erasure and redaction can
+delete it by key. A `memory.ask` publishes one list of keys when its window is settled
+(`server/memory/app/ask/synthesis.py`), and every model response it caches from then on
+lists it: the keys of each row of the window and of each ranked row the window leaves out.
+An ask starts with an empty list, and a model call of the ask that prints memory rows while
+the list is empty runs outside the cache. A hit is listed under its own key and under the
+keys of the memories it quotes or names, as its leg read them: a chunk's parent memory
+(`parent_memory_key`), the memories a session digest compressed, the memory a current-state
+observation repeats, the memories whose derived facts a derived aggregate lists and the
+memories the note on code that moved, changed or went names (`derived_from`). A derived
+aggregate is a count, a sum or a date span over derived facts, and lists the object, amount
+and date of up to eight of them; a sum also prints the unit of the first fact that carries
+one, and names that fact's memory. The count, the total and a span's two dates are computed
+over every matching fact and add no key. The note on code that moved, changed or went
+(`code:staleness`,
+[memories linked to code](../concepts/memory.md#memories-linked-to-code)) is written from
+the code links of the memories among the first eight rows of the pool, before the window is
+cut. It prints up to eight lines, each naming a memory by its key, and carries the keys of
+those lines, so the row lists them whichever rows the window then keeps. The parent of a
+chunk of a long value is the memory it was cut from. The parent of a session passage is the
+first memory its extraction served; the other memories that extraction served are linked in
+`loom.memory_chunk_sources`, from which the chunk search reads no memory key, and no delete
+by their keys removes the passage, so the row does not list them. A synthesis prompt stands
+for the ranked rows the window leaves out with one line (their count, a date span and some
+of their keys), the choice of the facts whose source turns to open prints them as
+candidates, and the consistency judge reads an answer written from such a prompt. A user
+erasure also deletes the rows that carried a summary of the user's memories (tagged
+`consolidated` and `src:<key>`), since that summary quotes them under another identity's
+key. A `memory.ask` whose plan source access marks answers under
+[private work](live-broker.md#private-work) and `llm.cache.bypass()`, so its calls neither
+read nor write the cache (`server/memory/app/ask/source_context.py`), as
+[the mirror's rule](document-sources.md#the-mirror) asks of every cache shared across
+readers. A model call of `memory.ask` whose prompt holds a raw session turn (a turn read
+from the evidence rows or from a batch still waiting for extraction), a source passage, the
 request's recent turns or a run's notes runs outside the cache the same way
 (`server/memory/app/ask/synthesis.py`), and so does the consistency judge of an ask that
 sent such a prompt: a memory key names a memory row, never the evidence row a turn or a
 passage is the text of, a recent turn or a run's note, so `window_keys` cannot name what
 such a response was written from
-([`memory.ask`](../features/memory/search-and-ask.md#memoryask)). A session chunk or digest
-hit is no raw turn for this rule: a call that prints one stays cached, its row listing the
-hit's own key.
+([`memory.ask`](../features/memory/search-and-ask.md#memoryask)). An entity summary
+restates memories and carries none of their keys, so a call that prints one runs outside
+the cache too. A session chunk or digest hit is no raw turn for this rule: a call that
+prints one stays cached. A hit that neither quotes nor restates a memory row (the interval
+between two event dates, which prints the dates alone, and a typed record or a session
+passage with no parent memory) is listed under its own key: a `user_id` erasure deletes the
+rows that list the key of a row it deletes, in the step that deletes that row
+([erasure](../features/memory/retention-and-erasure.md#erasure)), and a delete by one
+memory's key (`memory.redact`) finds a row written from such a hit through the other rows
+of its window, the row otherwise leaving with its TTL. A typed record written for a memory
+is keyed by that memory. A precedent, an answer stored to serve a later ask
+([stored answers](../features/memory/search-and-ask.md#memoryask),
+`loom.memory_ask_precedents`), lists each hit of its window under the hit's own key alone,
+since the read that serves a precedent compares that list with the fresh window. So an
+answer is stored as no precedent when its window holds an entity summary, or a hit that
+quotes or names a memory under another key (a chunk with a parent memory, a digest of
+memories it names, an observation, a derived aggregate, the note on code that moved,
+changed or went) while no hit of the window has that memory's key.
+
+A response cached outside a settled window lists no key (`window_keys` is empty): a call of
+`memory.ask` that prints no memory row and is sent before its window is settled (the
+question's decomposition), the calls of an extraction, of its user corrections and of its
+fact verifier, and the calls `code.ask` makes before its synthesis. Such a row names no
+user and no memory. A `user_id` erasure deletes every one of the org, in
+`llm_response_cache.delete` after the rows it deletes by key and again inside
+`memory.retire`; a `namespace` erasure deletes a row by the namespace it was asked in,
+whatever it lists; a delete by one memory's key (`memory.redact`) finds none.
 
 | User         | Switch                                                                                                    |
 | ------------ | --------------------------------------------------------------------------------------------------------- |
@@ -1293,7 +1345,7 @@ records no pass of theirs:
   that long in place of its interval, failed-leg retry or failure hold, so an LLM saved
   from the dashboard starts the running ones within a minute of being in force (for a
   save that queues an embedding rebuild, after the rebuild commits), without a restart.
-- One held at boot skips its boot stagger, which runs up to an interval (a week for
+- One held at boot skips its boot wait, which runs up to an interval (a week for
   `code_summary`): its first look comes within that wait, offset by its name so an LLM
   coming into force does not start them all at once.
 - A step of theirs that calls no model waits with them: `link_suggestions` ends no stale

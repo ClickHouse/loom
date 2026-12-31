@@ -49,6 +49,7 @@ import {
 import { Chip, ListRow, MetaList, MetaRow, TipTarget } from "../components/ui";
 import { ListTime } from "../components/ui/ListTime";
 import { RowMenu, type RowMenuItem } from "../components/ui/RowMenu";
+import { ScopeBadge } from "../components/ScopeBadge";
 import {
   branchCreatorJoins,
   branchState,
@@ -918,14 +919,14 @@ function RowAction({
     if (!card.code?.branches.some(leavable)) return null;
     const rest = actionMenu(card, code, record, whoami).flat();
     return rest.length ? (
-      <RowMenu name={card.repo} items={rest.map((m) => ({ label: m.label, onSelect: m.onSelect, disabled: busy }))} />
+      <RowMenu name={card.name} items={rest.map((m) => ({ label: m.label, onSelect: m.onSelect, disabled: busy }))} />
     ) : null;
   }
   if (primary.verb === "Withdraw request") {
     return (
       <span className="inline-flex items-center gap-1">
         <Badge text="Requested" state="info" size="sm" />
-        <RowMenu name={card.repo} items={withdrawMenu(card, code, record, busy)} />
+        <RowMenu name={card.name} items={withdrawMenu(card, code, record, busy)} />
       </span>
     );
   }
@@ -946,7 +947,7 @@ function RowAction({
   return (
     <span className="repo-action">
       <SplitButton
-        menuLabel={`More actions for ${card.repo}`}
+        menuLabel={`More actions for ${card.name}`}
         htmlType="button"
         disabled={busy}
         onClick={fire}
@@ -1027,7 +1028,7 @@ export const RepositoryCard = memo(function RepositoryCard({
     !!prDecisions;
 
   return (
-    <section aria-label={card.repo}>
+    <section aria-label={card.name}>
       <ListRow>
         <div className="relative flex flex-col gap-2 sm:flex-row sm:items-center sm:gap-4">
           <div className="min-w-0 flex-1">
@@ -1041,6 +1042,7 @@ export const RepositoryCard = memo(function RepositoryCard({
                   onClick={() => setOpen((v) => !v)}
                   aria-expanded={open}
                   aria-controls={open ? bodyId : undefined}
+                  aria-label={card.sharedOrg ? card.name : undefined}
                   className="list-row-open inline-flex items-start gap-1 break-words"
                 >
                   <Icon
@@ -1052,6 +1054,7 @@ export const RepositoryCard = memo(function RepositoryCard({
                   {card.repo}
                 </button>
               </h2>
+              {card.sharedOrg && <ScopeBadge kind="org" value={card.sharedOrg} />}
               {health && <HealthBadge health={health} />}
               {card.restricted && <Badge size="sm" state="neutral" text="Restricted" icon="lock" iconDir="start" />}
             </div>

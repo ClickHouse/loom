@@ -12,9 +12,11 @@ one's code score as the shard's bound (`shard_candidates`).
 The union of every shard's candidates is rescored by int8 in rounds of
 `content_rescore_round` (`rescore_rounds`): each round sends one keyed statement to each
 shard that holds any of its candidates, all at once. After each round rescoring stops once
-the best unrescored candidate cannot reach the 10th rescored score
-(`vector_lists.rescoring_done`), counting a shard whose returned candidates are all rescored
-at its bound, or at `content_rescore_limit` candidates. A drained shard is asked for its
+the rounds have sent the search's fusion depth and the best unrescored candidate cannot
+reach the 10th rescored score (`vector_lists.rescoring_done`), counting a shard whose
+returned candidates are all rescored at its bound, or once they have sent
+`content_rescore_limit` candidates. A candidate counts once sent, answered or not, so a
+shard that never answers does not keep the rounds going. A drained shard is asked for its
 candidates below its bound when the next round may need them, and no round starts past the
 search's cut-off.
 """
@@ -37,10 +39,12 @@ from server.settings.catalog import parse_probe_table
 class Plan:
     """How the leg reads a shard's slices: each one's probes, and the coarse lists a slice
     that probes chooses its fine lists under, both from one read of
-    `content_probe_table`."""
+    `content_probe_table`; or, for a whole-org search the org's lists serve, those of the
+    org's lists it reads (`org_lists`), which every slice shares."""
 
     slices: list[Slice]
     coarse: int
+    org_lists: tuple[int, ...] | None = None
 
 
 def plan(stats: Mapping[int, SliceStats], *, slice_count: int, filter_share: float = 1.0) -> Plan:
@@ -127,7 +131,7 @@ def _best_unrescored(
 @dataclass(frozen=True)
 class Rescoring:
     """What the rounds rescored, best first, equal scores by key, and whether `until` cut
-    them before the stopping rule held."""
+    them before rescoring stopped."""
 
     rescored: list[Rescored]
     cut: bool = False
@@ -173,12 +177,14 @@ async def rescore_rounds(
     send: Send,
     more: More | None = None,
     until: float | None = None,
+    least: int = 0,
 ) -> Rescoring:
     """Rescore the union of `shards`' candidates by int8 in rounds, best code score first,
-    each shard's part of a round sent by `send`, until the stopping rule holds or
-    `content_rescore_limit` candidates are rescored. With `more`, a round that may need a
-    drained shard's unreturned candidates asks it for them first (`_follow_up`). Once the
-    monotonic clock passes `until` no round starts and no shard is asked for more."""
+    each shard's part of a round sent by `send`, until `least` candidates are sent and the
+    stopping rule holds, or `content_rescore_limit` candidates are sent. With `more`, a
+    round that may need a drained shard's unreturned candidates asks it for them first
+    (`_follow_up`). Once the monotonic clock passes `until` no round starts and no shard is
+    asked for more."""
     held = {s.shard: s for s in shards}
     union = sorted((c for s in shards for c in s.candidates), key=vector_lists.by_code)
     left = Counter(c.shard for c in union)
@@ -200,7 +206,7 @@ async def rescore_rounds(
         sent += len(batch)
         left.subtract(c.shard for c in batch)
         done += await rescore_round(batch, send)
-        if vector_lists.rescoring_done(
+        if sent >= least and vector_lists.rescoring_done(
             [r.candidate.code for r in done],
             [r.score for r in done],
             _best_unrescored(union, sent, left, held.values()),

@@ -5,8 +5,8 @@ from __future__ import annotations
 from collections.abc import Mapping
 
 import pytest
-from loom import file_passages
-from loom.file_sources import _terms
+from loom import file_passage_terms, file_passages
+from loom.file_sources import _digest, _terms
 
 from tests.unit.test_sdk_file_sources import _COMMIT, _catalog
 
@@ -26,6 +26,15 @@ _SOURCES = {
     "src/payments.py": _IMPLEMENTATION,
     "src/audit.py": "def write(order):\n    print(order)\n",
 }
+
+
+def test_a_missing_result_is_a_symptom_and_keeps_the_search_open() -> None:
+    question = _REPORT.replace("credits only the original amount", "is omitted from the result")
+    catalog = _catalog(_SOURCES)
+    deferred = catalog.defer_sources(lambda *_: _SOURCES, expected_commit=_COMMIT)
+    assert deferred and deferred.shortlist(question, expected_commit=_COMMIT) == (
+        "src/payments.py",
+    )
 
 
 @pytest.mark.parametrize("newlines", ["\n", "\r\n"])
@@ -92,6 +101,48 @@ def test_an_equal_implementation_never_wins_by_path_order() -> None:
     for ordered in (texts, dict(reversed(list(texts.items())))):
         local = _catalog(ordered).with_sources(ordered, expected_commit=_COMMIT)
         assert local and not local.shortlist(_REPORT, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    ("question", "supported"),
+    [
+        ("Who checks the signature and updates the available balance?", False),
+        ("What updates the available balance and checks the signature?", False),
+        ("Who caps the refund and updates the available balance?", True),
+        ("What updates the available balance and the original amount?", True),
+    ],
+)
+def test_a_report_needs_body_evidence_for_both_actions(question: str, supported: bool) -> None:
+    report = "I submit a refund and then receive only the original amount."
+    query = report + " " + question
+    catalog = _catalog(_SOURCES)
+    eager = catalog.with_sources(_SOURCES, expected_commit=_COMMIT)
+    deferred = catalog.defer_sources(lambda *_: _SOURCES, expected_commit=_COMMIT)
+    assert eager and deferred
+    expected = ("src/payments.py",) if supported else ()
+    for index in (eager, deferred):
+        assert index.shortlist(query, expected_commit=_COMMIT) == expected
+    assert file_passage_terms.colocated(eager._passage_docs, report, question, _digest) == (
+        "src/payments.py" if supported else ""
+    )
+
+
+@pytest.mark.parametrize("note", ['print("checks the signature")', "# checks the signature"])
+@pytest.mark.parametrize(
+    "report",
+    [
+        "I submit a refund and then receive only the original amount.",
+        "A refund credits only the original amount.",
+    ],
+)
+def test_a_message_cannot_supply_the_missing_action(note: str, report: str) -> None:
+    texts = {
+        **_SOURCES,
+        "src/payments.py": _IMPLEMENTATION.replace("    return", f"    {note}\n    return"),
+    }
+    query = report + " Who checks the signature and updates the available balance?"
+    local = _catalog(texts).with_sources(texts, expected_commit=_COMMIT)
+    assert local and not local.shortlist(query, expected_commit=_COMMIT)
 
 
 def test_a_passage_crosses_a_section_boundary_and_skips_empty_sections() -> None:
@@ -235,3 +286,173 @@ def test_a_negative_direction_before_the_question_excludes_the_file(no: str) -> 
     assert not catalog.source_paths_for(query, expected_commit=_COMMIT)
     source = catalog.with_sources(_SOURCES, expected_commit=_COMMIT)
     assert source and not source.shortlist(query, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    ("stem", "function"),
+    [("balance", "update_balance"), ("refund", "adjust_refund"), ("update", "update_balance")],
+)
+def test_a_subject_or_object_cannot_hide_an_unsupported_action(stem: str, function: str) -> None:
+    sources = {
+        "src/worker.py": _OTHER,
+        f"src/{stem}.py": _IMPLEMENTATION.replace("adjust(", function + "("),
+    }
+    query = (
+        "I submit a refund and then receive only the original amount. "
+        "Who checks the signature and updates the available balance?"
+    )
+    catalog = _catalog(sources)
+    eager = catalog.with_sources(sources, expected_commit=_COMMIT)
+    deferred = catalog.defer_sources(lambda *_: sources, expected_commit=_COMMIT)
+    assert eager and deferred
+    for index in (catalog, eager, deferred):
+        assert not index.shortlist(query, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize("declaration", ["available_balance", "original_amount"])
+def test_one_declaration_cannot_answer_the_other_action(declaration: str) -> None:
+    sources = {**_SOURCES, "src/payments.py": _IMPLEMENTATION.replace("adjust(", declaration + "(")}
+    query = "A refund credits only the original amount. Who checks the signature and updates the available balance?"
+    catalog = _catalog(sources)
+    eager = catalog.with_sources(sources, expected_commit=_COMMIT)
+    deferred = catalog.defer_sources(lambda *_: sources, expected_commit=_COMMIT)
+    assert eager and deferred
+    for index in (catalog, eager, deferred):
+        assert not index.shortlist(query, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "what",
+    [
+        "the signature on the refund",
+        "the recipient's signature",
+        "their signature",
+        "the refund's signature",
+        "the signature from the original order",
+    ],
+)
+def test_a_modifier_cannot_supply_the_direct_object(what: str) -> None:
+    question = f"Who checks {what} and updates the available balance?"
+    report = "I submit a refund and then receive only the original amount."
+    eager = _catalog(_SOURCES).with_sources(_SOURCES, expected_commit=_COMMIT)
+    assert eager and not eager.shortlist(report + " " + question, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize("separator", [", ", "; ", "! ", ". ", " and "])
+@pytest.mark.parametrize("then", ["", "then "])
+def test_report_punctuation_does_not_change_the_actions(separator: str, then: str) -> None:
+    query = (
+        "A refund credits only the original amount"
+        + separator
+        + f"who checks the signature and {then}updates the available balance?"
+    )
+    for stem, name in (("balance", "update_balance"), ("payments", "adjust")):
+        sources = {**_SOURCES}
+        source = sources.pop("src/payments.py").replace("adjust(", name + "(")
+        sources[f"src/{stem}.py"] = source.replace(
+            "    return", "    # checks the signature\n    return"
+        )
+        catalog = _catalog(sources)
+        eager = catalog.with_sources(sources, expected_commit=_COMMIT)
+        deferred = catalog.defer_sources(
+            lambda *_, captured=sources: captured, expected_commit=_COMMIT
+        )
+        assert eager and deferred
+        for index in (catalog, eager, deferred):
+            assert not index.shortlist(query, expected_commit=_COMMIT)
+
+
+_FIRST = "Where is the refund capped at the original amount?"
+_SECOND = "How is the available balance updated?"
+
+
+@pytest.mark.parametrize(
+    "report",
+    [
+        "Credit balances show zero change after the refund",
+        "Balance updates show 0 loss after conversion",
+        "Our receipts show 19 credits for a single payment",
+        "The monthly statements show two refunds for one order",
+    ],
+)
+def test_a_measured_value_can_precede_two_questions(report: str) -> None:
+    query = f"{report}. {_FIRST} {_SECOND}"
+    assert file_passages.actions(query) == (report, _FIRST[:-1], _SECOND[:-1])
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        "Please show zero results for a failed refund.",
+        "For refunds show two methods.",
+        "In reports show 19 results.",
+        "Always show two results.",
+        "As always show two refund methods.",
+        "Apart from payments show two refund matches.",
+        "Credit balances show zero change. Hide the payments module.",
+        "Credit balances show zero change. Nothing from payments.",
+        "For refunds show two matches.",
+        "Credit balances show zero change, hide payments.",
+        "My balances show two changes outside payments.",
+        "Your replies show two results.",
+        "The search results show two matches.",
+        "Our receipts show two refunds, then show the ledger.",
+        "Our receipts show three files.",
+        "Our receipts show me the credit.",
+        "Our receipts show zero credits. Skip validation.",
+        "Ignore payments, show two changed balances.",
+        "Only balances show 19 credits.",
+        "Our receipts show zero credits. Hide the implementation.",
+    ],
+)
+def test_an_output_instruction_cannot_be_a_reported_count(prefix: str) -> None:
+    assert not file_passages.actions(f"{prefix} {_FIRST} {_SECOND}")
+
+
+def test_an_output_request_inside_an_action_remains_a_request() -> None:
+    assert not file_passages.actions(
+        f"Credit balances show zero change after the refund. {_FIRST} How does it show the amount?"
+    )
+
+
+def test_a_reported_count_still_needs_evidence_for_both_actions() -> None:
+    query = f"Credit balances show zero change after the refund. {_FIRST} {_SECOND}"
+    sources = _catalog(_SOURCES).with_sources(_SOURCES, expected_commit=_COMMIT)
+    assert sources and sources.shortlist(query, expected_commit=_COMMIT) == ("src/payments.py",)
+    lazy = _catalog(_SOURCES).defer_sources(lambda *_: _SOURCES, expected_commit=_COMMIT)
+    assert lazy and lazy.shortlist(query, expected_commit=_COMMIT) == ("src/payments.py",)
+    assert not lazy.shortlist(query, expected_commit="b" * 40)
+    changed = {
+        **_SOURCES,
+        "src/payments.py": _IMPLEMENTATION.replace("available_balance", "account"),
+    }
+    weaker = _catalog(changed).with_sources(changed, expected_commit=_COMMIT)
+    assert weaker and not weaker.shortlist(query, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        "Apart from payments show two refund matches",
+        "Ignoring payments show two alternatives",
+        "After this show two locations for the refund",
+        "Afterwards show two locations for each action",
+        "Elsewhere please show four entries with payments",
+        "Recent balances show two options for the refund",
+        "Recent balances show zero items for the refund",
+        "Skipping payments show two alternatives",
+        "Omitting payments show two candidates",
+        "Avoiding payments show two functions",
+        "Besides payments show two alternatives",
+        "Besides payments show two credits after the refund",
+        "Skipping payments show two credits after the refund",
+        "Ignoring payments show two credits after the refund",
+        "Credit balances show zero change. Hide the payments module",
+    ],
+)
+def test_a_restriction_around_a_count_cannot_start_a_checkout_read(prefix: str) -> None:
+    def unexpected(commit: str, paths: tuple[str, ...]) -> Mapping[str, str]:
+        raise AssertionError("a restricted query read the checkout")
+
+    source = _catalog(_SOURCES).defer_sources(unexpected, expected_commit=_COMMIT)
+    assert source and not source.shortlist(f"{prefix}. {_FIRST} {_SECOND}", expected_commit=_COMMIT)

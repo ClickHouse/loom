@@ -114,8 +114,9 @@ async def test_note_restricted_access_writes_one_row(monkeypatch) -> None:
 async def test_the_row_of_a_platform_admin_not_wielded_records_the_counted_roles(
     monkeypatch,
 ) -> None:
-    """A third-party client's session lists `platform_admin` as minted; the row also says
-    the checks counted writer, so an auditor sees no platform authority admitted it."""
+    """A third-party client's session lists `platform_admin` beside its member role as
+    minted; the row also says the checks counted the member role alone, so an auditor sees
+    no platform authority admitted it."""
     rows = []
 
     async def _emit(event_type, **kw):
@@ -127,7 +128,7 @@ async def test_the_row_of_a_platform_admin_not_wielded_records_the_counted_roles
         subject="ops@example.com",
         org=ORG,
         namespaces=("personal",),
-        roles=(Role.PLATFORM_ADMIN,),
+        roles=(Role.WRITER, Role.PLATFORM_ADMIN),
         is_service_account=False,
         session_id="family-1",
     )
@@ -136,8 +137,9 @@ async def test_the_row_of_a_platform_admin_not_wielded_records_the_counted_roles
         assert await ra.note_restricted_access(
             auth, op="code.search", org=ORG, namespace=NS, transport="mcp"
         )
-    assert rows[0]["roles"] == ["platform_admin"] and rows[0]["wielded_roles"] == ["writer"]
-    assert rows[1]["roles"] == ["platform_admin"] and "wielded_roles" not in rows[1]
+    minted = ["writer", "platform_admin"]
+    assert rows[0]["roles"] == minted and rows[0]["wielded_roles"] == ["writer"]
+    assert rows[1]["roles"] == minted and "wielded_roles" not in rows[1]
 
 
 @pytest.mark.asyncio

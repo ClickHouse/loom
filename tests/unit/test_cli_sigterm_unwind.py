@@ -81,7 +81,7 @@ def test_sigterm_ends_an_export_and_removes_what_it_wrote(tmp_path: Path) -> Non
         from server.cli._proc import run_interruptible
         from server.cli.instance_bundle import BundleWriter
 
-        async def export(ch, *, orgs, namespaces, out):
+        async def export(ch, *, out, **_):
             async with BundleWriter(out) as w:
                 with w.section("namespaces") as sink:
                     sink.write({{"password_hash": "$argon2id$x"}})
@@ -91,7 +91,10 @@ def test_sigterm_ends_an_export_and_removes_what_it_wrote(tmp_path: Path) -> Non
         def connected(run, **_):
             return run_interruptible(run(None))
 
-        args = argparse.Namespace(orgs=["a"], namespaces=None, out=Path("{out}"))
+        args = argparse.Namespace(
+            orgs=["a"], namespaces=None, out=Path("{out}"), with_memory_history=False,
+            with_activity=False, with_mirrored_turns=False, wait_for_erasures=0,
+        )
         with mock.patch.object(_ch, "run_connected", connected), mock.patch.object(
             instance_export, "export", export
         ):

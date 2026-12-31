@@ -81,7 +81,7 @@ Usage report for one namespace: is it being used as a memory, or as an object st
 | `findings` | `list[NamespaceAuditFinding]` | One entry per check that ran; a clean check is an `info` finding with count 0. |
 | `skipped` | `list[str]` | Rules that could not run (checks, summary reads, the evidence read), as "name: reason". |
 | `coverage` | `ReportCoverage` | Which rules ran and which were skipped: checks, summary reads, the evidence read. |
-| `healthy` | `bool` | No critical finding. |
+| `healthy` | `bool` | No critical finding, and every rule that could find one ran (`coverage`). |
 | `criticals` | `int` | Findings graded `critical`. |
 | `warnings` | `int` | Findings graded `warning`. |
 | `infos` | `int` | Findings graded `info`, clean checks included. |
@@ -286,7 +286,7 @@ Fetch one namespace's metadata + settings (owner, visibility, feature flags, ret
 | `default_conflict_policy` | `str \| None` | How close writes are settled: `auto_reinforce` (the default when unset), `manual_review`, `newest_wins` or `append_only`. |
 | `captured_conflict_policy` | `str \| None` | What settles a conflict between two captured rows beyond the general policy: `manual_review` (the default) or `resolver_update`. |
 | `captured_conflict_confidence` | `float \| None` | The least resolver confidence `resolver_update` retires at (0.98 when unset). |
-| `proposal_policy` | `ProposalPolicy \| None` | The owner's rule for proposals (`memory.set proposed=true`): under mode `auto`, `run.grade` rejects one once its failed graded runs reach `reject_after_fails` (0 = never), and no policy accepts one; the manual default when unset. |
+| `proposal_policy` | `ProposalPolicy \| None` | The owner's rule for proposals (`memory.set proposed=true`): under mode `auto`, `run.grade` rejects one once its failed graded runs reach `reject_after_fails` (0 = never). |
 | `code_change_policy` | `Literal['retire_removed', 'flag', 'revise'] \| None` | How reads treat the namespace's code-linked memories when their code changes: `retire_removed` (the default), `flag` or `revise`. |
 | `curator_mode` | `str \| None` | Whether the curator's scheduled pass reads the namespace: `off` for a row that never set a mode, else the stored word (`findings`, `assist`, or a mode a newer build stored, served as it is). |
 | `review_policy` | `str \| None` | Whether new shared memory from a writer who is not a person is refused: `off` for a row that never set the rule, else the stored word (`independent`). |
@@ -308,6 +308,7 @@ Fetch one namespace's metadata + settings (owner, visibility, feature flags, ret
 | `archived_down_rank_factor` | `float \| None` | The factor a search's lifecycle down_rank multiplies its archived hits by; None when the server's search_archived_down_rank_factor applies. |
 | `decision_categories` | `list[str] \| None` | The categories its mined decisions take; [] when it stores none, which mines into the defaults. |
 | `mine_uploads` | `bool \| None` | Whether decisions are mined from its uploads; None when not found. |
+| `embedding_route_host` | `str \| None` | The host of the org's embedding route its admin consented to; '' for none, None when not found. |
 | `assistant_default_namespaces` | `list[str] \| None` | The namespaces an answer here reads when its request names none: whole to an admin of the namespace outside a narrowed audience, else only those the caller reaches; None when not found. |
 | `assistant_max_namespaces` | `int \| None` | The most namespaces one answer reads, this one included (the server's assistant_max_namespaces); None when not found. |
 | `attribution_opt_out` | `list[OptOutEntryOut] \| None` | The attribution opt-out list, oldest first; null unless the caller administers the namespace, and under an audience that narrows the request. |
@@ -766,7 +767,7 @@ Create a shared memory workspace within an org; on a new name the caller (a dele
 | `requires_approval` | `bool \| None` | `None` | Read only under `inherit`: when true, every self-join, viewer included, waits for an admin. |
 | `join_policy` | `Literal['inherit', 'open', 'approval', 'closed'] \| None` | `None` | How the namespace is joined. |
 | `retrieval_defaults` | `NamespaceRetrievalDefaults \| None` | `None` | The retrieval knobs an unpinned memory.search on this namespace runs with (mode, k, auto_touch, include_tags, bodies, reinforcement_weight). |
-| `rerank_endpoint` | `str \| None` | `None` | Optional reranker for memory.search: "builtin:openai[:&lt;model>]", "builtin:cohere[:&lt;model>]", "builtin:local[:&lt;alias>]" or the name of an endpoint in LOOM_RERANK_ENDPOINTS_JSON (a URL is refused); empty ⇒ cosine + entity_boost.… |
+| `rerank_endpoint` | `str \| None` | `None` | Optional reranker for memory.search: "builtin:openai[:&lt;model>]", "builtin:cohere[:&lt;model>]", "builtin:local[:&lt;alias>]" or the name of an endpoint in LOOM_RERANK_ENDPOINTS_JSON (a URL is refused); empty ⇒ cosine + entity_boost… |
 | `rerank_prompt_template` | `str \| None` | `None` | Text forwarded as `prompt_template` in every call to `rerank_endpoint`. |
 | `classify_endpoint` | `str \| None` | `None` | Classifier for memory.set(classify=True): https at a public address (or a host in LOOM_MEMORY_CLASSIFY_PRIVATE_HOSTS), no credentials; while the gateway is required its host must be in LOOM_INFERENCE_GATEWAY_HOSTS, and at a listed gateway… |
 | `classify_prompt_template` | `str \| None` | `None` | Text forwarded as `prompt_template` in every call to `classify_endpoint`. |
@@ -778,7 +779,7 @@ Create a shared memory workspace within an org; on a new name the caller (a dele
 | `document_auto_anchors` | `bool \| None` | `None` | Whether names written as code in this namespace's documents become anchors (automatic anchors). |
 | `protected_prefixes` | `list[str] \| None` | `None` | The address prefixes under which only a person may change a document, created or existing ('' covers every document): the whole list, replacing the stored one. |
 | `document_review` | `Literal['off', 'agent_drafts'] \| None` | `None` | Agent drafts: `agent_drafts` holds an agent's text edit of a published document as a draft a person publishes or rejects, and refuses its other changes to one; `off` publishes them. |
-| `proposal_policy` | `ProposalPolicy \| None` | `None` | The owner's rule for proposals (facts written with memory.set proposed=true): under mode `auto`, `run.grade` rejects one once its failed graded runs reach `reject_after_fails` (0 = never), and no policy accepts one. |
+| `proposal_policy` | `ProposalPolicy \| None` | `None` | The owner's rule for proposals (facts written with memory.set proposed=true): under mode `auto`, `run.grade` rejects one once its failed graded runs reach `reject_after_fails` (0 = never). |
 | `code_change_policy` | `Literal['retire_removed', 'flag', 'revise'] \| None` | `None` | How reads treat this namespace's code-linked memories when their code changes: `retire_removed` (the default: search leaves out a memory whose code is all gone, and serves it again when the code returns), `flag` (only the links are marked)… |
 | `curator_mode` | `Literal['off', 'findings', 'assist'] \| None` | `None` | `off`, `findings` or `assist`, which calls a model: In this mode the curator sends content of this namespace to the deployment's model provider: the namespace's guide, the text of each pending proposal of its shared scope that is not… |
 | `review_policy` | `Literal['off', 'independent'] \| None` | `None` | Whether new shared memory (no `user_id` and no `session_id`) from a service account or a pipeline is refused with 403 `AUTH_INSUFFICIENT`, reason `review_required`: `off` (the default) or `independent`. |
@@ -790,6 +791,7 @@ Create a shared memory workspace within an org; on a new name the caller (a dele
 | `archived_down_rank_factor` | `float \| None` | `None` | The factor, 0 to 1, a search with lifecycle down_rank multiplies this namespace's archived hits by; null uses the server's search_archived_down_rank_factor. |
 | `decision_categories` | `list[str] \| None` | `None` | The categories decisions mined from this namespace's conversations take, at most 24 of 1-40 characters `[a-z0-9 _-]`; [] restores the defaults and null keeps the stored list. |
 | `mine_uploads` | `bool \| None` | `None` | Whether decisions are mined from this namespace's uploads (the documents no source wrote), within the deployment's daily mining budget; null keeps the stored switch. |
+| `embedding_route_host` | `str \| None` | `None` | The host of the org's embedding route that may embed this namespace's text, given by an admin of the namespace without an org admin's reach, for a collection, a restricted namespace, a repository or a namespace with a default label; ''… |
 | `assistant_default_namespaces` | `list[str] \| None` | `None` | Namespaces an answer here also reads when its request names none, at most assistant_max_namespaces with this one; [] reads this one only and null keeps the set. |
 | `attribution_opt_out_add` | `list[str] \| None` | `None` | People to add to the attribution opt-out list: an email, or `Name <email>` so a transcript that shows only the name is covered too. |
 | `attribution_opt_out_remove` | `list[str] \| None` | `None` | Emails to take off the attribution opt-out list. |
@@ -952,7 +954,7 @@ Return every memory head in a namespace to the version it had at `as_of`.
 | `reinstate` | `int` | Keys whose head was (or would be) replaced by an older version. |
 | `remove` | `int` | Keys created after as_of that were (or would be) tombstoned. |
 | `skipped_no_head` | `int` | Keys with history at as_of but no live row (hard-deleted): left alone. |
-| `skipped_already_gone` | `int` | Keys created after as_of that are already tombstoned. |
+| `skipped_already_gone` | `int` | Keys created after as_of that are already tombstoned; of the derived shadow, also a key whose head the caller reads is a delete over a version then it does not read, or whose head was written since the call read it. |
 | `skipped_protected` | `int` | Keys left as they are: a person pinned or verified the memory, and the namespace's `memory_protection` lets only a person's own call change one. |
 | `truncated` | `bool` | More keys that can change differ than max_keys; call again (or narrow memory_keys). |
 | `sample` | `list[dict[str, Any]]` | Up to 20 planned moves (`memory_key`, `agent`, `action`, `version_from`, `version_to`). |
@@ -1238,7 +1240,7 @@ Integrity report for one namespace, in one call, shaped for the agent that just 
 | `conflict_age_seconds` | `int` | `604800` | A conflicted row older than this is a review that never happened. |
 | `confidence_floor` | `float` | `0.5` | Rows below this confidence with no source pointer are the agent's own unqualified inferences — reported as info, not error. |
 | `embed_grace_seconds` | `int` | `600` | A memory whose `updated_at` is younger than this and that has no vector yet is the embedding worker's normal lag, not a finding. |
-| `strict` | `bool` | `False` | True makes `healthy` require zero warnings as well as zero errors. |
+| `strict` | `bool` | `False` | True makes `healthy` require zero warnings as well as zero errors, with every `warning` check run. |
 | `keys` | `list[str]` | *(computed)* | Scope every check to these memory keys — the keys one session wrote — so a Stop hook can run the report per task at O(session) cost; a list that renders past 64 KiB as one bound parameter is refused with 422. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
@@ -1248,7 +1250,7 @@ Integrity report for one namespace, in one call, shaped for the agent that just 
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `org` | `str` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | The namespace the op reads or writes. |
-| `healthy` | `bool` | errors == 0 (and warnings == 0 when strict). |
+| `healthy` | `bool` | errors == 0 with every `error` check run (under `strict` also warnings == 0 with every `warning` check run), and the projection awaited. |
 | `errors` | `int` | Rows flagged by error-severity checks, summed across findings. |
 | `warnings` | `int` | Rows flagged by warning-severity checks, summed across findings. |
 | `infos` | `int` | Rows flagged by info-severity checks, summed across findings. |

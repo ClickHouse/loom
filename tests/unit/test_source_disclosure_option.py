@@ -3,11 +3,12 @@ admin's change to a mirrored source, sent alone, refused until every live replic
 the option, journalled before the write when it turns disclosure off and after it when it
 allows it again, a refused record of the first refusing the change and one of the second
 leaving it stored; a value the source already holds writes nothing, and a change over
-controls this build cannot read is refused with nothing written. A list or an inspect of
-the source answers the option its controls store, read for the mirrored sources alone, and
-`off` with a note when that read fails or the stored value is one this build does not
-write, as a served source's does when its governance read fails; a list carries the note
-once, whichever of its sources it is about."""
+controls this build cannot read is refused with nothing written, except `off` over a row
+whose own option it reads, which is stored with the row's other controls as they are. A
+list or an inspect of the source answers the option its controls store, read for the
+mirrored sources alone, and `off` with a note when that read fails or the stored value is
+one this build does not write, as a served source's does when its governance read fails; a
+list carries the note once, whichever of its sources it is about."""
 
 from __future__ import annotations
 
@@ -199,40 +200,169 @@ def test_a_writer_is_refused(steps: list[tuple[str, str]], monkeypatch: pytest.M
     assert steps == []
 
 
-# Fails when a change of the option over controls this build cannot read (a stored option
-# it does not write, another control that does not decode, a read that fails) answers a
-# 500, writes the row, which would replace a value this build cannot read, or journals a
-# change it did not make.
-@pytest.mark.parametrize(
-    "stored",
-    [{"disclosure": "everyone"}, {"recording_links": 7}, None],
-    ids=["an option this build does not write", "another control", "a read that fails"],
-)
-def test_a_change_over_controls_this_build_cannot_read_is_refused_with_nothing_written(
-    fake: _Store,
-    steps: list[tuple[str, str]],
-    monkeypatch: pytest.MonkeyPatch,
-    stored: dict[str, Any] | None,
-) -> None:
+def _stored_row(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch, stored: dict[str, Any] | None
+) -> list[dict[str, Any]]:
+    """The source's controls as the store answers them, not the fixture's: a row of the
+    defaults with `stored` over it, or a read that fails for None. Returns the rows a write
+    that carries the stored row inserts."""
     from server.knowledge.app import source_controls
     from server.knowledge.store import source_controls as controls_store
 
     src = fake.rows[(ORG, NS, NAME)]
     row = controls_store.controls_row(src, Controls(src.source_id), "", actor="ada", version=1)
+    inserted: list[dict[str, Any]] = []
 
     async def read_controls(org: str, namespace: str, names: Any, **_: Any) -> dict[str, Any]:
         if stored is None:
             raise RuntimeError("store down")
         return {NAME: {**row, **stored}}
 
+    async def insert_controls(rows: Any, **_: Any) -> None:
+        inserted.extend(dict(r) for r in rows)
+
     monkeypatch.setattr(controls_store, "read_controls", read_controls)
-    # The controls as the store answers them, not the fixture's.
+    monkeypatch.setattr(controls_store, "insert_controls", insert_controls)
+    monkeypatch.setattr(controls_store, "controls_next_version", AsyncMock(return_value=2))
     monkeypatch.setattr(source_controls, "stored_controls", read_stored_controls)
+    return inserted
+
+
+# Fails when a change of the option over controls this build cannot read (a stored option
+# it does not write, a read that fails) answers a 500, writes the row, which would replace
+# a value this build cannot read, or journals a change it did not make; when a read that
+# failed is not answered as one the same call can pass after; or when the refusal names a
+# retention save, which a mirrored source refuses.
+@pytest.mark.parametrize(
+    ("stored", "retryable"),
+    [({"disclosure": "everyone"}, None), (None, True)],
+    ids=["an option this build does not write", "a read that fails"],
+)
+def test_a_change_over_controls_this_build_cannot_read_is_refused_with_nothing_written(
+    fake: _Store,
+    steps: list[tuple[str, str]],
+    monkeypatch: pytest.MonkeyPatch,
+    stored: dict[str, Any] | None,
+    retryable: bool | None,
+) -> None:
+    inserted = _stored_row(fake, monkeypatch, stored)
     for option in ("off", "declassify_role"):
         with pytest.raises(PreconditionFailedError) as refused:
             _send(disclosure=option)
-        assert refused.value.to_detail()["reason"] == "retention_unreadable"
-    assert steps == [FLEET, FLEET]
+        detail = refused.value.to_detail()
+        assert (detail["reason"], detail.get("retryable")) == ("retention_unreadable", retryable)
+        assert "its disclosure option is unchanged" in detail["message"]
+        assert "set_retention" not in detail["message"]
+    assert steps == [FLEET, FLEET] and inserted == []
+
+
+# Fails when the fixture of the refusal above refuses a row that decodes: the same change
+# over a row this build reads is stored.
+def test_a_change_over_a_row_this_build_reads_is_stored(
+    fake: _Store, steps: list[tuple[str, str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _stored_row(fake, monkeypatch, {})
+    _send(disclosure="off")
+    assert steps == [FLEET, ("journal", "restrictive"), ("write", "off")]
+
+
+# Fails when `off` over a row whose other control does not decode is refused, which
+# leaves an administrator no way to stop disclosure from a source whose reads honour its
+# option; when the row it writes drops or decodes a control it carries, or is written
+# before its restrictive record; or when a stored `off` writes again.
+def test_off_over_a_row_whose_other_control_does_not_decode_is_stored_with_the_row_carried(
+    fake: _Store, steps: list[tuple[str, str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.knowledge.store import source_controls as controls_store
+
+    held = {"recording_links": 7, "secret_policy": "later-build", "mining_json": '{"a": 1}'}
+    inserted = _stored_row(fake, monkeypatch, held)
+    record = app.governance_journal.record
+
+    async def journal(change: Any) -> list[str]:
+        assert inserted == []
+        return await record(change)
+
+    monkeypatch.setattr(app.governance_journal, "record", journal)
+    _send(disclosure="off")
+    src = fake.rows[(ORG, NS, NAME)]
+    before = controls_store.controls_row(src, Controls(src.source_id), "", actor="ada", version=1)
+    [row] = inserted
+    stamp = {"updated_by", "updated_at", "version"}
+    assert {c: v for c, v in row.items() if c not in stamp} == {
+        **{c: v for c, v in before.items() if c not in stamp},
+        **held,
+        "disclosure": "off",
+    }
+    assert (row["version"], row["updated_by"]) == (2, app.writer_actor())
+    assert steps == [FLEET, ("journal", "restrictive")]
+    # The option the row holds then is the one asked for: nothing is written or recorded.
+    held["disclosure"] = "off"
+    _send(disclosure="off")
+    assert len(inserted) == 1 and steps == [FLEET, ("journal", "restrictive"), FLEET]
+
+
+# Fails when `off` over a row that does not decode reads the controls a second time for
+# the row it writes back: the row it carries is the one the change was judged on.
+def test_off_over_a_row_that_does_not_decode_reads_the_controls_once(
+    fake: _Store, steps: list[tuple[str, str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.knowledge.store import source_controls as controls_store
+
+    inserted = _stored_row(fake, monkeypatch, {"recording_links": 7})
+    read = controls_store.read_controls
+    reads: list[Any] = []
+
+    async def counted(org: str, namespace: str, names: Any, **kw: Any) -> dict[str, Any]:
+        reads.append(names)
+        return await read(org, namespace, names, **kw)
+
+    monkeypatch.setattr(controls_store, "read_controls", counted)
+    _send(disclosure="off")
+    assert reads == [[NAME]]
+    assert [(r["disclosure"], r["recording_links"]) for r in inserted] == [("off", 7)]
+
+
+# Fails when `off` over a controls read that fails is stored on a second read of the same
+# call, which never answers the failed read, or when the call sent again once the read
+# answers does not turn disclosure off.
+def test_off_over_a_read_that_fails_once_is_refused_and_stored_when_sent_again(
+    fake: _Store, steps: list[tuple[str, str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.knowledge.store import source_controls as controls_store
+
+    inserted = _stored_row(fake, monkeypatch, {})
+    read = controls_store.read_controls
+    reads: list[Any] = []
+
+    async def failing_once(org: str, namespace: str, names: Any, **kw: Any) -> dict[str, Any]:
+        reads.append(names)
+        if len(reads) == 1:
+            raise RuntimeError("store down")
+        return await read(org, namespace, names, **kw)
+
+    monkeypatch.setattr(controls_store, "read_controls", failing_once)
+    with pytest.raises(PreconditionFailedError) as refused:
+        _send(disclosure="off")
+    detail = refused.value.to_detail()
+    assert (detail["reason"], detail.get("retryable")) == ("retention_unreadable", True)
+    assert reads == [[NAME]] and steps == [FLEET] and inserted == []
+    _send(disclosure="off")
+    assert reads == [[NAME], [NAME]]
+    assert steps == [FLEET, FLEET, ("journal", "restrictive"), ("write", "off")]
+
+
+# Fails when allowing disclosure again is written over a row whose other control does not
+# decode: only `off` restricts whatever that control holds.
+def test_allowing_disclosure_over_a_row_that_does_not_decode_is_refused(
+    fake: _Store, steps: list[tuple[str, str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    inserted = _stored_row(fake, monkeypatch, {"recording_links": 7, "disclosure": "off"})
+    with pytest.raises(PreconditionFailedError) as refused:
+        _send(disclosure="declassify_role")
+    detail = refused.value.to_detail()
+    assert (detail["reason"], detail.get("retryable")) == ("retention_unreadable", None)
+    assert steps == [FLEET] and inserted == []
 
 
 # Fails when a read of a mirrored source answers the field's default for an option its

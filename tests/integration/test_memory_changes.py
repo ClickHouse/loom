@@ -1026,6 +1026,13 @@ async def test_window_of_many_keys_pages_to_the_end(client, me, ch_client) -> No
             "created": int(base.timestamp()),
         },
     )
+    # A key is on a page only with its head, which a read by key serves.
+    ch_client.command(
+        f"INSERT INTO loom.memory ({_STRESS_COLUMNS}) SELECT {_STRESS_COLUMNS}"
+        " FROM loom.memory_versions WHERE org = {org:String} AND namespace = {ns:String}"
+        " ORDER BY version DESC LIMIT 1 BY agent, user_id, session_id, memory_key",
+        parameters={"org": me["org"], "ns": me["namespace"]},
+    )
     asked = {"since": base + timedelta(days=4, hours=12), "until": base + timedelta(days=10)}
     seen: list[str] = []
     counts: dict[str, int] | None = None

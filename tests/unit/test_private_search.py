@@ -10,8 +10,13 @@ from typing import Any
 
 import pytest
 
+from server.auth.authz import Role
+from server.auth.context import set_current_auth
+from server.auth.jwt import AuthInfo
 from server.core import cut_deadline
 from server.identity.app import namespace_visibility
+from server.llm import embedding_route
+from server.llm.embedding_route import UNNAMED, Reads
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app import names_replaced, private_notes, search_pages
 from server.memory.app.search import guidance, handle_memory_search, handler, taken_up
@@ -134,6 +139,14 @@ async def test_a_slow_mark_costs_a_cut_search_no_hit(
     assert degradations.current() == ["memory.search: names_replaced_unread (TimeoutError)"]
 
 
+async def test_the_vector_report_describes_the_teams_read_alone(world: Any) -> None:
+    """Fails when the legs of the notes' read are noted beside the team's own."""
+    out = await _search()
+    assert len(out.private_results) == 3
+    reported = {q.namespace: q.reports_vector_leg for q in world.search_queries}
+    assert reported == {TEAM: True, HOME: False}
+
+
 async def test_three_notes_of_any_agent_by_their_tag_alone(world: Any) -> None:
     out = await _search()
     assert _team(out) == [("rule", 0.9)] and "private_results" in out.model_dump()
@@ -211,6 +224,7 @@ def all_mine(world: Any, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr("server.auth.context.resolve_my_namespaces", mine)
     monkeypatch.setattr(namespace_visibility, "visibility_map", visibility)
     monkeypatch.setattr(guidance, "guidance_heads", taken_up.guidance_heads)
+    monkeypatch.setattr(guidance, "judged_heads", taken_up.guidance_heads)
     return {"private": False, "namespace_scope": "all_mine"}
 
 
@@ -371,3 +385,48 @@ def test_a_note_marked_again_says_private_once() -> None:
     for _ in range(2):
         mark_hits("o", [note], ServeLine())
         assert note.fact_scope_label == "(private)"
+
+
+@pytest.mark.parametrize(("person", "reads"), [("ada@example.com", (UNNAMED,)), ("", (TEAM,))])
+async def test_the_query_names_the_team_to_a_route_unless_a_persons_notes_may_be_read(
+    world: Any, monkeypatch: pytest.MonkeyPatch, person: str, reads: tuple[str, ...]
+) -> None:
+    """A person's notes are found beside the embed, so a search that may read them names no
+    single namespace to an org's embedding route; any other caller's names the team."""
+    seen: list[Reads | None] = []
+
+    class _Embedder:
+        model_name = "fake-embed"
+
+        async def embed(self, text: str) -> list[float]:
+            seen.append(embedding_route._searching(True))
+            return [0.1] * 8
+
+    monkeypatch.setattr(private_notes, "asking_person", lambda org: person)
+    patch_handler_name(monkeypatch, "get_embedder", _Embedder)
+    await _search()
+    assert seen and set(seen) == {Reads("o", reads)}
+
+
+@pytest.mark.parametrize(
+    ("service_account", "required", "person"),
+    [(False, True, "ada@example.com"), (True, True, ""), (False, False, "")],
+)
+def test_only_a_persons_token_asks_for_private_notes(
+    monkeypatch: pytest.MonkeyPatch, service_account: bool, required: bool, person: str
+) -> None:
+    """Read before the search embeds, so it reads no store."""
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: required)
+    caller = AuthInfo(
+        subject="ada@example.com",
+        org="o",
+        namespaces=(TEAM,),
+        roles=(Role.VIEWER,),
+        session_id="",
+        is_service_account=service_account,
+    )
+    set_current_auth(caller)
+    try:
+        assert private_notes.asking_person("o") == person
+    finally:
+        set_current_auth(None)

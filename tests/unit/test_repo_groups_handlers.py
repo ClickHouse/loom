@@ -127,11 +127,6 @@ def world(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
             caller.org == org and namespace in caller.namespaces and max(caller.roles) >= role
         )
 
-    async def scope_refusal(
-        message: str, required_role: Role, org: str, *namespaces: str
-    ) -> AuthInsufficientError:
-        return AuthInsufficientError(message)
-
     @asynccontextmanager
     async def holding(name: str, **kw: Any) -> Any:
         assert kw == {"ttl_s": 30.0, "wait_s": 5.0}
@@ -152,8 +147,6 @@ def world(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     monkeypatch.setattr(repo_groups, "listing_gates", listing_gates)
     monkeypatch.setattr(repos, "listing_gates", listing_gates)
     monkeypatch.setattr(authz, "row_reach", row_reach)
-    monkeypatch.setattr(repo_groups, "scope_refusal", scope_refusal)
-    monkeypatch.setattr(groups, "scope_refusal", scope_refusal)
     monkeypatch.setattr(repo_groups, "_indexed", indexed)
     monkeypatch.setattr(leases, "holding", holding)
     return state
@@ -900,7 +893,7 @@ async def test_erasure_export_names_only_the_members_the_reader_can_list(
         read, _ = await erasure._export_audit_log(
             ORG, "user_id", "u-1", limit=10, shown=erasure.erasure_exports.Shown()
         )
-        _events, (row,) = await erasure._as_the_caller_reads(ORG, [], read)
+        _events, (row,) = await erasure._as_answered(ORG, [], read)
     exported = json.loads(str(row["subject"]))
     assert exported["members"] == ["billing", "orders", "pending"]
     assert exported["hidden_members"] == 2 and "secret" not in str(row)

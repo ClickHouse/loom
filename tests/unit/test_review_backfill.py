@@ -5,6 +5,7 @@ across passes, and stores an upgrade record for each attestation no record expla
 
 from __future__ import annotations
 
+import logging
 from dataclasses import replace
 from datetime import timedelta
 from typing import Any
@@ -13,6 +14,7 @@ import pytest
 
 from server.memory.app import decision_review as dr
 from server.memory.app import verify as mv
+from server.memory.app.log_once import LogOnce
 from server.memory.domain.lineage import LineageEdge
 from server.memory.store import MemoryRow
 from tests.unit.test_decision_review import MID, SHA, T0, _decision, _World
@@ -163,6 +165,14 @@ def leg(monkeypatch: pytest.MonkeyPatch) -> _Leg:
 
 def _mid(n: int) -> str:
     return f"{n:08d}-0000-4000-8000-000000000000"
+
+
+def _fresh_logs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each `LogOnce` of the leg starts empty, so a line an earlier case of the process
+    logged that day silences none of the case's."""
+    for name, held in list(vars(dr).items()):
+        if isinstance(held, LogOnce):
+            monkeypatch.setattr(dr, name, LogOnce())
 
 
 async def test_a_decision_whose_columns_disagree_is_rewritten(leg: _Leg) -> None:
@@ -327,6 +337,120 @@ async def test_a_busy_backfill_candidate_is_left_for_the_next_run(leg: _Leg) -> 
     leg.attested = {"ns": [MID]}
     leg.world.busy = True
     assert (await leg.run()).backfilled == 0 and leg.world.records == []
+
+
+async def test_a_confirmer_past_the_spellings_read_is_counted_in_one_warning_a_day(
+    leg: _Leg, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when the backfill leaves upgrade records unstored for a confirmer past the
+    spellings read and logs nothing, logs it at every pass, or names a decision or a
+    person: the decisions stay candidates, the run stores no completion time, and one
+    warning a day holds the org and their count. A skip for a running namespace erasure,
+    which ends, logs none."""
+    _fresh_logs(monkeypatch)
+    at = T0.replace(tzinfo=None)
+    for mid in (MID, OTHER):
+        leg.heads[("ns", mid)] = _decision(
+            memory_id=mid, verified_by="human:carol", verified_sha256=SHA, verified_at=at
+        )
+    leg.attested = {"ns": [MID, OTHER]}
+
+    with caplog.at_level(logging.WARNING, logger=dr.__name__):
+        leg.world.erasure = "namespace"
+        assert (await leg.run()).backfilled == 0 and _stuck_warnings(caplog) == []
+        leg.world.erasure = "past_bound"
+        assert (await leg.run()).backfilled == 0
+        assert (await leg.run()).backfilled == 0
+    (line,) = _stuck_warnings(caplog)
+    assert line.startswith("decision review leg: 2 upgrade records of org 'o' are not stored")
+    assert "`loom claim-release`" in line
+    assert not any(named in line for named in (MID, OTHER, "carol", "ns"))
+    assert leg.world.records == [] and "backfill_completed_at" not in leg.state
+
+
+def _stuck(leg: _Leg) -> None:
+    """An attested decision whose upgrade record the backfill leaves unstored at each pass,
+    for a confirmer past the spellings read."""
+    leg.heads[("ns", MID)] = _decision(
+        verified_by="human:carol", verified_sha256=SHA, verified_at=T0.replace(tzinfo=None)
+    )
+    leg.attested = {"ns": [MID]}
+    leg.world.erasure = "past_bound"
+
+
+def _stuck_warnings(caplog: pytest.LogCaptureFixture) -> list[str]:
+    lines = (r.getMessage() for r in caplog.records if r.levelno == logging.WARNING)
+    return [line for line in lines if "upgrade records" in line]
+
+
+async def test_a_stuck_backfill_warns_once_more_on_each_later_day(
+    leg: _Leg, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when the warning of a backfill stuck past the spellings read is logged once
+    for good, at every pass of a later day, or by a date the leg's clock does not read: each
+    day the clock reads logs it once, so a backfill stuck for days stays in the log."""
+    _fresh_logs(monkeypatch)
+    _stuck(leg)
+    with caplog.at_level(logging.WARNING, logger=dr.__name__):
+        await leg.run()
+        await leg.run()
+        assert len(_stuck_warnings(caplog)) == 1
+        monkeypatch.setattr(dr, "_now", lambda: T0 + timedelta(days=1))
+        await leg.run()
+        await leg.run()
+    assert len(_stuck_warnings(caplog)) == 2
+
+
+async def test_a_day_that_fills_the_logged_keys_does_not_silence_the_next_days_warning(
+    leg: _Leg, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when the keys a process logged on earlier days count against a later day: a
+    process that had logged a thousand keys then logs no stuck backfill until it restarts.
+    The orgs past a day's thousandth are not logged that day, and the next day's are."""
+    _fresh_logs(monkeypatch)
+    _stuck(leg)
+    with caplog.at_level(logging.WARNING, logger=dr.__name__):
+        for n in range(1000):
+            dr._warn_past_bound(f"org-{n}", 1)
+        await leg.run()
+        assert len(_stuck_warnings(caplog)) == 1000  # the day's room is used
+        monkeypatch.setattr(dr, "_now", lambda: T0 + timedelta(days=1))
+        await leg.run()
+        await leg.run()
+    assert len(_stuck_warnings(caplog)) == 1001
+
+
+async def test_a_day_full_of_decision_warnings_still_logs_the_stuck_backfill_once(
+    leg: _Leg, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when the stuck backfill's warning shares its keys with the warnings logged for
+    each decision: the leg repairs before it backfills, so a day in which a thousand
+    decisions are warned of then logs no stuck backfill. The org's warning keeps keys of
+    its own, and is logged once that same day."""
+    _fresh_logs(monkeypatch)
+    assert all(dr._once_a_day("pending", _mid(n)) for n in range(1000))
+    assert not dr._once_a_day("pending", _mid(1000))  # the decisions' room is used
+    _stuck(leg)
+    with caplog.at_level(logging.WARNING, logger=dr.__name__):
+        await leg.run()
+        await leg.run()
+    assert len(_stuck_warnings(caplog)) == 1
+
+
+def test_a_day_that_fills_the_decisions_keys_does_not_silence_the_next_days_warning(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the keys of the warnings logged for each decision hold their date (a
+    process that had warned of a thousand decisions then warns of no further one until it
+    restarts), or when their day is read past the leg's clock. A decision past a day's
+    thousandth is not warned of that day; the next day's room starts empty."""
+    _fresh_logs(monkeypatch)
+    monkeypatch.setattr(dr, "_now", lambda: T0)
+    assert all(dr._once_a_day("pending", _mid(n)) for n in range(1000))
+    assert not dr._once_a_day("pending", _mid(1000))  # the day's room is used
+    monkeypatch.setattr(dr, "_now", lambda: T0 + timedelta(days=1))
+    assert dr._once_a_day("pending", _mid(1000))
+    assert not dr._once_a_day("pending", _mid(1000))
 
 
 async def test_a_refused_org_and_a_fleet_behind_read_nothing(leg: _Leg) -> None:

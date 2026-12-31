@@ -562,8 +562,12 @@ export function Documents() {
   const [newDocs, setNewDocs] = useState<DocumentWithDrafts[]>([]);
   const [addOpen, setAddOpen] = useState(false);
   const [initialDrop, setInitialDrop] = useState<ReturnType<typeof captureFileDrop> | undefined>();
+  // Opened from a mail source's Upload: a mail file starts on the first mailbox.
+  const [forMailbox, setForMailbox] = useState(false);
   useEffect(() => {
-    if (!addOpen) setInitialDrop(undefined);
+    if (addOpen) return;
+    setInitialDrop(undefined);
+    setForMailbox(false);
   }, [addOpen]);
   // New collection: the picker's dialog, which the empty Library opens too.
   const [creatingCollection, setCreatingCollection] = useState(false);
@@ -2412,6 +2416,7 @@ export function Documents() {
       placeRole={addsTo ?? undefined}
       tree={folderTree}
       initialDrop={initialDrop}
+      forMailbox={forMailbox}
       // Folders wait for a list still being read (or read again after it failed), or one too
       // long to show; a collection not in a whole list takes none.
       foldersLater={!folderTree && (collections.rows === null || collections.truncated)}
@@ -2641,6 +2646,10 @@ export function Documents() {
                   // An exclusion made in a source's details retired a copy this list may
                   // show. The details stay open and keep the focus.
                   onExclusionsChanged={reloadAfterWrite}
+                  onUploadMail={() => {
+                    setForMailbox(true);
+                    setAddOpen(true);
+                  }}
                 />
               </Suspense>
             )}
@@ -4099,7 +4108,8 @@ const DocRow = memo(function DocRow({
         onClick={() => (selecting && toggle ? toggle(rowKey) : actions.open(r))}
         className="list-row-open block w-full"
         aria-label={`Preview ${name}`}
-        aria-describedby={countId}
+        aria-describedby={showChunkCount ? countId : undefined}
+        aria-description={showChunkCount ? undefined : chunks}
       >
         {/* The document, its state and its source or upload date. */}
         <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -4156,10 +4166,12 @@ const DocRow = memo(function DocRow({
             title={showChunkCount ? undefined : chunks}
             className="ml-auto text-xs text-text-muted tabular sm:shrink-0 max-sm:order-last"
           >
-            <span id={countId} className={showChunkCount ? undefined : "sr-only"}>
-              {chunks}
-            </span>
-            {showChunkCount && " · "}
+            {showChunkCount && (
+              <>
+                <span id={countId}>{chunks}</span>
+                {" · "}
+              </>
+            )}
             {/* The date of its source when it has one, else when it was uploaded. */}
             {r.source_modified_at ? (
               <>
@@ -4170,9 +4182,15 @@ const DocRow = memo(function DocRow({
             )}
           </span>
           {(file || r.description) && (
-            <span className="min-w-0 flex-1 basis-24 truncate text-xs text-text-muted sm:basis-full sm:text-sm">
-              {file && <span className="text-xs">{file}</span>}
-              {file && r.description ? <span className="hidden sm:inline"> · {r.description}</span> : r.description}
+            <span
+              className={`min-w-0 flex-1 basis-24 truncate text-xs text-text-muted sm:basis-full ${file ? "sm:leading-[21px]" : "sm:text-sm"}`}
+            >
+              {file}
+              {file && r.description ? (
+                <span className="hidden sm:inline sm:text-sm"> · {r.description}</span>
+              ) : (
+                r.description
+              )}
             </span>
           )}
         </span>

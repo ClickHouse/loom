@@ -46,7 +46,7 @@ from server.memory.domain.definitions import CURATOR_DRAFT_KIND
 from server.memory.domain.delete_marks import MOVE_MARK, PROVEN_TRACE
 from server.memory.domain.entity_kinds import PERSON_KEYS_SQL, USER_RECORD_SQL
 from server.memory.domain.memory_types import PROVEN_QUERY
-from server.memory.domain.run_reads import BEGIN, INCOMPLETE, ITEM_INCOMPLETE, PARENT
+from server.memory.domain.run_reads import BEGIN, INCOMPLETE, ITEM, ITEM_INCOMPLETE, PARENT
 from server.memory.domain.set_chunk_session import CAPTURE_SOURCE
 from server.memory.domain.trust import ACTOR_SUBJECT, PRINCIPAL_KINDS, fold_principal, names_user
 from server.tasks.domain.questions import KEPT_FOR, PRIVATE_ANSWER, QUESTION_KIND
@@ -115,20 +115,50 @@ USER_KEYS_SUBQ = (
 )
 USER_PARENT_KEYS = f"(namespace, memory_key) IN {USER_KEYS_SUBQ}"
 PARENT_KEYS_IN = "(namespace, memory_key) IN {keys:Array(Tuple(String, String))}"
+# The same pairs under their names' targets: a labelled row is stored in its target's
+# derived shadow, so a key is the user's under the target whichever of the two names holds
+# the user's row. `TARGET_KEYS_PARAM` binds what this reads (`scope_reads.under_targets`).
+USER_TARGET_KEYS_SUBQ = (
+    f"(SELECT {target_sql()}, memory_key FROM loom.memory "
+    "WHERE org = {org:String} AND user_id = {uid:String})"
+)
+TARGET_KEYS_PARAM = "{target_keys:Array(Tuple(String, String))}"
+
+
+def _under_target(key_column: str, keys: str) -> str:
+    """A row whose `(namespace, key_column)` pair, its name taken to its target, is in
+    `keys`, pairs under their targets (`USER_TARGET_KEYS_SUBQ`, `TARGET_KEYS_PARAM`): a
+    chunk or link of a derived shadow can name a key whose row its target holds, and one of
+    the target a key whose row is stored in the shadow."""
+    return f"({target_sql()}, {key_column}) IN {keys}"
+
+
+# A user-bound restore can carry links to keys the target has never held.
+def chunk_source_user(keys: str) -> str:
+    """The chunk links of a user: those a restore bound to the user, and an unbound one of
+    a key in `keys`, the user's `(namespace, memory_key)` pairs under their targets
+    (`_under_target`)."""
+    parents = _under_target("memory_key", keys)
+    return f"(import_user_id = {{uid:String}} OR (import_user_id = '' AND {parents}))"
+
+
 # loom.memory_chunks names its parent `parent_memory_key`; same pair, same
 # reason. A chunk carries its writer's `user_id`, which reaches the chunks no
 # parent key names (a conversation's transcript chunks). Users of one namespace
 # share extractor keys, so the pair reaches only the chunks stamped with no user
 # ('-'): a legacy chunk of the user's memory can carry '-', and the write path
 # retires those as the writer's own too (`set_chunks._key_chunks`). Another
-# user's chunks of the key stay.
+# user's chunks of the key stay. The pair is matched under its target
+# (`_under_target`): a no-user chunk stored in a derived shadow (an import's or a
+# capture's under a label) names a key whose row its target can hold, and one of
+# the target a key whose row a label stored in the shadow.
 USER_CHUNKS = (
     "(user_id = {uid:String} OR (user_id = '-' AND "
-    f"(namespace, parent_memory_key) IN {USER_KEYS_SUBQ}))"
+    f"{_under_target('parent_memory_key', USER_TARGET_KEYS_SUBQ)}))"
 )
 CHUNK_KEYS_IN = (
     "(user_id = {uid:String} OR (user_id = '-' AND "
-    "(namespace, parent_memory_key) IN {keys:Array(Tuple(String, String))}))"
+    f"{_under_target('parent_memory_key', TARGET_KEYS_PARAM)}))"
 )
 USER_RECORDS_SUBQ = (
     "(SELECT record_id FROM loom.memory_records "
@@ -192,6 +222,11 @@ SUMMARY_ROWS_FROM = (
 # steps run while the history still names a rebuilt one.
 USER_SUMMARY_KEY_LIST = f"(SELECT groupUniqArray(memory_key) {SUMMARY_ROWS_FROM})"
 USER_QUOTED_KEY_LIST = f"arrayConcat({USER_KEY_LIST}, {USER_SUMMARY_KEY_LIST})"
+# A window lists a current-state observation of a memory under `observation:<key>`: a
+# cached answer or a precedent that lists that form of a quoted key quoted the user too.
+USER_LISTED_KEY_LIST = (
+    f"arrayFlatten(arrayMap(k -> [k, concat('observation:', k)], {USER_QUOTED_KEY_LIST}))"
+)
 # What was derived from a summary is the user's too: chunks and entity vectors by its
 # agent, user and key (neither carries the memory's session), row links by (namespace,
 # id), key links by (namespace, key) through `PARENT_KEYS_IN`.
@@ -217,10 +252,18 @@ USER_GRAPH_KEYS = (
     f"((namespace, memory_key) IN {USER_KEYS_SUBQ} "
     f"OR (namespace, memory_key) IN {_USER_SUMMARY_KEYS_SUBQ})"
 )
-USER_WINDOW_KEYS = f"hasAny(window_keys, {USER_QUOTED_KEY_LIST})"
-USER_PRECEDENT_KEYS = f"hasAny(arrayConcat(window_keys, cited_keys), {USER_QUOTED_KEY_LIST})"
+USER_WINDOW_KEYS = f"hasAny(window_keys, {USER_LISTED_KEY_LIST})"
+USER_PRECEDENT_KEYS = f"hasAny(arrayConcat(window_keys, cited_keys), {USER_LISTED_KEY_LIST})"
 WINDOW_KEYS_IN = "hasAny(window_keys, {keys:Array(String)})"
 PRECEDENT_KEYS_IN = "hasAny(arrayConcat(window_keys, cited_keys), {keys:Array(String)})"
+# A cached response that lists no key names no user: the step deletes every one of
+# the org, after those it deletes by key.
+NO_WINDOW_KEYS = "empty(window_keys)"
+# What a census counts of them: the ones stored up to the second the erasure was
+# recorded in, as for `CODE_CALLER_UP_TO`. The step deletes every one it finds; other
+# callers store more behind it, and those must not fail the census.
+NO_WINDOW_KEYS_UP_TO = f"({NO_WINDOW_KEYS} AND created_at <= {{recorded_at:DateTime}})"
+USER_CACHE_ROWS = f"({USER_WINDOW_KEYS} OR {NO_WINDOW_KEYS_UP_TO})"
 # A cached code.ask answer names the memory it quoted (`memory_namespace`, `memory_keys`);
 # MEMORY_NS_EQ contains NS_EQ, so a namespace list rewrites it to `IN` the same way.
 MEMORY_NS_EQ = "memory_namespace = {ns:String}"
@@ -292,6 +335,31 @@ COMMUNITY_ROWS_IN = (
 
 # The user-scope predicate of a table with a user_id column.
 UID = "user_id = {uid:String}"
+# By the user step that deletes them, the rows a window lists under a key of their own:
+# (table, key, predicate). The key is the one a window lists a row of the table under,
+# as its leg builds it; the predicate is the one the census counts the table with.
+USER_HIT_KEYS: dict[str, tuple[tuple[str, str, str], ...]] = {
+    "memory_chunks.tombstone": (
+        (
+            "loom.memory_chunks",
+            "concat('chunk:', session_id, ':', toString(chunk_index))",
+            f"({USER_CHUNKS} OR {USER_SUMMARY_CHUNKS})",
+        ),
+    ),
+    "summaries.tombstone": (
+        ("loom.session_summaries", "concat('summary:', session_id)", UID),
+        ("loom.entity_summaries", "concat('entity_summary:', entity)", UID),
+    ),
+    # a record with a memory is listed under the memory's key
+    "records.tombstone": (
+        (
+            "loom.memory_records",
+            "if(memory_key = '', concat('record:', if(schema_name = '', 'record', "
+            "toString(schema_name)), ':', toString(record_id)), memory_key)",
+            UID,
+        ),
+    ),
+}
 # Under the Postgres authority, the message keys a user erasure took from the heads
 # (`steps_pg.erased_messages`): the rows of the keys the user saved or claimed, whatever
 # user they name; their embeddings, keyed without the agent; and the unowned rows of the
@@ -607,13 +675,31 @@ CREDIT_CITER = f"(has({{spellings:Array(String)}}, lowerUTF8(user_id)) OR {names
 # What a census counts of them: the credits stamped up to the second the erasure was
 # recorded in, as for `RECEIPT_READER_UP_TO`.
 CREDIT_CITER_UP_TO = f"({CREDIT_CITER} AND ts <= {{recorded_at:DateTime}})"
+# A search trace row whose reader (`actor`, a `kind:subject` principal) names the user
+# under any of their spellings.
+SEARCH_TRACE_READER = names_user("actor")
+# What a census counts of them: the traces stamped up to the second the erasure was
+# recorded in, as for `CREDIT_CITER_UP_TO` and `CODE_CALLER_UP_TO`.
+SEARCH_TRACE_READER_UP_TO = f"({SEARCH_TRACE_READER} AND ts <= {{recorded_at:DateTime}})"
 # A run read by the user: as end user, token subject, run family or one of the request's
 # principals, each stamped lower-cased into `subjects` when the row is written, so
 # `user_bloom` serves the step and the census.
 RUN_READ_READER = "hasAny(subjects, {spellings:Array(String)})"
 # What a census counts of them: the reads recorded up to the second the erasure was
-# recorded in, as for `RECEIPT_READER_UP_TO`.
-RUN_READ_READER_UP_TO = f"({RUN_READ_READER} AND first_read_at <= {{recorded_at:DateTime}})"
+# recorded in, as for `RECEIPT_READER_UP_TO`; the column holds milliseconds, so it is cut to
+# its second.
+_READ_BY_THEN = "toStartOfSecond(first_read_at) <= {recorded_at:DateTime}"
+RUN_READ_READER_UP_TO = f"({RUN_READ_READER} AND {_READ_BY_THEN})"
+# The same of a namespace's and of a session's, whose readers may go on asking: a read
+# after the step records a row again, also where it finds nothing. Every item row of a
+# namespace counts: it holds an address, and no read serves an item once the documents and
+# mirrors went.
+RUN_READ_NS_UP_TO = f"({NS_EQ} AND (kind = '{ITEM}' OR {_READ_BY_THEN}))"
+RUN_READ_SESSION_UP_TO = f"({table_session_pred('loom.run_reads')} AND {_READ_BY_THEN})"
+# What a census counts of a namespace's latency readings (`loom.events`): those of the
+# requests answered up to that second. A slow read of an erased namespace records one more,
+# which names the namespace, the op, the agent, the client and the request, no content.
+EVENT_NS_UP_TO = f"({NS_EQ} AND toStartOfSecond(ts) <= {{recorded_at:DateTime}})"
 # A ledger row whose answer reached the user: its `audience` is `user:<s>` for one of the
 # user's spellings. A read records a person audience under their login handle,
 # whichever spelling the request sent.
@@ -628,7 +714,8 @@ EVENT_USER_FORMS = (
 # A ledger row of a call made with a token whose `subject` is one of `naming`, or carried
 # for them: its `subject` is a spelling that names the user and nobody else (`naming`),
 # in any letter case. An end user's subject, `user:<id>`, is matched apart, by the id:
-# no subject that starts with `user:` is matched by the list.
+# no subject that starts with `user:` is matched by the list. The newest-call row of
+# such a subject is matched by the same term.
 EVENT_SUBJECT_USER = (
     f"(NOT startsWith(subject, '{USER}') AND has({{naming:Array(String)}}, lowerUTF8(subject)))"
 )
@@ -767,6 +854,12 @@ READ_NS_HAS_ANY = "hasAny(namespaces_read, {ns:Array(String)})"
 # items, and every label row copies `namespaces_read`.
 FEEDBACK_NS_EQ = f"({NS_EQ} OR {READ_NS_HAS})"
 FEEDBACK_NS_IN = f"({NS_IN} OR {READ_NS_HAS_ANY})"
+# A precedent belongs to an erased namespace when it was asked there or its window names a
+# memory row of it (`window_namespaces`; a row of another plane is listed under `#<plane>`).
+# A namespace list rewrites `has` of one to `hasAny` of the list (`ns_list_predicate`).
+WINDOW_NS_HAS = "has(window_namespaces, {ns:String})"
+WINDOW_NS_HAS_ANY = "hasAny(window_namespaces, {ns:Array(String)})"
+PRECEDENT_NS_EQ = f"({NS_EQ} OR {WINDOW_NS_HAS})"
 
 
 # The other read records a person erasure takes beside the receipts and the ledger

@@ -89,8 +89,12 @@ SITES = {
     "server/cli/deployment_move.py::check_direction": "a message",
     "server/cli/deployment_move.py::forget_moves": "a deployment move's own clients",
     "server/cli/doctor.py::_doctor_llm_provider_check": "a message",
+    "server/knowledge/store/content_metering.py::_table_bytes_sql": (
+        "a content shard's own tables, no mirror among them"
+    ),
     "server/cli/instance_absorb.py::_abandon_on": "an absorb's own clients",
     "server/cli/instance_absorb.py::_bucket_objects": "an absorb's own clients",
+    "server/cli/instance_absorb.py::_check_rename": "an absorb's own clients",
     "server/cli/instance_absorb.py::_directory_states": "an absorb's own clients",
     "server/cli/instance_absorb.py::_forget_move": "an absorb's own clients",
     "server/cli/instance_absorb.py::_landed_rows": "an absorb's own clients",
@@ -102,6 +106,7 @@ SITES = {
     "server/cli/instance_absorb.py::_refuse_other_postgres": "an absorb's own clients",
     "server/cli/instance_absorb.py::_released_since": "an absorb's own clients",
     "server/cli/instance_absorb.py::_source_deployment": "an absorb's own clients",
+    "server/cli/instance_absorb.py::_wait_for_erasures": "an absorb's own clients",
     "server/cli/instance_absorb.py::write": "an absorb's own clients",
     "server/cli/move_ch.py::_copy_keys": "a deployment move's own clients",
     "server/cli/move_ch.py::_copy_partition": "a deployment move's own clients",
@@ -147,6 +152,9 @@ SITES = {
     "server/core/schema/prechecks.py::_refuse_while_held": "the migration runner's client",
     "server/core/schema/preflight.py::_readable": "the migration runner's client",
     "server/core/schema/preflight.py::replicas_sql": "a system table on every replica",
+    "server/core/schema/quorum_parts.py::statement": (
+        "the migration runner's client, or a restore's, which publishes the mirrors it writes"
+    ),
     "server/core/schema/staging_tables.py::staging_engine_ddl": (
         "a restore's, a deployment move's, an absorb's or a cell move's client"
     ),
@@ -165,6 +173,7 @@ SITES = {
     "server/core/schema/view_cutover.py::running_sql": "system.view_refreshes",
     "server/erasure/store/org_scope.py::_batch_sql": "a Postgres statement",
     "server/erasure/store/org_scope.py::_next_keys": "a Postgres statement",
+    "server/erasure/store/org_scope.py::delete_content_keys": "a Postgres statement",
     "server/erasure/store/org_scope.py::pg_counts": "a Postgres statement",
     "server/erasure/store/provider_copies.py::copy_residue": "embedding tables",
     "server/insights/store/admin.py::events_tail": "the agent events views",

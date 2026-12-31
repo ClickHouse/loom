@@ -65,6 +65,8 @@ from server.knowledge.domain.vector_lists import (
     newest_lists,
 )
 from server.knowledge.store import access_groups as group_store
+from server.knowledge.store import content_metering
+from server.knowledge.store.content_vectors import unembedded_metric
 
 # The `pass_marks` passes a slice's training reads and writes: its own mark, the masking
 # pass's watermark, which the mark records, and the probes the recall check raised a space
@@ -1074,6 +1076,35 @@ class LegParts:
     settings: dict[str, Any]
 
 
+def _past(params: dict[str, Any], after: Candidate | None) -> str:
+    """The scan's condition past `after`, in its order, '' from the start."""
+    if after is None:
+        return ""
+    params.update(
+        a_score=after.code,
+        a_ns=after.ns_id,
+        a_doc=after.doc_key,
+        a_version=after.content_version,
+        a_chunk=after.chunk,
+    )
+    return (
+        " AND (score < {a_score:Int64} OR (score = {a_score:Int64} "
+        "AND (ns_id, doc_key, content_version, chunk) > ({a_ns:UInt64}, "
+        "{a_doc:FixedString(16)}, {a_version:UInt64}, {a_chunk:UInt32})))"
+    )
+
+
+def _scan(models: Sequence[str], table: str, lists: str, readable: Sequence[int], past: str) -> str:
+    return (
+        "SELECT ns_id, model, hex(doc_key) AS doc_key_hex, content_version, chunk, "
+        f"{_by_model(models, _code_score)} AS score FROM {table} "
+        "WHERE org_id = {org_id:UInt64} "
+        "AND (ns_id, model) IN {slices:Array(Tuple(UInt64, String))} "
+        f"AND ({lists}) AND {readable_term(readable)}{past} "
+        "ORDER BY score DESC, ns_id, doc_key, content_version, chunk LIMIT {keep:UInt32}"
+    )
+
+
 def leg_parts(
     org_id: int,
     slices: Sequence[Slice],
@@ -1083,6 +1114,7 @@ def leg_parts(
     keep: int,
     coarse: int,
     after: Candidate | None = None,
+    org_lists: Sequence[int] | None = None,
 ) -> LegParts:
     """The vector leg over `slices` of one shard: each slice's code rows the caller's
     bitmaps admit, scored against its model's query words, the best `keep` by code score,
@@ -1090,19 +1122,30 @@ def leg_parts(
     of its best `probes` lists, chosen from its newest complete generation's `coarse` best
     coarse lists' fine centres; one that does not, every code row of its newest complete
     generation, or of the untrained list while it has none. It reads `vector_codes` and
-    `vector_centres` and no table by key. The bitmaps are the composing statement's
-    (`readable_sql`), one a namespace of `readable`, in that order."""
+    `vector_centres` and no table by key. With `org_lists`, the org's lists a whole-org
+    search picked, it reads those lists of `vector_codes_org` instead, every slice under the
+    one model of the org's set: the same scan, access test and order. The bitmaps are the
+    composing statement's (`readable_sql`), one a namespace of `readable`, in that order."""
     ns_ids = [s.ns_id for s in slices]
     if len(set(ns_ids)) < len(ns_ids):
         raise ValueError("a search reads a namespace under its serving model alone")
     models = sorted({s.model for s in slices})
-    ivf = [s for s in slices if s.probes]
     params: dict[str, Any] = {
         **_query_params(models, queries),
         "org_id": org_id,
         "slices": [(s.ns_id, s.model) for s in slices],
         "keep": keep,
     }
+    if org_lists is not None:
+        if len(models) != 1:
+            raise ValueError("an org's lists hold one model")
+        params["org_lists"] = sorted(org_lists)
+        past = _past(params, after)
+        scan = _scan(
+            models, "vector_codes_org", "list IN {org_lists:Array(UInt32)}", readable, past
+        )
+        return LegParts([], scan, params, {})
+    ivf = [s for s in slices if s.probes]
     items = [_GENS]
     # Every code row of one generation: the newest complete one of a slice that does not
     # probe, or the untrained list of a slice with none.
@@ -1127,28 +1170,8 @@ def leg_parts(
             "toUInt64(0)))"
         )
         lists.insert(0, "(ns_id, model, list) IN (SELECT ns_id, model, list FROM probed)")
-    past = ""
-    if after is not None:
-        params.update(
-            a_score=after.code,
-            a_ns=after.ns_id,
-            a_doc=after.doc_key,
-            a_version=after.content_version,
-            a_chunk=after.chunk,
-        )
-        past = (
-            " AND (score < {a_score:Int64} OR (score = {a_score:Int64} "
-            "AND (ns_id, doc_key, content_version, chunk) > ({a_ns:UInt64}, "
-            "{a_doc:FixedString(16)}, {a_version:UInt64}, {a_chunk:UInt32})))"
-        )
-    scan = (
-        "SELECT ns_id, model, hex(doc_key) AS doc_key_hex, content_version, chunk, "
-        f"{_by_model(models, _code_score)} AS score FROM vector_codes "
-        "WHERE org_id = {org_id:UInt64} "
-        "AND (ns_id, model) IN {slices:Array(Tuple(UInt64, String))} "
-        f"AND ({' OR '.join(lists)}) AND {readable_term(readable)}{past} "
-        "ORDER BY score DESC, ns_id, doc_key, content_version, chunk LIMIT {keep:UInt32}"
-    )
+    past = _past(params, after)
+    scan = _scan(models, "vector_codes", " OR ".join(lists), readable, past)
     return LegParts(items, scan, params, _each_model_alone(models))
 
 
@@ -1177,11 +1200,14 @@ def counts_sql(
 def _slices_sql(readers: str) -> str:
     """What each slice's probes are planned by: the lists of its serving model's complete
     generations, the probes the recall check raised it to under that model, and the bitmaps'
-    counts of its code rows and of those of the groups the caller reads by (`readers`).
-    `pass_marks` and `access_principal_groups` are read by key."""
+    counts of its code rows and of those of the groups the caller reads by (`readers`); and
+    its `metering` count of chunks without a vector under that model, which a search's
+    coverage names. `pass_marks`, `access_principal_groups` and `metering` are read by
+    key."""
     return (
         "/* content:vector_slices */ SELECT n.ns_id AS ns_id, c.gens AS gens, "
-        "m.probes AS probes, m.cleared AS cleared, b.rows AS rows, b.readable AS readable "
+        "m.probes AS probes, m.cleared AS cleared, b.rows AS rows, b.readable AS readable, "
+        "u.unembedded AS unembedded "
         "FROM (SELECT arrayJoin({ns:Array(UInt64)}) AS ns_id) AS n "
         "LEFT JOIN (SELECT ns_id, groupArray((generation, list)) AS gens FROM vector_centres "
         "WHERE org_id = {org_id:UInt64} "
@@ -1190,7 +1216,11 @@ def _slices_sql(readers: str) -> str:
         "LEFT JOIN (SELECT ns_id, probes, cleared FROM pass_marks FINAL "
         "WHERE org_id = {org_id:UInt64} "
         "AND (ns_id, pass) IN {marks:Array(Tuple(UInt64, String))}) AS m ON n.ns_id = m.ns_id "
-        f"LEFT JOIN ({_counted(readers)}) AS b ON n.ns_id = b.ns_id"
+        f"LEFT JOIN ({_counted(readers)}) AS b ON n.ns_id = b.ns_id "
+        "LEFT JOIN (SELECT ns_id, sum(value) AS unembedded FROM metering "
+        "WHERE org_id = {org_id:UInt64} AND hour = {count_hour:DateTime('UTC')} "
+        "AND (ns_id, metric) IN {unembedded:Array(Tuple(UInt64, String))} "
+        "GROUP BY ns_id) AS u ON n.ns_id = u.ns_id"
     )
 
 
@@ -1211,6 +1241,8 @@ async def slice_stats(
         "ns": ns_ids,
         "slices": [(ns, models[ns]) for ns in ns_ids],
         "marks": [(ns, probes_pass(models[ns])) for ns in ns_ids],
+        "unembedded": [(ns, unembedded_metric(models[ns])) for ns in ns_ids],
+        "count_hour": content_metering.COUNT_HOUR,
         "r_all": PRINCIPAL_ALL,
     }
     sql = _slices_sql(_readers(params, scope, ns_ids, shown))
@@ -1226,6 +1258,7 @@ async def slice_stats(
             int(r["rows"] or 0),
             int(r["readable"] or 0),
             raised,
+            max(0, int(r["unembedded"] or 0)),
         )
     return out
 
@@ -1473,21 +1506,15 @@ def recall_rows(
 ) -> list[dict[str, Any]]:
     """One sample's `metering` rows for its slice under `model`, in the current hour, with
     the slice's `org` and `namespace` (`names`)."""
-    hour = datetime.now(UTC).replace(minute=0, second=0, microsecond=0, tzinfo=None)
     counts = (
         (RECALL_SAMPLES, 1),
         (RECALL_WANTED, wanted),
         (RECALL_HITS, hits),
         (RECALL_PROBES, probes),
     )
+    org, namespace = names["org"], names["namespace"]
     return [
-        {
-            **_key(org_id, ns_id),
-            **names,
-            "hour": hour,
-            "metric": recall_metric(kind, model),
-            "value": value,
-        }
+        content_metering.row(org_id, ns_id, org, namespace, recall_metric(kind, model), value)
         for kind, value in counts
     ]
 

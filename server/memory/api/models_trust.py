@@ -140,8 +140,8 @@ class ReviewEntry(BaseModel):
     # withdraw only: the review_id it undoes.
     withdraws: str = ""
     # correct only: `imported` or `external` when the version before or after the
-    # correction was copied from outside Loom, by that version's own class; '' otherwise,
-    # where the decision's class stands for the record.
+    # correction was copied from outside Loom, by that version's own class; '' otherwise.
+    # Over MCP `before` and `after` are fenced whatever class the record names.
     source_class: str = ""
 
     @classmethod
@@ -405,11 +405,13 @@ class DecisionTrustOptional(BaseModel):
     # Whether a person stands behind a decision at its current content, as DecisionRow's;
     # left out for a row that is no decision.
     confirmation: Confirmation | None = None
-    # A meeting decision's words to check against the recording; [] for another decision,
-    # left out for a row that is no decision.
+    # A meeting decision's words to check against the recording; [] for another decision
+    # and for a high decision served without its value, left out for a row that is no
+    # decision.
     check_flags: list[CheckFlagOut] | None = None
-    # Who decided, a person or an agent, as stored; left out when no one is known and for
-    # a row that is no decision.
+    # Who decided, a person or an agent, as stored; left out when no one is known, for a
+    # row that is no decision and, as `owner` and `due` are, for a high decision served
+    # without its value.
     decision_maker: Annotated[str | None, CONTENT] = None
     # How the decision maker is known: stated, field, asserted, reviewed or self.
     decision_maker_basis: Basis | None = None

@@ -273,7 +273,7 @@ DIGESTS = {
     "embedding_state": "4df32587638098a4",
     "export_conversations": "0eddae3339b3a76e",
     "export_conversations.user": "d815c39efe319c8b",
-    "instance_export._left_behind": "a6bb97e78233e42a",
+    "instance_export._left_behind": "af5be435ad20593e",
     "list_saved_messages": "6e1ee1adbd38a7b5",
     "list_thread.agent": "6d872a9b559f80c8",
     "list_thread.any_agent": "4a5b492303be5c3f",
@@ -693,6 +693,14 @@ SWITCHED = {
 }
 # ... or reading or naming it for another reason.
 ALLOWED = {
+    "server/cli/instance_activity.py": (
+        "an export of turns, which `instance_export.export` refuses unless ClickHouse alone "
+        "stores them"
+    ),
+    "server/cli/instance_import.py": (
+        "names loom.conversations among the tables a retention reaches; its user and tombstone "
+        "columns are other tables'"
+    ),
     "server/knowledge/domain/turn_liveness.py": "the builders",
     "server/knowledge/domain/turn_saves.py": "the builders",
     "server/core/schema/mode_views.py": (

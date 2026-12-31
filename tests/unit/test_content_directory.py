@@ -1,24 +1,30 @@
 """The content directory (server/core/content_directory.py) and its shards' `placement` rows
 (server/core/content_placement.py), without stores: the cache's fence, the shard choice and
 the registry's refusals, the ids and writer buckets, the reader's rule on a `placement` row,
-a move's or a restore's target check, the routing to a warehouse's writer and search
-services, and the censuses that keep the directory's tables classified and written by one
-module and pin the role each caller of a shard resolves.
+a move's or a restore's target check, the name a restore's refusal and a cutover's mismatch
+give a namespace, the routing to a warehouse's writer and search services, and the censuses
+that keep the directory's tables classified and written by one module and pin the role each
+caller of a shard resolves.
 tests/integration/test_content_directory_pg.py runs the same rules on Postgres and
 ClickHouse."""
 
 from __future__ import annotations
 
 import ast
+import contextlib
+import random
 import re
 import time
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections import Counter
+from collections.abc import AsyncIterator, Callable, Iterator, Mapping, Sequence
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from server.core import content_directory, content_placement, grant_cache, naming
+from server.core import content_directory, content_load, content_placement, grant_cache, naming
+from server.core.cell import ORG_MAX_BYTES
 from server.core.content_directory import (
     KIND,
     Entry,
@@ -33,6 +39,7 @@ from server.core.errors import BackendUnavailableError
 from server.core.schema import content_migrate
 from server.erasure.store import org_scope
 from server.erasure.store.steps_pg import PG_NO_MEMORY_CONTENT
+from server.knowledge.app import content_cutover
 from server.settings import settings
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -353,11 +360,18 @@ def test_a_namespaces_writer_leases_name_each_bucket() -> None:
 
 class _Conn:
     """A transaction's connection over registry rows: the statements `_pick` and
-    `register_shard` send."""
+    `register_shard` send. `loads` holds the totals recorded on a shard's row, by shard;
+    a shard with none was never metered."""
 
-    def __init__(self, shards: Sequence[Shard] = (), warehouses: Sequence[str] = ()) -> None:
+    def __init__(
+        self,
+        shards: Sequence[Shard] = (),
+        warehouses: Sequence[str] = (),
+        loads: Mapping[int, content_load.Load] | None = None,
+    ) -> None:
         self.shards = list(shards)
         self.warehouses = set(warehouses)
+        self.loads = loads or {}
         self.inserted: list[tuple[Any, ...]] = []
 
     async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
@@ -365,7 +379,7 @@ class _Conn:
             return [vars(s) for s in self.shards if s.warehouse == args[0]]
         assert "kind = 'pooled'" in sql
         return [
-            vars(s)
+            {**vars(s), **_load_row(self.loads.get(s.shard))}
             for s in self.shards
             if s.state == "active" and (s.org == args[0] or s.kind == "pooled")
         ]
@@ -400,17 +414,172 @@ SHARDS = (
 )
 
 
+async def test_a_pass_walks_every_shard_but_one_a_restore_replaced(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    states = {1: "active", 2: content_directory.REPLACED, 3: "closed"}
+    shards = {n: Shard(n, "pooled", "", "w1", f"db{n}", s, 1 << 30) for n, s in states.items()}
+
+    async def registry() -> content_directory._Registry:
+        return content_directory._Registry(0, 0.0, shards, {})
+
+    monkeypatch.setattr(content_directory, "registry", registry)
+    assert await content_directory.serving_shards() == [1, 3]
+
+
+Load = content_load.Load
+HOUR = datetime(2001, 2, 3, 4, tzinfo=UTC)
+
+
+def _load_row(load: Load | None) -> dict[str, Any]:
+    if load is None:
+        return {"metered_hour": None, "stored_bytes": 0, "written_bytes": 0, "search_cpu_us": 0}
+    return {"metered_hour": load.hour, **{k: v for k, v in vars(load).items() if k != "hour"}}
+
+
+@pytest.fixture
+def no_shard_reads(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The shard choice reads Postgres alone: a candidate's ClickHouse is never reached."""
+
+    async def refused(*args: Any) -> Any:
+        raise AssertionError("the shard choice reached a content shard")
+
+    monkeypatch.setattr(content_directory.ch, "content_shard_client", refused)
+
+
+@pytest.fixture
+def seeded(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Placement's draw from a fixed seed, so each count below is the same every run."""
+    monkeypatch.setattr(content_load, "_RANDOM", random.Random(0))
+
+
+async def _picks(conn: _Conn, org: str = "initech", times: int = 400) -> Counter[int]:
+    return Counter([(await content_directory._pick(conn, org, None)).shard for _ in range(times)])
+
+
+@pytest.mark.usefixtures("no_shard_reads", "seeded")
 async def test_place_takes_the_orgs_dedicated_shard_first() -> None:
     conn = _Conn(SHARDS)
     assert (await content_directory._pick(conn, "acme", None)).shard == 3
-    # Never another org's dedicated shard: an org with none goes to a pooled one.
-    assert (await content_directory._pick(conn, "initech", None)).shard == 1
-
-
-async def test_with_no_metering_place_takes_the_first_pooled_shard() -> None:
-    assert (await content_directory._pick(_Conn(SHARDS), "initech", None)).shard == 1
+    # Never another org's dedicated shard: an org with none goes to a pooled one, either
+    # of the two while none is metered.
+    assert set(await _picks(conn)) == {1, 2}
     with pytest.raises(ShardRefused, match="no active content shard"):
         await content_directory._pick(_Conn(), "initech", None)
+
+
+@pytest.mark.usefixtures("no_shard_reads", "seeded")
+async def test_place_reads_the_totals_recorded_on_the_candidates_rows() -> None:
+    """Of the pooled shards, or of an org's dedicated shards, the less used takes more of
+    the namespaces: by stored bytes, written bytes or search CPU."""
+    loads = {1: Load(HOUR, stored_bytes=1 << 29), 2: Load(HOUR, stored_bytes=1 << 28)}
+    picks = await _picks(_Conn(SHARDS, loads=loads))
+    assert picks[2] > picks[1] > 0
+    # Shard 2 holds less, but takes nine tenths of the writes.
+    loads[2] = Load(HOUR, stored_bytes=1 << 28, written_bytes=900)
+    loads[1] = Load(HOUR, stored_bytes=1 << 29, written_bytes=100)
+    picks = await _picks(_Conn(SHARDS, loads=loads))
+    assert picks[1] > picks[2] > 0
+    # And the search CPU counts as the writes do.
+    loads[2] = Load(HOUR, stored_bytes=1 << 28, search_cpu_us=10)
+    loads[1] = Load(HOUR, stored_bytes=1 << 28, search_cpu_us=90)
+    picks = await _picks(_Conn(SHARDS, loads=loads))
+    assert picks[2] > picks[1] > 0
+    dedicated = (*SHARDS, _shard(5, "dedicated", "acme", "w2"))
+    loads[3] = Load(HOUR, stored_bytes=1 << 29)
+    loads[5] = Load(HOUR, stored_bytes=1 << 28)
+    picks = await _picks(_Conn(dedicated, loads=loads), "acme")
+    assert picks[5] > picks[3] > 0 and set(picks) == {3, 5}
+
+
+DRAWS = 10_000
+
+
+def _choose(candidates: Sequence[tuple[int, int, Load | None]], seed: int = 0) -> Counter[int]:
+    rng = random.Random(seed)
+    return Counter([content_load.by_free_capacity(candidates, rng) for _ in range(DRAWS)])
+
+
+def _drawn_by_use(candidates: Sequence[tuple[int, int, Load | None]], uses: list[float]) -> None:
+    """Each candidate takes its weight's share of the draws, within 0.02, its weight
+    1 / (use + 0.1) with `uses` worked out by hand from the candidates' totals."""
+    weights = [1 / (u + 0.1) for u in uses]
+    picks = _choose(candidates)
+    for (shard, _, _), weight in zip(candidates, weights, strict=True):
+        assert abs(picks[shard] / DRAWS - weight / sum(weights)) < 0.02, (shard, picks)
+
+
+def test_each_measure_counts_against_its_fair_share_however_many_candidates() -> None:
+    """A shard's use is its largest share of the stored bytes, written bytes and search
+    CPU, over its share of the target bytes: ten shards half full and a new one, which
+    takes more than its tenth while it carries its share of the writes and less once it
+    carries 40% of them; with two, a shard's bytes and writes weigh alike."""
+    half = Load(HOUR, stored_bytes=50, written_bytes=6)
+    old = [(n, 100, half) for n in range(1, 11)]
+    # 50 of 500 stored bytes and 6 of 66 written, over 100 of 1,100 target bytes.
+    _drawn_by_use([*old, (11, 100, Load(HOUR, written_bytes=6))], [1.1] * 10 + [1.0])
+    _drawn_by_use([*old, (11, 100, Load(HOUR, written_bytes=40))], [1.1] * 10 + [4.4])
+    # 50 of 100 is fuller than 60 of 1,000: each one's bytes over its target's share.
+    _drawn_by_use([(1, 100, Load(HOUR, 50)), (2, 1000, Load(HOUR, 60))], [5.0, 0.6])
+    # Nine tenths of the writes against 60 of the 70 stored bytes: about even.
+    busy = Load(HOUR, stored_bytes=10, written_bytes=9)
+    _drawn_by_use([(1, 100, busy), (2, 100, Load(HOUR, 60, written_bytes=1))], [1.8, 12 / 7])
+    cpu = Load(HOUR, stored_bytes=10, search_cpu_us=9)
+    _drawn_by_use([(1, 100, cpu), (2, 100, Load(HOUR, 60, search_cpu_us=1))], [1.8, 12 / 7])
+
+
+def test_two_shards_whose_use_is_close_split_an_hours_creations() -> None:
+    """With two candidates, the same totals all hour: neither takes every namespace, and a
+    shard at a tenth of its target that took 96% of the hour's writes takes about as many
+    as one at 95% of its target that took 4%."""
+    close = [(1, 1000, Load(HOUR, 500, 10)), (2, 1000, Load(HOUR, 499, 10))]
+    _drawn_by_use(close, [1000 / 999, 1.0])
+    written = Load(HOUR, stored_bytes=10, written_bytes=96)
+    stored = Load(HOUR, stored_bytes=95, written_bytes=4)
+    _drawn_by_use([(1, 100, written), (2, 100, stored)], [1.92, 2 * 95 / 105])
+
+
+def test_a_shard_past_its_target_is_passed_over_while_another_has_room() -> None:
+    """Shard 1, full, is the less used by its shares, since the others take every write."""
+    full = Load(HOUR, stored_bytes=100)
+    busy = Load(HOUR, stored_bytes=90, written_bytes=99)
+    assert set(_choose([(1, 100, full), (2, 100, busy), (3, 100, busy)])) == {2, 3}
+    # With none under its target, all are drawn from: 100 and 150 of 250 stored bytes.
+    _drawn_by_use([(1, 100, full), (2, 100, Load(HOUR, stored_bytes=150))], [0.8, 1.2])
+
+
+def test_an_hours_creations_spread_over_the_shards_the_least_used_taking_most() -> None:
+    """The same totals all hour: each shard takes a share by its use, the most used the
+    smallest; shards alike take alike."""
+    loads = [(n, 100, Load(HOUR, stored_bytes=10 * n)) for n in range(1, 5)]
+    _drawn_by_use(loads, [0.4, 0.8, 1.2, 1.6])
+    _drawn_by_use([(n, 100, Load(HOUR)) for n in range(1, 4)], [0.0] * 3)
+
+
+def test_a_shard_never_metered_counts_as_its_fair_share() -> None:
+    """Neither empty nor full: a shard the worker has not yet metered takes more than one
+    over its share and less than one under it; with no shard metered, each is as likely
+    as the next."""
+    over, under = Load(HOUR, written_bytes=9), Load(HOUR, written_bytes=1)
+    _drawn_by_use([(1, 100, None), (2, 100, over), (3, 100, under)], [1.0, 1.8, 0.2])
+    _drawn_by_use([(n, 100, None) for n in range(1, 4)], [1.0] * 3)
+
+
+def test_a_shard_whose_totals_trail_the_newest_by_over_an_hour_is_left_out() -> None:
+    """The worker records the totals of a shard it reaches, so one that stopped answering
+    keeps its last record, however low: left out once it trails the newest by more than
+    an hour, while one an hour behind, which the pass has not reached yet, and one never
+    metered stay. When every record is as old, all stay."""
+    live = Load(HOUR, stored_bytes=1000)
+    stale = Load(HOUR - timedelta(hours=2), stored_bytes=1)
+    behind = Load(HOUR - timedelta(hours=1), stored_bytes=1)
+    assert _choose([(1, 2000, stale), (2, 2000, live)]) == {2: DRAWS}
+    assert set(_choose([(1, 2000, behind), (2, 2000, live)])) == {1, 2}
+    # Left out of the sums too: shard 2 is the one metered candidate, at its fair share, so
+    # it takes as many as shard 3, never metered.
+    picks = _choose([(1, 2000, stale), (2, 2000, live), (3, 2000, None)])
+    assert picks[1] == 0 and abs(picks[2] - picks[3]) < 0.04 * DRAWS
+    assert set(_choose([(1, 2000, stale), (2, 2000, stale)])) == {1, 2}
 
 
 async def test_place_and_a_move_refuse_another_orgs_dedicated_shard() -> None:
@@ -500,13 +669,16 @@ WRITER = "writer.internal:8443"
 SEARCH = "search.internal:8443"
 
 
-def _warehouse_row(services: list[str], replicas: tuple[int, int] = (1, 1)) -> dict[str, Any]:
+def _warehouse_row(
+    services: list[str], replicas: tuple[int, int] = (1, 1), cloud_service: str = ""
+) -> dict[str, Any]:
     least, most = replicas
     return {
         "warehouse": "w1",
         "services": services,
         "search_replicas_min": least,
         "search_replicas_max": most,
+        "cloud_service": cloud_service,
     }
 
 
@@ -516,7 +688,7 @@ async def test_register_warehouse_writes_the_writer_service_then_the_search_serv
         content_directory.Writing(conn), "w1", WRITER, SEARCH, search_replicas=(2, 8)
     )
     assert row == Warehouse("w1", WRITER, SEARCH, (2, 8))
-    assert conn.inserted[0] == ("w1", [WRITER, SEARCH], 2, 8)
+    assert conn.inserted[0] == ("w1", [WRITER, SEARCH], 2, 8, "")
     # The registry reads the row back as written.
     assert content_directory._warehouse(_warehouse_row([WRITER, SEARCH], (2, 8))) == row
 
@@ -527,7 +699,18 @@ async def test_a_single_service_warehouse_registers_its_one_endpoint_in_both_rol
         content_directory.Writing(conn), "w1", WRITER, WRITER
     )
     assert row == Warehouse("w1", WRITER, WRITER, (1, 1))
-    assert conn.inserted[0] == ("w1", [WRITER, WRITER], 1, 1)
+    assert conn.inserted[0] == ("w1", [WRITER, WRITER], 1, 1, "")
+
+
+async def test_a_warehouse_registers_the_cloud_service_whose_backups_hold_it() -> None:
+    conn = _Conn()
+    row = await content_directory.register_warehouse(
+        content_directory.Writing(conn), "w1", WRITER, SEARCH, cloud_service="svc-1"
+    )
+    assert row == Warehouse("w1", WRITER, SEARCH, (1, 1), "svc-1")
+    assert conn.inserted[0] == ("w1", [WRITER, SEARCH], 1, 1, "svc-1")
+    read = content_directory._warehouse(_warehouse_row([WRITER, SEARCH], cloud_service="svc-1"))
+    assert read == row
 
 
 @pytest.mark.parametrize(
@@ -788,14 +971,175 @@ def test_the_target_check() -> None:
             content_placement.check_target(entry, found, cell=0)
 
 
+# -- the name a refusal gives a namespace --------------------------------------------------
+
+
+class _LockedRow:
+    """A transaction's connection that answers the locked read of a namespace's row."""
+
+    def __init__(self, row: Mapping[str, Any] | None) -> None:
+        self.row = row
+
+    async def fetchrow(self, sql: str, *_args: Any) -> Mapping[str, Any] | None:
+        assert "FOR UPDATE" in sql
+        return self.row
+
+
+# A namespace's org and the name a refusal gives the namespace: a pair that is listed, and
+# the longest org name a cell records, whose pair is past the bound on a listed name.
+_EACH_NAME = pytest.mark.parametrize(
+    ("org", "named"),
+    [
+        ("acme", "'acme/team'"),
+        ("o" * ORG_MAX_BYTES, "(name not shown) with (org_id, ns_id) (7, 11)"),
+    ],
+    ids=["listed", "not-listed"],
+)
+
+
+@_EACH_NAME
+async def test_a_restores_refusals_name_the_namespace_by_its_quoted_name_or_its_ids(
+    org: str, named: str
+) -> None:
+    """A restore refuses a namespace a move or a drop runs on, and one deleted while it was
+    restored. Each text names it as one quoted name or, where the pair cannot be listed,
+    by its directory row's ids, which tell it from every other namespace."""
+    entry = _entry(org, state="restoring")
+    dropping = content_directory.Writing(_LockedRow({"state": "dropping"}))
+    with pytest.raises(ShardRefused) as refused:
+        await content_directory.start_restore(dropping, entry)
+    assert str(refused.value) == f"namespace {named} is dropping: retry after it"
+    deleted = content_directory.Writing(_LockedRow(None))
+    with pytest.raises(ShardRefused) as refused:
+        await content_directory.end_restore(deleted, entry, 2)
+    assert str(refused.value) == (
+        f"namespace {named} was deleted while it was restored: run the restore again"
+    )
+
+
+@_EACH_NAME
+def test_a_cutover_mismatch_names_its_namespace_as_a_restores_refusal_does(
+    org: str, named: str
+) -> None:
+    """The cutover copy stops at a namespace whose model is no cut of a served one, and its
+    text names the namespace by its quoted name or, where that cannot be listed, its ids."""
+    with pytest.raises(content_cutover.CutoverMismatch) as refused:
+        content_cutover._models(_entry(org, models=("no-cut",)))
+    assert str(refused.value) == f"{named}: no-cut is no cut of a model"
+
+
+def _head(uri: str) -> content_cutover.store.PageHead:
+    """A live head at its first version, with no chunks, as the cutover pages it."""
+    return content_cutover.store.PageHead(uri, 1, 1, False, datetime(2026, 3, 4), None, {}, False)
+
+
+@_EACH_NAME
+async def test_a_cutover_that_left_heads_out_names_their_namespace(
+    monkeypatch: pytest.MonkeyPatch, org: str, named: str
+) -> None:
+    """Fails when the mismatch that ends a copy which left heads out, their chunks not
+    holding their text, counts and lists them without the namespace that holds them."""
+
+    async def sources(_org: str, _namespace: str) -> content_cutover.cc.Sources:
+        return content_cutover.cc.Sources()
+
+    async def head_page(
+        _org: str, _namespace: str, after: str, _limit: int
+    ) -> list[content_cutover.store.PageHead]:
+        return [] if after else [_head("doc://a")]
+
+    async def copy_page(*_: Any) -> list[str]:
+        return ["doc://a"]
+
+    monkeypatch.setattr(content_cutover.store, "sources", sources)
+    monkeypatch.setattr(content_cutover.store, "head_page", head_page)
+    monkeypatch.setattr(content_cutover, "_copy_page", copy_page)
+    with pytest.raises(content_cutover.CutoverMismatch) as refused:
+        await content_cutover._copy_documents(
+            object(),  # type: ignore[arg-type]
+            _entry(org),
+            content_cutover.Expected(),
+        )
+    assert str(refused.value) == (
+        f"{named}: heads whose chunks under the served model do not hold their text, "
+        "1 in all: 'doc://a'"
+    )
+
+
+@_EACH_NAME
+async def test_a_cutover_with_no_sealing_key_for_a_source_names_the_namespace(
+    monkeypatch: pytest.MonkeyPatch, org: str, named: str
+) -> None:
+    """Fails when the mismatch for a document whose source has no sealing key names the
+    source alone: a key belongs to one (namespace, source id) address, and the direct
+    writes' source has the same id in every namespace."""
+
+    async def nothing(*_: Any, **__: Any) -> dict[Any, Any]:
+        return {}
+
+    @contextlib.asynccontextmanager
+    async def transaction() -> AsyncIterator[object]:
+        yield object()
+
+    # Main holds no text, chunk or vector of the document, and its source has no key.
+    monkeypatch.setattr(content_cutover.document_text, "text_at", nothing)
+    monkeypatch.setattr(content_cutover.store, "chunks", nothing)
+    monkeypatch.setattr(content_cutover.store, "vectors", nothing)
+    monkeypatch.setattr(content_cutover.pg, "transaction", transaction)
+    monkeypatch.setattr(content_cutover.source_keys, "writer_keys", nothing)
+    with pytest.raises(content_cutover.CutoverMismatch) as refused:
+        await content_cutover._copy_page(
+            object(),  # type: ignore[arg-type]
+            _entry(org, models=("prefix:4:served",)),
+            [_head("doc://a")],
+            content_cutover.cc.Sources(),
+            content_cutover._Groups(),
+            content_cutover.Expected(),
+        )
+    # A document that names no source is sealed under the direct writes' source.
+    direct = content_cutover.content_seal.DIRECT
+    assert str(refused.value) == f"{named}: no sealing key for source {direct}"
+
+
+@_EACH_NAME
+async def test_a_cutover_that_does_not_verify_names_the_namespace(
+    monkeypatch: pytest.MonkeyPatch, org: str, named: str
+) -> None:
+    """Fails when the mismatch of a namespace whose shard holds other rows than main holds
+    gives what differs without the namespace."""
+    held = {
+        "heads": {},
+        "checksum": 0,
+        "documents": 1,
+        "segments": 0,
+        "vectors": {},
+        "vector_codes": {},
+        "sync_entries": 0,
+    }
+
+    async def counts(_c: object, org_id: int, ns_id: int) -> dict[str, Any]:
+        assert (org_id, ns_id) == (7, 11)
+        return held
+
+    monkeypatch.setattr(content_cutover.store, "counts", counts)
+    with pytest.raises(content_cutover.CutoverMismatch) as refused:
+        await content_cutover.verify(
+            object(),  # type: ignore[arg-type]
+            _entry(org),
+            content_cutover.Expected(),
+        )
+    assert str(refused.value) == f"{named} did not verify: (main, shard) {{'documents': (0, 1)}}"
+
+
 # -- the censuses -------------------------------------------------------------------------
 
 
 def test_the_directory_tables_hold_no_memory_content_and_say_why() -> None:
     for table in TABLES:
         assert len(PG_NO_MEMORY_CONTENT[table]) >= 20, table
-    # Org deletion keeps the org-keyed ones while the org's shard rows remain.
-    assert set(TABLES[:3]) <= set(org_scope.PG_ORG_KEPT)
+    # Org deletion deletes the org-keyed ones by `forget_org`, once its shard rows are gone.
+    assert set(TABLES[:3]) <= set(org_scope.PG_ORG_CONTENT)
+    assert not set(TABLES) & {b.table for b in org_scope.PG_ORG_BATCHES}
 
 
 _WRITE = re.compile(
@@ -828,15 +1172,59 @@ CALLER_ROLES = {
     ("server/core/content_placement.py", "_found"): "search",
     ("server/core/schema/content_migrate.py", "apply_shard"): "writer",
     ("server/erasure/app/content_compaction.py", "compact_shard"): "writer",
+    ("server/erasure/app/content_compaction.py", "_bounds"): "writer",
+    ("server/erasure/app/content_retired_purge.py", "purge_shard"): "writer",
+    ("server/erasure/app/org_delete_content.py", "_drop_dedicated"): "writer",
+    ("server/erasure/app/org_delete_content.py", "_pooled_dropped"): "writer",
+    ("server/knowledge/app/content_backups.py", "back_up"): "writer",
+    ("server/knowledge/app/content_capacity.py", "_org_chunks"): "writer",
+    ("server/knowledge/app/content_shard_add.py", "add"): "writer",
+    ("server/knowledge/app/content_cutover.py", "_cutover_namespace"): "writer",
     ("server/erasure/app/content_masking.py", "mask_shard"): "writer",
     ("server/knowledge/app/content_erasure.py", "_erase_user_on"): "writer",
-    ("server/knowledge/app/content_erasure.py", "_mark_dropping"): "writer",
+    ("server/knowledge/app/content_erasure.py", "_finish_shard"): "writer",
+    ("server/knowledge/app/content_holds.py", "write_held_keys"): "writer",
+    ("server/knowledge/app/content_holds.py", "_read_back"): "writer",
+    ("server/knowledge/app/content_holds.py", "kept_source_keys"): "writer",
+    ("server/knowledge/app/content_holds.py", "apply_rule"): "writer",
+    ("server/knowledge/app/content_holds.py", "_rule_on_source_copy"): "writer",
+    ("server/knowledge/app/shard_reads.py", "_held_keys"): "search",
+    ("server/knowledge/app/content_search.py", "held_on"): "search",
+    ("server/knowledge/store/shard_segments.py", "_held"): "search",
+    ("server/knowledge/app/content_erasure.py", "mark_dropping"): "writer",
+    ("server/knowledge/app/content_move_abort.py", "drop_aborted"): "writer",
+    ("server/knowledge/app/content_move.py", "_check_target"): "writer",
+    ("server/knowledge/app/content_move.py", "_open"): "writer",
+    # The source writer service's endpoint, which the target reads it at.
+    ("server/knowledge/app/content_move.py", "_reach"): "writer",
     ("server/knowledge/app/content_recount.py", "recount"): "writer",
+    ("server/knowledge/app/content_recount.py", "_unembedded_marks"): "writer",
+    ("server/knowledge/app/content_metering.py", "meter_shard"): "writer",
+    ("server/knowledge/app/content_metering.py", "_search_cpu"): "search",
+    ("server/knowledge/app/content_quotas.py", "on_shard"): "writer",
+    ("server/knowledge/app/content_restore.py", "_bring_back"): "writer",
+    ("server/knowledge/app/content_restore.py", "_restore_database"): "writer",
+    ("server/knowledge/app/content_restore.py", "restore_org"): "writer",
+    ("server/knowledge/app/content_restore.py", "restore_shard"): "writer",
+    ("server/knowledge/app/content_restore.py", "_set_back"): "writer",
+    ("server/knowledge/app/content_sync.py", "_embedding_backlog"): "writer",
     ("server/knowledge/app/content_term_stats.py", "_turn"): "writer",
+    ("server/knowledge/app/content_writer.py", "_send_to_source_copies"): "writer",
     ("server/knowledge/app/content_writer.py", "_heads"): "writer",
+    ("server/knowledge/app/embed_drain.py", "_spent"): "writer",
+    ("server/knowledge/app/embed_drain.py", "_turn"): "writer",
     ("server/knowledge/app/content_writer.py", "_shard"): "writer",
     ("server/knowledge/app/model_switch.py", "_covered"): "writer",
     ("server/knowledge/app/model_switch.py", "_retire"): "writer",
+    ("server/knowledge/app/org_lists.py", "_code_rows"): "writer",
+    ("server/knowledge/app/org_lists.py", "_count"): "writer",
+    ("server/knowledge/app/org_lists.py", "_drop_left"): "writer",
+    ("server/knowledge/app/org_lists.py", "_drop_model"): "writer",
+    ("server/knowledge/app/org_lists.py", "_sample"): "writer",
+    ("server/knowledge/app/org_lists.py", "relist"): "writer",
+    ("server/knowledge/app/org_lists.py", "space_deleted"): "writer",
+    ("server/knowledge/app/org_lists.py", "train"): "writer",
+    ("server/knowledge/app/permission_feeds.py", "_live_heads"): "writer",
     ("server/knowledge/app/vector_codes_merge.py", "forced_merge"): "writer",
     ("server/knowledge/app/recall_check.py", "_adjust_shard"): "writer",
     ("server/knowledge/app/recall_check.py", "_count"): "writer",
@@ -848,6 +1236,8 @@ CALLER_ROLES = {
     ("server/knowledge/app/shard_reads.py", "_mirror_kept"): "search",
     ("server/knowledge/store/shard_heads.py", "statement"): "search",
     ("server/knowledge/store/shard_segments.py", "_rows"): "search",
+    ("server/knowledge/store/shard_sync.py", "_insert_members"): "writer",
+    ("server/knowledge/store/shard_sync.py", "statement"): "search",
 }
 _RESOLVERS = {
     "writer_client": "writer",
@@ -864,9 +1254,17 @@ RAW_CLIENTS = {
     ("server/core/content_directory.py", "_refuse_held"),
     ("server/core/content_directory.py", "writer_client"),
     ("server/core/content_directory.py", "search_client"),
+    # A warehouse's writer service, before a restore names a shard on it.
+    ("server/core/content_directory.py", "warehouse_client"),
+    # A service by its endpoint: an org deletion drops the caches of a dedicated
+    # warehouse's every service (`service_clients`), and the doctor asks whether one still
+    # answers.
+    ("server/core/content_directory.py", "endpoint_client"),
     ("server/core/schema/content_migrate.py", "apply_at"),
     ("server/core/schema/content_migrate.py", "apply_shard"),
     ("server/knowledge/app/content_search.py", "_fresh_client"),
+    # A shard's registration makes its tables before the shard is registered.
+    ("server/knowledge/app/content_shard_add.py", "add"),
 }
 
 
@@ -921,12 +1319,17 @@ def test_a_shard_client_is_made_from_an_endpoint_only_where_its_role_was_resolve
     assert set(_server_calls(_RAW)) == RAW_CLIENTS
 
 
-def test_no_server_module_applies_the_shard_schema_yet() -> None:
-    """Nothing in the server imports the shard schema's runner, so no boot makes a content
-    database; the switch to content shards adds its caller."""
+def test_only_a_restore_and_a_registration_apply_the_shard_schema() -> None:
+    """Of the server, only a shard's restore, for the database it restored from a backup an
+    older build may have taken, and a shard's registration, for the database it registers,
+    import the shard schema's runner; no boot makes a content database, and the switch to
+    content shards adds its caller."""
     importers = {
         str(path.relative_to(ROOT))
         for path in (ROOT / "server").rglob("*.py")
         if re.search(r"\bimport content_migrate\b|schema\.content_migrate\b", path.read_text())
     }
-    assert importers == set()
+    assert importers == {
+        "server/knowledge/app/content_restore.py",
+        "server/knowledge/app/content_shard_add.py",
+    }

@@ -265,7 +265,7 @@ A verdict on a CLOSED run, usually days after it — a maintainer confirmed the 
 | `skipped_active` | `int` | Runs of the target left alone because they are still active (not closed). |
 | `unchanged` | `int` | Closed runs that already carried this grade, source, reason and ref. |
 | `memories_counted` | `int` | Distinct memories the graded runs used (memories_used). |
-| `proposals_decided` | `list[RunGradeProposal]` | Proposals the owner-set `auto` policy rejected on this grade, each at `reject_after_fails` failed graded runs; no policy accepts a proposal. |
+| `proposals_decided` | `list[RunGradeProposal]` | Proposals the namespace policy decided on this grade, those whose row your label scope admits; none when that scope cannot be read. |
 
 ## `run.intent`
 

@@ -93,6 +93,7 @@ async def test_a_projected_conflicts_list_still_says_why_a_value_is_missing(
     async def _rows(org: str, namespace: str, **kw: Any) -> list[dict[str, Any]]:
         return [
             {
+                "namespace": "team",
                 "memory_id": "00000000-0000-0000-0000-000000000001",
                 "memory_key": "vault",
                 "memory_type": "semantic",
@@ -102,6 +103,7 @@ async def test_a_projected_conflicts_list_still_says_why_a_value_is_missing(
                 "created_at": datetime(2026, 9, 1),
                 "conflict_with": [],
                 "sensitivity": "high",
+                "source_class": "asserted",
             }
         ]
 
@@ -110,5 +112,10 @@ async def test_a_projected_conflicts_list_still_says_why_a_value_is_missing(
         ConflictsListInput(org="acme", namespace="team", fields=["memory_key", "value"])
     )
     assert out.model_dump()["rows"] == [
-        {"memory_key": "vault", "value": None, "sensitivity": "high"}
+        {
+            "memory_id": "00000000-0000-0000-0000-000000000001",
+            "memory_key": "vault",
+            "value": None,
+            "sensitivity": "high",
+        }
     ]

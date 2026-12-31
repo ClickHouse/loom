@@ -495,6 +495,9 @@ _INSTEAD: dict[str, str] = {
         "`loom worklist` prints",
         "the CLI's `loom call` with this operation",
     ),
+    "decision.purge_orphaned": person_decision(
+        "the Review queue's Decisions tab", "loom review purge-orphaned"
+    ),
     "governance.labelled_list": operator_read(
         "on the dashboard's Review queue → Labelled outputs",
         "the CLI's `loom call` with this operation",
@@ -698,6 +701,11 @@ _INSTEAD: dict[str, str] = {
         "an org admin sets the org's sign-in secret through the API or an SDK"
     ),
     "org.sso.get": _ORG_TRUST_READ,
+    # The dashboard sets no embedding route.
+    "org.set_embedding_endpoint": _credential_instead(
+        "an org admin sets the org's embedding endpoint and its key through the API or an SDK"
+    ),
+    "org.embedding_endpoint": _ORG_TRUST_READ,
     "org.sso.delete": _org_admin_change("removes the org's sign-in connection"),
     "org.issuers.get": _ORG_TRUST_READ,
     "org.issuers.set": _org_admin_change("registers the org's token issuers"),
@@ -715,13 +723,32 @@ _INSTEAD: dict[str, str] = {
         "on the dashboard's Users page, under Operator access",
         "the CLI's `loom call` with this operation",
     ),
+    "org.owner.get": operator_read(
+        "on the dashboard's Users page, under Operator access",
+        "the CLI's `loom call` with this operation",
+    ),
+    "org.owner.set": person_decision(
+        "on the dashboard's Users page, where an org admin changes the owner address under "
+        "Operator access",
+        "the CLI's `loom call` with this operation",
+    ),
     "person.alias_add": _ALIAS_CHANGE,
     "person.alias_remove": _ALIAS_CHANGE,
+    "person.remove": person_decision(
+        "in the dashboard, where an org admin opens Users and presses Remove person on the "
+        "person's row",
+        "the CLI's `loom call` with this operation",
+    ),
     "extraction_policy.set": _EXTRACTION_RULES,
     "extraction_policy.clear": _EXTRACTION_RULES,
     "org.set_model_calls": person_decision(
         "on the dashboard's Guardrails page, where an org admin switches the org's model "
         "calls off or on",
+        "the CLI's `loom call` with this operation",
+    ),
+    "org.set_public_grants": person_decision(
+        "on the dashboard's Guardrails page, where an org admin turns the org's public "
+        "grants on or off",
         "the CLI's `loom call` with this operation",
     ),
     "content.screen_terms.set": person_decision(

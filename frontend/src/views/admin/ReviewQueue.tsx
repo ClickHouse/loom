@@ -30,6 +30,7 @@ import {
   reviewLearning,
   listAutoResolved,
   autoResolvedNow,
+  autoResolvedSince,
   listUnsuperseded,
   auditInstant,
   CLEAN_UP_REASONS,
@@ -56,6 +57,7 @@ import {
 } from "../../api";
 import { curatorStatus, type CuratorDraft } from "../../api/curator";
 import { LABELLED_KIND, settles, type KindCount, type ReviewWork } from "../../api/reviewWork";
+import { type EarlierCheck, recheckEarlierCount, usableEarlierCount } from "../../lib/earlierCheck";
 import {
   countSuggestions,
   SUGGESTION_KIND,
@@ -78,15 +80,8 @@ import { queueReadSignal } from "./queueReadSignal";
 import { MemoryKey, useMemoryLookup } from "./ReviewMemoryKey";
 import { ProposalsPanel } from "./Proposals";
 import { restateNoteOf, restateOf, useRestates } from "./restates";
-import {
-  readReviewCounts,
-  reviewDecided,
-  STEWARDSHIP_ITEM_KEYS,
-  setViewParam,
-  urlParam,
-  useIdentity,
-  useStore,
-} from "../../lib/state";
+import { reviewDecided, STEWARDSHIP_ITEM_KEYS, setViewParam, urlParam, useIdentity, useStore } from "../../lib/state";
+import { readReviewCounts, suggestionCountKey } from "../../lib/reviewCounts";
 import { useUrlParam } from "../../lib/useUrlParam";
 import { Panel } from "../../components/ui/Panel";
 import { LoadingSkeleton, PageHeader, SectionHeading, Summary, TabTrigger, Unavailable } from "../../components/ui";
@@ -95,6 +90,7 @@ import { ListState } from "../../components/ui/ListState";
 import { ListTime } from "../../components/ui/ListTime";
 import { ListToolbar } from "../../components/ui/ListToolbar";
 import { BusyButton } from "../../components/ui/BusyButton";
+import { RetryNamespaceAccess } from "../../components/RetryNamespaceAccess";
 import { Loading } from "../../components/ui/Loading";
 import { JOB_KEY_MISSING, RESOLVER_OFF, useHealthProblems } from "../../components/ProblemsBanner";
 import { ScopeBadge } from "../../components/ScopeBadge";
@@ -129,6 +125,7 @@ import { isMemoryNamespace } from "../../lib/namespace";
 import { PageContainer } from "../../layout/PageContainer";
 import { docsText } from "../../lib/docsText";
 import { learningSource } from "../../lib/learningWords";
+import { CHANGES_ASKED, LOOM_SUGGESTED } from "../../lib/worklistWords";
 
 // The Decisions tab's code loads when the tab first opens, with its rows' quotes and review
 // actions.
@@ -147,7 +144,7 @@ function sharedSuggestionCount(
   id: { org: string; namespace: string },
   entityAdmin: boolean,
 ): Promise<SuggestionCounts> {
-  const key = `review_work:suggestions:${entityAdmin}:${id.org}/${id.namespace}`;
+  const key = suggestionCountKey(`${id.org}/${id.namespace}`, entityAdmin);
   return shared(key, 25_000, () => readAfterDecision(key, (fresh) => countSuggestions(id, fresh, entityAdmin)));
 }
 
@@ -264,6 +261,8 @@ type QueueTab =
 const WRITER_MERGES = "Writers can merge similar memories. This tab shows duplicate lists and repairs to admins.";
 
 const TAB_HELP: Partial<Record<QueueTab, string>> = {
+  meetings_chat:
+    "Check a decision against its source before confirming it. Use Edit and confirm… to correct the details or change the owner.",
   auto: "Check why Loom retired a memory and whether to undo the decision. Links open the current version of each available memory.",
   conflicts:
     "Open a key to read the full memory. Choose which one to keep, or allow both if they apply in different situations.",
@@ -370,7 +369,7 @@ function ReviewGuide({ view }: { view: QueueTab }) {
   );
 }
 
-/** The worklist kinds with no tab of their own, which the Other tab lists. */
+/** The kinds the Review queue counts that have no tab of their own, which the Other tab lists. */
 export const OTHER_KINDS = [
   "user_contradicted",
   "misleading_memory",
@@ -410,8 +409,15 @@ function withEntitySuggestions(work: Work, admin: boolean, n: number | null | un
 }
 
 /** The worklist kinds the Decisions tab counts, each once: a decision that waits for a
- *  person, and a person who left with open decisions they own. */
-const DECISION_KINDS = ["discussion_decision", "decision_owner_inactive"];
+ *  person, a person who left with open decisions they own, a collection whose orphaned
+ *  decisions no one can read, one entry for the collection, and its private decisions
+ *  whose owner can no longer read them. */
+const DECISION_KINDS = [
+  "discussion_decision",
+  "decision_owner_inactive",
+  "decision_orphaned",
+  "decision_owner_unadmitted",
+];
 /** The To decide tabs in order, each with the worklist kinds it lists. `own`: the op with
  *  which a caller below the settling role may still decide some of them (a writer its own
  *  session memories, an opener its correction, a participant the decisions of an item they
@@ -615,7 +621,8 @@ function countNotice(
       const missing = d.kinds.filter((k) => tabWork(work, [k]) === "unknown");
       if (!missing.length) return [];
       if (d.tab === "suggestions" && missing.length === 1) {
-        const list = missing[0] === SUGGESTION_KIND ? "links and kinds" : "change requests";
+        // The list whose count is missing, by its heading on the tab.
+        const list = missing[0] === SUGGESTION_KIND ? LOOM_SUGGESTED : CHANGES_ASKED;
         return [`${QUEUE_TABS.suggestions} (${list})`];
       }
       return [QUEUE_TABS[d.tab]];
@@ -627,6 +634,57 @@ function countNotice(
   });
   if (!unknown.length) return null;
   return `Counts unavailable for ${unknown.join(", ")}. Open ${unknown.length === 1 ? "the list" : "each list"} to check for work.`;
+}
+
+/** Announce a manual check once, in the queue that showed it pending. A reviewer can leave
+ * and come back before the answer, so the original button may no longer exist. */
+function useEarlierCountNotice(check: EarlierCheck | undefined, count: KindCount | undefined) {
+  const watching = useRef<number | undefined>(undefined);
+  useLayoutEffect(() => {
+    const pending = watching.current;
+    // An older refusal can hide the button while the newer check is still pending.
+    if (check?.pending && pending === check.order && !count) return;
+    watching.current = check?.phase === "checking" ? check.order : undefined;
+    if (check?.phase !== "answered" || pending !== check.order || !usableEarlierCount(count)) return;
+    const { n, capped } = count;
+    toast(
+      n
+        ? `Review memories about ${capped ? "at least " : ""}${fmtInt(n)} earlier ${n === 1 ? "decision" : "decisions"}.`
+        : "No memories need review for earlier decisions.",
+      "ok",
+    );
+  }, [check, count]);
+}
+
+/** The search for memories about earlier decisions can run out of time before its first
+ * match. Recount just that kind on request, leaving the other counts and every list alone. */
+function RecheckEarlierDecisions({ phase }: { phase?: EarlierCheck["phase"] }) {
+  const { org, namespace } = useIdentity();
+  const button = useRef<HTMLButtonElement | null>(null);
+  // Either this click or a background poll can remove the focused control.
+  const attach = useCallback((node: HTMLButtonElement | null) => {
+    if (!node && button.current === document.activeElement) focusViewHeading();
+    button.current = node;
+  }, []);
+  const retry = () => recheckEarlierCount({ org, namespace });
+  return (
+    <div className="mb-3 flex flex-wrap items-center gap-2">
+      <span role="status" className="text-sm text-text-muted">
+        {phase === "incomplete"
+          ? "The count for earlier decisions is still incomplete."
+          : "Loom could not finish checking for memories about earlier decisions."}
+      </span>
+      <BusyButton
+        ref={attach}
+        htmlType="button"
+        type="secondary"
+        busy={phase === "checking"}
+        onClick={() => void retry()}
+      >
+        Recheck count
+      </BusyButton>
+    </div>
+  );
 }
 
 function viewLabel(label: string, count: ReturnType<typeof tabWork>) {
@@ -645,6 +703,8 @@ export function whoDecides(
   if (work === null || work === "failed" || role === null) return null;
   const roles = kinds.flatMap((k) => (work.counts[k]?.settleRole ? [work.counts[k].settleRole] : []));
   if (roles.length === 0 || roles.some((r) => settles(role, r))) return null;
+  if (own && kinds.includes("discussion_decision"))
+    return "You can review a private decision if you took part in the original discussion and can still read the source.";
   if (own && kinds.includes("skill_draft"))
     return "You can approve another writer’s draft and publish your own draft after an admin approves it.";
   return `${roles.includes("writer") ? "A writer" : "An admin"} of ${namespace} decides ${own ? "the rest" : "these"}.`;
@@ -697,19 +757,28 @@ export function ReviewQueue() {
   // Count with each sidebar refresh and after each decision. Only an admin can see entities.
   const entityReason = callReason("entity.suggestions", queueRole, whoami, identity.namespace);
   const entityAdmin = entityReason === null;
-  const [suggested, setSuggested] = useState<(SuggestionCounts & { scope: string; entityAdmin: boolean }) | null>(null);
+  const poll = useStore((s) => s.reviewPolls[scopeKey]);
+  const fullRead = poll?.order;
+  const refusal = poll?.refusal ?? 0;
+  const canCount = held !== "failed";
+  const [suggested, setSuggested] = useState<
+    (SuggestionCounts & { scope: string; entityAdmin: boolean; refusal: number }) | null
+  >(null);
   useAbortableEffect(
     (_signal, live) => {
-      if (!wholeNamespace || !memory) return;
+      if (!wholeNamespace || !memory || !canCount) return;
       const scope = `${identity.org}/${identity.namespace}`;
       sharedSuggestionCount(identity, entityAdmin).then(
-        (counts) => live() && setSuggested({ scope, entityAdmin, ...counts }),
-        () => live() && setSuggested({ scope, entityAdmin, links: null, entities: null }),
+        (counts) => live() && setSuggested({ scope, entityAdmin, refusal, ...counts }),
+        () => live() && setSuggested({ scope, entityAdmin, refusal, links: null, entities: null }),
       );
     },
-    [identity.org, identity.namespace, decisions, wholeNamespace, held, entityAdmin, memory],
+    [identity.org, identity.namespace, decisions, wholeNamespace, fullRead, refusal, entityAdmin, memory, canCount],
   );
-  const here = suggested?.scope === scopeKey && suggested.entityAdmin === entityAdmin ? suggested : null;
+  const here =
+    suggested?.scope === scopeKey && suggested.entityAdmin === entityAdmin && suggested.refusal === refusal
+      ? suggested
+      : null;
   const suggestedHere = here?.links;
   const entityHere = here?.entities;
   const work: Work = useMemo(
@@ -955,8 +1024,7 @@ export function ReviewQueue() {
       ?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   }, [tab, group]);
 
-  // Decisions picked under Browse, where nothing waits in it, opens on the decisions marked
-  // wrong; opened any other way, on those that wait.
+  // Browse suggests Marked wrong. The tab checks for waiting decisions first.
   const [markedFirst, setMarkedFirst] = useState(false);
   const pick = (t: QueueTab | null) => {
     setChoose(false);
@@ -1084,6 +1152,16 @@ export function ReviewQueue() {
           canReadCorrections ? corrections : null,
         )
       : null;
+  const earlier =
+    memory && wholeNamespace && held && held !== "failed" && !held.hidden.includes("names_replaced")
+      ? held.counts.names_replaced
+      : undefined;
+  const check =
+    counted && group === "decide" && memory && wholeNamespace && held && poll?.check?.decisions === decisions
+      ? poll.check
+      : undefined;
+  const recheck = !!notice && !!earlier?.capped && !earlier.n;
+  useEarlierCountNotice(check, earlier);
 
   return (
     <PageContainer>
@@ -1116,11 +1194,13 @@ export function ReviewQueue() {
           </p>
         </div>
       )}
+      <RetryNamespaceAccess key={`access/${scopeKey}`} read={queueRole} namespace={identity.namespace} />
       {notice && (
         <p className="mt-0 mb-3 text-sm text-text-muted" role="note">
           {notice}
         </p>
       )}
+      {recheck && <RecheckEarlierDecisions key={scopeKey} phase={check?.phase} />}
       {tab === null ? (
         choose || work === null || first !== null ? (
           <TableSkeleton label="Loading the review queue" />
@@ -1566,13 +1646,14 @@ function follow(before: QueuedConflict[], after: QueuedConflict[], i: number): n
   return Math.max(after.length - 1, 0);
 }
 
-// Bound a click even on a replica that ignores the filter or repeats a cursor. Read both
-// directions before offering a pair: a tied judgement can be on the next page or batch.
+// Bound a click at ten pages a batch, even on a replica that ignores the filter: each cursor
+// is sealed afresh, so a repeated position does not show. Read both directions before
+// offering a pair: a tied judgement can be on the next page or batch.
 async function resolverHistory(scope: { org: string; namespace: string }, ids: string[], signal: AbortSignal) {
   const events: AuditEntry[] = [];
   const stop = queueReadSignal(signal);
   for (let start = 0; start < ids.length; start += 500) {
-    const seen = new Set<string>();
+    let followed = 0;
     let cursor: string | undefined;
     do {
       const page = await listAuditLog(scope, {
@@ -1586,8 +1667,8 @@ async function resolverHistory(scope: { org: string; namespace: string }, ids: s
       if (signal.aborted) return null;
       events.push(...page.rows);
       cursor = page.next_cursor ?? undefined;
-      if (cursor && (seen.has(cursor) || seen.size >= 9)) return null;
-      if (cursor) seen.add(cursor);
+      if (cursor && followed === 9) return null;
+      followed += 1;
     } while (cursor);
   }
   return events.sort((a, b) => auditInstant(b.ts) - auditInstant(a.ts));
@@ -1667,6 +1748,9 @@ const REVIEW_REASON = {
   unknown: "Loom cannot verify both versions from the recorded comparison. Read both memories before deciding.",
   changed: "At least one memory has changed since the comparison. Check the current versions below.",
   contradiction: "The resolver found a contradiction. It could not tell which memory to keep.",
+  uncertain: "The resolver's confidence was too low to act. Check both sources and dates before deciding.",
+  sessions:
+    "These claims came from separate anonymous sessions. Check whether they describe the same task before choosing which to keep.",
   different:
     "The comparison did not establish that one claim updates the same fact. Check the subject, scope and date.",
   individual: "The resolver flagged this update for individual review. Check which version still applies.",
@@ -1687,6 +1771,9 @@ function valueReviewReason(pair: Record<string, unknown>): ManualReason | null {
   if (pair.reason === "inverted_bounds") return "inverted";
   if (pair.reason === "different_targets") return "targets";
   if (pair.action !== "nothing") return null;
+  if (pair.reason === "low_confidence") return "uncertain";
+  if (pair.reason === "different_sessions") return "sessions";
+  if (pair.reason === "different_fact") return "different";
   if (pair.reason === "same_current_value") return "same";
   if (pair.reason === "different_measures") return "measures";
   if (pair.reason === "different_locations") return "locations";
@@ -3456,9 +3543,9 @@ function BacklogSources({ backlog }: { backlog: ConflictBacklog }) {
           ))}
         </div>
         <p className="m-0 mt-2 text-xs text-text-muted">
-          These totals count memories. One memory can belong to several pairs. The resolver can skip pinned memories,
-          reach its retry limit or leave no saved comparison when confidence is low. Bulk updates need a saved
-          comparison of both current values.
+          These totals count memories. One memory can belong to several pairs. The resolver can skip pinned memories or
+          reach its retry limit. Open a pair to see any saved explanation. Bulk updates need a verified comparison of
+          both current values.
         </p>
       </details>
     </div>
@@ -4056,6 +4143,9 @@ function AutoResolvedPanel({ active, wholeNamespace }: { active: boolean; wholeN
     : NEEDS_NAMESPACE;
   const [rows, setRows] = useState<AutoResolvedRow[] | null>(null);
   const [cursor, setCursor] = useState<string | null>(null);
+  // The window start the first page was read with: the cursor is bound to it, so older pages
+  // send the same.
+  const asked = useRef("");
   // The tab showed because a row exists, so a failed read must not look like an empty list.
   const [loadError, setLoadError] = useState<unknown>(null);
   const [reload, setReload] = useState(0);
@@ -4086,10 +4176,12 @@ function AutoResolvedPanel({ active, wholeNamespace }: { active: boolean; wholeN
   useAbortableEffect(
     (signal, live) => {
       setLoadError(null);
-      listAutoResolved({ org: identity.org, namespace: identity.namespace }, { signal: queueReadSignal(signal) })
+      const since = autoResolvedSince();
+      listAutoResolved({ org: identity.org, namespace: identity.namespace }, { since, signal: queueReadSignal(signal) })
         .then((r) => {
           if (!live()) return;
           setRows(r.rows || []);
+          asked.current = since;
           setCursor(r.next_cursor);
         })
         .catch((e) => {
@@ -4211,7 +4303,10 @@ function AutoResolvedPanel({ active, wholeNamespace }: { active: boolean; wholeN
     focusAdded.current = rows?.length ?? 0;
     setLoadingMore(true);
     try {
-      const page = await listAutoResolved({ org: identity.org, namespace: identity.namespace }, { cursor });
+      const page = await listAutoResolved(
+        { org: identity.org, namespace: identity.namespace },
+        { cursor, since: asked.current },
+      );
       if (!mounted.current) return;
       setRows((rs) => [...(rs ?? []), ...page.rows]);
       setCursor(page.next_cursor);

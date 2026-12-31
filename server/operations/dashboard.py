@@ -226,12 +226,22 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         ),
         CLIENT_CALL,
     ),
+    dict.fromkeys(
+        ("audit.mirror_purges",),
+        "an operator reads a namespace's mirror purges from the API or an SDK, to purge the "
+        "deployment's backups of the documents they name",
+    ),
     # ---- an org's default retention
     dict.fromkeys(
         ("org.retention", "org.set_retention"),
         "an org admin sets the org's default retention from the API or an SDK; the "
         "Namespaces page shows each namespace's own retention, and the value the org "
         "default gives is in namespace.get's effective retention",
+    ),
+    dict.fromkeys(
+        ("org.embedding_endpoint", "org.set_embedding_endpoint"),
+        "an org admin points the org's embedding calls at its own endpoint once, from the "
+        "API or an SDK, with the URL and key of the server it runs",
     ),
     dict.fromkeys(
         ("org.scim.issue", "org.scim.revoke"),

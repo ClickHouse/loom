@@ -27,6 +27,8 @@ import { NAMESPACE_FIELD_LABELS } from "../lib/namespaceFields";
 import { oneOf } from "../lib/oneOf";
 import { notAPerson } from "../lib/reviewPolicy";
 import { useStore } from "../lib/state";
+import { CuratorMaintenance } from "./CuratorMaintenance";
+import { TeamPromotionEditor } from "./TeamPromotionEditor";
 import { NotServed } from "./namespaceSettings/NotServed";
 import { fieldServed } from "./namespaceSettings/tabs";
 
@@ -418,6 +420,8 @@ export const NamespacePolicyControls = forwardRef<PolicyControlsHandle, Props>(f
   ref,
 ) {
   const policy = namespace.proposal_policy ?? DEFAULT_POLICY;
+  // Editing thresholds must never restart a schedule paused in another tab.
+  const { maintenance: storedMaintenance, ...proposals } = policy;
   // A field the server did not return is read-only and says why.
   const lockedFor = (field: keyof NamespaceInfo) => locked || !fieldServed(namespace, field);
   const policyLocked = lockedFor("proposal_policy");
@@ -447,7 +451,7 @@ export const NamespacePolicyControls = forwardRef<PolicyControlsHandle, Props>(f
     const value = Number(text);
     const inRange = Number.isInteger(value) && value >= LOWEST[count] && value <= HIGHEST;
     if (text.trim() !== "" && inRange && value !== policy[count]) {
-      if ((await save({ proposal_policy: { ...policy, [count]: value } })).length) return;
+      if ((await save({ proposal_policy: { ...proposals, [count]: value } })).length) return;
     }
     setDrafts((current) => ({ ...current, [count]: null }));
   };
@@ -504,7 +508,7 @@ export const NamespacePolicyControls = forwardRef<PolicyControlsHandle, Props>(f
           disabled={policyLocked}
           onSelect={(v) => {
             const mode = oneOf(["manual", "auto"] as const, v);
-            if (mode && mode !== policy.mode) void save({ proposal_policy: { ...policy, mode } });
+            if (mode && mode !== policy.mode) void save({ proposal_policy: { ...proposals, mode } });
           }}
           options={[
             { value: "manual", label: "By a person only" },
@@ -526,10 +530,41 @@ export const NamespacePolicyControls = forwardRef<PolicyControlsHandle, Props>(f
               : "A proposal is marked ready to reject after this many failed graded runs. 0 never marks one."}
           </p>
         </div>
-        <p className="m-0 text-xs leading-relaxed text-text-muted">
-          Loom never accepts a proposal. An admin of this namespace accepts it: one who did not propose it while
-          independent review is on.
-        </p>
+        {namespace.kind === "memory" && !namespace.own && policy.promotion !== undefined ? (
+          <TeamPromotionEditor
+            key={JSON.stringify([org, namespace.namespace, policy.promotion])}
+            ns={namespace}
+            policy={policy}
+            locked={!admin || policyLocked}
+            save={async (promotion) => {
+              await save({ proposal_policy: { ...proposals, promotion } });
+            }}
+          />
+        ) : (
+          <p className="text-xs text-text-muted">
+            An admin reviews proposals here. Independent review requires a different person from the proposer.
+          </p>
+        )}
+        {namespace.kind === "memory" && !namespace.own && admin && (
+          <CuratorMaintenance
+            key={JSON.stringify([org, namespace.namespace, storedMaintenance])}
+            org={org}
+            namespace={namespace.namespace}
+            schedule={{
+              rule: storedMaintenance,
+              locked: policyLocked,
+              hold:
+                namespace.classification === "restricted"
+                  ? "Restricted namespaces require manual maintenance."
+                  : !namespace.active || !namespace.curator_mode || namespace.curator_mode === "off"
+                    ? "Enable Curator in this team to run maintenance."
+                    : null,
+              save: async (maintenance) => {
+                await save({ proposal_policy: { ...proposals, maintenance } });
+              },
+            }}
+          />
+        )}
         <NotServed info={namespace} field="proposal_policy" />
         <div>
           <ReviewPolicyControl

@@ -114,6 +114,10 @@ NoteReason = Literal["connect_to_read", "source_withheld"]
 
 # not a setting: the summary view's size; test_the_summary_view_fits_its_bound names its case
 SUMMARY_VIEW_MAX_CHARS = 1_000
+# not a setting: the widest whole time a reply names, in ms, past any request's deadline.
+# A read's time differs from run to run, so what must be the same for the read sent again
+# (the cuts a block takes, the least budget a refusal names) counts a time at this width.
+WIDEST_MS: Final = 999_999
 # not a setting: the summary sentence is fixed wording, the same on every deployment
 SUMMARY_NAMES_MAX = 5
 
@@ -187,6 +191,8 @@ REASON_WORDS: Final = {
     "input_empty": "a part it reads from found nothing",
     # A page whose head check refused more candidates than its refills replaced.
     "page_short": "page filled only in part",
+    # Documents whose text has no vector yet, or is outside its org's embedding cap.
+    "unembedded": "some text searched by its words alone",
     "policy": "an access rule denies it",
 }
 # The leg reasons: a new one is a new entry of `REASON_WORDS`, so every reason has words.
@@ -738,7 +744,7 @@ def finish_coverage(
 ) -> Coverage:
     """A copy of `cov` with `complete` and `summary` set from its parts, zero counts
     dropped and, under the summary view, cut until it fits `SUMMARY_VIEW_MAX_CHARS` or no
-    cut is left.
+    cut is left, measured with each leg's time at its widest (`_size`).
 
     The answer is complete exactly when every selected leg was searched, every source
     is current, no source is left to connect (`connect_to_read`) or withheld by an
@@ -884,7 +890,14 @@ def _summary_view(cov: Coverage, vector_method: str | None) -> None:
 
 
 def _size(cov: Coverage) -> int:
-    return len(json.dumps(cov.model_dump(mode="json")))
+    """The length of `cov` as the summary view's bound reads it: its JSON with each leg's
+    time at its widest (`WIDEST_MS`), so how fast a leg ran never decides which cuts its
+    block takes."""
+    dumped = cov.model_dump(mode="json")
+    for leg in dumped["legs"]:
+        if (ms := leg.get("ms")) is not None:  # a leg's dump leaves out what it does not hold
+            leg["ms"] = max(ms, WIDEST_MS)
+    return len(json.dumps(dumped))
 
 
 def _keep_namespaces(n: int) -> Callable[[Coverage], None]:

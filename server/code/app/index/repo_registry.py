@@ -42,6 +42,7 @@ from server.code.domain.index.repos import (
 )
 from server.code.domain.index.repos import reset_for_tests as reset_snapshot_for_tests
 from server.core import governance_journal, pg, readiness
+from server.core.ch import uncounted_in_request
 from server.core.diagnostics import public_diagnostics
 from server.core.listed_names import quoted_name
 from server.core.logging_config import log_value
@@ -166,7 +167,7 @@ def _strings(raw: Any) -> tuple[str, ...]:
 
 def _indexing(r: dict[str, Any]) -> dict[str, Any]:
     """The fields of a row that decide how its namespace is indexed beyond its prefixes,
-    `exclude` and the compiler tier (migrations 235, 236 and 521): what it embeds, its further
+    `exclude` and the compiler tier (migrations 235, 236 and 539): what it embeds, its further
     tiers and what it takes in, as `RepoConfig` keywords. A column that reads NULL, or is
     absent from a row an earlier build wrote, leaves the field at the default a row has
     always had."""
@@ -346,18 +347,22 @@ async def read_registry(ch: Any | None = None, *, whole: bool = False) -> bool:
     """Read loom.code_repos into the snapshot now; under the Postgres authority every org's
     rows with `whole`, not only those changed since the last read (a token that did not
     open then may open now). False when that read failed and the last snapshot was kept,
-    noted; True with self-service off."""
+    noted; True with self-service off. The read is of every org's rows, so it is the
+    request's private work (`ch.uncounted_in_request`)."""
     global _LOADED_AT
     if not settings.code_self_service_enabled:
         return True
     try:
         if pg.enabled():
-            await _read_changes(whole=whole)
+            with uncounted_in_request():
+                await _read_changes(whole=whole)
         else:
             from server.code.store.index import CodeRepo
 
             async with _one_read():
-                set_registry_repos(*_snapshot(await CodeRepo(ch).registry_rows()))
+                with uncounted_in_request():
+                    rows = await CodeRepo(ch).registry_rows()
+                set_registry_repos(*_snapshot(rows))
         _LOADED_AT = time.monotonic()
         return True
     except Exception as e:  # noqa: BLE001 — keep the last snapshot, which answers stale
@@ -544,6 +549,10 @@ async def insert_entry(
             "version": time.time_ns(),
         }
     )
+    # An org's embedding route stops carrying the new repository in this process at once.
+    from server.llm import embedding_route
+
+    embedding_route.drop_scope(org)
 
 
 async def retire_operator_entry(cfg: RepoConfig, *, retired_by: str, ch: Any | None = None) -> None:
@@ -610,6 +619,17 @@ async def registered_namespaces(org: str, *, self_service_off_too: bool = False)
 
     with sequential_reads(), decision_reads():
         return await CodeRepo().registered_repository_namespaces(org)
+
+
+async def registered_namespaces_of(orgs: Sequence[str]) -> dict[str, frozenset[str]]:
+    """The registered namespaces of each of `orgs`, self-service on or off, in one read
+    that forces no consistency: for a copy whose refresh interval bounds its staleness. A
+    decision statement: the answer decides where an org's text is embedded."""
+    from server.code.store.index import CodeRepo
+    from server.core.ch import decision_reads
+
+    with decision_reads():
+        return await CodeRepo().registered_repository_namespaces_of(orgs)
 
 
 async def live_row(cfg: Any, ch: Any | None = None) -> dict[str, Any] | None:

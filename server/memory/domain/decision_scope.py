@@ -19,6 +19,11 @@ from server.memory.domain.record_identity import canonical_record_key
 # only once every live process runs it, since an older one reads no decision in a mirror
 # through its item's list (schemas/migrations/519_decision_scope_gate.sql).
 DECISION_SCOPE_MIGRATION: Final = 519
+# The gate of a narrowing's key forms (`under_origin` for a part's copy, the same key for a
+# decision moved whole): written only once every live process runs it, since an older one
+# copies a part after the decision's whole key (`after_key`) and moves a decision under its
+# own key (schemas/migrations/534_decision_narrowing_keys_gate.sql).
+DECISION_NARROWING_KEYS_MIGRATION: Final = 534
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,14 +75,35 @@ def decision_key(category: str, scenario: str) -> str:
 
 def item_key(category: str, scenario: str, list_origin: str) -> str:
     """A per-item decision's key: the namespace key with the first 16 hex of the list
-    origin's digest. Derived once, at the decision's first write, and kept for its life."""
-    return f"{decision_key(category, scenario)}~{_digest(list_origin, ITEM_KEY_HEX)}"
+    origin's digest (`under_origin`). Derived once, at the decision's first write, and
+    kept for its life."""
+    return under_origin(decision_key(category, scenario), list_origin)
+
+
+def under_origin(key: str, list_origin: str) -> str:
+    """The namespace key `key` starts with, with the first 16 hex of `list_origin`'s
+    digest: a per-item decision's key from a namespace key, as a narrowing derives the
+    key of a part it takes off a collection's decision from that decision's key, which
+    may already carry a list origin's digest (a per-item decision a widening moved into
+    the collection) or a scope's (`disambiguated`): the key the item's mining derives, and
+    one `is_item_key` reads."""
+    return f"{key.partition('~')[0]}~{_digest(list_origin, ITEM_KEY_HEX)}"
+
+
+def after_key(key: str, list_origin: str) -> str:
+    """`key` whole with the first 16 hex of `list_origin`'s digest after it: where a
+    narrowing copies a part of the decision at `key` until every live process derives that
+    key from the base key (`under_origin`, `DECISION_NARROWING_KEYS_MIGRATION`). The two are
+    one key for a key with no suffix."""
+    return f"{key}~{_digest(list_origin, ITEM_KEY_HEX)}"
 
 
 def disambiguated(key: str, scope: Scope) -> str:
     """`key` with `scope` as a further identity field: '~s' and 8 hex of the scope's
     digest, for a new decision whose key a decision of the collection's other store
-    holds, so (collection, key) still names one decision."""
+    holds, so (collection, key) still names one decision, and for the part a narrowing
+    splits off a collection's decision whose key the decision the mirror mined from the
+    part's item holds."""
     named = f"{scope.namespace}\n{scope.list_origin}"
     return f"{key}~s{_digest(named, SCOPE_KEY_HEX)}"
 

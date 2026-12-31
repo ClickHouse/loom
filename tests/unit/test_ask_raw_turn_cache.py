@@ -20,7 +20,9 @@ from typing import Any
 
 import pytest
 
+import server.llm.client as llm_client
 import server.memory.app.search as hsearch
+import server.observability.budget as budget
 from server.memory.app import (
     after_write,
     ask_literal_evidence,
@@ -34,6 +36,7 @@ from server.memory.app.search import payload
 from server.memory.app.search.named_memories import memory_name
 from server.settings import settings
 from tests.unit.model_cache_fake import settle
+from tests.unit.test_memory_ask import _easy_output, _FakeLLM
 from tests.unit.test_memory_ask_precedents import _ask
 from tests.unit.test_memory_ask_precedents import prec_env as prec_env  # the fixture
 from tests.unit.test_rolling_ask_cache import _Cache
@@ -46,6 +49,8 @@ VERDICT = '{"label": "entailed", "p_entail": 0.9, "p_contradict": 0.0}'
 NO_CONFLICT = '{"conflict": false}'
 # The turn of a batch still waiting for extraction that `_a_waiting_batch` serves.
 WAITING_TURN = PendingTurn("q1", "s1", 0, "user", TURN, 2.0)
+# The writer and session of every memory row these asks read, as a search leg reads them.
+ROW_IDENTITY = ("a", "u", "-")
 
 
 @pytest.fixture
@@ -132,7 +137,8 @@ def _a_source_passage(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     async def served(search_input: Any) -> Any:
         out = await search(search_input)
-        out.results[0]._row_identity = ("a", "u", "-")
+        out.results[0]._row_identity = ROW_IDENTITY
+        out.results[0]._row_namespace = "ns"
         await payload._expand_source_bodies(out.results, search_input)
         return out
 
@@ -174,16 +180,23 @@ def _held(path: str) -> str:
     return NOTES if path == "run_notes" else TURN
 
 
-def _pinned(cache: _Cache, monkeypatch: pytest.MonkeyPatch, *keys: str) -> list[list[str]]:
-    """The trust read of `loom.memory` finds `keys` pinned. Returns the keys each read
-    asked for."""
+def _pinned(
+    env: Any, cache: _Cache, monkeypatch: pytest.MonkeyPatch, *keys: str
+) -> list[list[str]]:
+    """The trust read of `loom.memory` finds the rows of `keys` pinned, and each memory hit
+    the search serves names its row. Returns the keys each read asked for."""
     asked: list[list[str]] = []
+    agent, user_id, session_id = ROW_IDENTITY
+    row = {"namespace": "ns", "agent": agent, "user_id": user_id, "session_id": session_id}
+    for hit in env.hits:
+        hit._row_identity = ROW_IDENTITY
+        hit._row_namespace = "ns"
 
     async def trust_read(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         assert "FROM loom.memory FINAL" in sql and "pinned = 1 OR" in sql
         asked.append(list(params["keys"]))
         return [
-            {"memory_key": k, "pinned": 1, "verified_by": "", "attested": 0}
+            {**row, "memory_key": k, "pinned": 1, "verified_by": "", "attested": 0}
             for k in params["keys"]
             if k in keys
         ]
@@ -279,14 +292,94 @@ async def test_the_deep_selector_is_uncached_when_a_candidate_is_a_turn_or_a_pas
 
 
 @pytest.mark.asyncio
+async def test_the_deep_selector_is_uncached_when_a_turn_is_ranked_past_the_window(
+    prec_env: Any, cache: _Cache, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The selector lists the ranked rows, the window's and the ones past it. A turn of a
+    waiting batch ranked third, past a window of two, reaches the selector's prompt and
+    not the synthesis's. Fails when the selection over it is cached, or when the
+    synthesis, whose window holds memory rows alone, is not."""
+    prec_env.hits = [*prec_env.hits, *pending_hits([WAITING_TURN], namespace="ns")]
+    monkeypatch.setattr(settings, "memory_ask_context_memories", 2)
+    monkeypatch.setattr(settings, "memory_ask_recency_weight", 0.0)
+    monkeypatch.setattr(deep_evidence, "fetch_raw_evidence", _no_source_turns)
+    _replies(prec_env, '{"picks": [0]}', ANSWER)
+    out = await _ask(depth="raw", deep_select="llm", precedents=False)
+    await settle()
+    selection, synthesis = (user for _system, user in prec_env.llm.calls)
+    assert selection.startswith("Question: ") and TURN in selection
+    assert out.deep_selector == "llm" and TURN not in synthesis
+    assert cache.reads == 1
+    [row] = cache.rows.values()
+    assert row["text"] == ANSWER
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["recent_turns", "run_notes", "memory_rows"])
+async def test_every_synthesis_of_an_escalated_ask_follows_its_own_prompt(
+    prec_env: Any, cache: _Cache, monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    """The cheap tier's answer cites nothing, so the strong client writes the one served,
+    from a prompt that holds the same recent turns or run notes. Fails when either
+    synthesis of an ask that sends recent turns, or whose run has notes, is read from the
+    cache or stored in it, or when the two of an ask over memory rows alone are not."""
+    cheap = _FakeLLM("I think blue, but I am not sure.")
+    cheap.model = "cheap-model"
+
+    async def low_spend(*_a: Any, **_k: Any) -> float:
+        return 0.1
+
+    async def easy(_input: Any) -> Any:
+        return _easy_output(list(prec_env.hits))
+
+    monkeypatch.setattr(hsearch, "handle_memory_search", easy)
+    monkeypatch.setattr(llm_client, "get_llm_client_for_model", lambda _model: cheap)
+    monkeypatch.setattr(budget, "namespace_budget_ratio", low_spend)
+    monkeypatch.setattr(settings, "memory_ask_synth_model_cheap", "cheap-model")
+    held = path in _PATHS
+    asked = _PATHS[path](monkeypatch) if held else {}
+    out = await _ask(precedents=False, **asked)
+    await settle()
+    assert (out.answer, out.escalated, out.synth_model) == (ANSWER, True, "fake-llm")
+    [(_cheap_system, first)] = cheap.calls
+    [(_strong_system, second)] = prec_env.llm.calls
+    assert (_held(path) in first) is held and (_held(path) in second) is held
+    assert (cache.reads, len(cache.rows)) == ((0, 0) if held else (2, 2))
+
+
+@pytest.mark.asyncio
+async def test_recent_messages_that_render_to_no_block_leave_the_ask_cached_and_stored(
+    prec_env: Any, cache: _Cache
+) -> None:
+    """A recent turn of blank characters renders to no block, so the prompt holds memory
+    rows alone. Fails when such an ask is kept out of the cache, or when it loses its
+    precedent key: it then stores no answer and the same ask is synthesized again."""
+    blank = [{"role": "user", "content": "  "}]
+    first = await _ask(recent_messages=blank)
+    await settle()
+    [(_system, user)] = prec_env.llm.calls
+    assert first.source == "synthesized" and "RECENT TURNS" not in user
+    assert cache.reads == 1
+    [row] = cache.rows.values()
+    assert (row["text"], row["window_keys"]) == (ANSWER, ["m1", "m2"])
+    assert len(prec_env.inserts) == 1
+    again = await _ask(recent_messages=blank)
+    assert again.source == "precedent" and len(prec_env.llm.calls) == 1
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["inline", "deferred"])
-@pytest.mark.parametrize("path", ["order_window", "recent_turns", "run_notes", "memory_rows"])
+@pytest.mark.parametrize(
+    "path",
+    ["order_window", "recent_turns", "run_notes", "waiting_batch", "source_passage", "memory_rows"],
+)
 async def test_the_judge_of_an_answer_written_from_text_no_memory_key_names_is_uncached(
     prec_env: Any, cache: _Cache, monkeypatch: pytest.MonkeyPatch, mode: str, path: str
 ) -> None:
     """The judge's prompt holds the answer and the rows it cites, so it repeats what the
     synthesis read. Fails when the verdict on an answer written from an ordering
-    question's turns, from the request's recent turns or from the run's notes is cached,
+    question's turns, from the request's recent turns, from the run's notes, from a turn
+    that joined the window as a hit or from a fact shown as its source passage is cached,
     by a judge that runs before the response or after it, or when a verdict on an answer
     written from memory rows alone is not."""
     monkeypatch.setattr(settings, "memory_ask_consistency_check", True)
@@ -374,7 +467,7 @@ async def test_the_premise_check_reads_no_source_passage_and_is_cached(
     its own text, in a call that is cached. Fails when the check prints the passage under
     its trusted heading, or when its call is kept out of the cache."""
     monkeypatch.setattr(settings, "memory_ask_premise_check", True)
-    trust_reads = _pinned(cache, monkeypatch, *pinned)
+    trust_reads = _pinned(prec_env, cache, monkeypatch, *pinned)
     _replies(prec_env, *[NO_CONFLICT] * checked, ANSWER)
     out = await _ask(precedents=False, **_a_source_passage(monkeypatch))
     await settle()
@@ -407,7 +500,7 @@ async def test_the_premise_check_reads_no_turn_hit_and_is_cached(
     reads the turn hit's key, which prints the turn under its trusted heading."""
     monkeypatch.setattr(settings, "memory_ask_premise_check", True)
     turn_key = pending_hits([WAITING_TURN], namespace="ns")[0].memory_key
-    trust_reads = _pinned(cache, monkeypatch, turn_key, *pinned_rows)
+    trust_reads = _pinned(prec_env, cache, monkeypatch, turn_key, *pinned_rows)
     _replies(prec_env, *[NO_CONFLICT] * checked, ANSWER)
     out = await _ask(precedents=False, **_a_waiting_batch(monkeypatch))
     await settle()

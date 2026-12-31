@@ -4,6 +4,7 @@ refreshes when the version moves or the TTL runs out. CH-free."""
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime
 
 import pytest
@@ -126,6 +127,7 @@ async def test_refusals_are_coalesced_into_one_write_per_pattern_per_interval(en
     for _ in range(100):  # a client retrying a refused write
         clock["t"] += 0.1
         await bl.note_hit("00000000-0000-0000-0000-000000000001")
+    await asyncio.gather(*bl._hit_writes)  # the writes run after the refusals answered
     # 10 s of refusals, a 30 s interval: the first one writes, the rest wait
     assert [{k: p[k] for k in ("pid", "n")} for p in executed] == [
         {"pid": "00000000-0000-0000-0000-000000000001", "n": 1}
@@ -133,6 +135,7 @@ async def test_refusals_are_coalesced_into_one_write_per_pattern_per_interval(en
     assert isinstance(executed[0]["at"], datetime)  # bound: a replicated table refuses now()
     clock["t"] += 30.0
     await bl.note_hit("00000000-0000-0000-0000-000000000001")
+    await asyncio.gather(*bl._hit_writes)
     assert executed[-1]["n"] == 100  # every refusal counted, in one mutation
     await bl.note_hit("00000000-0000-0000-0000-000000000001")
     assert await bl.flush_hits() == 1 and executed[-1]["n"] == 1
@@ -144,8 +147,6 @@ async def test_a_refresh_that_read_earlier_never_replaces_one_that_read_later(
 ) -> None:
     """Two refreshes overlap: the one that started first and finishes last leaves the
     later one's cache in place."""
-    import asyncio
-
     reads = iter([(1, 1), (2, 2)])
     slow = asyncio.Event()
 
@@ -176,8 +177,6 @@ async def test_a_refresh_that_started_before_an_invalidation_leaves_the_cache_di
     """A pattern added while a refresh reads: that read predates it, so the cache it
     installs (a cold one keeps the patterns it read) stays dirty, and the next check
     reads again."""
-    import asyncio
-
     reading = asyncio.Event()
     row = {
         "pattern_id": "p1",

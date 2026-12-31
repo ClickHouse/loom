@@ -1,0 +1,11 @@
+<!-- The static keys a content shard writes its backups with at the fault gate's S3 store
+     (scripts/gates/testsupport/fault_gate/deployment.py), which takes any. -->
+<clickhouse>
+  <s3>
+    <content_backups>
+      <endpoint from_env="LOOM_CONTENT_BACKUP_DESTINATION"/>
+      <access_key_id>test</access_key_id>
+      <secret_access_key>test</secret_access_key>
+    </content_backups>
+  </s3>
+</clickhouse>

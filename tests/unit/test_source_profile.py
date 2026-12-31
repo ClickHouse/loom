@@ -765,7 +765,7 @@ def _sampling(
     monkeypatch.setattr(source_profile.sources_store, "sample_source_uris", sample)
     monkeypatch.setattr(item_links_read, "scope_for", scope)
     monkeypatch.setattr(item_links_read.documents, "head_columns", heads)
-    monkeypatch.setattr(item_links_read.link_targets, "readable", reach)
+    monkeypatch.setattr(item_links_read.link_targets, "readable_rows", reach)
     monkeypatch.setattr(source_profile.documents_store, "get_many_by_uris", got)
     monkeypatch.setattr(item_links_write, "load_relations", source_profile.load_relations)
 
@@ -849,6 +849,39 @@ async def test_preview_leaves_out_an_item_written_again_since_its_head_was_read(
     got = await source_profile.preview(SOURCE, _profile(links=[PARENT]))
     assert got.sampled == 1 and [i.source_uri for i in got.items] == [kept]
     assert moved not in got.model_dump_json() and "written again" not in got.model_dump_json()
+
+
+async def test_a_preview_reads_the_text_of_the_items_it_samples_and_of_no_item_past_them(
+    profile_world: ProfileWorld, links: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A dry run of a source that is not mirrored reads the text of the items it samples,
+    in the sample's order, and of no item past the 200 it counts. Of 221 stored items the
+    second was written again since its head was read, so it is not counted and the reads
+    go one address further: eleven reads ask for the first 201 addresses, the last of
+    them for the 201st alone, and the first 50 items kept are listed. Fails when it reads
+    a text past the 200 it samples, asks for a text with no address, or counts another
+    number as sampled."""
+    # The sample answers these items in another order than that of their addresses.
+    uris = [f"https://tracker.example.com/acme/{n}" for n in range(320, 99, -1)]
+    rows = [_ticket(u, "no URL", parent="40") for u in uris]
+    moved = uris[1]
+    # a read of the text of an item past the 201st fails in the stand-in
+    _sampling(monkeypatch, rows, unread=frozenset(uris[201:]), rewritten=frozenset({moved}))
+    inner = source_profile.documents_store.get_many_by_uris
+    asked: list[list[str]] = []  # the addresses of each text read, in the order made
+
+    async def texts(org: str, ns: str, wanted: list[str], **kwargs: Any) -> list[DocumentRow]:
+        asked.append(list(wanted))
+        return await inner(org, ns, wanted, **kwargs)
+
+    monkeypatch.setattr(source_profile.documents_store, "get_many_by_uris", texts)
+    got = await source_profile.preview(SOURCE, _profile(links=[PARENT]))
+    assert got.sampled == source_profile.PREVIEW_ITEMS == 200
+    kept = [u for u in uris if u != moved]
+    assert [i.source_uri for i in got.items] == kept[: source_profile.PREVIEW_LISTED]
+    assert len(asked) == 11 and all(asked)
+    assert asked[-1] == [uris[200]]
+    assert [u for wanted in asked for u in wanted] == uris[:201]
 
 
 async def test_preview_leaves_out_an_item_the_visibility_check_admits_as_a_mirrored_copy(

@@ -164,6 +164,7 @@ _MAIN = {
                assistant_default_namespaces,
                decision_categories,
                mine_uploads,
+               embedding_route_host,
                recall_per_item, bulk_per_item,
                created_at, updated_at,
                (SELECT any(retention_days) FROM loom.org_retention FINAL

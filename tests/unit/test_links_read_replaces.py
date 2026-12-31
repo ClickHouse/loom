@@ -20,6 +20,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from server.auth import fail_closed
+from server.core import ch_params, request_work
 from server.knowledge.app import copy_freshness, link_targets, links_read
 from server.knowledge.app.links_read import PageLinks
 from server.knowledge.domain import document_links as rules
@@ -65,6 +67,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, set[tuple[str, str]]]:
         ]
 
     monkeypatch.setattr(link_targets, "readable", readable)
+    monkeypatch.setattr(link_targets, "readable_rows", readable)
     monkeypatch.setattr(documents, "page_documents", page_documents)
     return state
 
@@ -227,6 +230,54 @@ async def test_a_failed_replacers_read_serves_none_and_says_so(
 
 
 @pytest.mark.asyncio
+async def test_a_failed_label_check_of_the_replacers_hides_them_and_marks_the_answer(
+    world: dict[str, set[tuple[str, str]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a label check of the replacers that cannot read their rows names a
+    replacer, or fails the page's links: a replacer it could not judge may be one a label
+    hides, so it is served as none, with the page's sources, and the answer is marked the
+    server's with no `degraded` entry."""
+    page, source = ("team", "kb/new.md"), (NS, "kb/source.md")
+    world["readable"] = world["live"] = {page, source}
+
+    async def label_hidden(*_a: Any, **_k: Any) -> set[str]:
+        raise OSError("documents unread")
+
+    monkeypatch.setattr(documents, "label_hidden", label_hidden)
+    request_work.begin()
+    declared = {OLD: [_link(OLD, source, version=1, kind="derived_from", edge_id="src")]}
+    served = await links_read.serve_read(ORG, PageLinks(declared, [_link(page, OLD, version=1)]))
+    assert served is not links_read.LINKS_UNREAD
+    assert (served.replaced_by, served.replacer_of_edge) == ({}, {})
+    assert served.by_edge["src"].readable
+    assert degradations.current() == []
+    assert fail_closed.answered_unverified()
+
+
+@pytest.mark.asyncio
+async def test_the_label_check_of_the_replacers_sends_a_form_field_of_addresses_at_most(
+    world: dict[str, set[tuple[str, str]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the label check binds every replacer address of a namespace as one
+    parameter: past a form field's worth ClickHouse refuses it, and the read serves no
+    links."""
+    uris = [f"kb/replacers/{i:05d}-{'x' * 40}.md" for i in range(2_000)]
+    world["readable"] = world["live"] = {("team", u) for u in uris}
+    sent: list[tuple[str, list[str]]] = []
+
+    async def label_hidden(org: str, namespace: str, source_uris: Any, **_: Any) -> set[str]:
+        sent.append((namespace, list(source_uris)))
+        return set()
+
+    monkeypatch.setattr(documents, "label_hidden", label_hidden)
+    naming = [_link(("team", u), (NS, f"kb/old-{i}.md"), version=1) for i, u in enumerate(uris)]
+    served = await links_read.serve(ORG, PageLinks({}, naming))
+    assert len(served.replaced_by) == len(uris)
+    assert sent == [("team", part) for part in ch_params.chunks(sorted(uris))]
+    assert len(sent) > 1
+
+
+@pytest.mark.asyncio
 @pytest.mark.document_anchors
 async def test_the_replacers_among_a_searchs_hits_are_read_once_with_both_ends_among_them(
     world: dict[str, set[tuple[str, str]]], monkeypatch: pytest.MonkeyPatch
@@ -295,10 +346,14 @@ async def test_a_failed_read_of_the_replacers_among_hits_folds_none_and_says_so(
     monkeypatch.setattr(document_links, "naming", naming)
     assert await links_read.replaces_naming(ORG, [OLD, (NS, "kb/new.md")]) == []
     assert degradations.current() == ["knowledge: links_unread (OSError)"]
+    # A replacer the read could not judge may be one a label hides: it ranks no hit as
+    # replaced and marks the answer the server's, with no `degraded` entry.
     degradations.begin()
+    request_work.begin()
     monkeypatch.setattr(documents, "page_documents", page_documents)
     assert await links_read.superseded(ORG, [_link((NS, "kb/new.md"), OLD, version=1)]) == set()
-    assert degradations.current() == ["knowledge: replacers_unread (OSError)"]
+    assert degradations.current() == []
+    assert fail_closed.answered_unverified()
 
 
 @pytest.mark.asyncio

@@ -62,7 +62,13 @@ async def test_ask_credits_its_citations_as_used_cited(monkeypatch: pytest.Monke
     seen: list[str] = []
 
     async def fake(
-        org: str, ns_keys: dict[str, list[str]], *, event_type: str, agent: str = "", ch: Any = None
+        org: str,
+        ns_keys: dict[str, list[str]],
+        *,
+        event_type: str,
+        agent: str = "",
+        label: Any = None,
+        ch: Any = None,
     ) -> int:
         seen.append(event_type)
         return 1
@@ -335,7 +341,7 @@ async def test_a_user_scoped_read_counts_only_that_users_rows(monkeypatch) -> No
         ["n"],
     )
     rows_sql, rows_params = ch.calls[0]
-    assert "user_id = {uid:String}" in rows_sql and rows_params["uid"] == "u1"
+    assert "user_id = {user_id:String}" in rows_sql and rows_params["user_id"] == "u1"
     assert fact.reinforcement_count == 4
 
 

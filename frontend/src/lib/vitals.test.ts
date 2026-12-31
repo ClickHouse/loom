@@ -14,6 +14,24 @@ describe("ui.vitals", () => {
     vi.unstubAllGlobals();
   });
 
+  it("drops the measurement when the session becomes unreadable as the view closes", () => {
+    const send = vi.fn();
+    vi.stubGlobal("fetch", send);
+    startView("settings");
+    const read = Storage.prototype.getItem;
+    const saved = vi.spyOn(Storage.prototype, "getItem").mockImplementation(function (this: Storage, key: string) {
+      if (key === "loom_token_v1") throw new DOMException("Storage blocked", "SecurityError");
+      return read.call(this, key);
+    });
+    try {
+      flushView({ org: "o", namespace: "n" }, "b1");
+    } finally {
+      saved.mockRestore();
+    }
+    flushView({ org: "o", namespace: "n" }, "b1");
+    expect(send).not.toHaveBeenCalled();
+  });
+
   it("posts one row per view with the route, calls and build; LCP only once", async () => {
     const bodies: Array<Record<string, unknown>> = [];
     vi.stubGlobal(
@@ -59,18 +77,18 @@ describe("ui.vitals", () => {
     expect(f).not.toHaveBeenCalled();
   });
 
-  it("sends no row under a token that names someone other than the page's person", () => {
+  it("sends no row under a token that names someone other than the page's person", async () => {
     const fetchMock = vi.fn(async () => new Response("{}"));
     vi.stubGlobal("fetch", fetchMock);
     const part = (o: object) => btoa(JSON.stringify(o)).replace(/=+$/, "");
     setPageOwner({ authenticated: true, subject: "alice", org: "o" });
     try {
-      setToken(`${part({ alg: "HS256" })}.${part({ sub: "bob", org: "o" })}.sig`);
+      await setToken(`${part({ alg: "HS256" })}.${part({ sub: "bob", org: "o" })}.sig`);
       startView("memories");
       flushView({ org: "o", namespace: "n" }, "b1");
       expect(fetchMock).not.toHaveBeenCalled();
       // The page's own person's token: the row goes.
-      setToken(`${part({ alg: "HS256" })}.${part({ sub: "alice", org: "o" })}.sig`);
+      await setToken(`${part({ alg: "HS256" })}.${part({ sub: "alice", org: "o" })}.sig`);
       startView("memories");
       flushView({ org: "o", namespace: "n" }, "b1");
       expect(fetchMock).toHaveBeenCalledTimes(1);

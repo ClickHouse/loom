@@ -36,7 +36,6 @@ from server.cli._ch import run_connected, run_restore_step, writes
 from server.cli.restore import StepTime, timed
 from server.core import backup_points, instances, patch_parts, replicas
 from server.core.backup_groups import (
-    DESTINATION_RE,
     FULL_EVERY,
     GROUPS,
     LAYOUT,
@@ -68,6 +67,7 @@ from server.core.patch_parts import Mutation
 from server.core.replicas import FIRST_SEEN_S, REPLICA_SKEW_S
 from server.core.retention_stamps import EPOCH, read_time
 from server.settings import settings
+from server.settings.catalog import BACKUP_DESTINATION_RE
 
 log = logging.getLogger(__name__)
 
@@ -185,7 +185,7 @@ class _Failed(Exception):
 
 def _digest(path: str) -> str:
     """What `destination_digest` holds: the destination and path without naming either."""
-    m = DESTINATION_RE.fullmatch(settings.backup_destination)
+    m = BACKUP_DESTINATION_RE.fullmatch(settings.backup_destination)
     kind, name = m.groups() if m else ("", "")
     return hashlib.sha256(f"{kind}:{name}:{path}".encode()).hexdigest()
 
@@ -205,7 +205,7 @@ def _destination_check() -> tuple[str, dict[str, str], str]:
     and why the destination is missing when it counts 0; the caller names its command.
     system.named_collections lists a collection only to a user that holds SHOW NAMED
     COLLECTIONS on it."""
-    m = DESTINATION_RE.fullmatch(settings.backup_destination)
+    m = BACKUP_DESTINATION_RE.fullmatch(settings.backup_destination)
     if m is None:
         raise ValueError(NO_DESTINATION)
     kind, name = m.groups()
@@ -850,7 +850,7 @@ def restore_groups(
     else:
         raise RuntimeError("restore_groups runs with no event loop running")
     steps = timings if timings is not None else []
-    if not DESTINATION_RE.fullmatch(settings.backup_destination):
+    if not BACKUP_DESTINATION_RE.fullmatch(settings.backup_destination):
         print(f"loom backup restore: {NO_DESTINATION}", file=sys.stderr)
         return 2
     parsed, refused = restore_refusal(pairs)
@@ -897,7 +897,7 @@ def _print_plan(parsed: dict[Group, BackupPath], head: int) -> None:
     this build's migrations create through `head`, which the migrated target holds; the
     statement that stops a view depends on the database engine the migrate creates, so
     both forms are named."""
-    from server.core import pg_code_repos
+    from server.core import pg, pg_code_repos
     from server.core.paths import MIGRATIONS_DIR
     from server.core.schema import view_cutover
     from server.core.schema.journal import live_tables, through_target
@@ -939,7 +939,7 @@ def _print_plan(parsed: dict[Group, BackupPath], head: int) -> None:
             print(
                 f"would send: {structure_statement(copies, dest, restore_id=restore_id)}, {codecs}"
             )
-            if pg_code_repos.TABLE in copies:
+            if pg.enabled() and pg_code_repos.TABLE in copies:
                 print(
                     f"would send, where the copy of {pg_code_repos.TABLE} lacks the fetch token: "
                     f"ALTER TABLE {pg_code_repos.TABLE} DROP COLUMN {pg_code_repos.TOKEN}"
@@ -947,8 +947,11 @@ def _print_plan(parsed: dict[Group, BackupPath], head: int) -> None:
             print(
                 "would exchange each table a migration sets the block-number columns on for "
                 "its copy where the copy lacks them (EXCHANGE TABLES <table> AND <copy>), give "
-                "each other table the TTL its copy carries (ALTER TABLE <table> MODIFY TTL "
-                "<ttl>), then send DROP TABLE IF EXISTS <copy> SYNC for each copy"
+                "each other table whose TTL the retention settings set the TTL its copy "
+                "carries (ALTER TABLE <table> MODIFY TTL <ttl>), give each table of "
+                "sequential quorum inserts its copy's remove_empty_parts and the order of the "
+                "settings after it (ALTER TABLE <table> MODIFY SETTING or RESET SETTING), "
+                "then send DROP TABLE IF EXISTS <copy> SYNC for each copy"
             )
         restore_id = f"loom-restore-{group}-<id>"
         print(f"would send: {restore_statement(tables, dest, restore_id=restore_id)}, {codecs}")
@@ -1278,8 +1281,11 @@ async def _take_backup_definitions(
     the source did (`retention_state.restamp_patches`). The repository registry of a source
     under the Postgres authority, whose first boot rebuilt it without the fetch token
     (`pg_code_repos.rebuild_mirror`), loses that column here too, so `RESTORE` still
-    compares the rest. Every other table takes its copy's TTL. The copies are dropped."""
-    from server.core import pg_code_repos
+    compares the rest. Every other table of `ttls` takes its copy's TTL, and one of `quorum`
+    what its copy says of empty parts, with the order of the settings after it
+    (`quorum_parts.take_from`). The copies are dropped."""
+    from server.core import pg, pg_code_repos
+    from server.core.schema import quorum_parts
     from server.core.schema.block_columns import LACKING_SQL
     from server.storage import retention_overrides
 
@@ -1296,18 +1302,23 @@ async def _take_backup_definitions(
         if names := [copies[t].removeprefix("loom.") for t in reshaped.layouts]:
             params = {"db": database(), "tables": names}
             lacking = {f"loom.{r['name']}" for r in await ch.query_all(LACKING_SQL, params=params)}
-        if registry := copies.get(pg_code_repos.TABLE):
+        # Without that authority the head that holds the token is not there: `RESTORE` refuses.
+        if pg.enabled() and (registry := copies.get(pg_code_repos.TABLE)):
             if pg_code_repos.TOKEN not in await pg_code_repos.clickhouse_columns(ch, registry):
                 drop = f"ALTER TABLE {pg_code_repos.TABLE} DROP COLUMN {pg_code_repos.TOKEN}"
                 await ch.execute(drop, settings={"alter_sync": 2})
         for table, copy in copies.items():
             if copy in lacking:
                 await ch.execute(f"EXCHANGE TABLES {table} AND {copy}")
-            elif ttl := await retention_overrides.current_ttl(ch, copy):
+            elif table in reshaped.ttls and (
+                ttl := await retention_overrides.current_ttl(ch, copy)
+            ):
                 alter = f"ALTER TABLE {table} MODIFY TTL {ttl}"
                 await ch.execute(
                     retention_overrides.alter_statement(alter), settings={"alter_sync": 2}
                 )
+        if reshaped.quorum:
+            await quorum_parts.take_from(ch, {t: copies[t] for t in reshaped.quorum})
         return ""
     finally:
         for copy in copies.values():
@@ -1318,13 +1329,15 @@ class _Reshaped(NamedTuple):
     """The tables of a group whose definition a running deployment may change apart from
     the migrations (`tables`): those a migration sets the block-number columns on
     (`layouts`), which a table that held rows keeps its layout without
-    (`server/core/schema/block_columns.py`), those whose TTL the retention settings set,
-    and under the Postgres authority the repository registry, which that authority's first
-    boot rebuilds without its fetch token. Without that authority a registry that lacks the
-    token is refused as any other difference: the head that holds the rows is not there."""
+    (`server/core/schema/block_columns.py`), those whose TTL the retention settings set
+    (`ttls`), and those `loom migrate` keeps the empty parts of (`quorum`), a step no
+    migration number records. The repository registry, one of `quorum`, also loses its fetch
+    token at the first boot under the Postgres authority."""
 
     tables: list[str]
     layouts: list[str]
+    ttls: list[str]
+    quorum: list[str]
 
 
 @functools.cache
@@ -1337,16 +1350,17 @@ def _layout_tables() -> frozenset[str]:
 
 
 def _reshaped(tables: list[str]) -> _Reshaped:
-    from server.core import pg, pg_code_repos
+    from server.core.schema.quorum_parts import TABLES
     from server.storage.retention_overrides import TARGETS
 
     layouts = _layout_tables()
-    others = {t.table for t in TARGETS}
-    if pg.enabled():
-        others.add(pg_code_repos.TABLE)
+    ttls = {t.table for t in TARGETS}
+    quorum = {f"loom.{t}" for t in TABLES}
     return _Reshaped(
-        tables=[t for t in tables if t in layouts or t in others],
+        tables=[t for t in tables if t in layouts or t in ttls or t in quorum],
         layouts=[t for t in tables if t in layouts],
+        ttls=[t for t in tables if t in ttls],
+        quorum=[t for t in tables if t in quorum],
     )
 
 

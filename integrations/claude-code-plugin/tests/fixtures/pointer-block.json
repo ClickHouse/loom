@@ -2031,6 +2031,7 @@
     },
     {
       "name": "type and property tests yield to an implementation with a similar suffix",
+      "top_k": 5,
       "prompt": "Where does the join operation handle an empty input list?",
       "query": "Where does the join operation handle an empty input list?",
       "reply": {
@@ -2051,6 +2052,20 @@
             "end_line": 9,
             "kind": "function",
             "symbol": "propertyCheck"
+          },
+          {
+            "path": "test-d/join.ts",
+            "start_line": 2,
+            "end_line": 9,
+            "kind": "function",
+            "symbol": "joinCheck"
+          },
+          {
+            "path": "pkg/test-d/api/join.mts",
+            "start_line": 2,
+            "end_line": 9,
+            "kind": "function",
+            "symbol": "signatureCheck"
           },
           {
             "path": "src/join.test-data.ts",
@@ -2085,10 +2100,50 @@
             "end_line": 9,
             "kind": "function",
             "symbol": "propertyCheck"
+          },
+          {
+            "path": "test-d/join.ts",
+            "start_line": 2,
+            "end_line": 9,
+            "kind": "other"
           }
         ]
       },
-      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- src/join.test-d.ts:2-9 typeCheck\n- src/join.test-prop.ts:2-9 propertyCheck"
+      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- src/join.test-d.ts:2-9 typeCheck\n- src/join.test-prop.ts:2-9 propertyCheck\n- test-d/join.ts:2-9"
+    },
+    {
+      "name": "a named type check and a JavaScript tool in its directory are places",
+      "prompt": "Update join-signature.ts to check the inferred result of joining two lists",
+      "query": "Update join-signature.ts to check the inferred result of joining two lists",
+      "reply": {
+        "abstain": false,
+        "retrieval_risk": "low",
+        "retrieval_confidence": 0.82,
+        "results": [
+          {
+            "path": "pkg/test-d/join-signature.ts",
+            "start_line": 2,
+            "end_line": 9,
+            "kind": "function",
+            "symbol": "signatureCheck"
+          },
+          {
+            "path": "pkg/test-d/join.tsx",
+            "start_line": 2,
+            "end_line": 9,
+            "kind": "function",
+            "symbol": "otherCheck"
+          },
+          {
+            "path": "pkg/test-d/run.js",
+            "start_line": 2,
+            "end_line": 9,
+            "kind": "function",
+            "symbol": "runChecks"
+          }
+        ]
+      },
+      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- pkg/test-d/join-signature.ts:2-9 signatureCheck\n- pkg/test-d/run.js:2-9 runChecks"
     }
   ]
 }

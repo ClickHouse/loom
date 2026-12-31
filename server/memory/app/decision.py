@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from contextlib import nullcontext
 from datetime import date, datetime
 from typing import Any, Final, NamedTuple, Protocol
 
@@ -32,7 +33,7 @@ from server.core.errors import (
     PreconditionFailedError,
     ValidationError,
 )
-from server.core.naming import SENTINEL, named
+from server.core.naming import SENTINEL, is_mirror_name, named
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import row_in_read_scope
 from server.knowledge.app import source_access
@@ -61,6 +62,7 @@ from server.memory.app import (
     decision_lineage_links,
     decision_mirror,
     decision_people_resolve,
+    decision_review_rights,
     labels,
     upstream_settle,
 )
@@ -125,6 +127,7 @@ from server.memory.domain.decision_statement import alternatives, memory_value
 from server.memory.domain.entity_kinds import names_entity_address
 from server.memory.domain.graph_quality import MAX_ROW_ENTITIES, canonical_entities
 from server.memory.domain.labels import LabelSet
+from server.memory.domain.lineage import EXTRACTOR_WRITER
 from server.memory.domain.provenance import (
     DeclaredSourceClass,
     copied_of,
@@ -244,7 +247,8 @@ async def _decision_rows(
     still takes that row's class, so a copied record's text is fenced, and the row's id
     is not served. With `quoted_in` (key -> a document), a row's outcome quote and check
     flags are served only when the quote was said in that document and its facts were
-    read."""
+    read. Per-item decisions, read in a mirror, serve as a name alone an owner the list of
+    their item no longer admits (`decision_review_rights.served_owners`)."""
     from server.memory.app.decision_trust import (
         PEOPLE_WIRE,
         TRUST_WIRE,
@@ -263,6 +267,10 @@ async def _decision_rows(
     active = {(namespace, *rec["_identity"], k): str(rec["record_id"]) for k, rec in recs.items()}
     headless = {k: (namespace, *rec["_identity"], k) for k, rec in recs.items() if k not in heads}
     people = [read_people(rec, writer_agent=rec["_identity"][0]) for rec in recs.values()]
+    if is_mirror_name(namespace):
+        held = {key: (rec, of_rec) for (key, rec), of_rec in zip(recs.items(), people, strict=True)}
+        served, _ = await decision_review_rights.served_owners(org, namespace, held)
+        people = [served[key] for key in recs]
     trust, unread, addresses = await asyncio.gather(
         trust_fields(
             org,
@@ -464,6 +472,9 @@ class WrittenDecision(NamedTuple):
     # another key (`KEY_IDENTIFIED_TYPES`), so memory.set always stores it. With `pending`,
     # the row as Postgres holds it.
     row: Mapping[str, Any]
+    # The record's fields as stored: the payload with its revision, and in a mirror an
+    # owner the list of the decision's item does not admit kept as a name alone.
+    fields: Mapping[str, Any]
     # Under Postgres, a 'high' row memory.set committed but did not publish: the
     # PUBLICATION_PENDING naming the key and the record, which the op raises once its own
     # writes are done.
@@ -486,8 +497,10 @@ async def _write_decision(
     source_class: DeclaredSourceClass | None,
     source_resource_id: str,
     if_match_sha256: str = "",
+    reviewed_head: tuple[str, int] | None = None,
     carried_pin: str | None = None,
     revises: WriterRecord | None = None,
+    prior: Mapping[str, Any] | None = None,
     entities: Sequence[str] = (),
     label: LabelSet | None = None,
 ) -> WrittenDecision:
@@ -498,7 +511,8 @@ async def _write_decision(
     text; with none, memory.set keeps the head's when the text is the head's, and the
     entity extractor reads the row otherwise. `if_match_sha256` makes the row write
     conditional on the live row's hash (memory.set answers 409 PRECONDITION_FAILED
-    otherwise); `carried_pin` keeps a pinned row's pin and says who made it
+    otherwise). A review that names a version also requires the same row id and version
+    (`reviewed_head`) under the write lock. `carried_pin` keeps the pin and says who made it
     (`provenance.carried_pin`; None: the row is not pinned). `revises` is the record an outcome
     read: a re-record since then may leave the row's hash as it was, so the record is
     checked again before the row and before the record are written. `label` is the label
@@ -523,13 +537,23 @@ async def _write_decision(
     every live server stamps it (`decision_gates.revision_ready`), the record carries
     `revision`, the key's revision before it plus one, whatever the payload carried. It is
     read with the reads of the caller's own writes before the row write, which adds no
-    record, so a read that fails writes nothing."""
+    record, so a read that fails writes nothing. A per-item decision, written in a
+    mirror, stores as a name alone an owner the write sets that the list of its item does
+    not admit, or cannot be judged to (`decision_review_rights.owner_for_write`); one the
+    write keeps from `prior`, the fields of the active record it replaces (None for a new
+    decision), stays as stored. A value the payload keeps from `prior` that its field
+    refuses is left out before the row is written (`svc.restated`), so the write answers
+    no refusal for a field its caller did not send."""
     from server.memory.app.records import write_record
 
     if label is not None and label.stored_apart:
         raise ValueError("a decision cannot carry a label that names a namespace")
+    payload = svc.restated(payload, prior)
     with own_write_reads():
         await ensure_kind_schema(org, namespace, KINDS[SCHEMA_NAME])
+    if is_mirror_name(namespace):
+        # A per-item decision's owner names only a person the list of its item admits.
+        payload = await decision_review_rights.owner_for_write(org, namespace, payload, prior)
 
     async def check_revised() -> None:
         if revises is None:
@@ -540,68 +564,77 @@ async def _write_decision(
         if live != revises:
             raise _decision_changed()
 
-    # Before the row write, which adds no record: a read that fails writes nothing.
-    with own_write_reads():
-        if await decision_gates.revision_ready():
-            payload = {**payload, "revision": await _revision(org, namespace, key) + 1}
-    stored = await set_decision_row(
-        org=org,
-        namespace=namespace,
-        agent=agent,
-        user_id=user_id,
-        session_id=session_id,
-        run_id=run_id,
-        key=key,
-        payload=payload,
-        tags=tags,
-        valid_at=valid_at,
-        files=files,
-        source_class=source_class,
-        source_resource_id=source_resource_id,
-        if_match_sha256=if_match_sha256,
-        carried_pin=carried_pin,
-        entities=entities,
-        label=label,
-        before=check_revised,
+    # A versioned review already holds this key through its confirmation.
+    guard = (
+        records.decision_record_lock(org, namespace, key)
+        if reviewed_head is None
+        else nullcontext()
     )
-    if stored is not None:
-        held: dict[str, Any] | None = stored._row
-    else:
-        # Pending: the row as Postgres holds it, ClickHouse not yet; None once deleted, and
-        # the record write then retires its record.
-        ident = (org, namespace, agent, user_id or "-", session_id or "-", key)
-        head = (await memory_rows_by_identity_keys([ident])).get(ident)
-        held = None if head is None else head.model_dump()
-    await check_revised()
-    with own_write_reads():
-        rec_out = await write_record(
-            MemoryRecordWriteInput(
-                org=org,
-                namespace=namespace,
-                schema_name=SCHEMA_NAME,
-                memory_key=key,
-                agent=agent,
-                user_id=user_id or "-",
-                session_id=session_id or "-",
-                fields=svc.record_fields(payload),  # type: ignore[arg-type]
-                valid_at=valid_at,
-                # The record stores the class its row does: the same downgrade, if any.
-                source_class=source_class,
-            ),
-            # Under Postgres the write retires the record when the writer's row was deleted
-            # before it, and a failed send is the publish loop's: the edges still follow.
-            retire_unless_live=True,
-            raise_pending=False,
-            # The record is read as its row is: with the removals the row was stored with.
-            removals=(held or {}).get("reach_removed") or (),
+    async with guard:
+        # Before the row write, which adds no record: a read that fails writes nothing.
+        with own_write_reads():
+            if await decision_gates.revision_ready():
+                payload = {**payload, "revision": await _revision(org, namespace, key) + 1}
+        stored = await set_decision_row(
+            org=org,
+            namespace=namespace,
+            agent=agent,
+            user_id=user_id,
+            session_id=session_id,
+            run_id=run_id,
+            key=key,
+            payload=payload,
+            tags=tags,
+            valid_at=valid_at,
+            files=files,
+            source_class=source_class,
+            source_resource_id=source_resource_id,
+            if_match_sha256=if_match_sha256,
+            reviewed_head=reviewed_head,
+            carried_pin=carried_pin,
+            entities=entities,
+            label=label,
+            before=check_revised,
         )
+        if stored is not None:
+            held: dict[str, Any] | None = stored._row
+        else:
+            # Pending: the row as Postgres holds it, ClickHouse not yet; None once deleted, and
+            # the record write then retires its record.
+            ident = (org, namespace, agent, user_id or "-", session_id or "-", key)
+            head = (await memory_rows_by_identity_keys([ident])).get(ident)
+            held = None if head is None else head.model_dump()
+        await check_revised()
+        with own_write_reads():
+            rec_out = await write_record(
+                MemoryRecordWriteInput(
+                    org=org,
+                    namespace=namespace,
+                    schema_name=SCHEMA_NAME,
+                    memory_key=key,
+                    agent=agent,
+                    user_id=user_id or "-",
+                    session_id=session_id or "-",
+                    fields=svc.record_fields(payload),  # type: ignore[arg-type]
+                    valid_at=valid_at,
+                    # The record stores the class its row does: the same downgrade, if any.
+                    source_class=source_class,
+                ),
+                # Under Postgres the write retires the record when the writer's row was deleted
+                # before it, and a failed send is the publish loop's: the edges still follow.
+                retire_unless_live=True,
+                raise_pending=False,
+                decision_locked=True,
+                # The record is read as its row is: with the removals the row was stored with.
+                removals=(held or {}).get("reach_removed") or (),
+            )
     record_id = str(rec_out.record_id)
     if rec_out._retired or held is None:
         raise _deleted_meanwhile(key)
     if stored is None:
         # What the call made, as memory.record.write's pending names its record.
         pending = pg_lease.PublicationPending(memory_key=key, record_id=record_id)
-        return WrittenDecision(record_id, held, pending)
+        return WrittenDecision(record_id, held, payload, pending)
     if not pg.enabled():
         # Retire the record if the writer's row was deleted before the record landed.
         try:
@@ -610,7 +643,7 @@ async def _write_decision(
             )
         except Exception as e:  # noqa: BLE001 — the decision is written
             log.warning("decision: closing record check failed for %s: %s", key, e)
-    return WrittenDecision(record_id, stored._row)
+    return WrittenDecision(record_id, stored._row, payload)
 
 
 async def set_decision_row(
@@ -629,6 +662,7 @@ async def set_decision_row(
     source_class: DeclaredSourceClass | None,
     source_resource_id: str,
     if_match_sha256: str = "",
+    reviewed_head: tuple[str, int] | None = None,
     carried_pin: str | None = None,
     entities: Sequence[str] = (),
     label: LabelSet | None = None,
@@ -680,6 +714,7 @@ async def set_decision_row(
         pinned=carried_pin is not None,
         entities=[] if sensitivity == "high" else list(entities),
     )
+    row._reviewed_head = reviewed_head
     row._carried_pin = carried_pin
     row._label = label
     # Beside the prefixes the caller's own state writer owns: the extractor's window tag.
@@ -760,7 +795,7 @@ async def write_version(
     payload = version_payload(inp, people, target, said_at=said_at)
     source_class = kept_class(inp.source_class, row, writer)
     if history:
-        return await _write_history(row, writer, payload, said_at, source_class)
+        return await _write_history(row, writer, payload, said_at, source_class, target)
     kept = svc.kept_names(row.entities, svc.label_fields(target), svc.label_fields(payload))
     caller_tags = [t for t in inp.tags if t and t.strip().lower() != PROPOSED_TAG]
     repo_tags = [t for t in row.tags if t.startswith("repo:") and t not in caller_tags]
@@ -781,6 +816,7 @@ async def write_version(
         source_resource_id=inp.source_resource_id,
         if_match_sha256=served_sha256(row),
         revises=writer,
+        prior=target,
         entities=canonical_entities([*names, *kept])[:MAX_ROW_ENTITIES],
     )
     if written.pending is not None:
@@ -790,20 +826,69 @@ async def write_version(
     return written.record_id
 
 
+async def copy_version(
+    org: str,
+    namespace: str,
+    key: str,
+    record: Mapping[str, Any],
+    *,
+    tags: Sequence[str],
+    said_at: datetime | None,
+    source_class: DeclaredSourceClass | None,
+    source_resource_id: str,
+    if_match_sha256: str,
+    label: LabelSet | None,
+    carried_pin: str | None,
+) -> WrittenDecision:
+    """One version of a mined decision written whole as the extractor's current version of
+    the decision `key` of `namespace`, its record's fields kept but the revision, which the
+    write stamps: how a narrowing copies a version of a collection's decision into a
+    decision of its mirror (`decision_narrowing`). `if_match_sha256` is the served hash of
+    the copy's row a later version is written over, which makes the write conditional, or
+    `absent` for the copy's first; `label` the label the copied decision's row stored;
+    `carried_pin` the copied decision's pin (`provenance.carried_pin`), None when it holds
+    none. A value of `record` its field refuses is left out of the copy (`svc.restated`)."""
+    payload = svc.restated({k: v for k, v in record.items() if k != "revision"}, record)
+    agent, user_id, session_id = EXTRACTOR_WRITER
+    return await _write_decision(
+        org=org,
+        namespace=namespace,
+        agent=agent,
+        user_id=user_id,
+        session_id=session_id,
+        run_id="-",
+        key=key,
+        payload=payload,
+        tags=list(tags),
+        valid_at=said_at,
+        files=svc.decision_files(payload),
+        source_class=source_class,
+        source_resource_id=source_resource_id,
+        if_match_sha256=if_match_sha256,
+        carried_pin=carried_pin,
+        label=label,
+    )
+
+
 async def _write_history(
     row: MemoryRow,
     writer: WriterRecord,
     payload: dict[str, Any],
     said_at: datetime,
     source_class: DeclaredSourceClass | None,
+    target: Mapping[str, Any],
 ) -> str:
     """The closed record of a version said before the key's current one (`write_version`),
     stored as a current version's record is: with its class (`source_class`, a declared
-    downgrade, as `kept_class` names it), the removals the decision's `row` carries, and
-    no memory id. A record the blacklist refuses raises first. The version said just
-    before it is closed at `said_at` first, over the version read, so the intervals never
+    downgrade, as `kept_class` names it), the removals the decision's `row` carries, no
+    memory id, and in a mirror an owner other than the current record `target` stores
+    that the list of its item does not admit kept as a name alone
+    (`decision_review_rights.owner_for_write`). A record the blacklist refuses raises
+    first, and one a field refuses before the version said just before it is touched. That
+    version is closed at `said_at` first, over the version read, so the intervals never
     overlap; one that moved since its read refuses, writing nothing, and the caller reads
-    the decision again."""
+    the decision again. A value kept from `target` that its field refuses is left out
+    (`svc.restated`)."""
     from server.memory.app.records import RecordChange, restamp_records, write_closed_record
     from server.memory.domain.decision_versions import (
         VersionStamp,
@@ -813,7 +898,10 @@ async def _write_history(
     )
 
     org, namespace, key = row.org, row.namespace, row.memory_key
+    payload = svc.restated(payload, target)
     await check_version_blacklist(org, namespace, payload)
+    if is_mirror_name(namespace):
+        payload = await decision_review_rights.owner_for_write(org, namespace, payload, target)
     ident = (key, writer.agent, writer.user_id, writer.session_id)
     with own_write_reads():
         await ensure_kind_schema(org, namespace, KINDS[SCHEMA_NAME])
@@ -822,7 +910,10 @@ async def _write_history(
         stamps = [stamp_of(r) for r in held if r.identity == ident[1:]]
         before, after = place_between(stamps, VersionStamp("", said_at, utc_now()))
         prior = next((r for r in held if before and r.record_id == before.record_id), None)
-        if prior is not None:
+
+        async def close_prior() -> None:
+            if prior is None:
+                return
             closed = RecordChange(
                 svc.parse_record_json(prior.record_json),
                 read_version=prior.version,
@@ -835,6 +926,7 @@ async def _write_history(
                     f"decision {key!r} changed while a version was placed in its history; "
                     "mine it again"
                 )
+
         return await write_closed_record(
             MemoryRecordWriteInput(
                 org=org,
@@ -850,6 +942,7 @@ async def _write_history(
                 source_class=source_class,
             ),
             removals=row.reach_removed,
+            before=close_prior,
         )
 
 
@@ -981,9 +1074,10 @@ async def handle_decision_record(
     computed for them (`_write_decision`). The extractor passes the `key` it derived for
     the decision, its `scope` (a per-item document's list origin in the namespace's mirror)
     and, for a per-item decision, the item it was mined from (`origin_item`); none is a
-    wire field. A new decision whose key the collection's other store holds takes a
-    disambiguated one, where a later record of it revises it (`recorded_key`), so a wire
-    call and the extractor share one rule."""
+    wire field. A new per-item decision whose key the collection holds takes a
+    disambiguated one, where a later record of it revises it (`recorded_key`); a decision
+    of the whole collection, as every wire call's is, takes its key whatever a mirror
+    holds."""
     scope = scope or scope_of(input.namespace)
     # superseded_prior needs only whether an active record exists; a revision of its claims
     # names the documents resting on it.
@@ -1046,7 +1140,7 @@ async def handle_decision_record(
         statement,
         op="decision.record",
     )
-    written = await _record(input, key, payload, tags, entities, label)
+    written = await _record(input, key, payload, tags, entities, label, prior)
     # Decided before a step that can fail: the same call sent again finds these claims stored.
     revised = [key] if prior is not None and prior_claims != claims_digest(payload) else []
     failed = await link_structural(
@@ -1079,7 +1173,7 @@ async def handle_decision_record(
         raise written.pending  # committed, with its record, edges and supersedes
     changed = [*supersede.superseded_keys, *revised]
     resting = await _resting(input.org, input.namespace, changed)
-    stored = read_people(payload, writer_agent=input.agent)
+    stored = read_people(written.fields, writer_agent=input.agent)
     (addresses,) = await decision_people_resolve.served_addresses(input.org, [stored])
     served = DecisionPeopleOut()
     served.set_people(stored, addresses)
@@ -1308,8 +1402,10 @@ async def _record(
     tags: list[str],
     entities: Sequence[str],
     label: LabelSet | None,
+    prior: Mapping[str, Any] | None,
 ) -> WrittenDecision:
-    """The decision's row, with `entities` and `label`, and record, written; their ids."""
+    """The decision's row, with `entities` and `label`, and record, written over the
+    active record `prior` (None for a new decision); their ids."""
     return await _write_decision(
         org=input.org,
         namespace=input.namespace,
@@ -1325,6 +1421,7 @@ async def _record(
         files=input.files if input.files is not None else svc.decision_files(payload),
         source_class=input.source_class,
         source_resource_id=input.source_resource_id,
+        prior=prior,
         entities=entities,
         label=label,
     )
@@ -1340,9 +1437,9 @@ async def handle_decision_precedents(input: DecisionPrecedentsInput) -> Decision
     cut from an earlier answer, with no search (`_precedents_page`). Each namespace's
     per-item decisions join its own, searched in its mirror and served only when the list
     of the item each governs from admits the caller (`_admitted_precedents`), before the
-    `top_k`, and noted as read from that item and recorded as exposed once the answer is
-    cut (`_record_served`); a page serves none of them, as a later call of the same search
-    does."""
+    `top_k`, noted as read from that item once the answer is cut (`_note_served`) and
+    recorded in no exposure row; a page serves none of them, as a later call of the same
+    search does."""
     decision_filter = await resolve_filters(input.org, input)
     if input.page:
         return await _precedents_page(input, decision_filter)
@@ -1361,7 +1458,7 @@ async def handle_decision_precedents(input: DecisionPrecedentsInput) -> Decision
         [*(r for rs, _ in found for r in rs), *(r for item in admitted for r in item.rows)],
         key=lambda r: -r[0].similarity,
     )[: input.top_k]
-    await _record_served(admitted, ranked)
+    _note_served(admitted, ranked)
     out = DecisionPrecedentsOutput(
         precedents=[row for row, _ in ranked], embedding_model=found[0][1]
     )
@@ -1370,33 +1467,29 @@ async def handle_decision_precedents(input: DecisionPrecedentsInput) -> Decision
 
 
 class _ItemPrecedents(NamedTuple):
-    """A namespace's per-item precedents the caller is admitted to, each with its hit, the
-    mirror's settled search under the namespace's name, which the exposure of those served
-    is recorded under, and the admission that judged them, which names the item each
-    governs from (`_record_served`)."""
+    """A namespace's per-item precedents the caller is admitted to, each with its hit, and
+    the admission that judged them, which names the item each governs from
+    (`_note_served`)."""
 
     rows: list[tuple[DecisionRow, Any]]
-    search: MemorySearchInput | None
     admission: decision_mirror.Admission
 
 
-async def _record_served(
+def _note_served(
     admitted: Sequence[_ItemPrecedents], served: Sequence[tuple[DecisionRow, Any]]
 ) -> None:
-    """Record each per-item precedent of `admitted` the answer `served` holds, and no
-    other, since one the cut left out was never seen: noted as read from the item it
-    governs from (`decision_mirror.Admission.note_served`), so what the reader writes from
-    it reaches only the people that item's list admits, then recorded as exposed under its
-    namespace. A namespace and a key name one decision across the namespace and its mirror
+    """Note each per-item precedent of `admitted` the answer `served` holds, and no other,
+    since one the cut left out was never seen, as read from the item it governs from
+    (`decision_mirror.Admission.note_served`), so what the reader writes from it reaches
+    only the people that item's list admits. None is recorded in an exposure row: the
+    namespace's admins read the ledger's counts, and the item's list may leave them out. A
+    namespace and a key name one decision across the namespace and its mirror
     (`decision_scope_keys.recorded_key`)."""
-    from server.memory.app.search.telemetry import credit_merged_hits
-
     kept = {(row.namespace, row.memory_key) for row, _hit in served}
     for item in admitted:
-        shown = [(row, hit) for row, hit in item.rows if (row.namespace, row.memory_key) in kept]
-        item.admission.note_served(row.memory_key for row, _hit in shown)
-        if shown and item.search is not None:
-            await credit_merged_hits(item.search, [hit for _row, hit in shown])
+        item.admission.note_served(
+            row.memory_key for row, _hit in item.rows if (row.namespace, row.memory_key) in kept
+        )
 
 
 def _precedent_search(
@@ -1485,20 +1578,18 @@ async def _item_precedents(
     `access: per_item`, and its outcome quote only when said in the item it governs from,
     whose copy the admission checked. The mirror's search is merged into this read, so it
     writes no trace or exposure row naming the decisions it ranked that the caller may not
-    read: those the answer serves are recorded as exposed under the collection, in its
-    settled search answered here, and noted as read from their items through the
-    admission answered with them, once the answer is cut (`_record_served`)."""
+    read; those the answer serves are noted as read from their items through the admission
+    answered with them, once the answer is cut (`_note_served`)."""
     from server.memory.app.search import handle_memory_search
     from server.memory.app.search.scoring import one_per_key, per_key_fetch
 
-    settled: MemorySearchInput | None = None
-
     async def rank(pool: int) -> list[Any]:
-        nonlocal settled
         search = _precedent_search(input, mirror, per_key_fetch(pool), decision_filter)
         search._merged_into_parent, search._kept_hits = True, input.top_k
         res = await handle_memory_search(search)
-        settled = res._settled_input
+        # A supplemental hit can still be private. It must not suppress the warning.
+        if res._looked.failed:
+            degradations.partial("decision.precedents", decision_mirror.DROPPED, "vector_leg_empty")
         return one_per_key(res.results, mirror, pool)
 
     admission = decision_mirror.Admission(input.org, collection, mirror)
@@ -1517,9 +1608,7 @@ async def _item_precedents(
     )
     for row, _hit in rows:
         row.namespace, row.access = collection, decision_mirror.PER_ITEM
-    if settled is not None:
-        settled = settled.model_copy(update={"namespace": collection, "top_k": input.top_k})
-    return _ItemPrecedents(rows, settled, admission)
+    return _ItemPrecedents(rows, admission)
 
 
 async def _precedent_rows(
@@ -1538,7 +1627,9 @@ async def _precedent_rows(
     on the heads as read (`_passing`), since a search leg may add a row its statements did
     not filter. The trust read, with its links, is made for those served alone. `records`
     holds the hits' active records when the caller read them (`_records_by_key`), and
-    `quoted_in` the one document each row's quote may be served from (`_decision_rows`)."""
+    `quoted_in` the one document each row's quote may be served from (`_decision_rows`).
+    In a mirror, under the `owner` filter, a decision whose owner a read serves as a name
+    alone is left out."""
     by_key = {h.memory_key: h for h in hits}
     sims = {key: float(getattr(h, "similarity", 0.0) or 0.0) for key, h in by_key.items()}
     if records is None:
@@ -1548,6 +1639,10 @@ async def _precedent_rows(
         for key in sims
         if key in records and (records[key].get("realized_outcome") or not input.with_outcome_only)
     }
+    if input.owner is not None and is_mirror_name(namespace):
+        # An owner a read serves as a name alone is no owner the filter finds.
+        refused = await decision_review_rights.owners_unserved(input.org, namespace, kept)
+        kept = {key: record for key, record in kept.items() if key not in refused}
     heads = await writer_heads(input.org, namespace, kept)
     if decision_filter is not None:
         heads = await _passing(input.org, namespace, decision_filter, heads)
@@ -1673,11 +1768,13 @@ async def rewrite_decision(
     *,
     tags: list[str],
     if_match_sha256: str,
+    reviewed_head: tuple[str, int] | None = None,
     valid_at: datetime | None = None,
     own_class: DeclaredSourceClass | None = None,
 ) -> WrittenDecision:
     """Write `payload` as a new version of the decision `row`, under the identity of its
-    live record `writer`, committed only over the hash `if_match_sha256` of `row`.
+    live record `writer`, committed only over the hash `if_match_sha256` of `row` and,
+    when given, the id and version `reviewed_head`.
     When the decision took effect (a mined meeting decision: when it was said) stays
     unless `valid_at` names another time, and so do its files, source and pin: the record
     holds none of them, so a rewrite of its text cannot swap them. decision.outcome, and
@@ -1700,7 +1797,8 @@ async def rewrite_decision(
     alone. A rewrite that writes a source's statement (an accepted revision) names the
     class that statement declared as `own_class`, and the version stores the strictest
     of the three, as a version the statement writes itself does (`write_version`)."""
-    before = svc.label_fields(svc.parse_record_json(writer.record_json))
+    held = svc.parse_record_json(writer.record_json)
+    before = svc.label_fields(held)
     return await _write_decision(
         org=row.org,
         namespace=row.namespace,
@@ -1716,8 +1814,10 @@ async def rewrite_decision(
         source_class=kept_class(own_class, row, writer),
         source_resource_id=row.source_resource_id,
         if_match_sha256=if_match_sha256,
+        reviewed_head=reviewed_head,
         carried_pin=await app_provenance.carried_pin(row),
         revises=writer,
+        prior=held,
         entities=svc.kept_names(row.entities, before, svc.label_fields(payload)),
     )
 

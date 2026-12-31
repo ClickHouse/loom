@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -13,6 +14,7 @@ import pytest
 from server.core.errors import BadConfigError
 from server.core.vectors.index.domain import PURGE_DUE_BY
 from server.knowledge.domain import kinds, rolling
+from server.knowledge.domain.assigned_source import assigned_uri
 from server.knowledge.domain.kinds import gdrive
 from server.knowledge.domain.modes import Rung
 from server.knowledge.domain.sources import KnowledgeSource
@@ -163,21 +165,55 @@ def test_a_kind_is_rolling_when_its_terms_bound_a_copy() -> None:
 
 
 def test_a_copy_may_be_rolling_by_its_stamp_or_its_kind() -> None:
-    assert rolling.may_be_rolling({"source_terms": "rolling"})
-    assert rolling.may_be_rolling({"source_kind": "gdrive"})
-    assert not rolling.may_be_rolling({"source_kind": "notion"})
-    assert not rolling.may_be_rolling({"source_kind": ["gdrive"]})
-    assert rolling.document_rolling({"source_kind": "gdrive"}, None) == rolling.Rolling(28, True)
-    assert (
-        rolling.document_rolling({"source_kind": "gdrive"}, _source(kind_options=ATTESTED)) is None
-    )
-    stamped = {"source_kind": "gdrive", "source_terms": "rolling"}
-    assert rolling.document_rolling(stamped, _source(kind_options=ATTESTED)) == (
+    assert rolling.may_be_rolling_at("notes/plan.md", {"source_terms": "rolling"})
+    assert rolling.may_be_rolling_at("gdrive://plan-1", {"source_kind": "gdrive"})
+    assert not rolling.may_be_rolling_at("notion://plan-1", {"source_kind": "notion"})
+    assert not rolling.may_be_rolling_at("gdrive://plan-1", {"source_kind": ["gdrive"]})
+    unstamped = {"source_kind": "gdrive"}
+    uri = "gdrive://plan-1"
+    assert rolling.document_rolling(uri, unstamped, None, None) == rolling.Rolling(28, True)
+    attested = _source(kind_options=ATTESTED)
+    assert rolling.document_rolling(uri, unstamped, attested, rolling.rolling_of(attested)) is None
+    stamped = {**unstamped, "source_terms": "rolling"}
+    # A copy stamped while its source rolled is under its source's terms in force: none
+    # once an attestation lifts the bound, and the default while no source is found.
+    assert rolling.document_rolling(uri, stamped, attested, None) is None
+    assert rolling.document_rolling(uri, stamped, None, None) == rolling.Rolling(28, True)
+    # A source's own window, as its caller read it, a worker-fed source's from its terms.
+    week = rolling.Rolling(7, True)
+    assert rolling.document_rolling(uri, stamped, attested, week) == week
+    assert rolling.document_rolling(uri, unstamped, _source("notion"), None) == (
         rolling.Rolling(28, True)
     )
-    assert rolling.document_rolling({"source_kind": "gdrive"}, _source("notion")) == (
-        rolling.Rolling(28, True)
-    )
+
+
+def test_a_copy_at_a_worker_fed_sources_addresses_is_under_its_window_stamped_or_not() -> None:
+    """Fails when a copy a worker-fed source holds is judged by its stamp, not by the terms
+    in force of the source its address names: one written before those terms bound its
+    copies, or by an earlier build, carries none and stays under them, and one stamped
+    while they bound them is not rolling once they bind none. A copy whose source is not
+    found is under the default window, stamped or not."""
+    fed = dataclasses.replace(_source("mcp"), source_id="7d9c1b0e-4f3a-4c2d-9e8b-1a2b3c4d5e6f")
+    own = assigned_uri(fed.source_id, "conv-1")
+    other = assigned_uri("0f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0", "conv-1")
+    unstamped = {"source_kind": "mcp", "source_name": "drive"}
+    stamped = {**unstamped, "source_terms": "rolling"}
+    assert rolling.may_be_rolling_at(own, unstamped)
+    assert not rolling.may_be_rolling_at("notes/plan.md", unstamped)
+    # Only its source's window decides an unstamped one; a stamp decides with no read.
+    assert rolling.unresolved_at(own, unstamped) and not rolling.unresolved_at(own, stamped)
+    assert not rolling.unresolved_at("notes/plan.md", unstamped)
+    week = rolling.Rolling(7, True, worker_fed=True)
+    assert rolling.document_rolling(own, unstamped, fed, week) == week
+    assert rolling.document_rolling(own, stamped, fed, week) == week
+    assert rolling.document_rolling(own, unstamped, fed, None) is None
+    assert rolling.document_rolling(own, stamped, fed, None) is None
+    # No source found, or another source's address: the source that wrote it is unknown.
+    default = rolling.Rolling(28, True)
+    for meta in (unstamped, stamped):
+        assert rolling.document_rolling(own, meta, None, None) == default
+        assert rolling.document_rolling(other, meta, fed, week) == default
+    assert rolling.document_rolling("notes/plan.md", unstamped, fed, week) is None
 
 
 @pytest.mark.parametrize(
@@ -448,7 +484,7 @@ async def test_a_cited_copys_window_end_is_read_from_its_sources_ranges(
     since = at - timedelta(hours=1)  # when mining was turned on
     sources = {
         "drive": _source(kind_options={rolling.DAYS_KEY: 14}, mining_enabled_at=since.isoformat()),
-        "wiki": _source("notion"),
+        "wiki": dataclasses.replace(_source("notion"), name="wiki", source_id="s2"),
     }
     reads: list[tuple[str, Any]] = []
 
@@ -485,3 +521,37 @@ async def test_a_cited_copys_window_end_is_read_from_its_sources_ranges(
         ],
         key=str,
     )
+
+
+@pytest.mark.asyncio
+async def test_a_cited_copy_of_a_worker_fed_source_ends_with_its_terms_window(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a copy of a source a worker feeds, whose card's terms bound its copies to
+    7 days, carries no window end, as if its source kept copies for good."""
+    import json
+
+    from server.knowledge.app import document_reads, source_windows
+    from server.knowledge.store import sources as source_store
+    from tests.unit.test_source_uri_prefix import _assigned
+
+    src = _assigned()
+    at = NOW - timedelta(days=2)
+    terms = json.dumps({"storage": "bounded", "bounded_days": 7})
+
+    async def get_source(org: str, ns: str, name: str, **kw: Any) -> Any:
+        return src if name == src.name else None
+
+    async def read_states(org: str, ns: str, by_name: Any, **kw: Any) -> Any:
+        mined = {URI: rolling.stored_ranges(rolling.record_mined([], 3, at))}
+        return {name: {"detail": json.dumps({rolling.MINED_KEY: mined})} for name in by_name}
+
+    async def read_cards(org: str, keys: Any, **_: Any) -> Any:
+        return {tuple(k): {"terms_override": terms} for k in keys}
+
+    monkeypatch.setattr(source_store, "get_source", get_source)
+    monkeypatch.setattr(source_store, "read_states", read_states)
+    monkeypatch.setattr(source_windows.catalog_store, "read_cards", read_cards)
+    cited = (src.namespace, src.name, URI, 3, None)
+    ends = await document_reads.copy_window_ends(src.org, {cited})
+    assert ends == {cited: at + timedelta(days=7)}

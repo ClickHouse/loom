@@ -29,6 +29,8 @@ from server.core.datetimes import naive_utc_now
 from server.core.errors import (
     BackendUnavailableError,
     CursorInvalidError,
+    HoldsUnreadableError,
+    LegalHoldError,
     NotFoundError,
     OverloadedError,
     ValidationError,
@@ -83,6 +85,13 @@ _PAGES_MAX: Final = 5
 # whose address the caller may not read.
 _POSITION: Final = "knowledge.held.cursor"
 _CURSOR_FIELDS: Final = {"at": is_text}
+# What 503 HOLDS_UNREADABLE says at a purge's second read of the legal holds: the decision
+# is stored and the head rewritten by then, so a delete's "nothing was deleted" does not
+# hold there.
+_HOLDS_UNREAD_BEFORE_DELETE: Final = (
+    "Loom couldn't check legal holds, so this call deleted no earlier version of the "
+    "document. The held value is purged. Try again in a minute."
+)
 
 
 async def handle_knowledge_source_held(
@@ -118,7 +127,8 @@ async def handle_knowledge_source_held(
         )
     if input.confirm != input.item_id:
         raise await _confirm_required(src, row, input.action)
-    # A call that goes on to write answers nothing of the copy and keeps its stored answer.
+    # A call that goes on to write answers nothing of the copy and keeps its stored answer;
+    # a legal hold's refusal after this admits the copy again.
     source_publication.discard(proof)
     actor = writer_actor()
     out = KnowledgeSourceHeldOutput(item_id=str(row["item_id"]))
@@ -127,6 +137,12 @@ async def handle_knowledge_source_held(
             await _release(src, row, out)
         else:
             await _purge(src, row, actor, out)
+    except LegalHoldError:
+        # This refusal names the document, whose head a purge rewrote after the proof above:
+        # the copy is admitted again, and that proof is checked before the refusal is sent.
+        if proof is not None:
+            await _admitted_again(src, input.item_id)
+        raise
     finally:
         # Set once the decision stands, which the document's next write applies: audited
         # even when the rewrite or the purge after it fails, since the audit row is the one
@@ -312,7 +328,8 @@ async def _admitted_item(
     document the caller may not read answer alike. The copy's proof is retained and
     answered beside the row, None on a namespace source: a refusal that names the
     document is checked before it is sent, and a call that goes on to write discards the
-    proof and keeps its stored answer."""
+    proof and keeps its stored answer; a release or a purge a legal hold refuses after
+    that admits the copy again (`_admitted_again`)."""
     home = _home(src)
     row = await held_items.item(src.org, home, src.name, item_id) if home else None
     missing = NotFoundError(f"No held item {item_id} in source {domain.shown(src.name)}.")
@@ -323,6 +340,22 @@ async def _admitted_item(
     if not readable:
         raise missing
     return row, _retain(plan, readable.values())
+
+
+async def _admitted_again(src: KnowledgeSource, item_id: str) -> None:
+    """Admit the copy of the held row `item_id` names at its head now and retain that
+    proof, for a refusal that names the document once the decision is stored: a proof
+    names the head it was taken at, and a purge rewrites the head. A copy the caller may
+    no longer read answers as an unknown id, and a check that cannot run refuses in
+    words that hold after a write."""
+    try:
+        await _admitted_item(src, item_id)
+    except OverloadedError:
+        raise OverloadedError(
+            "The readers of the source's documents could not be checked again, so this "
+            "call's answer was not sent. What the call stored stands. Send the call again.",
+            retry_after_s=30,
+        ) from None
 
 
 async def _confirm_required(
@@ -386,11 +419,16 @@ async def _purge(
     src: KnowledgeSource, row: dict[str, Any], actor: str, out: KnowledgeSourceHeldOutput
 ) -> None:
     """Store `purged` (`out.state`) with no sealed value or preview, rewrite the head with
-    the value's mask, then delete the document's versions below that rewrite, which keeps
-    every decision (`speaker_documents.purge_older_versions`), and the versions of the
-    value's row older than its decision, a removal the governance journal records first. A
-    repeat finishes what an interrupted purge left. The handler has refused a document a
-    legal hold covers."""
+    the value's mask, a write that deletes the versions of the value's row that hold it
+    sealed (`screening.retire_dropped`), then delete the document's versions below that
+    rewrite, which keeps every decision (`speaker_documents.purge_older_versions`), and
+    what is left of the versions of the value's row older than its decision, a removal the
+    governance journal records first. A repeat finishes what an interrupted purge left.
+    The legal holds are read twice, each read before what it ends: the handler's before
+    the decision, which empties the sealed copy, and the one here before the delete of the
+    document's versions. A hold that covers the document at the second read leaves the
+    decision and the rewritten head and deletes no version of the document, and holds
+    that cannot be read there answer in words that hold after the decision."""
     if row["state"] == "released":
         raise ValidationError(
             "This item was released: its value is in the document's text. Edit or delete "
@@ -415,6 +453,12 @@ async def _purge(
         )
     if not out.revision and head is not None:
         out.revision = head.revision
+    # The second read, beside the delete of the document's versions: the handler's read
+    # stood before the decision, which emptied the sealed copy.
+    try:
+        await legal_holds.assert_not_held(org, ns, [uri], verb="delete", caller_is_admin=True)
+    except HoldsUnreadableError:
+        raise HoldsUnreadableError(_HOLDS_UNREAD_BEFORE_DELETE) from None
     async with governance_journal.removal(
         "knowledge.source.held",
         org=org,

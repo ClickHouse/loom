@@ -49,6 +49,7 @@ def _body(org: str, **fields: Any) -> dict[str, Any]:
         "namespace": HOME,
         "name": "notes",
         "worker_subject": WORKER,
+        "upstream_rights": "none",
         "reader": "pages",
         "ref": "notes-1",
         "generation": 1,
@@ -148,6 +149,9 @@ async def test_a_narrowing_withholds_the_namespace_copies_then_sends_every_docum
         "changed": True,
         "switch": "narrow",
         "contract": None,  # the call sets no contract field
+        "applied": [],
+        "mining_origin": "",
+        "mirrored": True,
     }
     # Withheld from the namespace's readers, and still stored until the entry clears.
     assert await within_cache_life(lambda: uri not in _listed(control_plane_url, viewer, org))
@@ -363,10 +367,15 @@ def test_a_narrowing_preview_counts_the_decisions_that_move_and_retire(
         shown = _post(control_plane_url, host, "knowledge.source.worker_assign_preview", narrow)
         assert shown.status_code == 200, shown.text[:300]
         answer = dict(shown.json())
-        return answer if answer["decisions"] == {"move": 1, "retire": 1} else None
+        return answer if _split(answer) == (1, 1) else None
 
     preview = wait_until(counted, description="the preview to count the mined decisions")
     assert (preview["switch"], preview["preview_sha256"]) == ("narrow", "")
+
+
+def _split(preview: dict[str, Any]) -> tuple[int, int]:
+    """How many mined decisions a preview says move, and how many retire."""
+    return preview["decisions"]["move"], preview["decisions"]["retire"]
 
 
 def _mined_from_the_copy(org: str, uri: str, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -428,7 +437,7 @@ def test_a_widening_is_written_only_with_the_hash_of_a_current_preview(
         _post(control_plane_url, host, ASSIGN, widen), "PRECONDITION_FAILED", "preview_required"
     )
     first = preview()
-    assert len(first["preview_sha256"]) == 64 and first["readers"] >= 1
+    assert len(first["preview_sha256"]) == 64 and first["readers"] == 0
     assert preview()["preview_sha256"] == first["preview_sha256"]
 
     grant = {
@@ -450,7 +459,7 @@ def test_a_widening_is_written_only_with_the_hash_of_a_current_preview(
     second = preview()
     assert second["readers"] == first["readers"] + 1
     assert second["preview_sha256"] != first["preview_sha256"]
-    assert second["decisions"] == {"move": 0, "retire": 0}
+    assert _split(second) == (0, 0)
 
     # A decision mined from the copy after the preview is counted by the next one and
     # leaves the hash, so the confirm with the earlier one stands.
@@ -461,7 +470,7 @@ def test_a_widening_is_written_only_with_the_hash_of_a_current_preview(
         return shown if shown["decisions"]["retire"] else None
 
     third = wait_until(counted, description="the preview to count the mined decision")
-    assert third["decisions"] == {"move": 0, "retire": 1}
+    assert _split(third) == (0, 1)
     assert third["preview_sha256"] == second["preview_sha256"]
 
     confirmed = _post(

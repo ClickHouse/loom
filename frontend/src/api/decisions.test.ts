@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "../lib/errors";
-import { readDecision } from "./decisions";
+import { readDecision, readDecisionForReview } from "./decisions";
 
 const SCOPE = { org: "acme", namespace: "team" };
 const DECISION = {
@@ -36,6 +36,57 @@ function wire(...answers: Array<() => Response>) {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+});
+
+describe("readDecisionForReview", () => {
+  const target = { ...SCOPE, memoryId: "m1", memoryKey: DECISION.memory_key, contentSha256: "c".repeat(64) };
+  const editable = {
+    found: true,
+    memory_type: "decision",
+    namespace: target.namespace,
+    memory_id: target.memoryId,
+    memory_key: target.memoryKey,
+    content_sha256: target.contentSha256,
+    version_text: "1152921504606846977",
+    review_record_version: "a".repeat(64),
+    access: "per_item",
+    review_actions: ["correct"],
+    owner: "Ana",
+    review_text: { outcome: DECISION.outcome, reasoning: DECISION.reasoning, alternatives: ["Keep both"] },
+  };
+  it("reads the private record and its people by the reviewed ID", async () => {
+    const sent = wire(() => Response.json(editable));
+    expect(await readDecisionForReview(target)).toMatchObject({
+      ...editable.review_text,
+      owner: "Ana",
+      version_text: editable.version_text,
+      review_record_version: editable.review_record_version,
+    });
+    expect(sent()).toEqual([["memory.get_by_id", { org: "acme", memory_id: "m1", include_review_text: true }]]);
+  });
+  it.each([
+    { found: false },
+    { memory_id: "other" },
+    { namespace: "elsewhere" },
+    { memory_key: "other" },
+    { memory_type: "semantic" },
+    { content_sha256: "" },
+    { content_sha256: "b".repeat(64) },
+    { version_text: undefined },
+    { version_text: "" },
+    { version_text: "1e19" },
+    { review_record_version: "1e19" },
+    { review_record_version: "1152921504606846992" },
+    { review_record_version: undefined },
+    { review_record_version: 1152921504606847000 },
+    { version_text: 1152921504606847000 },
+    { review_text: undefined },
+    { review_actions: ["confirm"] },
+  ])("keeps the editor closed for a changed or unavailable decision %j", async (change) => {
+    const sent = wire(() => Response.json({ ...editable, ...change }));
+    expect(await readDecisionForReview(target)).toBeNull();
+    expect(sent()).toHaveLength(1);
+  });
 });
 
 describe("readDecision", () => {

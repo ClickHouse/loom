@@ -222,11 +222,11 @@ async def authorized_namespaces(
     view_needed = False
     if caller is not None:
         if star or len(named) > 1:
-            if not authz.org_wide_admin(caller, org):
+            if not authz.org_reach(caller, org):
                 raise AuthInsufficientError(across_namespaces(org))
             view_needed = True
         elif not await authz.row_in_scope(org, named[0], Role.ADMIN):
-            if not authz.org_wide_admin(caller, org):
+            if not authz.org_reach(caller, org):
                 raise _needs_admin(named[0])
             view_needed = True
     view, cut = (
@@ -723,7 +723,7 @@ class _Ctx:
     # a searched repository namespace whose history is read elsewhere -> (its repository,
     # where from): the logins given do not search it
     elsewhere: Mapping[str, tuple[str, str]]
-    counts_mirrors: bool  # a platform admin: a mirror line carries the person's count there
+    counts_mirrors: bool  # auth off: a mirror line carries the person's count there
     # The person keys a decision's owner and decision maker are matched by: the emails'
     # and those of the records the upstream ids name (`_upstream_keys`)
     person_keys: frozenset[str] = frozenset()
@@ -771,6 +771,7 @@ async def speaker_preview(
     )
     reach, authors = await _code_reach(org, reach, logins, repositories, elsewhere)
     namespaces, past_cap = reach.split()
+    await speaker_added.refuse_hidden_classes(org, namespaces, speaker_added.PREVIEW_OP)
     _check_named(input, namespaces)
     stored, identified, cut, email_keys = await _stored_ids(org, namespaces, emails)
     # A namespace whose stored ids S8 or S10 did not read in full is left unsearched, and
@@ -830,7 +831,7 @@ async def speaker_preview(
         record=record,
         ids=ids,
         elsewhere={ns: h for ns, h in elsewhere.items() if ns in in_search},
-        counts_mirrors=caller is None or caller.has_role(Role.PLATFORM_ADMIN),
+        counts_mirrors=caller is None,
         person_keys=email_keys.union(upstream_keys),
     )
 
@@ -843,9 +844,7 @@ async def speaker_preview(
 
     blocks = await bounded_gather(PREVIEW_CONCURRENCY, [one(ns) for ns in searched])
     answered = [b for b in blocks if b is not None]
-    await _derived(
-        ctx, answered, finders, org_reach=caller is None or authz.org_wide_admin(caller, org)
-    )
+    await _derived(ctx, answered, finders, org_reach=caller is None or authz.org_reach(caller, org))
     # Closes the record: every row is written before the answer.
     added = await _person_and_added(
         input, caller, (preview_id, record), person, ids, answered, carried
@@ -914,7 +913,9 @@ async def _person_and_added(
     erasure carries, which close the record; answers the answer's search forms and added
     fields, with the call that carries the erasure's next rows. A carried row is answered
     only as the listing shows it: one the caller does not read, or gone since, is never
-    named."""
+    named. A first call resolves its added rows once the record is closed, because their
+    labels read it: a refusal of `Resolver.add` follows the record's write, and the
+    record stays under an id no answer carries until its TTL."""
     org, given = input.org, input.identifiers
     preview_id, record = writing
     identifiers = _identifiers(input, ids.logins, answered)
@@ -959,12 +960,20 @@ async def _continue(
     `["*"]` as the first call's scope and view admit them, and send the identifiers it
     was asked for (else 422 `preview_mismatch`); the listing shows only the rows this
     caller reads. The record is read before the caller is authorized, but a missing one
-    is answered only after."""
+    is answered only after. A field class hidden from the request refuses the call
+    (`speaker_added.refuse_hidden_classes`) before a row is recorded: in a searched
+    namespace, in that of a document this call's pages name (`Resolver.add`), and, for a
+    call that adds rows, in that of a document on the page it lists as recorded so far
+    (`speaker_added.refuse_listed`, which also opens `added_cursor`). The listing asks
+    again once the rows are recorded (`speaker_added.listing`) and refuses then only
+    where a grant, a declaration or the record changed while the call ran, or a grant
+    that could not be read before the add was read after it."""
     org, preview_id = input.org, str(input.preview_id)
     record = await speaker_added.person_record(org, preview_id)
     reach = await _authorized_namespaces(
         input, caller, recorded=record.parts if record is not None else ()
     )
+    await speaker_added.refuse_hidden_classes(org, reach.namespaces, speaker_added.PREVIEW_OP)
     if record is None:
         raise PreconditionFailedError(_CONTINUE_GONE, reason="preview_stale")
     if record.digest != _digest(input) or not set(record.parts) <= set(reach.namespaces):
@@ -979,6 +988,7 @@ async def _continue(
     )
     unrecorded = []
     if input.added_rows or carried:
+        await speaker_added.refuse_listed(org, preview_id, input.added_cursor)
         writer = speaker_items.PreviewWriter(org, preview_id, at=record.at)
         resolver = speaker_added.Resolver(
             org, preview_id, record, writer, _may_erase(org, caller, record.parts)
@@ -1052,7 +1062,7 @@ def _may_erase(
     notes say so: the row is labelled `not_erased_outside`, and a preview made once the
     grant reads labels it again."""
     known: dict[str, bool] = dict.fromkeys(searched, True)
-    org_wide = caller is None or authz.org_wide_admin(caller, org)
+    org_wide = caller is None or authz.org_reach(caller, org)
 
     async def may(ns: str) -> bool:
         if ns not in known:
@@ -1120,7 +1130,7 @@ async def _left_outside(
     what its confirmation reaches (an org-wide caller's, every namespace, as
     `speaker_saga.authorize` decides), and the rows earlier erasures of the person left,
     read in every namespace for an org-wide caller and in those it names for another."""
-    org_wide = caller is None or authz.org_wide_admin(caller, org)
+    org_wide = caller is None or authz.org_reach(caller, org)
     left = await speaker_outside.preview(org, person, None if org_wide else namespaces, may_admin)
     return {
         "decisions_reach": "org" if org_wide else "scope",
@@ -1218,7 +1228,13 @@ async def _derived(
     the mirrors their lines offer. A row in a mirror the request leaves is counted
     outside the reach at the confirmation. The per-item rows the caller may not see are
     counted on the mirror lines of the answered blocks, every one in reach, and each line
-    carries its figure (`derived`) for a platform admin only."""
+    carries its figure (`derived`) with auth off only. A field class hidden from the
+    request in the namespace of a derived document a block would list refuses the preview
+    (`speaker_added.refuse_hidden_classes`): its summary is the document's title and the
+    start of its text, unmasked. A document listed is one the caller administers, in a
+    namespace the preview may not have searched. The refusal follows the blocks, whose
+    rows the writer inserts as they fill: the rows of a refused call stay under an id no
+    answer carries until the TTL."""
     blocks = {b.namespace: b for b in answered}
     reached = set(blocks) | {m.code for b in answered for m in b.mirrors}
     picked = [f for ns, f in finders.items() if ns in blocks]
@@ -1230,6 +1246,11 @@ async def _derived(
         in_reach=lambda ns: org_reach or ns in reached,
         may_admin=ctx.may_admin,
         mirror_codes={m.code for b in answered for m in b.mirrors},
+    )
+    await speaker_added.refuse_hidden_classes(
+        ctx.input.org,
+        {r.namespace for found in rows.values() for r in found.listed if r.kind == "document"},
+        speaker_added.PREVIEW_OP,
     )
     behind: dict[str, int] = {}  # mirror code -> the rows counted on its line
     for ns, found in sorted(rows.items()):
@@ -2078,8 +2099,8 @@ def _matched_ids(
 
 async def _mirror_lines(ctx: _Ctx, ns: str, person: sm.ClearPerson) -> list[SpeakerMirrorLine]:
     """One line per mirror of the namespace's per-item sources, whether or not the person
-    has items there: the person's count there for a platform admin only, so the line
-    itself tells nobody else anything."""
+    has items there: the person's count there with auth off only, so the line itself tells
+    no reader anything of a mirror its source may not admit it to."""
     out: list[SpeakerMirrorLine] = []
     for code, names in sorted(ctx.srcs.mirrors.get(ns, {}).items()):
         count = None

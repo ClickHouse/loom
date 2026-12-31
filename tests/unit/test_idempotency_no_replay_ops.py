@@ -6,11 +6,12 @@ runs it again. Each such op is in one table below, by what it is (a write, a rea
 the viewer floor that leaves no audit row, an audited read), with what its answer holds:
 a secret, a pending challenge, a source worker's work or budget share, a read under the
 caller's access now, the role an invitation's accepter holds now, other orgs' rows, a
-person's rows that an erasure removes, a status that asks the caller to retry and what
-only a person's own call is answered among them. One declared without a row fails by its
-name. An op only some of whose calls keep a replay declares which (`keeps_answer`), and a
-call it does not keep runs again: a dry run whose answer is such a read (`no_dry_run`),
-and a call that names a field its handler alone decides (`no_disclosure`).
+person's rows that an erasure removes, erasure ids that a resend's new erasures leave
+stale, a status that asks the caller to retry and what only a person's own call is
+answered among them. One declared without a row fails by its name. An op only some of
+whose calls keep a replay declares which (`keeps_answer`), and a call it does not keep
+runs again: a dry run whose answer is such a read (`no_dry_run`), and a call that names a
+field its handler alone decides (`no_disclosure`).
 """
 
 from __future__ import annotations
@@ -66,6 +67,7 @@ NO_REPLAY_WRITES = {
     "instance.export": "other orgs' rows",
     "instance.import": "other orgs' rows",
     "instance.absorb": "other orgs' rows",
+    "person.remove": "erasure ids that a resend's new erasures leave stale",
     "knowledge.source.worker_enroll": "a status that asks for a retry",
     "knowledge.source.worker_link": "a status that asks for a retry",
     "knowledge.source.worker_preview": "a status that asks for a retry",
@@ -87,6 +89,7 @@ NO_REPLAY_WRITES = {
     "org.create": "an owner claim, a secret",
     "org.update": "an owner claim, a secret, where it reissues one",
     "org.delete": "the deletion under way, which its directory answers a resend with",
+    "org.owner.set": "a person's address, which the replay cache keeps no copy of",
     "org.sso.set": (
         "a connection made from the client secret its call carries, which the replay "
         "cache keeps no copy of"
@@ -119,8 +122,9 @@ NO_REPLAY_READS = {
     "knowledge.source.worker_resources": (
         "ids and titles of a private source, kept out of every store"
     ),
-    "knowledge.vector_search_report": "other orgs' scopes",
+    "knowledge.vector_search_report": "a read under the caller's access now",
     "namespace.list": "a read under the caller's access now",
+    "org.owner.get": "a person's address, which the replay cache keeps no copy of",
     "usage.month": "other orgs' use",
 }
 

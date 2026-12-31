@@ -115,7 +115,7 @@ writer accepts or rejects them
 ([operations](../../reference/operations/memory.md)). `namespace.worklist` and
 `loom worklist` count them, and list them without their text, as the `link_suggestion`
 kind, settled by `memory.suggestion_decide`
-([the worklist](../namespaces-and-sharing.md#link-suggestions-in-the-worklist)).
+([the worklist](../namespaces-and-sharing.md#kinds-and-links-loom-suggested-in-the-worklist)).
 
 Any writer in the namespace who can read both memories of a suggestion may decide it. The
 session's person is the one offered it, and the list says who said each memory ("said by

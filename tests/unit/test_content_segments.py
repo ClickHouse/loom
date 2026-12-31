@@ -261,6 +261,35 @@ def test_every_segment_holds_its_own_heading_path_and_speakers_and_opens_alone(
         assert (alone.path, alone.speakers) == (c.section_path, c.speakers)
 
 
+@pytest.mark.parametrize("name", ["prose.md", "thread.md", "meeting.md"])
+def test_the_drain_rebuilds_each_chunks_embedding_input_from_the_rows_its_window_reaches(
+    name: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A segment seals its chunk's embedding context, so the embedding drain, which holds no
+    window spec, rebuilds each input the write embedded, and its digest, from the rows its
+    window reaches alone (`reach`), found one chunk at a time."""
+    set_windows(monkeypatch, 48, 0.82)
+    text = _text(name)
+    chunks, _ = _planned(text, _shape(name))
+    found = sg.of_chunks(text, chunks)
+    key = cs.new_document_key()
+    contexts = [c.context for c in chunks]
+    rows = sg.seal(found, key, ORG_ID, NS_ID, DOC, VERSION, contexts)
+    assert [p.get("context", "") for p in _payloads(rows, key)] == contexts
+    assert any(contexts)
+    opened = {s.chunk: s for s in sg.opened(rows, key, ORG_ID, NS_ID, DOC, VERSION)}
+    for i, c in enumerate(chunks):
+        held = {i: opened[i]}
+        window, past = sg.reach(held, i)
+        while past is not None:
+            held[past] = opened[past]
+            window, past = sg.reach(held, i)
+        assert set(held) == {s.chunk for s in window}, i
+        written = embedding_text(c.context, c.text)
+        assert sg.stored_input(window) == written, i
+        assert cs.input_digest(key, sg.stored_input(window)) == cs.input_digest(key, written)
+
+
 def test_a_row_carries_its_offsets_and_mark_plain_and_its_text_sealed() -> None:
     marks = _hidden(HIDDEN, "The secret passage the original hid.")
     chunks = chunk_document(HIDDEN, spec=window_spec(200, 0.82), apart=marks.ranges())
@@ -410,13 +439,18 @@ def test_only_the_content_writer_imports_the_segments_and_nothing_their_reads() 
     segment reads (`shard_segments`). They, the content writer and the shard reads use
     `domain.segments`, all under the Postgres authority alone: the writer seals a write's
     segments and joins their text for its index and embeddings, its batch takes only the
-    `Segment` type, and a search's page, get and grep open the segments they read."""
+    `Segment` type, a search's page, get and grep open the segments they read, the
+    embedding drain opens the segments of the versions it embeds, and the cutover copy
+    cuts and seals the segments of the documents it copies from main."""
     assert _naming(_READS) == set()
     assert _naming(_SEGMENTS) == {
+        "server/knowledge/app/content_cutover.py",
         "server/knowledge/app/content_search.py",
         "server/knowledge/app/content_writer.py",
+        "server/knowledge/app/embed_drain.py",
         "server/knowledge/app/shard_reads.py",
         "server/knowledge/domain/content_batch.py",
+        "server/knowledge/domain/content_cutover.py",
         "server/knowledge/domain/shard_reads.py",
         "server/knowledge/store/shard_segments.py",
     }

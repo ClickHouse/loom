@@ -1,4 +1,5 @@
-"""The Rust integration runner must bound and reap the Cargo test tree."""
+"""The Rust integration runner must bound and reap the Cargo test tree, and its CI step
+runs where a client's declaration decides admission."""
 
 from __future__ import annotations
 
@@ -11,8 +12,22 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+import yaml
 
 from tests.integration import _rust_sdk_ci as runner
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def test_the_live_step_runs_after_the_boot_that_sets_the_latch() -> None:
+    """Fails when the Rust SDK's live step stands before the boot of the server with
+    mirrored sources on, the boot that sets the deployment's latch: until then the first
+    auth-on server admits a session-content call whether or not its client declares
+    session protection, so a builder that loses its declaration passes the step."""
+    workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
+    names = [step.get("name", "") for step in workflow["jobs"]["integration"]["steps"]]
+    latched = names.index("Boot control plane with auth and mirrored sources on")
+    assert latched < names.index("Rust SDK live contracts (auth on)")
 
 
 @pytest.mark.parametrize("outcome", ["complete", "failure", "timeout", "cancel", "exited-parent"])

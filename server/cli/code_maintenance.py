@@ -101,7 +101,10 @@ async def _init(args: argparse.Namespace) -> int:
 def next_line(args: argparse.Namespace) -> str:
     """What `loom code init` names to run next, on the code namespace it was given."""
     backfill = code_command(args, "backfill", "--embed")
-    return f"next: {backfill}   (or --phase index, then --phase embed)"
+    return (
+        f"next: {backfill}   "
+        "(searchable when the index phase ends; embeddings follow in the same run)"
+    )
 
 
 async def _export_pairs(args: argparse.Namespace) -> int:

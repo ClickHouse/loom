@@ -381,8 +381,9 @@ describe("Connected accounts", () => {
     expect(await screen.findByText("reader@example.com")).toBeInTheDocument();
   });
 
-  // Fails if a person signed in with a password reads the refusal as a role they lack.
-  it("tells a person signed in with a password to sign in with single sign-on, not that a role is missing", async () => {
+  // Fails if a page holding a token with no sign-in session reads the refusal as a role it
+  // lacks, or is sent to single sign-on where a password sign-in gives a session too.
+  it("tells a page whose token is no sign-in session to sign in again, not that a role is missing", async () => {
     vi.mocked(api.listConnections).mockRejectedValue(
       new ApiError({
         status: 403,
@@ -397,9 +398,9 @@ describe("Connected accounts", () => {
       const alert = await screen.findByRole("alert");
       expect(alert).toHaveTextContent("Couldn't load connected accounts");
       expect(alert).toHaveTextContent(
-        "Connected accounts need a single sign-on sign-in. Sign out, then sign in with single sign-on.",
+        "Connected accounts need your own sign-in session, which this page's token is not. Sign out, then sign in again.",
       );
-      expect(alert).not.toHaveTextContent(/role/i);
+      expect(alert).not.toHaveTextContent(/role|single sign-on/i);
       expect(await axeViolations(container)).toEqual([]);
     } finally {
       delete window.__LOOM_SSO;
@@ -492,7 +493,7 @@ describe("Connected accounts", () => {
     expect(canCallOwnConnections(useStore.getState().whoami)).toBe(false);
     render(<ConnectedAccounts />);
     expect(screen.getByRole("status")).toHaveTextContent(
-      "Sign-in is off on this server. Connected accounts need it (LOOM_AUTH_REQUIRED=true and an identity provider other than single-user).",
+      "Sign-in is off on this server. Connected accounts need a sign-in, and a password sign-in is enough: an operator sets LOOM_AUTH_REQUIRED=true, with LOOM_IDENTITY_PROVIDER unset or not single-user.",
     );
     expect(api.listConnections).not.toHaveBeenCalled();
     // Boot forgets a stored token with auth off, so none counts here either.
@@ -518,6 +519,171 @@ describe("Connected accounts", () => {
     act(() => useStore.setState({ sessionExpired: true }));
     expect(screen.queryByText("reader@example.com")).toBeNull();
     expect(screen.queryByRole("button", { name: "Disconnect Google Drive" })).toBeNull();
+  });
+});
+
+describe("A provider's refusal of the consent", () => {
+  const leave = (refusal: unknown) => {
+    document.cookie = `loom_connection_refusal=${encodeURIComponent(JSON.stringify(refusal))}; Path=/settings/connected-accounts`;
+  };
+  beforeEach(() => history.replaceState(null, "", "/settings/connected-accounts?kind=notion"));
+  afterEach(() => {
+    document.cookie = "loom_connection_refusal=; Max-Age=0; Path=/settings/connected-accounts";
+  });
+
+  // Fails when the reason the callback left is not on its provider's row, with the code and
+  // the hint, when it shows on another row, when it is read as markup, when the heading that
+  // takes the focus does not read it and its hint, when it is also an alert that the focus
+  // move cuts off, or when it outlives the page load (its cookie kept).
+  it("says on the provider's row why it refused, once, as plain text", async () => {
+    leave({ kind: "notion", error: "access_denied", description: "<b>Denied</b> by <script>x()</script>" });
+    const { container } = render(<ConnectedAccounts />);
+    const words = "Notion refused the connection: <b>Denied</b> by <script>x()</script> (access_denied)";
+    const line = await screen.findByText(words);
+    const heading = screen.getByRole("heading", { name: "Notion" });
+    expect(line.closest("li")).toContainElement(heading);
+    expect(heading).toHaveFocus();
+    expect(heading).toHaveAccessibleDescription(
+      `${words} You, an admin or the provider may have declined the request.`,
+    );
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByRole("heading", { name: "Google Drive" })).not.toHaveAttribute("aria-describedby");
+    expect(container.querySelector("script, b")).toBeNull();
+    expect(screen.getAllByText(/refused the connection/)).toHaveLength(1);
+    expect(document.cookie).not.toContain("loom_connection_refusal");
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  it("names a workspace admin for an app it does not allow, and the code alone without a description", async () => {
+    leave({ kind: "gdrive", error: "unauthorized_client", description: "" });
+    render(<ConnectedAccounts />);
+    await screen.findByText("Google Drive refused the connection: unauthorized_client");
+    expect(
+      screen.getByText(
+        "A workspace admin may need to allow this app, or an operator may need to check its OAuth application.",
+      ),
+    ).toBeInTheDocument();
+    // A refused reconnect: the stored connection still reads as connected, and the refusal stays.
+    await userEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    await waitFor(() => expect(api.listConnections).toHaveBeenCalledTimes(2));
+    expect(screen.getByText("Google Drive refused the connection: unauthorized_client")).toBeInTheDocument();
+  });
+
+  // Fails when a provider that failed to finish the sign-in reads as having refused it.
+  it.each([
+    ["server_error", "", "Notion could not finish the sign-in: server_error"],
+    [
+      "temporarily_unavailable",
+      "Down for maintenance",
+      "Notion could not finish the sign-in: Down for maintenance (temporarily_unavailable)",
+    ],
+  ])("says the provider could not finish the sign-in on %s", async (error, description, words) => {
+    leave({ kind: "notion", error, description });
+    render(<ConnectedAccounts />);
+    await screen.findByText(words);
+    expect(screen.getByRole("heading", { name: "Notion" })).toHaveAccessibleDescription(`${words} Try again later.`);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByText(/refused/)).toBeNull();
+  });
+
+  // Fails when the list drawn again by Retry after a failed Refresh announces the line as an
+  // alert, or loses it from the heading's description.
+  it("keeps the line on the heading's description, not an alert, after Retry", async () => {
+    leave({ kind: "linear", error: "other", description: "Blocked by policy" });
+    render(<ConnectedAccounts />);
+    const words = "Linear refused the connection: Blocked by policy";
+    await screen.findByText(words);
+    vi.mocked(api.listConnections).mockRejectedValueOnce(new Error("read failed"));
+    await userEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    expect(await screen.findByText("Couldn't load connected accounts")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await screen.findByText(words);
+    expect(screen.getByRole("heading", { name: "Linear" })).toHaveAccessibleDescription(words);
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  // Fails when the refusal shows again on a later visit in the same page load.
+  it("shows the refusal on the visit it returned to, not on a later one", async () => {
+    leave({ kind: "notion", error: "access_denied", description: "" });
+    render(<ConnectedAccounts />);
+    await screen.findByText("Notion refused the connection: access_denied");
+    cleanup();
+    render(<ConnectedAccounts />);
+    await screen.findByText("reader@example.com");
+    expect(screen.queryByText(/refused the connection/)).toBeNull();
+  });
+
+  // Fails when another person's list, mounted in place of the one that showed the refusal
+  // in the same render, shows it too.
+  it("shows no refusal on another person's list mounted in its place", async () => {
+    leave({ kind: "notion", error: "access_denied", description: "" });
+    render(<ConnectedAccounts />);
+    await screen.findByText("Notion refused the connection: access_denied");
+    act(() => account("another-reader"));
+    await waitFor(() => expect(api.listConnections).toHaveBeenCalledTimes(2));
+    await screen.findByText("reader@example.com");
+    expect(screen.queryByText(/refused the connection/)).toBeNull();
+  });
+
+  // Fails when a strict-mode replay of the mount loses the line it read once.
+  it("keeps the line through a strict-mode replay of the mount", async () => {
+    leave({ kind: "notion", error: "access_denied", description: "" });
+    render(
+      <StrictMode>
+        <ConnectedAccounts />
+      </StrictMode>,
+    );
+    await screen.findByText("Notion refused the connection: access_denied");
+  });
+
+  // Fails when the refusal stays beside a row a later read finds connected since.
+  it("ends the refusal when a later read finds that provider connected", async () => {
+    leave({ kind: "notion", error: "access_denied", description: "" });
+    render(<ConnectedAccounts />);
+    await screen.findByText("Notion refused the connection: access_denied");
+    vi.mocked(api.listConnections).mockResolvedValue({
+      connections: entries().map((entry) =>
+        entry.kind === "notion" ? { ...entry, connected: true, stored: true } : entry,
+      ),
+    });
+    await userEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    await waitFor(() => expect(screen.queryByText(/refused the connection/)).toBeNull());
+  });
+
+  // Fails when a code outside the registry is shown as if the provider named it.
+  it("shows the description of a code outside the registry without a code or hint", async () => {
+    leave({ kind: "linear", error: "other", description: "Blocked by policy" });
+    render(<ConnectedAccounts />);
+    await screen.findByText("Linear refused the connection: Blocked by policy");
+    cleanup();
+    leave({ kind: "linear", error: "other", description: "" });
+    render(<ConnectedAccounts />);
+    await screen.findByText("Linear refused the connection.");
+  });
+
+  // Fails when a cookie the server could not have set (another kind, an unbounded or
+  // non-text description, a code that is no word) puts text on a row.
+  it.each([
+    "not json",
+    encodeURIComponent(JSON.stringify({ kind: "elsewhere", error: "access_denied", description: "x" })),
+    encodeURIComponent(JSON.stringify({ kind: "notion", error: "access denied!", description: "x" })),
+    encodeURIComponent(JSON.stringify({ kind: "notion", error: "access_denied", description: "x".repeat(201) })),
+    encodeURIComponent(JSON.stringify({ kind: "notion", error: "access_denied", description: 7 })),
+  ])("shows nothing for a malformed refusal %#", async (value) => {
+    document.cookie = `loom_connection_refusal=${value}; Path=/settings/connected-accounts`;
+    render(<ConnectedAccounts />);
+    await screen.findByText("reader@example.com");
+    expect(screen.queryByText(/refused the connection/)).toBeNull();
+    expect(document.cookie).not.toContain("loom_connection_refusal");
+  });
+
+  it("drops the refusal when the person connects that provider again", async () => {
+    leave({ kind: "notion", error: "access_denied", description: "" });
+    render(<ConnectedAccounts />);
+    await screen.findByText("Notion refused the connection: access_denied");
+    await userEvent.click(screen.getByRole("button", { name: "Connect Notion" }));
+    await waitFor(() => expect(goToConnectionConsent).toHaveBeenCalled());
+    expect(screen.queryByText(/refused the connection/)).toBeNull();
   });
 });
 

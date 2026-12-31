@@ -19,7 +19,7 @@ from bench.code_graph import (
     witness,
 )
 from bench.code_graph_replay import ARMS, evaluate, main, overlap
-from server.code.domain.connectivity import personalized, support
+from server.code.domain.connectivity import Neighborhood, personalized, support
 from server.code.domain.units import estimate_json_tokens
 from tests.unit.clock_fake import ManualClock
 
@@ -584,14 +584,18 @@ def test_flow_and_ranking_include_render_time(
     monkeypatch.setattr(code_graph, "perf_counter", clock)
     monkeypatch.setattr(code_graph_replay, "perf_counter", clock)
     numbered = Definition.numbered
+    delay = 0.001
 
     def slow_body(d: Definition) -> str:
-        clock.advance(0.001)
+        clock.advance(delay)
         return numbered(d)
 
     monkeypatch.setattr(Definition, "numbered", slow_body)
     capture.latency_ms = capture.search_ms + capture.graph_ms + 2.5
     assert bundle(capture, 400) == {"state": "deadline"}
+    # The graph fits. Rendering the page exhausts the time kept for it.
+    capture.latency_ms += 50
+    delay = 0.02
     row = evaluate(capture, "connections_delivery", 400)
     assert row["deadline"] and row["partial"] and row["ids"] == capture.ranked
     assert row["graph_attempted"] and not row["graph_used"] and row["discounted"] == 0
@@ -673,3 +677,108 @@ def test_missing_path_boundaries_do_not_depend_on_frontier_choice(capture: Captu
     )
     capture.edges.append(unrelated)
     assert bundle(capture, 400) == straight
+
+
+@pytest.mark.parametrize("arm", ["connections", "weighted", "ppr", "connections_delivery"])
+@pytest.mark.parametrize(
+    ("available", "read", "fits"),
+    [
+        (900, 149.9, True),
+        (900, 150, False),
+        (900, 165, False),
+        (70, 19.9, True),
+        (70, 20, False),
+        (50, 0, False),
+        (35, 1, False),
+        (50.5, 0.25, False),
+        (70.5, 20.25, False),
+        (70.5, 19.99, True),
+        (49.5, 75, False),
+    ],
+)
+def test_replay_honors_both_walk_deadlines(
+    capture: Capture,
+    monkeypatch: pytest.MonkeyPatch,
+    arm: str,
+    available: float,
+    read: float,
+    fits: bool,
+) -> None:
+    monkeypatch.setattr(code_graph_replay, "perf_counter", ManualClock())
+    capture.latency_ms = capture.search_ms + available
+    capture.graph_ms = read
+    row = evaluate(capture, arm, 400)
+    attempted = int(available) > 50
+    assert row["graph_attempted"] is attempted
+    assert row["recorded_ms"] == capture.search_ms + (read if attempted else 0)
+    assert row["graph_used"] is fits
+    assert bool(row.get("deadline")) is not fits
+    if not fits:
+        assert row["partial"] and row["ids"] == capture.ranked and row["discounted"] == 0
+    baseline = evaluate(capture, "baseline", 400)
+    assert baseline["ids"] == capture.ranked and not baseline.get("deadline")
+
+
+@pytest.mark.parametrize("available", [100, 500])
+def test_replay_charges_local_graph_work_before_rendering(
+    capture: Capture, monkeypatch: pytest.MonkeyPatch, available: int
+) -> None:
+    clock = ManualClock()
+    monkeypatch.setattr(code_graph_replay, "perf_counter", clock)
+
+    def slow(graph: Neighborhood) -> dict[str, float]:
+        clock.advance(0.012)
+        return support(graph)
+
+    monkeypatch.setattr(code_graph_replay, "support", slow)
+    capture.latency_ms = capture.search_ms + available
+    capture.graph_ms = min(available - 50, 150) - 10
+    row = evaluate(capture, "connections_delivery", 400)
+    assert row["deadline"] and row["partial"] and not row["graph_used"]
+    assert row["ids"] == capture.ranked and row["discounted"] == 0
+    assert row["recorded_ms"] == capture.search_ms + capture.graph_ms
+
+
+def test_local_setup_reduces_the_time_left_for_the_walk(
+    capture: Capture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = ManualClock()
+    monkeypatch.setattr(code_graph_replay, "perf_counter", clock)
+    original = Capture.visible
+
+    def slow(c: Capture) -> dict[str, Definition]:
+        clock.advance(0.01)
+        return original(c)
+
+    monkeypatch.setattr(Capture, "visible", slow)
+    capture.latency_ms = capture.search_ms + 70
+    capture.graph_ms = 15
+    row = evaluate(capture, "connections", 400)
+    assert row["deadline"] and not row["graph_used"] and row["ids"] == capture.ranked
+
+
+@pytest.mark.parametrize("read_ms", [72, 95])
+def test_timed_out_walk_renders_the_search_order_once(
+    capture: Capture, monkeypatch: pytest.MonkeyPatch, read_ms: int
+) -> None:
+    clock = ManualClock()
+    monkeypatch.setattr(code_graph_replay, "perf_counter", clock)
+    original = code_graph_replay.pack
+    renders = []
+
+    def slow(
+        nodes: dict[str, Definition], order: list[str], budget: int
+    ) -> tuple[list[dict[str, object]], int]:
+        clock.advance(0.012)
+        renders.append(order)
+        return original(nodes, order, budget)
+
+    monkeypatch.setattr(code_graph_replay, "pack", slow)
+    capture.latency_ms = 200
+    capture.search_ms = 120
+    capture.graph_ms = read_ms
+    row = evaluate(capture, "connections", 400)
+    assert row["graph_attempted"] and not row["graph_used"]
+    assert row["deadline"] and row["recorded_ms"] == 120 + read_ms
+    assert row["replay_ms"] == pytest.approx(12)
+    assert renders == [capture.ranked]

@@ -7,8 +7,10 @@ by a name: two people may share one. A decision is open while its row is active 
 deleted, superseded, rejected or conflicted), inside its time (not expired, nor past its
 stated validity) and carries no known outcome, whatever its date and whether a person
 confirmed it: the status every review kind reads, so the queue lists each decision counted
-here. The owner tags are bound in as many parameters as one form field takes
-(`ch_params`), so a directory of many people who left fails no read."""
+here. No count or listing names a decision stored in its namespace's derived shadow, since
+decision.review corrects no decision stored there. The owner tags are bound in as many
+parameters as one form field takes (`ch_params`), so a directory of many people who left
+fails no read."""
 
 from __future__ import annotations
 
@@ -17,6 +19,7 @@ from datetime import datetime
 from typing import Any, Final, NamedTuple
 
 from server.core import ch_params, label_scope, pg, pg_registry
+from server.core.naming import shadow_name_sql
 from server.core.repo_base import _CHClient, _default_client
 from server.memory.domain.decision_schema import OUTCOME_KNOWN_TAG, OWNER_TAG
 from server.memory.store.reads import CURRENT_ROWS
@@ -53,22 +56,97 @@ GROUP BY place, person
 ORDER BY oldest_at, person, place"""
 
 
-def open_owned_sql(params: dict[str, Any], owner_tags: Sequence[str]) -> str:
-    """The predicate of an open decision row whose tags hold one of `owner_tags`: typed
-    `decision`, active and inside its time (`CURRENT_ROWS`), with no known outcome
-    (`decision_schema.outcome_open` states the same of an active row read). The tags are
-    bound in `params` (`ch_params.has_one_of`), and the `tags` bloom index skips the parts
-    that hold none."""
-    held, bound = ch_params.has_one_of("tags", owner_tags, "owner_tags")
-    params |= bound
+def open_owned_sql(params: dict[str, Any], owner_tags: Sequence[str] | None) -> str:
+    """The predicate of an open decision row whose tags hold one of `owner_tags`, or with
+    None any owner tag: typed `decision`, active and inside its time (`CURRENT_ROWS`),
+    with no known outcome (`decision_schema.outcome_open` states the same of an active row
+    read), and stored under the namespace itself, never its derived shadow, since
+    decision.review corrects no decision stored there (`decision_trust.owners_left` leaves
+    the same rows out). Named tags are bound in `params` (`ch_params.has_one_of`), and the
+    `tags` bloom index then skips the parts that hold none; any owner tag is a prefix
+    match, which no index serves, so that read scans the namespace's decision rows."""
+    if owner_tags is None:
+        held = f"arrayExists(t -> startsWith(t, '{OWNER_TAG}'), tags)"
+    else:
+        held, bound = ch_params.has_one_of("tags", owner_tags, "owner_tags")
+        params |= bound
     return (
         "memory_type = 'decision' AND tombstoned_at IS NULL AND status = 'active'"
         f" AND {CURRENT_ROWS} AND NOT has(tags, '{OUTCOME_KNOWN_TAG}') AND {held}"
+        f" AND NOT {shadow_name_sql('namespace')}"
     )
 
 
+# A row's said time, else its write time, to the millisecond: what the review queue orders,
+# windows and pages a decision by (`store.review_queue`), and what the owned rows below are
+# paged by, so a read of them that stops at a row bounds the queue's page there.
+SAID_AT: Final = "toDateTime64(ifNull(valid_at, created_at), 3, 'UTC')"
+# The open owned rows of one mirror, newest said first, each with its owner tags, after the
+# position the cursor binds when the read continues one. The label condition alone names
+# the mirror: a reserved name, so no shadow of it is read.
+_OWNED_ROWS: Final = f"""
+SELECT memory_key, toString(memory_id) AS mid, agent, user_id, session_id, source_class,
+       {SAID_AT} AS said, arrayFilter(t -> startsWith(t, '{OWNER_TAG}'), tags) AS owners
+FROM loom.memory FINAL
+WHERE org = {{org:String}} AND /*label*/ AND /*open*/ /*after*/
+ORDER BY said DESC, memory_key, mid
+LIMIT {{limit:UInt32}}"""
+_OWNED_AFTER: Final = (
+    f"AND ({SAID_AT} < {{ct:DateTime64(3, 'UTC')}} OR ({SAID_AT} = {{ct:DateTime64(3, 'UTC')}}"
+    " AND (memory_key > {ck:String}"
+    " OR (memory_key = {ck:String} AND toString(memory_id) > {cm:String}))))"
+)
+
+
+class OwnedRow(NamedTuple):
+    memory_key: str
+    memory_id: str
+    writer: tuple[str, str, str]  # (agent, user_id, session_id)
+    said: datetime  # its said time, else its write time
+    owner_tags: tuple[str, ...]
+    source_class: str  # the class its row stores
+
+
+async def open_owned_rows(
+    org: str,
+    mirror: str,
+    owner_tags: Sequence[str] | None,
+    *,
+    limit: int,
+    after: tuple[datetime, str, str] | None = None,
+    ch: _CHClient | None = None,
+) -> list[OwnedRow]:
+    """The open decision rows of `mirror` whose tags hold one of `owner_tags`, or with None
+    any owner tag, newest said first (then by key and id, the review queue's order), after
+    the `(said, memory_key, memory_id)` position `after`, at most `limit`, under the
+    request's label condition. A mirror has a reserved name, so no shadow of it is read and
+    every row is the mirror's own. One statement; none for an empty `owner_tags`."""
+    if owner_tags is not None and not owner_tags:
+        return []
+    params: dict[str, Any] = {"org": org, "limit": limit}
+    if after is not None:
+        params |= {"ct": after[0], "ck": after[1], "cm": after[2]}
+    sql = _OWNED_ROWS.replace("/*open*/", open_owned_sql(params, owner_tags))
+    sql = sql.replace("/*after*/", _OWNED_AFTER if after is not None else "")
+    sql = await label_scope.filled(
+        sql, params, org=org, targets=[mirror], table="loom.memory", requested=False
+    )
+    rows = await (ch or _default_client()).query_all(sql, params)
+    return [
+        OwnedRow(
+            str(r["memory_key"]),
+            str(r["mid"]),
+            (str(r["agent"]), str(r["user_id"]), str(r["session_id"])),
+            r["said"],
+            tuple(str(t) for t in r["owners"]),
+            str(r["source_class"]),
+        )
+        for r in rows
+    ]
+
+
 class OwnerCount(NamedTuple):
-    namespace: str  # one namespace's read counts its shadow's rows in it
+    namespace: str
     person: int  # the number `owners` gives the person's tags
     open: int
     oldest_at: datetime  # the oldest counted decision's said time, else its write time
@@ -88,9 +166,8 @@ async def count_by_owner(
     """The open decisions of each person among `owners` (an owner tag to the number of the
     person it names, each above 0), oldest first, under the request's label condition: in
     `namespace`, one count per person, or with None one per person and namespace of `org`.
-    One namespace's condition also lets in the rows of its derived shadow the request
-    reads, which count in the namespace's; an org-wide one reads no shadow. One statement;
-    none for no owners."""
+    No row of a derived shadow counts (`open_owned_sql`). One statement; none for no
+    owners."""
     if not owners:
         return []
     params: dict[str, Any] = {"org": org}
@@ -110,6 +187,8 @@ async def count_by_owner(
         params,
         org=org,
         targets=None if namespace is None else [namespace],
+        table="loom.memory",
+        requested=False,
     )
     rows = await (ch or _default_client()).query_all(sql, params)
     return [

@@ -39,6 +39,7 @@ from server.code.api.models_status import (
 )
 from server.code.app import groups, pr_decisions_state, repo_settings
 from server.code.app.common import require_code_intel, resolve_code_identity
+from server.code.app.index import risk_fit
 from server.code.app.index.ingest_stats import shown_index_error
 from server.code.app.spans import set_code_span_attributes
 from server.code.app.stable_head import unread
@@ -58,7 +59,7 @@ from server.code.domain.index.state import (
 )
 from server.code.store.index import CodeRepo, counts_kept_s, parse_shared_counts
 from server.core.background import create_deferred_task
-from server.core.ch import sequential_reads, set_quota_key, shared_context
+from server.core.ch import sequential_reads, set_quota_key, shared_context, uncounted_in_request
 from server.core.datetimes import naive_utc_now
 from server.core.errors import OverloadedError
 from server.core.single_flight import SingleFlight
@@ -1002,12 +1003,14 @@ async def _worker_passes_from_ledger(days: int = 14) -> dict[str, dict[str, Any]
 
 async def _read_worker_passes(client: Any, days: int) -> dict[str, dict[str, Any]]:
     """The ledger read itself; `_worker_passes_from_ledger` remembers and
-    single-flights it."""
+    single-flights it. It reads the deployment's code workers, so it is the request's
+    private work (`ch.uncounted_in_request`)."""
     from server.workers import status_store
 
     cache_key = str(int(days))
     try:
-        rows = await status_store.pass_summaries("code_", days, ch=client)
+        with uncounted_in_request():
+            rows = await status_store.pass_summaries("code_", days, ch=client)
     except Exception as e:  # noqa: BLE001 — the ledger is best-effort here
         degradations.partial("code_index", "worker_ledger_unread", e)
         logger.debug("code status: worker ledger unavailable: %s", e)
@@ -1114,6 +1117,9 @@ async def handle_code_index_status(input: CodeIndexStatusInput) -> CodeIndexStat
         st.state, st.workers, st.counts = {}, {}, {}
         st.ops, st.request_fields = [], {}
         st.op_maturity, st.op_reach, st.op_toolsets = {}, {}, {}
+    else:
+        # a map of its own where a row is left out: the kept status's stays whole
+        st.state = await risk_fit.state_rows_served(org, ns, st.state)
     set_code_span_attributes(
         lag_commits=st.fast_tier_lag,
         stale=unfinished or st.fast_tier_lag > settings.code_stale_after_commits,

@@ -29,9 +29,15 @@ from typing import Any, Final
 from server.auth import alias_rows, aliases, namespace_labels, namespace_rows
 from server.auth.grant_claims import account_change, collections_change, group_change
 from server.code.app.index import erasing
+from server.code.app.index.entry_lock import check_held
 from server.code.app.index.retire import code_tables_keyed_by_namespace, refresh_code_views
 from server.core import grant_cache, keyed_hash, leases, pg, pg_groups
-from server.core.ch import decision_reads, own_write_reads, sequential_reads
+from server.core.ch import (
+    checked_attempts,
+    decision_reads,
+    own_write_reads,
+    sequential_reads,
+)
 from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import BackendUnavailableError, caller_text
@@ -332,9 +338,10 @@ async def naming_spellings(org: str, user_id: str, spellings: Sequence[str]) -> 
     that keys them in any state of their account (`alias_rows.admitted`). A spelling
     another account holds, two accounts do or none does is left out, unless it is the id
     or such an alias: it names that account, or nobody alone. The alias rows are still
-    stored when the ledger step asks, which runs ahead of the steps that delete them
-    (`USER_STEPS`). Decision reads, uncached and past another replica's write; a failed
-    read raises: the step fails closed and the saga retries it."""
+    stored when the ledger step and the newest-call step ask, which run ahead of the
+    steps that delete them (`USER_STEPS`). Decision reads, uncached and past another
+    replica's write; a failed read raises: the step fails closed and the saga retries
+    it."""
     uid = user_id.lower()
     ch = _default_client()
     tied, _ = await aliases.verified_tie(
@@ -359,13 +366,25 @@ async def names_the_users(org: str, user_ids: Sequence[str]) -> Callable[[Mappin
     that copy passed, and a failed read raises. A user id that more pairs of handle and
     address name than the spellings read takes (`aliases.TooManySpellings`) is matched
     under the id alone, which every list of a user's spellings holds, so the boot goes
-    on. With no user, no directory read and no task matches."""
+    on, and one warning counts those users. With no user, no directory read and no task
+    matches."""
     spellings: set[str] = set()
+    narrowed = 0
     for user_id in user_ids:
         try:
             spellings.update(await folded_spellings(org, user_id))
         except aliases.TooManySpellings:
             spellings.add(user_id.lower())
+            narrowed += 1
+    if narrowed:
+        log.warning(
+            "erasure: the task copy leaves out the tasks of %d users of org %s under the user "
+            "id alone: more than %d pairs of handle and address name each one; release the "
+            "accounts that store the address without holding it (`loom claim-release`)",
+            narrowed,
+            quoted_name(org),
+            aliases.WHOLE_TIE_ROWS,
+        )
     return pg_steps.names_the_user(sorted(spellings))
 
 
@@ -382,6 +401,14 @@ async def _step_delete_code_search_trace_by_user(org: str, user_id: str) -> int:
     made with a token of any of the user's spellings (`CODE_CALLER`)."""
     return await ledger_steps.delete_code_search_trace_by_user(
         org, user_id, await folded_spellings(org, user_id)
+    )
+
+
+async def _step_delete_search_trace_log_by_user(org: str, user_id: str) -> int:
+    """The search traces whose reader (`actor`) names the user under any of their
+    spellings (`SEARCH_TRACE_READER`)."""
+    return await ledger_steps.delete_search_trace_log_by_user(
+        org, await folded_spellings(org, user_id)
     )
 
 
@@ -620,15 +647,19 @@ async def _step_recompute_kinds_of_user(org: str, user_id: str) -> int:
 
 async def _step_delete_code_links_by_user(org: str, user_id: str) -> int:
     """The user's code links, erased under the link worker's queue lease, which every
-    cursor write is under: no pass then publishes a cursor it read before the erasure."""
+    cursor write is under: no pass then publishes a cursor it read before the erasure.
+    Nor does the step send a write once it lost the lease: under Postgres it deletes the
+    other versions of a cursor, one a worker wrote since among them."""
     async with queue_lease(wait_s=_LINK_PASS_WAIT_S):
-        return await memory_steps.delete_code_links_by_user(org, user_id)
+        with checked_attempts(check_held):
+            return await memory_steps.delete_code_links_by_user(org, user_id)
 
 
 async def _step_delete_code_links_by_ns(org: str, namespace: _NS) -> int:
     """The namespace's code links, as `_step_delete_code_links_by_user`."""
     async with queue_lease(wait_s=_LINK_PASS_WAIT_S):
-        return await memory_steps.delete_code_links_by_namespace(org, namespace)
+        with checked_attempts(check_held):
+            return await memory_steps.delete_code_links_by_namespace(org, namespace)
 
 
 async def _step_delete_living_documents_by_user(org: str, user_id: str) -> int:
@@ -785,6 +816,17 @@ async def _step_scrub_events_by_user(org: str, user_id: str) -> int:
     return scrubbed
 
 
+async def _step_delete_last_seen_by_user(org: str, user_id: str) -> int:
+    """The newest-call rows of the subjects that name the user: `user:<user_id>` and
+    each spelling of the entry list (`naming_spellings`), the list the ledger step
+    rewrites a `subject` by. A failed directory read raises before any statement to
+    the table."""
+    spellings = await folded_spellings(org, user_id)
+    return await memory_steps.delete_last_seen_by_user(
+        org, user_id, await naming_spellings(org, user_id, spellings)
+    )
+
+
 async def _step_scrub_usage_labels_by_user(org: str, user_id: str) -> int:
     """The usage labels the user posted, under every spelling of their principal, in the
     namespaces that held one when read, each under its credit-retraction claim as for a
@@ -814,6 +856,10 @@ async def _step_scrub_decision_reviews_by_user(org: str, user_id: str) -> int:
     )
 
 
+# How many purges in a row may find no mutation to wait for and still leave a key: a purge
+# sends its mutations in two rounds, the entity rows' and then the history's, and each can
+# end before the wait after it reads it.
+_PURGE_ROUNDS: Final = 2
 # The identity of a shared proven-query record: agent, user and session `-`.
 _PROVEN_IDENTITY: Final = ("-", "-", "-")
 
@@ -833,9 +879,10 @@ async def _step_purge_proven_queries_by_user(org: str, user_id: str) -> int:
     `MutationStillRunning`, and a key the purge after the wait still leaves unconfirmed
     with `MutationsAhead`. Each counts the attempt: a mutation of the step's own or another
     writer's that keeps failing, or other writers' that never leave the tables idle, end
-    the saga abandoned for a person to see. With none of them left, the step purges once
-    more, then fails counting the records left, as a Loom error, whose text the ledger
-    keeps, and the saga runs it again, which finds the key by its history."""
+    the saga abandoned for a person to see. With none of them left, the step purges
+    `_PURGE_ROUNDS` times more, counted again from each purge that confirmed a key, then
+    fails counting the records left, as a Loom error, whose text the ledger keeps, and the
+    saga runs it again, which finds the key by its history."""
     own = (await proven_steps.proven_records(org, await folded_spellings(org, user_id))).own()
     every = [(ns, *_PROVEN_IDENTITY, k) for ns, k in sorted(own)]
     if not every:
@@ -843,7 +890,7 @@ async def _step_purge_proven_queries_by_user(org: str, user_id: str) -> int:
     saga, _ = current_saga()
     tag = step_tag()
     deadline = time.monotonic() + settings.erasure_mutation_wait_s
-    left, idle = every, False
+    left, idle = every, 0
     while True:
         done = await decision_purge.purge_keys(
             org,
@@ -859,15 +906,17 @@ async def _step_purge_proven_queries_by_user(org: str, user_id: str) -> int:
         left = sorted(set(left) - set(done))
         if not left:
             return len(every)
+        if done:
+            idle = 0
         unconfirmed = f"{len(left)} of {len(every)} proven-query records are not confirmed purged"
         if time.monotonic() >= deadline:
             raise MutationsAhead(f"{unconfirmed} within the step's wait for mutations")
         if await _mutations_waited(tag, deadline):
-            idle = False
-        elif idle:
+            idle = 0
+        elif idle >= _PURGE_ROUNDS:
             raise BackendUnavailableError(unconfirmed)
         else:
-            idle = True
+            idle += 1
 
 
 async def _mutations_waited(tag: str, deadline: float) -> bool:
@@ -1329,9 +1378,9 @@ async def _step_revoke_worker_credentials_by_ns(org: str, namespace: _NS) -> int
 
 async def _step_drop_content_namespaces(org: str, namespace: _NS) -> int:
     """Under the Postgres authority, each named namespace placed on a content shard
-    dropped and given a fresh id (`content_erasure.drop_namespaces`), the step marked in
-    the transaction that deletes its source keys: a Postgres restore's replay runs it
-    again. The namespaces dropped."""
+    dropped and given a fresh id, or under a legal hold emptied of what no hold keeps
+    (`content_erasure.drop_namespaces`), the step marked in the transaction that deletes its
+    source keys: a Postgres restore's replay runs it again. The namespaces dropped."""
     from server.knowledge.app import content_erasure
 
     saga, _ = current_saga()
@@ -1346,11 +1395,12 @@ async def _step_drop_content_namespaces(org: str, namespace: _NS) -> int:
 
 async def _step_erase_content_by_user(org: str, user_id: str) -> int:
     """Under the Postgres authority, the user's versions on content shards ended and the
-    user's name scrubbed from other writers' (`content_erasure.erase_user`). The heads
-    written."""
+    user's name scrubbed from other writers' (`content_erasure.erase_user`); a document a
+    legal hold names waits for its release under the saga's id. The heads written."""
     from server.knowledge.app import content_erasure
 
-    return await content_erasure.erase_user(org, user_id, await folded_spellings(org, user_id))
+    spellings = await folded_spellings(org, user_id)
+    return await content_erasure.erase_user(org, user_id, spellings, saga=current_saga()[0])
 
 
 async def mirrors_of(
@@ -1528,7 +1578,7 @@ def _left_unread(org: str, written: Sequence[str], one: str, many: str) -> Backe
     many they are and names none, as a Loom error, whose text the ledger keeps. `one` is
     what the text says of one such row, `many` what it says of several after their count.
     The ledger row and the `erasure.failed` audit row carry the text to every reader of a
-    user erasure, an admin of the org among them (`authz.org_wide_admin`), from whom an
+    user erasure, an admin of the org among them (`authz.org_reach`), from whom an
     org-wide read hides some namespaces (`context.org_wide_read_hidden`), and the step
     reads rows of every namespace. So the server log alone names them, in one warning
     written here: the erasure, the org and each row as `written` names it, the leading
@@ -1683,13 +1733,14 @@ async def _scrub_document_people(org: str, spellings: Sequence[str], sleep: _Sle
     the step waits out the writes of the addresses it rewrote (`_wait_out_writes`), looks
     again, and rewrites again, until a read finds no name. StepClaimBusy, with no holder,
     when the read after `_PEOPLE_PASSES` rewrites still finds one: the saga runs the step
-    again, and the server log names how many addresses and which namespaces. A run that
-    finds no name waits out no write, a resumed one too; its Postgres rewrite still waits
-    out the publishers an earlier run left (`scrub_pg_document_people`). Recovery's
-    stale threshold counts from the saga's last checkpoint, not from the end of a rewrite,
-    and `loom erasure-re-verify --resume` and a legal hold's release leg run the step
-    under no threshold: a write the run before met less than a claim's TTL and the margin
-    before the resume can store the name after this run ends, and a later
+    again, and the server log names how many addresses and which namespaces, the leading
+    ones within the bound on listed names and the count of the rest (`leading_names`). A
+    run that finds no name waits out no write, a resumed one too; its Postgres rewrite
+    still waits out the publishers an earlier run left (`scrub_pg_document_people`).
+    Recovery's stale threshold counts from the saga's last checkpoint, not from the end
+    of a rewrite, and `loom erasure-re-verify --resume` and a legal hold's release leg
+    run the step under no threshold: a write the run before met less than a claim's TTL
+    and the margin before the resume can store the name after this run ends, and a later
     `loom erasure-re-verify --completed-since` with `--resume` rewrites it. The versions
     rewritten."""
     rewritten, step = 0, current_saga()[1]
@@ -1716,12 +1767,14 @@ async def _scrub_document_people(org: str, spellings: Sequence[str], sleep: _Sle
         with sequential_reads(), step_scope(f"{step}#{run}.{rewrites}"):
             rewritten += await living_steps.scrub_document_people(org, spellings)
         await _wait_out_writes(org, named, sleep)
+    scopes, more = leading_names(sorted({quoted_scope(org, ns) for ns, _ in named}))
     log.warning(
-        "erasure %s: %d document addresses still name the user after %d rewrites, in %s",
+        "erasure %s: %d document addresses still name the user after %d rewrites, in %s%s",
         current_saga()[0],
         len(named),
         _PEOPLE_PASSES,
-        ", ".join(sorted({quoted_scope(org, ns) for ns, _ in named})),
+        scopes,
+        f" and {more} more" if more else "",
     )
     raise StepClaimBusy(
         f"documents still name the user after {_PEOPLE_PASSES} rewrites: writes in flight"
@@ -2865,6 +2918,7 @@ _LATE_STEPS_USER: tuple[UserStep, ...] = (
     ("pg_run_read_items.delete", _step_delete_pg_run_read_items_by_user),
     ("answer_feedback.delete", _step_delete_answer_feedback_by_user),
     ("decision_strata.delete", _step_delete_decision_strata_by_user),
+    ("search_trace_log.delete", _step_delete_search_trace_log_by_user),
     ("code_search_trace.delete", _step_delete_code_search_trace_by_user),
     ("live_handles.delete", _step_delete_live_handles_by_user),
     ("search_misses.delete", _step_delete_search_misses_by_user),
@@ -3010,7 +3064,7 @@ USER_STEPS: tuple[UserStep, ...] = (
     # The copies' search rows again, then the copies: a checkpoint that names
     # `memory_embeddings.tombstone` from a build where it took only the user's own rows
     # leaves the copies' rows to this step.
-    ("shared.tombstone", memory_steps.delete_shared_by_user),
+    ("shared.tombstone", graph_steps.delete_shared_and_answers_by_user),
     # The history a read at a past record time serves a shared copy from.
     ("shared_versions.delete", memory_steps.delete_shared_versions_by_user),
     # The memory index's partitions of every namespace that holds a vector or a memory
@@ -3025,7 +3079,7 @@ USER_STEPS: tuple[UserStep, ...] = (
     ("capture_inbox.delete", memory_steps.delete_capture_inbox_by_user),
     ("link_suggestions.delete", _step_delete_link_suggestions_by_user),
     ("change_requests.delete", _step_delete_change_requests_by_user),
-    ("memory_chunks.tombstone", memory_steps.delete_memory_chunks_by_user),
+    ("memory_chunks.tombstone", graph_steps.delete_memory_chunks_and_answers_by_user),
     # The memory chunk index's partitions, after the step that removes the chunks they
     # are copies of, and before `memory.retire`, whose rows name the namespaces.
     ("memory_chunk_vectors.drop", _step_drop_memory_chunk_vectors_by_user),
@@ -3042,14 +3096,19 @@ USER_STEPS: tuple[UserStep, ...] = (
     ("graph_links.delete", graph_steps.delete_graph_links_by_user),
     # The answer text that quoted the user's memories or a summary of them: the
     # exact-prompt cache, the precedents and code.ask's answer cache, by the keys each
-    # row was shown. After the summaries' tombstone, so no new answer can quote one.
+    # row was shown. After the summaries' tombstone, so no new answer can quote one. The
+    # cache and the precedents match the user's memory and summary keys and the
+    # current-state observation of each, and the cache step then deletes the org's
+    # responses that list no key; a step that deletes a row an answer lists under the
+    # row's own key (a copy, a chunk, a digest, an entity summary, a record) deletes
+    # those answers itself.
     ("llm_response_cache.delete", graph_steps.delete_llm_response_cache_by_user),
     ("ask_precedents.delete", graph_steps.delete_ask_precedents_by_user),
     ("code_answers.delete", graph_steps.delete_code_answers_by_user),
     # After the cache steps, which read a summary's history.
     ("memory_versions.delete", memory_steps.delete_memory_versions_by_user),
-    ("summaries.tombstone", graph_steps.delete_summaries_by_user),
-    ("records.tombstone", graph_steps.delete_records_by_user),
+    ("summaries.tombstone", graph_steps.delete_summaries_and_answers_by_user),
+    ("records.tombstone", graph_steps.delete_records_and_answers_by_user),
     ("session_outcomes.delete", memory_steps.delete_session_outcomes_by_user),
     # The entity index's partitions of every namespace that holds a vector or a memory row
     # of the user, once its entity rows and summaries are gone, while the memory rows
@@ -3103,6 +3162,13 @@ USER_STEPS: tuple[UserStep, ...] = (
     ("archive_imports.delete", _step_delete_archive_imports_by_user),
     # The user's name on the evidence pack exports they made; the exports stay.
     ("compliance_exports.scrub", _step_scrub_compliance_exports_by_user),
+    # The newest-call rows of the subjects that name the user, by the entry list while
+    # it still holds the user's verified aliases: before the alias steps and the step
+    # that writes the user's addresses out of the org identity source. After the scrub:
+    # a refresh of the table that read the ledger before the scrub landed has most
+    # likely finished by now. That is a bound in time, not an order: one still running
+    # could write a row back, and a later call by the user or for them writes a new one.
+    ("subject_last_seen.delete", _step_delete_last_seen_by_user),
     # The user as the accountable person of the org's audience bindings, and in the org
     # identity source's memberships, each found by their spellings while those still hold
     # their verified aliases: before the alias steps.
@@ -3167,11 +3233,6 @@ USER_STEPS: tuple[UserStep, ...] = (
     # An entry added after the step can name the user again: the step finds it when a
     # resumed saga runs it again.
     ("namespaces.forget_optout_adder", _step_forget_optout_adder_by_user),
-    # Last of the counted steps, after the scrub: a refresh of the table that
-    # read the ledger before the scrub landed has most likely finished by now.
-    # That is a bound in time, not an order: one still running could write the
-    # row back, and the user's later calls write a new one.
-    ("subject_last_seen.delete", memory_steps.delete_last_seen_by_user),
     # While the user's turns still name the namespaces whose conversation index copies
     # them: before `conversations.tombstone`, the late steps' first delete of a turn.
     ("class_vectors.mark_conversations", _step_mark_conversation_class_vectors_by_user),

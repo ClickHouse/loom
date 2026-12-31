@@ -36,17 +36,20 @@ PREVIEW = {
 
 class _Server:
     """Answers `post_op` as a server would: an assignment refused with `refusal` when one
-    is set, and a preview answered `PREVIEW`. Keeps each request."""
+    is set, and a preview answered `preview` (`PREVIEW` unless set) with `previewed` over
+    it. Keeps each request."""
 
     def __init__(self, refusal: dict[str, Any] | None = None) -> None:
         self.refusal = refusal
         self.answer: dict[str, Any] = {"switch": "widen"}
+        self.preview = PREVIEW
+        self.previewed: dict[str, Any] = {}
         self.requests: list[tuple[str, dict[str, Any]]] = []
 
     def __call__(self, url: str, op: str, request: dict[str, Any], *_: Any) -> Any:
         self.requests.append((op, request))
         if op == "knowledge.source.worker_assign_preview":
-            return 200, dict(PREVIEW)
+            return 200, {**self.preview, **self.previewed}
         if self.refusal is not None:
             return 409, {"detail": self.refusal}
         return 200, {"name": "notes", "source_id": PREVIEW["source_id"], **self.answer}
@@ -178,9 +181,97 @@ def test_another_refusal_prints_its_line_and_exits_1(
 ) -> None:
     """Fails when a refusal other than a widening's is read as one."""
     server.refusal = {"code": "SOURCE_RETIRING", "message": "still being retired"}
-    assert run_source([*ASSIGN, "--access", "mirrored"]) == 1
+    assert run_source([*ASSIGN, "--access", "mirrored", "--move-decisions"]) == 1
     assert len(server.requests) == 1
     assert "SOURCE_RETIRING" in capsys.readouterr().err
+
+
+def _affected(n: int) -> dict[str, Any]:
+    """A narrowing's preview whose `n` kept decisions change, three of them listed, the
+    last a sensitive one, whose scenario is never shown."""
+    listed = [
+        {
+            "memory_key": "decision:storage",
+            "scenario": "storage retries",
+            "moving": ["r1", "r2"],
+            "staying": ["r3"],
+            "rederive": ["r3"],
+        },
+        {
+            "memory_key": "decision:cache",
+            "scenario": "cache size",
+            "moving": ["r4"],
+            "staying": [],
+            "rederive": [],
+        },
+        {
+            "memory_key": "decision:payroll",
+            "scenario": "",
+            "moving": [],
+            "staying": ["r5"],
+            "rederive": ["r5"],
+        },
+    ][: min(n, 3)]
+    decisions = {"move": 0, "retire": 0, "affected": listed, "affected_total": n}
+    return {"switch": "narrow", "preview_sha256": "", "decisions": decisions}
+
+
+@pytest.mark.parametrize("tty", [False, True])
+@pytest.mark.parametrize(
+    ("total", "more"),
+    [(103, "100 more kept decisions"), (4, "1 more kept decision")],
+    ids=["many past the list", "one past the list"],
+)
+def test_a_narrowing_that_moves_kept_decisions_lists_them_and_changes_nothing(
+    server: _Server,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tty: bool,
+    total: int,
+    more: str,
+) -> None:
+    """Fails when a narrowing whose preview lists kept decisions is sent without
+    `--move-decisions`, at a terminal or not, or does not print each decision with its key
+    and record ids (a sensitive one's with no scenario and no stray space), the line for
+    those past the list, singular for one, the move line and that nothing was changed, and
+    exit 2."""
+    monkeypatch.setattr("sys.stdin.isatty", lambda: tty)
+    server.previewed = _affected(total)
+    assert run_source([*ASSIGN, "--access", "mirrored"]) == 2
+    assert [op for op, _ in server.requests] == ["knowledge.source.worker_assign_preview"]
+    assert capsys.readouterr().err.splitlines() == [
+        "decision:storage storage retries: moving r1, r2; staying r3; re-derived r3",
+        "decision:cache cache size: moving r4; staying none; re-derived none",
+        "decision:payroll: moving none; staying r5; re-derived r5",
+        f"…and {more} whose versions move or are stated again.",
+        "These versions move to decisions only each document's readers see, or are stated again "
+        "from the collection's other sources. Run it again with --move-decisions to apply it.",
+        "Nothing was changed.",
+    ]
+
+
+def test_move_decisions_applies_the_narrowing_without_a_preview(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `--move-decisions` does not send the assignment or previews first."""
+    server.previewed = _affected(1)
+    server.answer = {"switch": "narrow"}
+    assert run_source([*ASSIGN, "--access", "mirrored", "--move-decisions"]) == 0
+    [(op, _sent)] = server.requests
+    assert op == "knowledge.source.worker_assign"
+
+
+def test_a_narrowing_that_moves_no_kept_decision_applies_at_once(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a narrowing whose preview lists no kept decision is held back."""
+    server.previewed = _affected(0)
+    server.answer = {"switch": "narrow"}
+    assert run_source([*ASSIGN, "--access", "mirrored"]) == 0
+    assert [op for op, _ in server.requests] == [
+        "knowledge.source.worker_assign_preview",
+        "knowledge.source.worker_assign",
+    ]
 
 
 def test_a_dry_run_prints_the_switch_and_its_hash(
@@ -264,6 +355,70 @@ def test_the_owner_fields_are_sent_only_when_given(
     words = shlex.split(confirm.removeprefix("To confirm: "))
     assert words[words.index("--owner-webhook") + 1] == ""
     assert words[words.index("--derived") + 1] == "true"
+
+
+# A new mail source every reader of the namespace would read: no switch and no copy.
+WIDE_MAIL = {**PREVIEW, "created": True, "switch": "", "copies": 0, "access_stale": 0}
+SENDERS = ["--external-senders", "exclude", "--sender-exclusion", "@vendor.example"]
+SENDERS += ["--sender-exclusion", "bot@example.net", "--automated-senders", "include"]
+SENDERS += ["--attachment-names", "off"]
+MAIL = ["--shape", "email_thread", "--mailbox", "help@example.com", "--access", "namespace"]
+
+
+def _confirm(text: str) -> list[str]:
+    """The words of the one confirming command `text` prints."""
+    (line,) = [line for line in text.splitlines() if line.startswith("To confirm: ")]
+    return shlex.split(line.removeprefix("To confirm: "))
+
+
+def test_a_refused_namespace_mail_source_prints_its_readers_and_keeps_its_sender_options(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a new mail source every reader of the namespace would read is refused
+    without saying that it widens who reads its threads and how many people then read
+    them, or when the confirming command sends other than the refused call:
+    a dropped sender option would store the source with the defaults and none of the
+    exclusions, read by every reader of the namespace."""
+    server.preview = WIDE_MAIL
+    server.refusal = {
+        "code": "PRECONDITION_FAILED",
+        "message": "widening needs a preview",
+        "reason": "preview_required",
+    }
+    assert run_source([*ASSIGN, *MAIL, *SENDERS]) == 2
+    refused = server.requests[0][1]
+    lines = capsys.readouterr().err.splitlines()
+    assert lines[:2] == [
+        "This widens who reads the copies: every reader of docs reads each thread, not only "
+        "its mailbox's delegates or members, once you confirm.",
+        "Readers then: 3 people, through grants on the namespace and the collections above it.",
+    ]
+    assert not [line for line in lines if line.startswith("Copies now")]
+    words = _confirm("\n".join(lines))
+    server.refusal = None
+    assert run_source(words[3:]) == 0
+    assert server.requests[-1] == (
+        "knowledge.source.worker_assign",
+        refused | {"preview_sha256": HASH},
+    )
+
+
+@pytest.mark.parametrize("created", [True, False])
+def test_a_dry_run_of_a_namespace_mail_source_prints_its_readers_and_a_clear(
+    server: _Server, capsys: pytest.CaptureFixture[str], created: bool
+) -> None:
+    """Fails when a dry run of a mail source every reader of the namespace would read, a
+    new one or an assigned namespace source it makes one, does not say so with the people
+    who then read it, or its confirming command drops a clear of the sender exclusions."""
+    server.preview = {**WIDE_MAIL, "created": created}
+    assert run_source([*ASSIGN, *MAIL, "--clear-sender-exclusions", "--dry-run"]) == 0
+    out = capsys.readouterr().out
+    assert "This widens who reads the copies: every reader of docs reads each thread" in out
+    readers = (
+        "Readers then: 3 people, through grants on the namespace and the collections above it."
+    )
+    assert readers in out.splitlines()
+    assert "--clear-sender-exclusions" in _confirm(out)
 
 
 def test_the_access_lines_name_each_non_zero_count() -> None:

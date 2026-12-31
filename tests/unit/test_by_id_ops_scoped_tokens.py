@@ -745,7 +745,10 @@ def updates(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
     seen: list[str] = []
 
-    async def _write(input: Any, existing: MemoryRow, ch: Any, *, op: str, relabel: Any) -> Any:
+    async def _write(
+        input: Any, existing: MemoryRow, ch: Any, *, op: str, relabel: Any, own_actor: str
+    ) -> Any:
+        assert own_actor == "process:sa:alerts-bot"
         seen.append(existing.namespace)
         return MemoryUpdateByIdOutput(updated=True, memory_id=existing.memory_id)
 
@@ -1032,12 +1035,12 @@ def redact_targets(monkeypatch: pytest.MonkeyPatch) -> list[str]:
             return None
         return HistoryTarget.from_row({**row, "org": org, "memory_id": memory_id})
 
-    async def _head(identity: Any, key: str, **_: Any) -> MemoryRow:
+    async def _heads(identity: Any, key: str, **_: Any) -> list[MemoryRow]:
         reached.append(identity.namespace)
-        return _row(_OWN, identity.namespace)  # version 7 == the target → refused_head
+        return [_row(_OWN, identity.namespace)]  # version 7 == the target → refused_head
 
     monkeypatch.setattr(memory_repo, "find_history_target", _find)
-    monkeypatch.setattr(memory_repo, "get_by_key_for_write", _head)
+    monkeypatch.setattr(memory_repo, "live_heads_of_key", _heads)
     assert _memory_curation is not None
     return reached
 

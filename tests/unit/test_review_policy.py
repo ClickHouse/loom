@@ -222,9 +222,7 @@ async def test_a_correction_to_a_hidden_versions_text_is_answered_as_any_other(
     monkeypatch.setattr(review_gate, "_writer", lambda: BOT)
     monkeypatch.setattr(suite_gate, "read", suites)
     monkeypatch.setattr(amend, "get_client", object)
-    monkeypatch.setattr(
-        amend, "live_rows_for_key", lambda *_a: answer([{"memory_id": head.memory_id}])
-    )
+    monkeypatch.setattr(amend, "live_rows_for_key", lambda *_a: answer([head.model_dump()]))
     monkeypatch.setattr(amend, "refuse_blacklisted", lambda *_a: answer(None))
     monkeypatch.setattr(amend, "update_sensitivity", lambda *_a: answer(("low", [])))
     monkeypatch.setattr(amend, "_mirror_start", lambda *_a, **_k: answer(None))
@@ -1036,7 +1034,7 @@ async def _batch(monkeypatch: pytest.MonkeyPatch, state: Any, *keys: str) -> Any
 async def test_a_held_key_entry_builds_no_row(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails when an entry over a key that holds a fact builds a row or queues an
     embedding, or when the entry beside it is not built."""
-    from server.memory.app.bulk_rows import _BulkWriteState
+    from server.memory.app.bulk_rows import _BulkWriteState, entry_outcomes
 
     state = _BulkWriteState(now_utc=NOW, review=True, fact_keys={"facts/held"})
     await _batch(monkeypatch, state, "facts/held", "facts/new", "facts/held")
@@ -1048,7 +1046,7 @@ async def test_a_held_key_entry_builds_no_row(monkeypatch: pytest.MonkeyPatch) -
     assert state.skipped_review_required == ["facts/held", "facts/held"]
     assert [r["memory_key"] for r in state.memory_rows] == ["facts/new"]
     assert [state.memory_rows[i]["memory_key"] for i, *_ in state.pending] == ["facts/new"]
-    assert (state.n_created, state.n_updated) == (1, 0)
+    assert entry_outcomes(state) == ["rejected", "created", "rejected"]
 
 
 @pytest.mark.suite_gate

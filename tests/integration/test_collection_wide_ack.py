@@ -345,7 +345,9 @@ async def test_the_same_grant_over_mcp_is_refused_with_its_hash(wide: Wide) -> N
 
 
 async def _opened(w: Wide, namespace: str) -> None:
-    """`namespace` granted to `public` through its dry run and confirm, renewing nothing."""
+    """`namespace` granted to `public` through its dry run and confirm, renewing nothing,
+    once the org's public grants are on."""
+    await w.ok(w.admin, "org.set_public_grants", {"enabled": True, "reason": "test"})
     public = {"namespace": namespace, "subject": "public", "role": "viewer"}
     preview = (await w.ok(w.admin, "grants.create", {**public, "dry_run": True}))["preview"]
     sent = {**public, "preview_sha256": preview["preview_sha256"]}
@@ -721,7 +723,8 @@ async def test_a_worker_sources_preview_offers_its_paths_and_an_update_takes_no_
     assert previewed["reader_count"] == readers and len(previewed["ack_hash"]) == 64
     sent = {**assignment, "collection_wide_ack": previewed["ack_hash"]}
     assigned = await w.ok(w.admin, "knowledge.source.worker_assign", sent)
-    assert assigned["applied"] == []
+    # The one setting applied is the default that keeps mining off.
+    assert [(a["field"], a["served"]) for a in assigned["applied"]] == [("mine_decisions", False)]
     held = await _stored(w.org, team, name)
     assert (held.collection_wide_ack["reader_count"], held.ack_due_at) == (readers, "")
 

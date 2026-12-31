@@ -513,10 +513,11 @@ class LabelSet:
     recorded no read, `complete` for one built from its declarations alone), whether a
     write computed it (`checked`; false for a stored label that a server-internal write
     keeps), and the run and items it cites (`memory:<ns>/<key>`, `knowledge:<ns>/<uri>`).
-    The write's audit row keeps those, the namespaces only the bot's token run read, left
-    out because its run recorded reads (`token_run_excluded`), those its runs read that a
-    declared-complete label leaves out (`excluded_reads`), and the bot a public client's
-    delegation reads for (`act`). A label of a write drawn from per-item reads also carries
+    The write's audit row keeps those, except a document reference when the label carries
+    `items` (`labels.audited_refs`), with the namespaces only the bot's token run read,
+    left out because its run recorded reads (`token_run_excluded`), those its runs read
+    that a declared-complete label leaves out (`excluded_reads`), and the bot a public
+    client's delegation reads for (`act`). A label of a write drawn from per-item reads also carries
     their items, the id of their interned set (`item_set_id`, 0 for none) and how the write
     was settled (`resolved`, None when the write itself read no item)."""
 
@@ -819,11 +820,25 @@ def _names(entries: Iterable[str]) -> list[str]:
 RowLabel = tuple[tuple[str, ...], tuple[str, ...]]
 # The label of a target row that names and drops no namespace.
 UNLABELLED: Final[RowLabel] = ((), ())
+# The source_trace of the tombstone a keyed write or a copy leaves on its key's version
+# under the other name (`server.memory.app.labels.supersede_other_name`): the key lives on,
+# with its memory id, in the row under the name the write stored.
+SUPERSEDED_TRACE: Final = "superseded:label"
 
 
 def column(row: Any, name: str, default: Any = None) -> Any:
     """A stored row's column: a mapping's key, or an object's attribute."""
     return row.get(name, default) if isinstance(row, Mapping) else getattr(row, name, default)
+
+
+def left_by_a_move(row: Any) -> bool:
+    """Whether a stored row is the version a write deleted under the other name of its key
+    when it stored the key under this one (`SUPERSEDED_TRACE`): the memory lives on, with
+    its id, in the row under the other name."""
+    return (
+        column(row, "tombstoned_at") is not None
+        and column(row, "source_trace", "") == SUPERSEDED_TRACE
+    )
 
 
 def row_label(row: Any) -> RowLabel:

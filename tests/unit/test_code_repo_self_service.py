@@ -3812,7 +3812,8 @@ async def test_an_org_readable_branch_of_an_index_restricted_meanwhile_is_not_re
         return "a" * 40
 
     monkeypatch.setattr(reg, "remote_has_branch", _restricted_meanwhile)
-    with acting_as(_platform_admin()), pytest.raises(ValidationError) as refused:
+    org_admin = _platform_admin(subject="lee@x", roles=(Role.ORG_ADMIN,), is_service_account=False)
+    with acting_as(org_admin), pytest.raises(ValidationError) as refused:
         await admin.handle_code_repo_add_branch(
             CodeRepoAddBranchInput(
                 org=ORG, namespace="code-widgets", branch="dev", org_readable=True
