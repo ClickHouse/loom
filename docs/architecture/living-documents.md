@@ -1149,14 +1149,16 @@ removals of a live row joined and none of a deleted one's, so the document reach
 readers that write would reach and no others. The publish stores the label's removal
 entries before the row (`labels.record_write`); its audit row carries the row's label,
 and the audit row of a reject or of a publish of links alone the label a publish would
-store; a reject's of an outdated draft that records no label of its own leaves out the
-draft's hash, as the label of the revision it was written over is not known
-([labels](labels.md)). A write that computes no label (`knowledge.add`, an in-process
-writer) records none (`carried`), and its publish keeps the label of the row it builds
-on, as that writer's own write does. A draft that records no label is refused 409
+store. A write that computes no label (`knowledge.add`, an in-process writer) records
+none (`carried`), and its publish keeps the label of the row it builds on, as that
+writer's own write does. A draft that records no label is refused 409
 `draft_label_unknown` unless the live revision already holds it (`draft_live`); a reject
 still decides it, and its author's write of the same text stores a version that records
-the label.
+the label. The audit row of a reject of a draft that records no label of its own
+(`carried`, or none recorded) leaves out the draft's hash where the address's row's
+label may lack a removal the text was written under: for a draft that records nothing,
+whose author's label is not known, and for a `carried` one once outdated, as the label
+of the revision it was written over is not known ([labels](labels.md)).
 
 **A draft's links.** The publish's write carries the draft's `derived_from` and its
 `replaces` but the frontmatter entries a new address's draft stored, which the parse
