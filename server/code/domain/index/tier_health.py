@@ -26,7 +26,7 @@ from server.code.domain.index.state import (
     IndexState,
 )
 from server.core.datetimes import parse_iso_dt, to_naive_utc
-from server.core.errors import TIMEOUT_CODES, BackendTimeoutError
+from server.core.errors import BackendTimeoutError
 from server.settings import settings
 
 STATE_PREFIX = "tier_health:"
@@ -244,6 +244,12 @@ _REFUSAL_LINE = re.compile(r"^FileRefused: ", re.MULTILINE)
 # The Go harness's line for a module it skipped because it would not build.
 _MODULE_FAILED = re.compile(r"go mod download failed|scip-go failed", re.IGNORECASE)
 
+# The code of the ClickHouse client's error for a statement, or its wait for a mutation,
+# that ran past its deadline. A Loom error is recorded with its code ahead of its message
+# (`caller_text`, `error_text`), and the code is the stable part: the message reads
+# "exceeded 60 s", with a space before the unit. The kind and the fix both test for it.
+_DEADLINE_CODE = re.compile(rf"\b{re.escape(BackendTimeoutError.code)}\b", re.IGNORECASE)
+
 # git's words for a CONNECT a proxy answered with a refusal, in either phrasing of its
 # HTTP library. The sandbox proxy refuses a host or port with 403 and a method with 405;
 # its 502 (the vetted address did not answer) and 503 (tunnel cap) are network. An
@@ -351,14 +357,12 @@ _KINDS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ),
     # a hang-up alone: a refused unadvertised object prints it too, so after the pin test
     ("network", re.compile(r"the remote end hung up unexpectedly", re.IGNORECASE)),
-    # A Loom error is recorded with its code ahead of its message (`caller_text`,
-    # `error_text`), and the code is the stable part: the client's message for a statement
-    # cut at its deadline reads "exceeded 60 s", with a space before the unit.
+    # the ClickHouse client's deadline error reads by its code
     (
         "timeout",
         re.compile(
             r"timed out after|exceeded \d+(?:\.\d+)?s|timeouterror|stopped by signal"
-            rf"|\b(?:{'|'.join(sorted(TIMEOUT_CODES))})\b",
+            rf"|{_DEADLINE_CODE.pattern}",
             re.IGNORECASE,
         ),
     ),
@@ -650,7 +654,7 @@ def _egress_fix(text: str, at: str) -> str:
 def _timeout_fix(text: str) -> str:
     """The fix for a failure of kind `timeout`: a ClickHouse statement's class deadline
     when the client cut one (its code is in the text), else the step's own limit."""
-    if BackendTimeoutError.code in text:
+    if _DEADLINE_CODE.search(text):
         return (
             "A ClickHouse statement of the step ran past its deadline; the error names the "
             "statement's class, or the table of a mutation it waited for. The tier retries "

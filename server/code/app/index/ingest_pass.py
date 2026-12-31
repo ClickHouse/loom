@@ -1504,9 +1504,9 @@ async def _end_walk(
     )
 
 
-def _rechunk_failed(result: CodeIngestResult, cfg: Any, why: str) -> None:
-    """Fail the ingest tier with `why`, and write it to the pass's errors after the
-    entry's label: one form for a write the heal lost and one that raised out of it."""
+def _ingest_failed(result: CodeIngestResult, cfg: Any, why: str) -> None:
+    """Fail the ingest tier with `why`, and write the same text to the pass's errors after
+    the entry's label."""
     result.errors.append(f"{cfg.label}: {why}")
     result.tier_failed(cfg, "ingest", why)
 
@@ -1560,7 +1560,7 @@ async def _rechunk_batch(
         why = f"rechunk: {lost} round(s) lost a write at {cursor}/{total}"
         if cause := getattr(healed, "lost_error", ""):
             why += f": {cause}"
-        _rechunk_failed(result, cfg, why)
+        _ingest_failed(result, cfg, why)
         attempted = identical = 0
     if getattr(healed, "partial", False):
         result.cut(f"{cfg.namespace}:rechunk@{cursor + attempted}/{total}", cfg=cfg)
@@ -1727,4 +1727,4 @@ async def _maybe_rechunk(
         raise  # the re-chunk embeds: the repository waits
     except Exception as e:
         logger.exception("code_ingest: extractor re-chunk failed for %s", cfg.label)
-        _rechunk_failed(result, cfg, f"rechunk: {caller_text(e)}")
+        _ingest_failed(result, cfg, f"rechunk: {caller_text(e)}")

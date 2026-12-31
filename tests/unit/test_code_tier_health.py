@@ -102,7 +102,6 @@ FAILING_FULL = tier_health.failed(None, "clang_full", "harness exit 1: x", T0).t
             "within 300 s",
             "timeout",
         ),
-        ("retire: dependents: EMBED_TIMEOUT: the query embedding did not answer", "timeout"),
         ("write error: No space left on device", "disk"),
         ("RuntimeError: harness exit 2: cmake: error in CMakeLists.txt", "harness"),
         ("ValueError: something else", "unknown"),

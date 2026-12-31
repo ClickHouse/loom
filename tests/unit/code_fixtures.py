@@ -47,12 +47,14 @@ def free_leases(monkeypatch: Any) -> None:
     monkeypatch.setattr(leases, "cluster_lease", held)
 
 
+# The default deadline of each statement class (`ch_timeout_{class}_s`).
+_CLASS_DEADLINE_S = {"read": 30.0, "write": 60.0, "ddl": 300.0}
+
+
 def deadline_error(cls: str) -> BackendTimeoutError:
     """The error the ClickHouse client raises when a `cls` statement (read, write or ddl)
     runs past its class deadline at the default bound (`CHClient._bounded`)."""
-    from server.settings import Settings
-
-    limit = float(Settings.model_fields[f"ch_timeout_{cls}_s"].default)
+    limit = _CLASS_DEADLINE_S[cls]
     return BackendTimeoutError(
         f"ClickHouse {cls} statement exceeded {limit:g} s", statement_class=cls, timeout_s=limit
     )
