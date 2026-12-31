@@ -30284,7 +30284,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       not served under its label scope of the target reads as no document, and the chunks
       there as that head's, not orphans: the delete sends a missing document's
       statements (the chunk count, the head read and, under the Postgres authority, the
-      head check against the version it read) and answers as for a missing document.
+      head check against the version it read), but for the confirm reads the Postgres
+      authority sends for a head in its state, and answers as for a missing document.
       Under the Postgres authority a head above the row the delete read under the
       namespace the call names, one ClickHouse does not hold at its version, reads as
       none too when it carries a removal the caller does not hold, and the delete runs
@@ -30299,13 +30300,14 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       - Under the Postgres authority, over a head above the row the delete read under the
         namespace the call names that carries a removal the caller does not hold, N runs
         over what ClickHouse holds below it as with no head above, counting and retiring
-        no chunk there, and sends none of a refusal's reads. N-1 refuses 409 (`head_unpublished`, or the 409 of a moved head),
-        or answers `conflict` when guarded, where ClickHouse holds no live row there; over
-        a live hidden row there it answers `unchanged` and logs its removal's refusal for
-        the operator. Over a head above the read that the caller may be served, N refuses
-        409, or answers `conflict` when guarded; N-1 does so where ClickHouse holds no
-        live row there and answers `unchanged` over a live hidden row. Under a derived
-        shadow both builds refuse alike.
+        no chunk there, and sends none of a refusal's reads. N-1 refuses 409
+        (`head_unpublished`, or the 409 of a moved head), or answers `conflict` when
+        guarded, where ClickHouse holds no live row there; over a live hidden row there it
+        answers `unchanged` and logs its removal's refusal for the operator. Over a head
+        above the read that the caller may be served, N refuses 409, or answers `conflict`
+        when guarded; N-1 does so where ClickHouse holds no live row there and answers
+        `unchanged` over a live hidden row. Under a derived shadow both builds refuse
+        alike.
       - Over a live such head under the namespace the call names, N-1 answers before the
         missing document's steps: it sends no chunk count, head read or head check, so
         the ledger row's compute differs between the builds.

@@ -3758,15 +3758,16 @@ async def handle_knowledge_delete(
     and before the answer goes out, it removes the documents the caller is not served,
     unless it kept the served one: each as private work (`_remove_hidden`), a hold on it
     keeping it and a failure logged and leaving it. So the answer, the audit row and every
-    figure the request counts are those of the same delete with none of them; only its time
-    grows. A head the caller is not served that a writer taking no claim stored since the
-    address was read is left, and the delete runs as for no document there: it answers as
-    none and removes the other name's document. The namespace's legal holds cover the address
-    under both names. They are checked before the claim on the address and the namespace's
-    own head, read through the request's label scope, so a head the caller is not served
-    reads as none and no refusal says more of it than of none; a served document under the
-    shadow, deleted or removed with the one deleted, is checked again under the claim on
-    its own source tags.
+    figure the request counts are those of the same delete with none of them, but for the
+    confirm reads the Postgres authority sends for a head in its state
+    (`documents._newest_rows`); beyond those, only its time grows. A head the caller is not
+    served that a writer taking no claim stored since the address was read is left, and the
+    delete runs as for no document there: it answers as none and removes the other name's
+    document. The namespace's legal holds cover the address under both names. They are
+    checked before the claim on the address and the namespace's own head, read through the
+    request's label scope, so a head the caller is not served reads as none and no refusal
+    says more of it than of none; a served document under the shadow, deleted or removed
+    with the one deleted, is checked again under the claim on its own source tags.
     """
     require_live_card_writer(input.source_uri, writer_actor())
     org, uri = input.org, input.source_uri
@@ -3948,19 +3949,20 @@ async def _delete(
     A head read here, live or deleted, that the request is not served under `scope`, its
     label scope of the target (`_seen`), reads as no document, and the address's chunks
     there as its own, not orphans: the delete sends, judges, deletes and answers what it
-    does over an address with nothing there, the head check under Postgres included. A
-    live one is the address's document the caller is not served, which the caller removes
-    apart once this answered (`_remove_hidden`), or one a writer that takes no claim
-    stored since the address was read under both names, which stays; a deleted one stays
-    as it is. Under Postgres a head above the row read (`_heads_above`), one ClickHouse
-    does not hold, is judged only where no live row is served: it refuses the delete when
-    the request may be served it (`_may_serve_head`), and otherwise reads as none, so the
-    delete runs over what ClickHouse holds below it as with no head there, but for the
-    address's chunks, which it counts and retires none of: they may be that head's own at
-    any version, as a metadata edit keeps an older version's and a deleted head can leave
-    some below its tombstone, and stay for whoever is served it. Over a served live row the
-    tombstone's commit refuses over any head above, one the request is not served too
-    (`head_refusal`, or a `conflict` when guarded)."""
+    does over an address with nothing there, the head check under Postgres included, but for
+    the confirm reads the Postgres authority sends for a head in its state
+    (`documents._newest_rows`). A live one is the address's document the caller is not
+    served, which the caller removes apart once this answered (`_remove_hidden`), or one a
+    writer that takes no claim stored since the address was read under both names, which
+    stays; a deleted one stays as it is. Under Postgres a head above the row read
+    (`_heads_above`), one ClickHouse does not hold, is judged only where no live row is
+    served: it refuses the delete when the request may be served it (`_may_serve_head`), and
+    otherwise reads as none, so the delete runs over what ClickHouse holds below it as with
+    no head there, but for the address's chunks, which it counts and retires none of: they
+    may be that head's own at any version, as a metadata edit keeps an older version's and a
+    deleted head can leave some below its tombstone, and stay for whoever is served it. Over
+    a served live row the tombstone's commit refuses over any head above, one the request is
+    not served too (`head_refusal`, or a `conflict` when guarded)."""
     # not served: a write's prior row; the write serves no text
     now = datetime.now(UTC).replace(tzinfo=None)
     org, uri = input.org, input.source_uri

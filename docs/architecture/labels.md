@@ -5150,6 +5150,22 @@ tombstoned one included.
     shadow, it refuses when its read of that document under the claim finds no live row it
     is served, since a head read so carries no label set
     ([storage authority](storage-authority.md#knowledge-documents)).
+  - **The Postgres confirm reads.** Under the Postgres authority, a read of a document
+    under the target confirms a head in its state, with statements the request counts:
+    one more read at sequential consistency for a head ClickHouse does not hold at its
+    version, and the read of the purge records and of the head's text for one whose
+    publication is still owed (`documents._newest_rows`). `knowledge.delete` reads the
+    target so twice, in its pair read and its read of the document it deletes, and
+    `knowledge.upsert` in its reads of the head (**Documents**, below). Over such a head
+    the caller is not served, the request sends those statements where the same call at
+    an address that holds nothing does not. With the store figures held, they differ only
+    in the ledger row's [compute](../features/observability/cost-and-usage.md), which
+    `cost.summary` joins by the request's id, and in time.
+  - **`knowledge.bulk_delete` over a deleted head.** The pass leaves out an address whose
+    live head the caller is not served, but not one whose deleted head the caller is not
+    served: it takes that head for a re-delete of a served one, retires the leftover
+    chunks below its tombstone and answers their count, and forgets its dataset
+    snapshots.
   - **A copy rule's earlier copy.** A proposal over the rule's earlier copy of the source,
     one the caller is not served, writes over that copy and keeps its id: the copy decides
     the outcome, and the answer and its audit row name the id.
@@ -5338,8 +5354,9 @@ tombstoned one included.
   it runs as for a missing document: a head under the namespace the call names that the
   caller is not served, live or deleted, reads as none, and the chunks at the address
   there are that head's, not orphans, so these steps retire none of them. The delete sends
-  the statements a missing document's sends, the head check under Postgres included, and
-  answers as for one. Under Postgres a head there above the row the delete read, one
+  the statements a missing document's sends, the head check under Postgres included, but
+  for the confirm reads the Postgres authority sends for a head in its state, and answers
+  as for one. Under Postgres a head there above the row the delete read, one
   ClickHouse does not hold, refuses the delete 409, or answers `conflict` when guarded,
   when the caller may be served it. One that carries a removal the caller does not hold
   reads as none, and the delete runs over what ClickHouse holds below it as with no head
