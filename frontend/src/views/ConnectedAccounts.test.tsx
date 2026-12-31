@@ -418,7 +418,7 @@ describe("Connected accounts", () => {
   // Fails if the page sends a read the server refuses for every token without a sign-in
   // session (a minted token, one opened from a link, a password token issued without a
   // session), or says so only after the refusal.
-  it("a token with no sign-in session reads no connection or bot list and says to sign out and sign in again", async () => {
+  it("a token with no sign-in session reads no connection, bot or alias list and says to sign out and sign in again", async () => {
     storeToken({ sub: "reader", org: "acme", roles: ["writer"] });
     useStore.setState({ whoami: { authenticated: true, subject: "reader", org: "acme", roles: ["writer"] } });
     const { container } = render(<ConnectedAccounts />);
