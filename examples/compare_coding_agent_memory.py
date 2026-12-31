@@ -312,7 +312,7 @@ async def compare(origin: str, graph: Path, directory: Path) -> dict[str, Any]:
         )
     finally:
         writer.close()
-    reviewer = Loom(origin, org, REVIEWER, "writer", namespaces=(NAMESPACE, RELEASE_NAMESPACE))
+    reviewer = Loom(origin, org, REVIEWER, "writer")
     try:
         read = reviewer.mcp.tool("loom_memory_get", namespace=NAMESPACE, memory_key=KEY)
         assert (
@@ -333,7 +333,15 @@ async def compare(origin: str, graph: Path, directory: Path) -> dict[str, Any]:
         assert changed["changed_since"] == second, changed
         after = read_source_lesson(reviewer, org, NAMESPACE, repo, second, "changed")
         assert after["changed_since"] == second, after
-        release = read_source_lesson(reviewer, org, RELEASE_NAMESPACE, repo, first, "fresh")
+        # The revision uses only main. A release read in the writer's session would
+        # give it the release label and put its history outside the SQL reader's scope.
+        reader = Loom(
+            origin, org, "release-reader", "viewer", namespaces=(NAMESPACE, RELEASE_NAMESPACE)
+        )
+        try:
+            release = read_source_lesson(reader, org, RELEASE_NAMESPACE, repo, first, "fresh")
+        finally:
+            reader.close()
         revised = f"{UPDATED} Check {PATH} at `{second}`."
         result = reviewer.mcp.tool(
             "loom_op",
