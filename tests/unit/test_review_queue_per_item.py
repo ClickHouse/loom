@@ -542,3 +542,34 @@ async def test_a_per_item_row_serves_the_words_of_the_item_it_governs_from_alone
     assert (rev.source.title, rev.source.link, rev.source.origin) == ("", "", "meeting")
     assert [(q.text, q.said_at) for q in rev.quotes] == [("", None)]
     assert (rev.changes[0].current, rev.changes[0].proposed) == ("", "")
+
+
+@pytest.mark.parametrize("left", [True, False])
+async def test_a_high_per_item_decision_whose_owner_left_waits_under_neither_owner_kind(
+    queue: _Queue, monkeypatch: pytest.MonkeyPatch, left: bool
+) -> None:
+    """A `high` per-item decision the caller reviews, whose item's list refuses its owner.
+    Fails when its row names `owner_unadmitted` though its owner left, which that kind's
+    list leaves out, when it names `owner_inactive`, or when one whose owner did not leave
+    loses `owner_unadmitted`."""
+    tag = "decision:owner:k1"
+
+    async def inactive_keys(org: str) -> Any:
+        return SimpleNamespace(owner_tags={tag if left else "decision:owner:k2": 1})
+
+    monkeypatch.setattr(rq.decision_owners, "inactive_keys", inactive_keys)
+    key = _per_item_decision(queue, GOVERNING)
+    head = queue.heads[key.memory_id]
+    queue.heads[key.memory_id] = head.model_copy(update={"tags": [tag], "sensitivity": "high"})
+    reviewed = frozenset({key.memory_id})
+    (row,) = await rq._waiting_rows(
+        DecisionReviewQueueInput(org="o", namespace=COLLECTION),
+        f"human:{ANA}",
+        CallerIds((ANA,)),
+        frozenset(),
+        [key],
+        namespace=MIRROR,
+        per_item=rq._PerItem(COLLECTION, reviewed, frozenset(), reviewed),
+    )
+    assert row.sensitivity == "high" and "owner_inactive" not in row.kinds
+    assert ("owner_unadmitted" in row.kinds) is not left

@@ -20,6 +20,7 @@ import pytest
 from server.auth import scim
 from server.core import label_scope
 from server.core.label_scope import LabelScope
+from server.core.request_work import RequestWork, bind
 from server.memory.app import decision_cascade
 from server.memory.app import decision_owners as app
 from server.memory.domain.decision_schema import OUTCOME_KNOWN_TAG, OWNER_TAG
@@ -184,13 +185,28 @@ async def test_only_open_decisions_count_once_per_person_in_the_namespace_or_the
     ]
 
 
+def test_the_one_predicate_takes_high_decisions_only_for_a_read_that_says_so() -> None:
+    """Every read states whether it takes `high` decisions. Fails when the predicate of a
+    read that takes none lacks the sensitivity term, with named owner tags or with any
+    owner tag, or when the predicate of a read that takes them holds it."""
+    tags = [_owner(ANN[0])]
+    every = store.open_owned_sql({}, tags, with_high=True)
+    assert "sensitivity" not in every and "hasAny(tags, " in every
+    assert store.open_owned_sql({}, tags, with_high=False) == f"{every} AND sensitivity != 'high'"
+    any_owner = store.open_owned_sql({}, None, with_high=True)
+    assert "sensitivity" not in any_owner
+    assert (
+        store.open_owned_sql({}, None, with_high=False) == f"{any_owner} AND sensitivity != 'high'"
+    )
+
+
 @needs_clickhouse
 async def test_the_owned_rows_of_a_mirror_leave_out_high_decisions_when_asked(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The count of a departed owner's per-item decisions reads a mirror's owned rows
-    with no `high` one; the review kinds read them all. Fails when the read asked to
-    leave `high` decisions out returns one, or the plain read loses it."""
+    with no `high` one; the `owner_unadmitted` review kind reads them all. Fails when the
+    read asked to leave `high` decisions out returns one, or the plain read loses it."""
 
     async def scope(org: str, targets: Any) -> LabelScope:
         return LabelScope(targets=targets)
@@ -697,6 +713,42 @@ async def test_a_capped_mirror_read_that_counts_none_for_the_caller_is_no_floor(
     assert await app.owners_inactive("o", "n", 5, Caller("viewer", "cy")) == (0, False, [])
     total, capped, (entry,) = await app.owners_inactive("o", "n", 5, Caller("writer", "cy"))
     assert (total, capped, entry.open_count) == (1, False, 2)
+
+
+@pytest.mark.parametrize(
+    ("role", "left", "withheld"),
+    [("writer", True, True), ("writer", False, False), ("viewer", True, False)],
+)
+async def test_a_writers_count_by_the_owners_who_left_withholds_its_store_parts(
+    monkeypatch: pytest.MonkeyPatch,
+    directory: _Directory,
+    role: str,
+    left: bool,
+    withheld: bool,
+) -> None:
+    """The count refuses a `high` decision the tags of the owners who left found, so a
+    call that counts by them leaves the statements counted and the bytes read out of
+    `Server-Timing`, whatever it counted. Fails when such a call answers them, or when one
+    that counts no decision by those tags (nobody who left, a reader below writer)
+    withholds them."""
+    if left:
+        directory.users = [("ann@example.com", NOW)]
+        directory.keys = {"ann@example.com": ANN}
+
+    async def counted(
+        org: str, namespace: str | None, owners: Any, *, with_high: bool
+    ) -> list[store.OwnerCount]:
+        return []
+
+    async def item_mirror(org: str, collection: str) -> str:
+        return ""
+
+    monkeypatch.setattr(app.store, "count_by_owner", counted)
+    monkeypatch.setattr(app.decision_mirror, "item_mirror", item_mirror)
+    bag = RequestWork()
+    with bind(bag):
+        assert await app.owners_inactive("o", "n", 5, Caller(role, "ann")) == (0, False, [])
+    assert bag.store_parts_withheld is withheld
 
 
 def _directory_orgs(monkeypatch: pytest.MonkeyPatch, *orgs: str) -> None:

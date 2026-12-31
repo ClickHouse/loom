@@ -1694,26 +1694,46 @@ async def _set_revisions(
             out[mid].revision_source = stated
 
 
-async def owners_left(org: str, rows: Sequence[Row]) -> set[str]:
+class OwnersLeft(NamedTuple):
+    """The open decisions among a read's rows whose owner's account was deactivated or
+    removed, by memory id (`owners_left`)."""
+
+    named: frozenset[str]  # those a read names `owner_inactive` on
+    every: frozenset[str]  # those and the rest: `owner_unadmitted` names none of them
+
+
+NO_OWNER_LEFT: Final = OwnersLeft(frozenset(), frozenset())
+
+
+async def owners_left(org: str, rows: Sequence[Row]) -> OwnersLeft:
     """The memory ids among `rows` (MemoryRows, or head dicts with `tags`) of an open
     decision (`decision_schema.outcome_open`) whose owner's account was deactivated or
-    removed: a row carrying an owner tag of a departed person's key, as the queue's
-    `owner_inactive` kind lists it. The directory is read only when an open row carries an
-    owner tag; a read that fails answers none, named in `degraded`."""
+    removed: a row carrying an owner tag of a departed person's key. `named` are those a
+    read names `owner_inactive` on, the rows the queue's kind lists and its worklist
+    entry counts: none that is `high` or handed over without its `sensitivity`
+    (`_value_withheld`), since the people of a `high` decision are served only with its
+    value. `every` holds those rows too: their owner left all the same, so
+    `owner_unadmitted` names none of them. The directory is read only when an open row
+    carries an owner tag; a read that fails answers none, named in `degraded`."""
     owned: dict[str, set[str]] = {}
+    withheld: set[str] = set()
     for r in rows:
         tags = {str(t) for t in _field(r, "tags") or ()}
         ends = (as_aware_utc(_field(r, "expires_at")), as_aware_utc(_field(r, "valid_to")))
         if any(t.startswith(OWNER_TAG) for t in tags) and outcome_open(tags, *ends):
-            owned[str(_field(r, "memory_id"))] = tags
+            mid = str(_field(r, "memory_id"))
+            owned[mid] = tags
+            if _value_withheld(r):
+                withheld.add(mid)
     if not owned:
-        return set()
+        return NO_OWNER_LEFT
     try:
         left = set((await decision_owners.inactive_keys(org)).owner_tags)
     except Exception as e:  # noqa: BLE001 — trust fields degrade, never fail a read
         degradations.partial("decision_trust", "owners_unread", e)
-        return set()
-    return {mid for mid, tags in owned.items() if tags & left}
+        return NO_OWNER_LEFT
+    every = frozenset(mid for mid, tags in owned.items() if tags & left)
+    return OwnersLeft(every - withheld, every)
 
 
 async def _set_kinds(
@@ -1728,8 +1748,8 @@ async def _set_kinds(
     person confirmed, a people lead, a pending proposed revision, and to a person who
     settles it (`reviewing`: a writer of its namespace, or of a per-item decision's
     collection, or a person who took part in its item) an open decision whose owner left,
-    and a per-item decision whose owner its item's list no longer admits (`unadmitted`):
-    any other reader is not shown who left."""
+    unless it is `high` (`owners_left`), and a per-item decision whose owner its item's
+    list no longer admits (`unadmitted`): any other reader is not shown who left."""
     left = await owners_left(
         org, [r for r in decisions if str(_field(r, "memory_id")) in reviewing]
     )
@@ -1745,8 +1765,10 @@ async def _set_kinds(
                     unconfirmed=unconfirmed_kind(t.origin, t.confirmation.state) != "",
                     lead=t.lead,
                     proposed=t.proposed_revision is not None,
-                    owner_inactive=mid in left,
-                    owner_unadmitted=mid in unadmitted and mid in reviewing and mid not in left,
+                    owner_inactive=mid in left.named,
+                    owner_unadmitted=(
+                        mid in unadmitted and mid in reviewing and mid not in left.every
+                    ),
                 )
             )
             if status == "active"

@@ -2,10 +2,10 @@
 first, each with every kind it waits for (`review_state.REVIEW_KINDS`): a pending proposed
 revision, a version a narrowing stated again from the collection's sources while the kept
 text moved to a decision of the mirror (`returned`, at every date, with who had confirmed
-it), a mined decision of any origin no person confirmed, an owner or decision maker
-no person confirmed, and to a writer an open decision whose owner left, which only
-`kind` owner_inactive lists; and with `marked_wrong` the decisions whose mark stands,
-newest mark first (docs/features/tasks-and-decisions.md, "Review queue").
+it), a mined decision of any origin no person confirmed, an owner or decision maker no
+person confirmed, and to a writer an open decision whose owner left and whose sensitivity is
+not `high`, which only `kind` owner_inactive lists; and with `marked_wrong` the decisions
+whose mark stands, newest mark first (docs/features/tasks-and-decisions.md, "Review queue").
 
 A narrow key page orders, filters, counts and pages one row per decision
 (`server/memory/store/review_queue.py`): S-Q1 judges "waits for a person" by the
@@ -64,6 +64,7 @@ from typing import Any, Final, NamedTuple, cast
 
 from server.auth.authz import row_reach
 from server.auth.fail_closed import note_answered_unverified
+from server.core import request_work
 from server.core.cursor_envelope import filters_digest
 from server.core.cursors import decode_bound_cursor, encode_bound_cursor
 from server.core.datetimes import as_aware_utc, utc_now
@@ -94,6 +95,7 @@ from server.memory.app.decision import read_class
 from server.memory.app.decision_people_resolve import served_addresses
 from server.memory.app.decision_review import review_fleet_ready
 from server.memory.app.decision_trust import (
+    NO_OWNER_LEFT,
     ActiveRecord,
     CallerIds,
     CitedDocs,
@@ -451,7 +453,8 @@ async def departed_owner_tags(
     per-item decisions (`per_item`) is listed those alone, and any other caller below it,
     or one whose grant could not be read, is refused `writer_required` and is not shown
     who left. A directory read that fails fails the list: no answer then claims that an
-    owner left, or that none did."""
+    owner left, or that none did. A list that reads decisions by those tags leaves the
+    statements counted and the bytes read out of its answer."""
     if "owner_inactive" not in kinds:
         return (), True
     reach = await row_reach(org, namespace, Role.WRITER)
@@ -460,7 +463,12 @@ async def departed_owner_tags(
             note_answered_unverified()
         if not per_item:
             raise AuthInsufficientError(_OWNERS_LEFT, reason=WRITER_REQUIRED)
-    return tuple((await decision_owners.inactive_keys(org)).owner_tags), bool(reach)
+    tags = tuple((await decision_owners.inactive_keys(org)).owner_tags)
+    if tags:
+        # The tag index finds a `high` decision the kind then refuses, so the bytes read
+        # would tell it from no row.
+        request_work.withhold_store_parts()
+    return tags, bool(reach)
 
 
 async def _waiting(
@@ -828,12 +836,13 @@ async def _waiting_rows(
     )
     parts, unadmitted, unowned = await _owners_served(org, ns, parts, heads, per_item)
     # An owner who left is named only to a person who settles it, as memory.get names it:
-    # a writer, and on a per-item decision a person who took part in its item.
+    # a writer, and on a per-item decision a person who took part in its item; and on no
+    # `high` decision (`owners_left`).
     write = grants is not None and grants.write
     settling = [h for h in heads.values() if write or _reviews(per_item, h)]
     versions, left = await asyncio.gather(
         edge_versions(org, edges, _active(ns, parts)),
-        owners_left(org, settling) if settling else skipped(set[str]()),
+        owners_left(org, settling) if settling else skipped(NO_OWNER_LEFT),
     )
     kept: list[_Kept] = []
     for k in keys:
@@ -870,13 +879,13 @@ async def _waiting_rows(
         proposal = _proposal_of(head, pending)
         held = parts.get(_writer(head))
         before = _held_before(restated.get(mined, {}), held)
-        not_admitted = _writer(head) in unadmitted and k.memory_id not in left
+        not_admitted = _writer(head) in unadmitted and k.memory_id not in left.every
         row.kinds = _row_kinds(
             row,
             origin,
             held,
             proposal,
-            owner_left=k.memory_id in left,
+            owner_left=k.memory_id in left.named,
             owner_unadmitted=not_admitted and _reviews(per_item, head),
             returned=before is not None,
         )

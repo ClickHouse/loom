@@ -16,6 +16,7 @@ import pytest
 
 from server.core.errors import AuthInsufficientError
 from server.core.hashing import served_content_sha256
+from server.core.request_work import RequestWork, bind
 from server.memory.app import decision_trust
 from server.memory.app import review_queue as rq
 from server.memory.app.decision_trust import CallerIds
@@ -241,6 +242,54 @@ async def test_a_row_names_every_kind_whatever_kind_listed_it(
     queue.writer = False
     (served,) = (await _list(kind="people_lead")).rows
     assert served.kinds == ["proposed_revision", "people_lead"]
+
+
+async def test_a_high_decision_names_no_owner_who_left(
+    queue: _Queue, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A `high` decision is served without its people, so no row says its owner left.
+    Fails when a writer's row of a `high` decision whose owner left names
+    `owner_inactive` among its kinds, or loses the kind it is listed for."""
+
+    async def inactive_keys(org: str) -> Any:
+        return type("Left", (), {"owner_tags": {"decision:owner:k1": 1}})()
+
+    monkeypatch.setattr(rq.decision_owners, "inactive_keys", inactive_keys)
+    row = _confirmed(queue, 1, ("people_lead",), tags=["decision:owner:k1"], sensitivity="high")
+    queue.decisions.append(
+        _decision(row, {"outcome": "Ship on Friday", "owner": "Ann", "owner_basis": "field"})
+    )
+    queue.writer = True
+    (served,) = (await _list(kind="people_lead")).rows
+    assert served.kinds == ["people_lead"] and served.sensitivity == "high"
+
+
+@pytest.mark.parametrize(
+    ("kind", "left", "withheld"),
+    [
+        ("owner_inactive", True, True),
+        ("owner_inactive", False, False),
+        ("people_lead", True, False),
+    ],
+)
+async def test_a_list_by_the_owners_who_left_withholds_its_store_parts(
+    queue: _Queue, monkeypatch: pytest.MonkeyPatch, kind: str, left: bool, withheld: bool
+) -> None:
+    """The `owner_inactive` arm refuses a `high` decision the tags of the owners who left
+    found, so a list that reads by them leaves the statements counted and the bytes read
+    out of `Server-Timing`, whatever it listed. Fails when such a list answers them, or
+    when one that binds no such tag (another kind, nobody who left) withholds them."""
+
+    async def inactive_keys(org: str) -> Any:
+        tags = {"decision:owner:k1": 1} if left else {}
+        return type("Left", (), {"owner_tags": tags})()
+
+    monkeypatch.setattr(rq.decision_owners, "inactive_keys", inactive_keys)
+    queue.writer = True
+    bag = RequestWork()
+    with bind(bag):
+        await _list(kind=kind)
+    assert bag.store_parts_withheld is withheld
 
 
 async def test_an_item_filter_lists_no_recorded_decision(queue: _Queue) -> None:

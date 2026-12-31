@@ -4493,6 +4493,19 @@ async def _disclosure_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         )
 
 
+async def _declassify_select(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """A declassification's selection of each labelled table that holds tags, under a
+    filter by tags: tags that name no person, then tags that name a people tag of a
+    decision, under which the selection of memories keeps no `high` row."""
+    from server.memory.domain.decision_schema import OWNER_TAG
+    from server.memory.store import declassify
+
+    for tags in (("deploy",), ("deploy", f"{OWNER_TAG}ka")):
+        await declassify.select(
+            ORG, NS, declassify.Selector(tags=tags), entries=["legal#0"], removals=[], cap=50
+        )
+
+
 async def _source_rules(ch: RecordingCH, c: dict[str, Any]) -> None:
     """Every statement of a source's exclusion rules: the active rows of some sources
     (without and with their profile rows), the rules version, the deployment's ruled
@@ -6029,6 +6042,7 @@ def cases() -> list[Case]:
         )
     )
     out.append(Case("disclosure_reads", "server.memory.store.declassify", _disclosure_reads, {}))
+    out.append(Case("declassify_select", "server.memory.store.declassify", _declassify_select, {}))
     out.append(Case("store_check", "server.knowledge.store.store_check", _store_check, {}))
     out.append(
         Case(

@@ -521,13 +521,14 @@ async def unadmitted_owners(
     now, among the `limit` open owned rows of the mirror after `after` in the review
     queue's order (newest said first, then by key and id); and where the read stopped
     when more rows follow, from which the next read goes on, else None. An owner who left
-    is listed by `decision_owner_inactive` and not here, and so is an owner the list
-    cannot be judged for, whom no reassignment would name; an owner a write stored as a
-    name alone holds no owner tag, so no row of theirs is read. The worklist's count reads the
-    first `decision_mirror.MIRROR_FETCH_MAX` rows, a floor when more follow, and the
-    queue's `kind=owner_unadmitted` reads as many a page from its cursor, so its first page
-    reaches what the count counts and its pages reach every one: both are this list.
-    Nothing is read for a request no per-item decision may be served to
+    is not listed here: `decision_owner_inactive` lists them, except on a `high` decision,
+    which neither lists. Nor is an owner the list cannot be judged for, whom no
+    reassignment would name; an owner a write stored as a name alone holds no owner tag, so
+    no row of theirs is read. The worklist's count reads the first
+    `decision_mirror.MIRROR_FETCH_MAX` rows, a floor when more follow, and the queue's
+    `kind=owner_unadmitted` reads as many a page from its cursor, so its first page reaches
+    what the count counts and its pages reach every one: both are this list. Nothing is
+    read for a request no per-item decision may be served to
     (`decision_mirror.serves_items`). Raises when a read fails."""
     if not decision_mirror.serves_items(collection):
         return [], None

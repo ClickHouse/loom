@@ -974,6 +974,12 @@ First steps:
   owner through `decision.record`, as the same agent, user and session, or once it is
   superseded, rejected, deleted, expired or past its stated validity, or its outcome is
   recorded. The entry then names the next oldest at the next read.
+- A decision whose sensitivity is `high` counts in the gauge and in the log line, and has
+  no worklist entry and no row of the `owner_inactive` kind in the review queue: the
+  people of such a decision are served only with its value. In a namespace the log line
+  names, `memory.list` with `memory_type: decision` serves each decision's `sensitivity`,
+  and `memory.get` of a `high` one, an audited read, serves its owner. Review it with
+  `decision.review`, as any other.
 
 ## LoomDecisionMiningBudgetSpent
 

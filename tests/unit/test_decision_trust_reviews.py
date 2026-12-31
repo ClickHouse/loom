@@ -1004,19 +1004,90 @@ async def test_a_decision_whose_owner_left_is_named_and_a_failed_directory_read_
         return decision_owners.InactiveOwners(owner_tags={"decision:owner:k1": 1})
 
     monkeypatch.setattr(decision_owners, "inactive_keys", inactive_keys)
-    assert await decision_trust.owners_left(ORG, [untagged]) == set() and reads == []
-    named = await decision_trust.owners_left(ORG, [left, kept, untagged])
-    assert named == {left["memory_id"]}
+    none = await decision_trust.owners_left(ORG, [untagged])
+    assert none == decision_trust.NO_OWNER_LEFT and reads == []
+    found = await decision_trust.owners_left(ORG, [left, kept, untagged])
+    assert found.named == found.every == {left["memory_id"]}
     # A decision whose outcome is known, or that expired, is no open one: the queue's
     # owner_inactive kind never lists it, so no read names it.
     known = _decision(tags=["decision:owner:k1", "decision:outcome-known"])
     expired = _decision(tags=["decision:owner:k1"], expires_at=datetime(2020, 1, 1))
-    assert await decision_trust.owners_left(ORG, [known, expired]) == set()
+    assert await decision_trust.owners_left(ORG, [known, expired]) == decision_trust.NO_OWNER_LEFT
 
     async def unreadable(org):
         raise RuntimeError("directory unreachable")
 
     monkeypatch.setattr(decision_owners, "inactive_keys", unreadable)
     with degradations.scoped() as noted:
-        assert await decision_trust.owners_left(ORG, [left]) == set()
+        assert await decision_trust.owners_left(ORG, [left]) == decision_trust.NO_OWNER_LEFT
     assert any("decision_trust: owners_unread" in n for n in noted)
+
+
+@pytest.mark.asyncio
+async def test_an_owner_who_left_is_named_on_no_decision_served_without_its_value(monkeypatch):
+    """A read that writes no audit row serves a `high` decision without its people, and a
+    row handed over without its `sensitivity` is read as `high`. Fails when such a row is
+    named as one whose owner left, when a row of another class is no longer named, or
+    when such a row no longer counts as one whose owner left, which `owner_unadmitted`
+    leaves out."""
+    from server.memory.app import decision_owners
+
+    tag = "decision:owner:k1"
+    high = _decision(tags=[tag], sensitivity="high")
+    unstated = _decision(tags=[tag])
+    del unstated["sensitivity"]
+    medium = _decision(tags=[tag], sensitivity="medium")
+    plain = _decision(tags=[tag])
+
+    async def inactive_keys(org):
+        return decision_owners.InactiveOwners(owner_tags={tag: 1})
+
+    monkeypatch.setattr(decision_owners, "inactive_keys", inactive_keys)
+    withheld = {high["memory_id"], unstated["memory_id"]}
+    found = await decision_trust.owners_left(ORG, [high, unstated])
+    assert found.named == set() and found.every == withheld
+    found = await decision_trust.owners_left(ORG, [high, unstated, medium, plain])
+    assert found.named == {medium["memory_id"], plain["memory_id"]}
+    assert found.every == found.named | withheld
+
+
+@pytest.mark.asyncio
+async def test_a_read_of_a_high_decision_names_no_owner_who_left(reads, ana, monkeypatch):
+    """Fails when the `review_kinds` of a `high` decision whose owner left name
+    `owner_inactive` to a writer, or when those of a decision of another class do not."""
+    from server.memory.app import decision_owners
+
+    async def inactive_keys(org):
+        return decision_owners.InactiveOwners(owner_tags={"decision:owner:k1": 1})
+
+    monkeypatch.setattr(decision_owners, "inactive_keys", inactive_keys)
+    high = _decision(tags=["decision:owner:k1"], sensitivity="high")
+    assert (await _one(high, with_actions=True)).review_kinds == []
+    medium = _decision(tags=["decision:owner:k1"], sensitivity="medium")
+    assert (await _one(medium, with_actions=True)).review_kinds == ["owner_inactive"]
+
+
+@pytest.mark.asyncio
+async def test_a_high_decision_whose_owner_left_is_not_named_unadmitted(monkeypatch):
+    """`owner_unadmitted` leaves a decision whose owner left to `owner_inactive`, which
+    names no `high` one. Fails when a `high` decision whose owner left, and whose item's
+    list refuses that owner, is named `owner_unadmitted`, or when a `high` decision whose
+    owner stayed is not."""
+    from server.memory.app import decision_owners
+
+    async def inactive_keys(org):
+        return decision_owners.InactiveOwners(owner_tags={"decision:owner:k1": 1})
+
+    monkeypatch.setattr(decision_owners, "inactive_keys", inactive_keys)
+    gone = _decision(tags=["decision:owner:k1"], sensitivity="high")
+    stays = _decision(tags=["decision:owner:k2"], sensitivity="high")
+    mids = [gone["memory_id"], stays["memory_id"]]
+    out = {mid: decision_trust.TrustFields(origin="recorded") for mid in mids}
+    reviews = decision_trust._Reviews(
+        facts={mid: SimpleNamespace(status="active") for mid in mids},  # type: ignore[misc]
+        records=None,
+        writable=frozenset(),
+    )
+    await decision_trust._set_kinds(ORG, out, [gone, stays], reviews, mids, mids)
+    assert out[gone["memory_id"]].review_kinds == []
+    assert out[stays["memory_id"]].review_kinds == ["owner_unadmitted"]

@@ -32,7 +32,7 @@ from itertools import batched
 from typing import Final, NamedTuple
 
 from server.auth import revocation, scim
-from server.core import org_registry
+from server.core import org_registry, request_work
 from server.core.datetimes import to_naive_utc
 from server.core.single_flight import SingleFlight
 from server.core.ttl_cache import TtlCache
@@ -211,14 +211,19 @@ async def owners_inactive(
     person who took part in a private item's decision is listed its owner with read access,
     the caller's spellings read only when there is such a mirror. No `high` decision is
     counted or named: an entry serves its decision's owner and key, and the people of a
-    `high` decision are served only with its value. A directory read that fails fails the
-    kind."""
+    `high` decision are served only with its value. A writer's count by the tags of the
+    people who left leaves the statements counted and the bytes read out of its answer. A
+    directory read that fails fails the kind."""
     from server.memory.app import decision_review_rights  # it imports this module
     from server.memory.app.decision_trust import caller_ids
     from server.memory.app.provenance import deciding_actor
 
     inactive = await inactive_keys(org)
     writes = holds(caller, "writer")
+    if writes and inactive.owner_tags:
+        # The tag index finds a `high` decision the count then refuses, so the bytes read
+        # would tell it from no row.
+        request_work.withhold_store_parts()
     counts = (
         await store.count_by_owner(org, namespace, inactive.owner_tags, with_high=False)
         if writes

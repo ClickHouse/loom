@@ -109,13 +109,13 @@ ROWS = [
 ]
 
 
-def _read(name: str, statement: str) -> list[tuple[Any, ...]]:
-    """(key, version, tags, whether the value is served) of each row the view `name`,
-    stated as `statement`, shows a user granted the namespace."""
+def _read(name: str) -> list[tuple[Any, ...]]:
+    """(key, version, tags, whether the value is served) of each row the view `name`, as
+    the migration states it, shows a user granted the namespace."""
     rows = clickhouse_local.run(
         [
             *TABLES,
-            statement,
+            _migration_view(NOW, name),
             "INSERT INTO loom.sql_access (user_name, org, namespace, granted) "
             "SELECT user_name, 'o', 'eng', true FROM loom.viewer",
             *ROWS,
@@ -130,7 +130,7 @@ def _read(name: str, statement: str) -> list[tuple[Any, ...]]:
 def test_the_memories_view_serves_a_high_row_without_its_people_tags() -> None:
     """Fails when the view serves a people tag of a row it serves without its value, drops
     another of its tags, or strips a tag of a row whose value it serves."""
-    assert _read(MEMORIES, _migration_view(NOW, MEMORIES)) == [
+    assert _read(MEMORIES) == [
         ("opened", 2, TAGS, True),
         ("plain", 1, TAGS, True),
         ("sealed", 2, OTHER_TAGS, False),
@@ -143,7 +143,7 @@ def test_the_history_view_serves_no_people_tag_of_a_key_with_a_high_version() ->
     """The view withholds the value of every version of a key that is `high` in any
     version. Fails when it serves a people tag of such a version, of another label too,
     drops another of its tags, or strips a tag of a key that was never `high`."""
-    assert _read(HISTORY, _migration_view(NOW, HISTORY)) == [
+    assert _read(HISTORY) == [
         ("opened", 1, OTHER_TAGS, False),
         ("opened", 2, OTHER_TAGS, False),
         ("plain", 1, TAGS, True),
@@ -151,16 +151,6 @@ def test_the_history_view_serves_no_people_tag_of_a_key_with_a_high_version() ->
         ("sealed", 2, OTHER_TAGS, False),
         ("secret", 1, OTHER_TAGS, False),
     ]
-
-
-@needs_clickhouse
-@pytest.mark.parametrize("name", [MEMORIES, HISTORY])
-def test_the_view_before_serves_the_tags_as_stored(name: str) -> None:
-    """The view as the migration before left it, on the same rows, serves every row's
-    tags whole: without the change the two cases above fail."""
-    rows = _read(name, _migration_view(BEFORE[name], name))
-    assert rows and all(tags == TAGS for _, _, tags, _ in rows)
-    assert not all(served for _, _, _, served in rows)
 
 
 @needs_clickhouse

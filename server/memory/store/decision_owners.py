@@ -6,14 +6,16 @@ An owner is matched by the people tags its person keys ride (`decision:owner:<ke
 by a name: two people may share one. A decision is open while its row is active (not
 deleted, superseded, rejected or conflicted), inside its time (not expired, nor past its
 stated validity) and carries no known outcome, whatever its date and whether a person
-confirmed it: the status every review kind reads, so the queue lists each decision counted
-here. The owner tags are bound in as many parameters as one form field takes
-(`ch_params`), so a directory of many people who left fails no read.
+confirmed it: the status every review kind reads, so the queue's `owner_inactive` kind
+lists each decision the worklist kind counts. The owner tags are bound in as many
+parameters as one form field takes (`ch_params`), so a directory of many people who left
+fails no read.
 
-Each read says whether it takes `high` decisions (`with_high`). A read whose answer names
-an owner and their decisions to a caller takes none: the people of a `high` decision are
-served only with its value. The gauge's count, which names nobody, and the review kinds,
-which serve a `high` decision without its people, read them all."""
+Each read says whether it takes `high` decisions (`with_high`, which has no default). A
+read that tells a caller a decision's owner left takes none: the people of a `high`
+decision are served only with its value. Those are the worklist kind's count and the review
+queue's `owner_inactive` kind. The gauge's count, which names nobody, reads them all, and
+so does the `owner_unadmitted` review kind, which judges an owner by its item's list."""
 
 from __future__ import annotations
 
@@ -59,27 +61,25 @@ GROUP BY place, person
 ORDER BY oldest_at, person, place"""
 
 
-def open_owned_sql(params: dict[str, Any], owner_tags: Sequence[str] | None) -> str:
+def open_owned_sql(
+    params: dict[str, Any], owner_tags: Sequence[str] | None, *, with_high: bool
+) -> str:
     """The predicate of an open decision row whose tags hold one of `owner_tags`, or with
     None any owner tag: typed `decision`, active and inside its time (`CURRENT_ROWS`),
     with no known outcome (`decision_schema.outcome_open` states the same of an active row
-    read). Named tags are bound in `params` (`ch_params.has_one_of`), and the `tags` bloom
-    index then skips the parts that hold none; any owner tag is a prefix match, which no
-    index serves, so that read scans the namespace's decision rows."""
+    read), and not `high` unless `with_high`. Named tags are bound in `params`
+    (`ch_params.has_one_of`), and the `tags` bloom index then skips the parts that hold
+    none; any owner tag is a prefix match, which no index serves, so that read scans the
+    namespace's decision rows."""
     if owner_tags is None:
         held = f"arrayExists(t -> startsWith(t, '{OWNER_TAG}'), tags)"
     else:
         held, bound = ch_params.has_one_of("tags", owner_tags, "owner_tags")
         params |= bound
-    return (
+    held = (
         "memory_type = 'decision' AND tombstoned_at IS NULL AND status = 'active'"
         f" AND {CURRENT_ROWS} AND NOT has(tags, '{OUTCOME_KNOWN_TAG}') AND {held}"
     )
-
-
-def _open(params: dict[str, Any], owner_tags: Sequence[str] | None, *, with_high: bool) -> str:
-    """`open_owned_sql`, of rows that are not `high` unless `with_high`."""
-    held = open_owned_sql(params, owner_tags)
     return held if with_high else f"{held} AND {not_high_sql()}"
 
 
@@ -134,7 +134,7 @@ async def open_owned_rows(
     params: dict[str, Any] = {"org": org, "limit": limit}
     if after is not None:
         params |= {"ct": after[0], "ck": after[1], "cm": after[2]}
-    sql = _OWNED_ROWS.replace("/*open*/", _open(params, owner_tags, with_high=with_high))
+    sql = _OWNED_ROWS.replace("/*open*/", open_owned_sql(params, owner_tags, with_high=with_high))
     sql = sql.replace("/*after*/", _OWNED_AFTER if after is not None else "")
     sql = await label_scope.filled(sql, params, org=org, targets=[mirror])
     rows = await (ch or _default_client()).query_all(sql, params)
@@ -191,7 +191,7 @@ async def count_by_owner(
     )
     sql = await label_scope.filled(
         _COUNT.replace("/*place*/", place)
-        .replace("/*open*/", _open(params, tags, with_high=with_high))
+        .replace("/*open*/", open_owned_sql(params, tags, with_high=with_high))
         .replace("/*owners*/", pairs),
         params,
         org=org,
