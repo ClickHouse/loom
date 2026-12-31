@@ -53,7 +53,9 @@ from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 from tests.unit.memory_store import MemoryStore, heads_from
 from tests.unit.test_labelled_row_rewrites import (
     BOT,
+    ITEM,
     KEPT_SETS,
+    MOVER,
     NS,
     OLD,
     ORG,
@@ -380,30 +382,47 @@ async def test_a_decision_on_a_hidden_change_sends_the_store_figures_of_one_on_n
         assert request_work.store_parts_withheld()
 
 
+@pytest.mark.parametrize("read", ["namespace", "item"])
 async def test_a_request_on_a_kind_row_its_askers_label_would_store_apart_is_refused(
-    store: MemoryStore, table: KeptCH, recorded: Recorded, monkeypatch: pytest.MonkeyPatch
+    store: MemoryStore,
+    table: KeptCH,
+    recorded: Recorded,
+    monkeypatch: pytest.MonkeyPatch,
+    read: str,
 ) -> None:
-    """Fails when a bot whose run read a row whose label set names `s` files a request on a
-    protected decision stored in its namespace itself: its own memory.update_by_id of the
-    decision is refused, since a decision's record is kept only beside a row of its
-    namespace, so the request is refused as that write is, 422 `label_too_wide` with limit
-    0 and cause `record`, with no request or label set stored. One whose run read nothing
-    labelled is filed."""
+    """Fails when an asker whose run read a row whose label set names `s`, or a mirrored
+    document's item alone, files a request on a protected decision stored in its namespace
+    itself: its own memory.update_by_id of the decision is refused, since a decision's
+    record is kept only beside a row of its namespace, so the request is refused as that
+    write is, 422 `label_too_wide` with limit 0 and cause `record`, with no request or label
+    set stored. For items alone the refusal names no namespace, says the revision draws on
+    restricted documents and is counted as a refused write drawn from a mirror. One whose
+    run read nothing labelled is filed."""
     _scope(monkeypatch, reads_asked=True)
     memory_id = await _set(HELD, key=OLD, label=None, memory_type="decision")
     store.versions[-1]["pinned"] = 1
-    _bot_reads(monkeypatch, READ_S)
+    if read == "namespace":
+        _bot_reads(monkeypatch, READ_S)
+    else:
+        _signed_in(monkeypatch, MOVER)
+        _run_read(monkeypatch, items=(ITEM,), reader=MOVER.subject)
     recorded.labels.clear()
     with pytest.raises(LabelTooWideError) as refused:
         await _suggest(memory_id)
     detail = refused.value.to_detail()
-    assert (refused.value.status_code, detail["reason"], detail["cause"], detail["limit"]) == (
+    named = [] if read == "item" else ["s"]
+    assert (refused.value.status_code, detail["reason"], detail["cause"]) == (
         422,
         "label_too_wide",
         "record",
-        0,
     )
-    assert refused.value.message == write.REVISION_KIND_LABEL_TEXT.format(names="s")
+    assert (detail["limit"], detail["namespaces"]) == (0, named)
+    if read == "item":
+        assert refused.value.message == write.REVISION_KIND_FROM_ITEMS_TEXT
+        assert recorded.counted == [("refused", "person")]
+    else:
+        assert refused.value.message == write.REVISION_KIND_LABEL_TEXT.format(names="s")
+        assert recorded.counted == []
     assert (await _rows(table, "requester"), recorded.labels) == ([], [])
     _bot_reads(monkeypatch)
     assert (await _suggest(memory_id)).recorded

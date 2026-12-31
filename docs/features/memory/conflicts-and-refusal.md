@@ -585,9 +585,9 @@ loom call: [LOCKED] `deploy/freeze` is protected and was not changed: ...
   the memory would take from what its run read, and is refused as that write is: 422
   `label_too_wide`, `per_item_label_over_limit`, `renamed_readers` or `person_entry_user`,
   and for a decision or another record whose label only a row stored apart could carry,
-  422 `label_too_wide` or, when the label carries items, `derived_from_mirror`; 503
-  `derivation_pending`. A label that names a namespace, a removal or an item waits for
-  every replica to read it (503 `OVERLOADED`, `reason: "rollout_incomplete"`).
+  422 `label_too_wide`, cause `record`; 503 `derivation_pending`. A label that names a
+  namespace, a removal or an item waits for every replica to read it (503 `OVERLOADED`,
+  `reason: "rollout_incomplete"`).
 - **Asks are counted.** Requests for the same text on one memory, whatever their spacing,
   are one change with `asked` (sessions) and `agents`. A session that asks twice counts
   once.

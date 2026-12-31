@@ -105,7 +105,7 @@ class FakeCH:
         # Whether an import's chunk is stored with no user under a label: in a shadow, or
         # in the target with a removal.
         self.import_chunks = import_chunks
-        # Whether a change that waits holds an ask whose label names something.
+        # Whether a change, waiting or decided, holds an ask whose label names something.
         self.change_asks = change_asks
         self.line_reads: list[str] = []
         self.question_lines = question_lines

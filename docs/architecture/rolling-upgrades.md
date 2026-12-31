@@ -34083,82 +34083,6 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_labelled_row_rewrites.py` check N's side; the mixed-version gate
       does not check this rule.
 
-1295. **A `memory.move` with a `value` stores the mover's label joined with its row's** (no
-      migration, setting or wire field; the label a destination row stores, the move's
-      audit receipt, its refusals and the counters they reach differ by build). On N the
-      destination of a move that sends a `value` is labelled as `memory.set` labels a
-      revision of the source row (`write.rewritten_label`): the mover's label, computed
-      from what the request's runs read, on an implicit `labels: []` when they recorded
-      none, with the source's entries, removals and items joined and the outcome settled
-      again for the mover. So the row can land in the derived shadow where the source was
-      in the namespace, without the source's `derived_from_run`, and the move is refused
-      as `memory.set` refuses that label (422 `label_too_wide`, `person_entry_user` or
-      `per_item_label_over_limit`, 503 `derivation_pending` or `rollout_incomplete`), with
-      nothing stored and the refusal counted in the write outcomes. A move whose row
-      would hold other kept entries than the source's, which the move retires, or land
-      under another user, is refused 422 `renamed_readers`
-      (`labels.refuse_renamed_readers`), and so is a kind row's value whose label would
-      store it in the shadow (422 `derived_from_mirror`, or `label_too_wide` with cause
-      `record`). Where the row the old key's redirect names, the destination or the row
-      a merge went into, is labelled more narrowly than the source, the redirect takes
-      that row's label columns (`move._redirect_source`): in the shadow, over the
-      identity's version there, a deleted one included, with the source's version under
-      the target tombstoned with `labels.SUPERSEDED_TRACE` in the same insert and no
-      webhook, so a reader of the source who does not read that row finds the old key
-      missing. Over a kept version of the old key in the shadow, a move whose own label
-      narrows the source is refused 422 `kept_beside_shared` or `row_key_held` before its
-      write; one the new key's version narrows deletes the source and answers
-      `redirected: false`, and a `no_delete` source is refused 423 before the write. Its
-      receipt names the mover's writer rule, kind and declaration, the outcome is counted in
-      `loom.write.derived_from_mirror`, and the stored label's counters name
-      `memory.move`: an implicit declaration in `loom.write.label_declared_empty`, and a
-      bot's label that left out what only its token run read in
-      `loom.write.token_run_excluded`. A move without a `value` refused 503
-      `derivation_pending` for its row's items is counted in the write outcomes too. N-1
-      stores no label of the mover's reads: beside N, a move with a `value` that N-1
-      serves stores the mover's text readable to every reader of the source's label, as
-      before the upgrade, and redirects the old key under the source's name. Either build
-      reads the rows the other stores as the labelled rows they are, a redirect in the
-      shadow and the tombstone under the target included, so a rollback needs no step and
-      a row N stored keeps its label on N-1; no operator step is needed.
-      `tests/unit/test_labelled_row_rewrites.py` checks N's side; the mixed-version gate
-      does not check this rule.
-
-1296. **A revision that sends content stores the writer's label joined with its row's**
-      (no migration, setting or wire field; the label a revised row stores, where it is
-      stored, the audit receipt and the refusals of `memory.update`,
-      `memory.update_by_id`, `memory.amend` and `memory.move` differ by build). On N a
-      revision that sends content, and an amend's correction, is labelled as `memory.set`
-      labels a write: the writer's label, computed from what the request's runs read, on
-      an implicit `labels: []` when they recorded none, joined with the row's and settled
-      for the outcome the row holds (`write.revised_label`). It is refused, with nothing
-      stored, where it would change the row's kept entries or the user a person entry
-      files it under (422 `renamed_readers`, or `person_entry_user` over another user's
-      row), where a kind row of the namespace cannot carry it (422 `label_too_wide` with
-      `cause` `record`, or `derived_from_mirror`), and as `memory.set` refuses a label
-      (503 `derivation_pending`). Over a row of the target whose label only the derived
-      shadow carries, `memory.update` and `memory.update_by_id` hand the revision to
-      `memory.set`, held to the version the revision read (503 `ADMISSION_CONTENDED`
-      over another one), which stores it in the shadow under the row's memory id,
-      supersedes the row, records the request's idempotency key on the version
-      (`client_op_id`) and, under Postgres, commits the key in its own commit, with no
-      fleet gate; `memory.amend` refuses it (422 `amend_stored_apart`). A revision N
-      stores in place now commits its key under Postgres with no fleet gate too: every
-      build after the 1.4 full stop runs migration 286, so each answers a committed
-      update key in the update's shape (`idempotency._committed_hit`). A move that
-      overrides `tags` or `entities` without a `value` takes the mover's label and
-      refusals as one with a `value` does (rule 1295), and a move's dry run answers the
-      label and redirect refusals its move would give.
-      N-1 stores no label of the writer's reads for these: beside N, a revision or such a
-      move that N-1 serves stores the writer's text under the row's label in place, and
-      N-1's dry run previews a move N refuses, as before the upgrade. A keyed resend that
-      N-1 serves after N handed the revision to `memory.set` reads the shadow version as
-      the head and answers it from the key that version records, or under Postgres from
-      the committed key, as N does. Either build reads the rows the other stores as the
-      labelled rows they are, so a rollback needs no step and a row N stored keeps its
-      label on N-1; no operator step is needed. `tests/unit/test_labelled_row_rewrites.py`
-      checks N's side; the mixed-version gate does not check this rule.
-
 1297. **A change request's ask carries the label of what its agent read**
       (`550_change_request_labels.sql`: `input_namespaces`, `label_set_id`, `reach_removed`
       and `label_recorded` on `loom.memory_change_requests`; who is shown a change, the
@@ -34166,8 +34090,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `memory.change_request_decide` differ by build). On N `memory.suggest_change` stores
       with each ask the label the agent's own `memory.update_by_id` of the memory would
       take, with `label_recorded` 1, refused as that write is (422 `label_too_wide`,
-      `per_item_label_over_limit`, `derived_from_mirror`, `renamed_readers` or
-      `person_entry_user`, 503 `derivation_pending`). A reader is shown a change in
+      `per_item_label_over_limit`, `renamed_readers` or `person_entry_user`, 503
+      `derivation_pending`). A reader is shown a change in
       `memory.change_requests`, `namespace.worklist`, a decision and a refusal's advice only
       when every ask's label admits them, and an accept joins the last ask's label with the
       person's and the row's. N-1 reads no ask's label: it would show an ask's text to every
