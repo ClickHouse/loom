@@ -22,7 +22,11 @@ const CSS_BUDGET_GZIP_BYTES = 50 * 1024;
 // away, and its logo maps cut to the ClickHouse logo, in vite.config.ts) and the app (~34 kB).
 const BOOT_JS_BUDGET_GZIP_BYTES = 198 * 1024;
 // Sources that must not evaluate on every boot (relative to frontend/src).
-const FORBIDDEN_IN_INDEX = [/^flows\/.*Dialog\.tsx$/, /^components\/HeaderSearch\.tsx$/, /^views\/(?!registry\.ts$).+/];
+const FORBIDDEN_IN_INDEX = [
+  /^flows\/.*Dialog\.tsx$/,
+  /^components\/(HeaderSearch|TaskInboxBell)\.tsx$/,
+  /^views\/(?!registry\.ts$).+/,
+];
 
 const out = path.resolve("dist-budget");
 fs.rmSync(out, { recursive: true, force: true });

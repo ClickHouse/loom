@@ -6,6 +6,7 @@
  * limits beside its usage (`/v1/admin/tenant_quota.*`, docs/architecture/org-quotas.md).
  */
 import { post } from "../api";
+import { ApiError } from "../lib/errors";
 
 export type OrgState = "active" | "suspended" | "deleting" | "deleted";
 export type OrgOrigin = "admin" | "self_service" | "backfill" | "config";
@@ -115,10 +116,18 @@ export function updateOrg(org: Org, change: OrgChange): Promise<OrgClaimed> {
   return post<OrgClaimed>("/v1/org.update", { name: org.name, version: org.version, ...change });
 }
 
+/** A row changed since it was read: org.update, and org.delete given the version it read,
+ *  answer 409 PRECONDITION_FAILED with reason "version". Any other reason is not a stale
+ *  row, and the server's words say what it is. */
+export function staleVersion(e: unknown): boolean {
+  return e instanceof ApiError && e.code === "PRECONDITION_FAILED" && e.detail.reason === "version";
+}
+
 /** Suspend the org and schedule its deletion after the deployment's grace; `immediate`, a
- *  platform admin's alone, starts it now and needs a reason. */
-export function deleteOrg(name: string, immediate: boolean, reason: string): Promise<OrgDeleted> {
-  return post<OrgDeleted>("/v1/org.delete", { name, immediate, reason });
+ *  platform admin's alone, starts it now and needs a reason. With the `version` of the row
+ *  the page shows, an org changed since is refused rather than deleted. */
+export function deleteOrg(name: string, immediate: boolean, reason: string, version?: number): Promise<OrgDeleted> {
+  return post<OrgDeleted>("/v1/org.delete", { name, immediate, reason, ...(version === undefined ? {} : { version }) });
 }
 
 /** A new receipt for an org whose deletion is scheduled, under way or ended, in place of

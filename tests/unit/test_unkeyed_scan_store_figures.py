@@ -1,14 +1,15 @@
 """A read that scans a namespace, with no key or id to locate (`memory.list`'s page and its
-counts, a search's candidate legs, a count of a namespace's rows), prunes by the namespace
-names alone and applies the label condition after it reads, so the rows and bytes it reads
-grow with a row the caller is not served: another label set's row in the derived shadow,
-or a row of the namespace carrying a removal the caller does not hold. Those figures reach
-the caller in the `ch` and `pg` parts of `Server-Timing` and the request's ledger row. So a
-request whose label scope can leave such a row out holds its store figures back
+counts, a search's candidate legs, a count of a namespace's rows, the worklist's citing
+read, ranking and served sum, the review queue's key pages), prunes by the namespace names
+alone and applies the label condition after it reads, so the rows and bytes it reads grow
+with a row the caller is not served: another label set's row in the derived shadow, or a row
+of the namespace carrying a removal the caller does not hold. Those figures reach the caller
+in the `ch` and `pg` parts of `Server-Timing` and the request's ledger row. So a request
+whose label scope can leave such a row out holds its store figures back
 (`request_work.withhold_store_parts_under`), decided by the scope and the org before the
 read. The plain filter holds them back too where the org may hold a labelled row: a
-namespace's merged granule holds its shadow's first rows beside its own last. In an org
-that holds none, a scan under the plain filter keeps them.
+namespace's merged granule holds its shadow's first rows beside its own last. In an org that
+holds none, a scan under the plain filter keeps them.
 
 A defect these fail on: a scan under a scope that reads a label set of the shadow, or that
 leaves rows of the namespace out by their removals, whose figures differ between a world
@@ -17,17 +18,22 @@ so under a scope whose audience withholds a set of the shadow; a scan under the 
 filter that holds its figures back in an org with no labelled row, or keeps them in one
 that may hold one; and the overlay's gap read under the Postgres authority or the read of
 an entity type's sets, each of which takes the search's namespaces by name with no label
-condition, that keeps its figures in an org that may hold a labelled row.
+condition, that keeps its figures in an org that may hold a labelled row. A scan that holds
+its figures back only after its statement, and a worklist call that holds them only at its
+ranking, fail on a request that ends after a read: its ledger row is written all the same.
+One that holds them only after its citing read fails on a call cancelled during it.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses
 import tempfile
 import time
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
+from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -44,9 +50,10 @@ from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory import store as memory_repo
 from server.memory.api.models_crud import MemoryListInput
 from server.memory.api.models_search import MemorySearchInput
-from server.memory.app import query, recent_seeds, retrieval, type_filter
+from server.memory.app import query, recent_seeds, retrieval, type_filter, worklist
 from server.memory.app.past_time import SharedCopy, SharedSet
 from server.memory.app.retrieval import derived, summaries
+from server.memory.app.review_queue import default_view
 from server.memory.app.search import (
     audience_count,
     overlay,
@@ -60,7 +67,10 @@ from server.memory.app.search.anchor_pool import _run_anchor_pool
 from server.memory.app.search.digest_descent import _run_digest_descent
 from server.memory.app.search.key_match import _key_match_rows
 from server.memory.domain.search_types import Looked, SearchQuery
-from server.memory.store import pg_memory, reads
+from server.memory.domain.worklist import EVIDENCE_CHANGED, Caller
+from server.memory.store import pg_memory, reads, served
+from server.memory.store import review_queue as review_queue_store
+from server.memory.store import worklist as worklist_store
 from server.memory.store.entities import held_entity_spellings
 from server.observability.event_args import request_work_columns
 from server.transport.http import server_timing_header
@@ -70,6 +80,8 @@ ORG, NS = "acme", "team"
 SHADOW = shadow_of(NS)
 ANY_AGENT = memory_repo.Identity(org=ORG, namespace=NS, agent="*")
 VECTOR = [0.1] * 4
+# The worklist's served reads are those of the days after this one.
+SINCE = date(2025, 1, 1)
 
 # The scopes a reader of NS may hold: its shadow's label set 1, the namespace's rows less
 # those that carry the removal `other` the reader does not hold, and neither.
@@ -114,11 +126,23 @@ class WorldCH:
     each statement reads every row whose namespace it binds, whatever the label condition
     then keeps, and answers no row (a count of 0), but `version` to a read of the newest
     version (0: none). Each statement's summary is folded into the request as the client
-    folds it."""
+    folds it, once the statement returns. With `fails`, each statement returns and folds its
+    summary, and the step after it fails. With `stall_at`, that statement (counted from 1)
+    never returns and folds nothing: `stalled` is set once it is sent."""
 
-    def __init__(self, rows: list[Row]) -> None:
+    def __init__(self, rows: list[Row], *, fails: bool = False, stall_at: int = 0) -> None:
         self.rows = rows
         self.version = 0
+        self.fails = fails
+        self.stall_at = stall_at
+        self.sent = 0
+        self.stalled = asyncio.Event()
+
+    async def _send(self) -> None:
+        self.sent += 1
+        if self.sent == self.stall_at:
+            self.stalled.set()
+            await asyncio.Event().wait()
 
     def _answer(self, sql: str) -> dict[str, Any] | None:
         return {"v": self.version} if self.version and "max(version)" in sql else None
@@ -129,13 +153,17 @@ class WorldCH:
         request_work.note_ch_summary(
             {"read_rows": n, "read_bytes": 100 * n, "elapsed_ns": 1_000_000 * (n + 1)}
         )
+        if self.fails:
+            raise RuntimeError("the step after the statement failed")
 
     async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
+        await self._send()
         self._read(params)
         answer = self._answer(sql)
         return [answer] if answer else []
 
     async def query_one(self, sql: str, params: Any = None, **_: Any) -> dict[str, Any] | None:
+        await self._send()
         self._read(params)
         return self._answer(sql)
 
@@ -232,6 +260,12 @@ READERS: dict[str, Read] = {
         _list_input(sort_by="score", applies="ended")
     ),
     "memory.list, a poll nothing moved for": lambda ch: _poll(ch),
+    # namespace.worklist's ranking and its served sum
+    "worklist ranking": lambda ch: worklist_store.ranked(
+        ORG, NS, SINCE, 5, scope=WHOLE_NAMESPACE, ch=ch
+    ),
+    "worklist served sum": lambda ch: served.read_sum(ORG, NS, SINCE, ch=ch),
+    "namespace.worklist, count_only": lambda ch: _worklist_count(),
     # memory.search's legs
     "vector legs": lambda ch: retrieval.vector_search(
         SearchQuery(
@@ -309,6 +343,13 @@ READERS: dict[str, Read] = {
     "audience user rows, a namespace the legs never reached": lambda ch: _audience_user_rows(
         _ctx(), [NS]
     ),
+    # decision.review_queue's key pages; the worklist's decision kind reads the waiting one
+    "review queue waiting page": lambda ch: review_queue_store.queue_keys(
+        ORG, NS, default_view(since=None), aliases=(), after=None, limit=10, ch=ch
+    ),
+    "review queue marked page": lambda ch: review_queue_store.marked_keys(
+        ORG, NS, memory_key="", after=None, limit=10, ch=ch
+    ),
 }
 
 
@@ -328,6 +369,21 @@ async def _readable_shadow_version(ch: Any) -> int:
 
 def _list_input(**extra: Any) -> MemoryListInput:
     return MemoryListInput(org=ORG, namespace=NS, agent="*", **extra)
+
+
+async def _worklist_count() -> Any:
+    """A badge's call of `namespace.worklist`: the changed-evidence kind counted alone,
+    which reads the curator's citing rows, then the ranking."""
+    return await worklist.waiting(
+        ORG,
+        NS,
+        30,
+        5,
+        WHOLE_NAMESPACE,
+        caller=Caller("admin", "ann"),
+        kinds=[EVIDENCE_CHANGED],
+        count_only=True,
+    )
 
 
 # The newest version a poll of NS has, which the namespace still holds in both worlds.
@@ -367,16 +423,26 @@ def _request() -> Iterator[request_work.RequestWork]:
 
 
 async def _figures(
-    read: Read, rows: list[Row], monkeypatch: pytest.MonkeyPatch
+    read: Read,
+    rows: list[Row],
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    fails: bool = False,
+    statements_fail: bool = False,
 ) -> tuple[str, dict[str, str]]:
     """The store figures a request that ran `read` over `rows` answers with: its
     `Server-Timing` and its ledger row's work columns. Every client the read takes reads
-    `rows`; no cached answer of an earlier run is read."""
+    `rows`; no cached answer of an earlier run is read. With `fails`, what the read raises
+    is the request's failure, whose ledger row is written all the same; with
+    `statements_fail`, each statement returns and the step after it fails (`WorldCH`)."""
     clear_all()
-    world = WorldCH(rows)
+    world = WorldCH(rows, fails=statements_fail)
     monkeypatch.setattr(ch_mod, "_ch", world)
     with _request() as work:
-        await read(world)
+        with (
+            contextlib.suppress(Exception) if fails or statements_fail else contextlib.nullcontext()
+        ):
+            await read(world)
         header = server_timing_header(1, narrowed=False)
     return header, request_work_columns(work)
 
@@ -390,6 +456,65 @@ async def test_a_hidden_row_changes_no_figure_of_a_scan(
     alone = await _figures(READERS[name], SERVED, monkeypatch)
     beside = await _figures(READERS[name], [*SERVED, HIDDEN[scope]], monkeypatch)
     assert alone == beside
+
+
+@pytest.mark.parametrize("name", sorted(READERS))
+@pytest.mark.parametrize("scope", ["reads a set", "leaves removed rows out"])
+async def test_a_scan_whose_statement_fails_after_it_read_leaves_no_figure(
+    name: str, scope: str, scope_of: Callable[[LabelScope], None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The figures are held back before the read, not after it: a statement that read the
+    hidden row returns, and the step after it fails, which ends the read before anything
+    after it runs; the failed request's ledger row still carries the request's work
+    columns."""
+    scope_of(SCOPES[scope])
+    _header, columns = await _figures(
+        READERS[name], [*SERVED, HIDDEN[scope]], monkeypatch, statements_fail=True
+    )
+    assert "out_ch_statements" not in columns, columns
+
+
+async def test_a_worklist_call_that_fails_after_its_citing_read_leaves_no_figure(
+    scope_of: Callable[[LabelScope], None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The worklist reads the curator's citing rows before the ranking: a call that fails
+    after that read and before the ranking, here at whose captures it shows, holds back
+    what the citing read counted."""
+    scope_of(READS_A_SET)
+    sent: list[int] = []
+
+    async def visible_to(org: str, namespace: str) -> str | None:
+        work = request_work.current()
+        sent.append(work.ch_statements if work else 0)
+        raise RuntimeError("the namespace directory is away")
+
+    monkeypatch.setattr(worklist.capture_review, "visible_to", visible_to)
+    _header, columns = await _figures(
+        lambda ch: _worklist_count(), [*SERVED, HIDDEN["reads a set"]], monkeypatch, fails=True
+    )
+    assert sent and sent[0] > 0, "the citing read sent no statement before the failure"
+    assert "out_ch_statements" not in columns, columns
+
+
+async def test_a_worklist_call_cancelled_during_its_citing_read_leaves_no_figure(
+    scope_of: Callable[[LabelScope], None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A call cancelled while its second citing statement runs, after the first one
+    counted the hidden row: the cancellation passes the citing read's failure handling, and
+    the request's work still carries no figure. It pins the hold before the citing read's
+    first statement, whichever path ends the call."""
+    scope_of(READS_A_SET)
+    clear_all()
+    world = WorldCH([*SERVED, HIDDEN["reads a set"]], stall_at=2)
+    monkeypatch.setattr(ch_mod, "_ch", world)
+    with _request() as work:
+        call = asyncio.create_task(_worklist_count())
+        await asyncio.wait_for(world.stalled.wait(), 10)
+        call.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await call
+    assert work.ch_statements == 1, "the first citing statement did not count"
+    assert "out_ch_statements" not in request_work_columns(work)
 
 
 def _labels(monkeypatch: pytest.MonkeyPatch, possible: bool) -> None:
@@ -570,15 +695,21 @@ async def test_the_shadow_version_a_list_count_is_kept_under_holds_its_figures_b
     assert alone == await _figures(version, [*SERVED, HIDDEN["reads a set"]], monkeypatch)
 
 
-def _insert(namespace: str, label_set: int, key: str, version: int) -> str:
-    """One row of `key`, a part of its own, written at a fixed time."""
-    entries = "['team']" if label_set else "[]"
+def _insert(*rows: tuple[str, int, str, int]) -> str:
+    """Rows of `(namespace, label set, key, version)` in one part, so in one granule,
+    written at a fixed time."""
+    values = []
+    for namespace, label_set, key, version in rows:
+        entries = "['team']" if label_set else "[]"
+        values.append(
+            f"('{ORG}', '{namespace}', 'a', '-', '-', '{key}', "
+            f"toUUID('00000000-0000-0000-0000-00000000000{version}'), 'v', {version}, "
+            f"{label_set}, {entries}, 'active', '2025-01-01 00:00:00', '2025-01-01 00:00:00')"
+        )
     return (
         "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
         "memory_id, value, version, label_set_id, input_namespaces, status, created_at, "
-        f"updated_at) VALUES ('{ORG}', '{namespace}', 'a', '-', '-', '{key}', "
-        f"toUUID('00000000-0000-0000-0000-00000000000{version}'), 'v', {version}, "
-        f"{label_set}, {entries}, 'active', '2025-01-01 00:00:00', '2025-01-01 00:00:00')"
+        f"updated_at) VALUES {', '.join(values)}"
     )
 
 
@@ -603,16 +734,20 @@ async def test_a_hidden_row_grows_the_rows_a_scan_reads(
     name: str, scope_of: Callable[[LabelScope], None]
 ) -> None:
     """Why the figures are held back: the scan's statement, run on clickhouse-local over the
-    production table, answers alike with and without the shadow's row of another label set,
-    a part of its own, and reads one more row with it there."""
+    production table, answers alike with and without the shadow's row of another label set
+    in the granule of a row of the set it reads, and reads one more row with it there. No
+    skip index can leave that granule out: it holds a row the scan serves."""
     scope_of(READS_A_SET)
     recorded = _Statements()
     await READERS[name](recorded)
     (sql, params), *_ = recorded.calls
-    served = [_insert(NS, 0, "served", 1), _insert(SHADOW, 1, "readable", 2)]
-    hidden = _insert(SHADOW, 2, "hidden", 3)
+    served, readable = (NS, 0, "served", 1), (SHADOW, 1, "readable", 2)
+    worlds = {
+        "alone": [_insert(served), _insert(readable)],
+        "beside a hidden row": [_insert(served), _insert(readable, (SHADOW, 2, "hidden", 3))],
+    }
     read = {}
-    for case, rows in {"alone": served, "beside a hidden row": [*served, hidden]}.items():
+    for case, rows in worlds.items():
         with tempfile.TemporaryDirectory() as path:
             setup = [ddl("memory"), *rows]
             read[case] = rows_read(sql, params, path=Path(path), setup=setup)

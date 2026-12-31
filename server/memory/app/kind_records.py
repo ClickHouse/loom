@@ -139,7 +139,7 @@ from server.memory.store import (
 )
 from server.memory.store.lifecycle import CONTENDED_TRIES, is_live
 from server.memory.store.pg_memory import AdmissionContendedError
-from server.memory.store.reads import heads_by_ids, kind_heads
+from server.memory.store.reads import kind_heads, own_heads_by_ids
 
 log = logging.getLogger(__name__)
 
@@ -903,8 +903,8 @@ async def adopt_kinds(
     out |= {mid: Adopted(*want[mid][1:], changed=True) for mid in written}
     if rest := [mid for mid in want if mid not in written]:
         # Left by the write: another acceptor's kind on the text read is no change; any
-        # other kind or text is None.
-        heads = await heads_by_ids(org, namespace, rest, strong=True)
+        # other kind or text is None. Read as the write reads: the namespace's own rows.
+        heads = await own_heads_by_ids(org, namespace, rest, strong=True)
         for mid in rest:
             head, (read, kind, status) = heads.get(mid), want[mid]
             same = (

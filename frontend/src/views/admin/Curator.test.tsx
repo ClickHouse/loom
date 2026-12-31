@@ -719,7 +719,13 @@ describe("CuratorPanel", () => {
 
   it("links a finding to its row and prints no op or role name", async () => {
     // The answer names the write of each finding and the role it needs; the tab shows neither.
-    const apply = { op: "memory.update_by_id", required_role: "admin", args: { memory_id: "id-refund-window" } };
+    const apply = {
+      op: "memory.update_by_id",
+      required_role: "admin",
+      args: { memory_id: "id-refund-window" },
+      args_complete: false,
+      guard: "",
+    };
     // Two people hold a fact under `tone`, and failed runs relied on the key: a finding each.
     const tone = (who: string) =>
       finding("tone", "graded_fails", "Relied on by runs graded fail", {
@@ -1060,6 +1066,32 @@ describe("CuratorPanel", () => {
     await waitFor(() => expect(useStore.getState().inspectedMemoryKey).toBe("tone"));
     expect(useStore.getState().inspectedAgent).toBe("");
     expect(useStore.getState().inspectedScope?.exact).toBe(true);
+  });
+
+  // Fails when a pin whose id another copy holds opens the copy a read by id serves, which
+  // can be the other pin and is unpinned from the drawer, or when a pin the server names a
+  // write for no longer opens.
+  it("opens no pin whose id another copy holds, and says what its key opens", async () => {
+    const OVER = "Among the least used pins while the pinned facts are over budget";
+    // A person's kept version and the shared row at one key: one id, two pins, no write.
+    const copies = [1, 4].map((count) => finding("tone", "over_budget_pin", OVER, { count, apply: null }));
+    const unpin = { op: "memory.unpin", args: {}, args_complete: true, required_role: "admin", guard: "" };
+    const single = finding("greeting", "unused_pin", "Pinned, with no use labelled in 30 days", { apply: unpin });
+    vi.mocked(getMemoryById).mockResolvedValue(held("id-greeting", "greeting"));
+    await show({ ...FULL, unpin: { items: [...copies, single], unavailable: "" } });
+    const pins = within(card("Pins to remove"));
+    for (const key of pins.getAllByRole("button", { name: "tone" })) {
+      await userEvent.click(key);
+      const row = within(must(key.closest("tr"), "the row of a copy of tone"));
+      expect((await row.findByRole("status")).textContent).toBe(
+        "This pin's ID is held by more than one copy, so it can't be opened from here. Its key in Memories opens the copy you are served, which can be another one.",
+      );
+    }
+    expect(getMemoryById).not.toHaveBeenCalled();
+    expect(useStore.getState().inspectedMemoryKey).toBeFalsy();
+    await userEvent.click(pins.getByRole("button", { name: "greeting" }));
+    await waitFor(() => expect(useStore.getState().inspectedMemoryKey).toBe("greeting"));
+    expect(vi.mocked(getMemoryById).mock.calls[0]?.slice(0, 2)).toEqual(["acme", "id-greeting"]);
   });
 
   it("says on the row that a finding's fact did not open, and why a read of it failed", async () => {
@@ -2589,6 +2621,36 @@ describe("CuratorPanel starts a skill draft", () => {
     expect(asked()).toEqual(["spring-sale-banner", "old-runbook"]);
     expect(within(dialog).getAllByRole("checkbox")).toHaveLength(2);
     expect(vi.mocked(listMemories)).not.toHaveBeenCalled();
+  });
+
+  // Fails if the start keeps one finding of an id and stops when the read by id serves the
+  // copy another finding of that id lists: a restored copy at `k9` beside the pin at `k`,
+  // whichever of the two the read serves.
+  it.each(["k", "k9"])("starts a draft from a pin whose id two copies hold, served at %s", async (served) => {
+    const OVER = "Among the least used pins while the pinned facts are over budget";
+    const copy = (key: string) => finding(key, "over_budget_pin", OVER, { memory_id: "id-pin", apply: null });
+    vi.mocked(getMemoryById).mockResolvedValue(held("id-pin", served));
+    vi.mocked(draftSkillFromMemories).mockImplementation(async (_id, refs) => ({
+      ...built(refs),
+      evidence: refs.map((r) => ({ kind: "memory", namespace: r.namespace, id: "id-pin" })),
+    }));
+    await show(unpin([copy("k"), copy("k9")]));
+    await userEvent.click(start(UNPIN));
+    await editor();
+    expect(vi.mocked(getMemoryById).mock.calls.map((c) => c[1])).toEqual(["id-pin"]);
+    expect(asked()).toEqual([served]);
+  });
+
+  // Fails if a start reads or drafts a fact the report names no writer of, as a server one
+  // release behind answers it.
+  it("stops a skill draft when the report names no writer of a listed pin", async () => {
+    await show(unpin([finding("checklist", "unused_pin", UNUSED, { agent: undefined })]));
+    await userEvent.click(start(UNPIN));
+    expect(await within(card(UNPIN)).findByRole("alert")).toHaveTextContent(
+      /^checklist could not be read, so no draft was started\.$/,
+    );
+    expect(getMemoryById).not.toHaveBeenCalled();
+    expect(draftSkillFromMemories).not.toHaveBeenCalled();
   });
 
   it.each([

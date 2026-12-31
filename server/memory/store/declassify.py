@@ -12,6 +12,10 @@ head shows. The lists decide nothing and read with the default settings, but the
 the label sets a confirm moves rows to and of what waits for review read with sequential
 consistency (`sets_naming`, `waiting_runs`, `declared_runs`).
 
+A filter whose tags name a people tag of a decision selects no `high` memory, under either
+authority (`Table.not_high`, `_PgTable.not_high`): a selection answers a count and titles,
+and serves no people of a `high` decision.
+
 A row's id never names its content: a memory's `memory_id`, a document's address hash (the
 SHA-256 of its `source_uri`) and a working-memory block's hash of its key, so a list can
 name a row whose title it withholds.
@@ -37,6 +41,7 @@ from typing import Any, Final
 
 from server.core import ch, naming, pg, set_ids
 from server.core.datetimes import as_aware_utc, to_naive_utc
+from server.memory.domain.decision_filters import names_people, not_high_sql
 from server.memory.domain.labels import TITLE_MAX, ItemKind
 
 # The label sets of one org that name a label namespace, read at most.
@@ -69,13 +74,14 @@ BLOCK_ID_PG: Final = (
 class Table:
     """A labelled table a declassification rewrites: its rows' kind, the columns beside
     `org` that name one row (namespace first), its rows' id, title, revision, live,
-    written-time and first-written terms, and the column each filter field matches (None:
-    no row of the table can match it). A row's written time is its version's write; its
-    first write is that of what the row holds, which no later version moves: a memory's or
-    a block's key (`created_at`, carried by each version), a document's revision
-    (`ingested_at`, carried by its relabel). Postgres holds each under its authority
-    (`_PG_TABLES`). The census of labelled reads (`tests/unit/label_reads.py`) reads
-    `table` as what every statement over `TABLES` reads."""
+    written-time and first-written terms, the column each filter field matches (None: no row
+    of the table can match it), and the term that keeps its `high` rows out of a selection
+    by a people tag (None: no row of the table holds a sensitivity). A row's written time is
+    its version's write; its first write is that of what the row holds, which no later
+    version moves: a memory's or a block's key (`created_at`, carried by each version), a
+    document's revision (`ingested_at`, carried by its relabel). Postgres holds each under
+    its authority (`_PG_TABLES`). The census of labelled reads (`tests/unit/label_reads.py`)
+    reads `table` as what every statement over `TABLES` reads."""
 
     table: str
     kind: ItemKind
@@ -88,6 +94,7 @@ class Table:
     first_written_sql: str
     writer_sql: str
     columns: Mapping[str, str | None]
+    not_high: str | None
 
     @property
     def source(self) -> str:
@@ -109,6 +116,7 @@ TABLES: Final[Mapping[str, Table]] = MappingProxyType(
             first_written_sql="created_at",
             writer_sql="actor",
             columns={"tags": "tags", "source_class": "source_class", "writer": "actor"},
+            not_high=not_high_sql(),
         ),
         "loom.working_memory": Table(
             table="loom.working_memory",
@@ -122,6 +130,7 @@ TABLES: Final[Mapping[str, Table]] = MappingProxyType(
             first_written_sql="created_at",
             writer_sql="''",
             columns={"tags": None, "source_class": None, "writer": None},
+            not_high=None,  # a block holds no tags: a filter by tags selects none
         ),
         "loom.documents": Table(
             table="loom.documents",
@@ -135,6 +144,10 @@ TABLES: Final[Mapping[str, Table]] = MappingProxyType(
             first_written_sql="ingested_at",
             writer_sql="actor",
             columns={"tags": "tags", "source_class": "source_class", "writer": "actor"},
+            # A document is no decision and its row holds no sensitivity: the people tags
+            # are written on a decision's memory row alone, so one on a document names
+            # the people of no `high` decision.
+            not_high=None,
         ),
     }
 )
@@ -228,7 +241,8 @@ class Selected:
 
 def selector_sql(t: Table, sel: Selector, params: dict[str, Any]) -> str | None:
     """`sel`'s condition over `t`, each value bound in `params`; None when no row of `t`
-    can match it (an item of another kind, a filter field the table lacks)."""
+    can match it (an item of another kind, a filter field the table lacks). Tags that
+    name a people tag of a decision select no `high` row (`Table.not_high`)."""
     terms: list[str] = []
     if sel.items:
         ids = sorted({i for kind, i in sel.items if kind == t.kind})
@@ -251,6 +265,8 @@ def selector_sql(t: Table, sel: Selector, params: dict[str, Any]) -> str | None:
             return None
         params[f"sel_{field}"] = value
         terms.append(sql.format(col=column))
+        if field == "tags" and t.not_high is not None and names_people(sel.tags):
+            terms.append(t.not_high)
     if sel.since is not None:
         params["sel_since"] = to_naive_utc(sel.since)
         terms.append(f"{t.written_sql} >= {{sel_since:DateTime64(3)}}")
@@ -345,8 +361,9 @@ class _PgTable:
     """How `select` reads a table Postgres holds under its memory authority: the clause it
     reads it from, its label and live terms, written-time and first-written terms (and
     whether they are naive UTC text), the selected columns, the term each filter field
-    matches (absent: no row can match it) and the term a lapsed selection holds a row to
-    (`{v}` the bound entries)."""
+    matches (absent: no row can match it), the term a lapsed selection holds a row to
+    (`{v}` the bound entries) and the term that keeps its `high` rows out of a selection
+    by a people tag (None where `Table.not_high` is)."""
 
     source: str
     label: str
@@ -357,6 +374,7 @@ class _PgTable:
     columns: Mapping[str, str]
     field: Mapping[str, str]
     lapsed: str
+    not_high: str | None
 
 
 # A head's label fields are in its row's jsonb (`loom.memory_current`, `loom.knowledge_heads`),
@@ -376,6 +394,8 @@ _ROW_FIELDS: Final = {
     "writer": "row->>'actor' = {v}::text",
 }
 _ROW_HELD: Final = f"({_ROW_ENTRIES} ?| $3::text[] OR {_ROW_REMOVALS} ?| $4::text[])"
+# `not_high_sql()` over a memory head: one that states no sensitivity is not `high`.
+_ROW_NOT_HIGH: Final = "row->>'sensitivity' IS DISTINCT FROM 'high'"
 _PG_TABLES: Final[Mapping[str, _PgTable]] = MappingProxyType(
     {
         "loom.memory": _PgTable(
@@ -388,6 +408,7 @@ _PG_TABLES: Final[Mapping[str, _PgTable]] = MappingProxyType(
             columns={"id": "memory_id::text", "title": "memory_key", "revision": "0", **_ROW_LABEL},
             field=_ROW_FIELDS,
             lapsed=_ROW_REMOVALS + " ?| {v}::text[]",
+            not_high=_ROW_NOT_HIGH,
         ),
         "loom.working_memory": _PgTable(
             source="FROM loom.working_memory",
@@ -408,6 +429,7 @@ _PG_TABLES: Final[Mapping[str, _PgTable]] = MappingProxyType(
             },
             field={},
             lapsed="reach_removed && {v}::text[]",
+            not_high=None,
         ),
         # The source's head, which a relabel holds the selected version to: ClickHouse's
         # row may not be published yet. A title Postgres keeps encoded reads as its source.
@@ -429,6 +451,7 @@ _PG_TABLES: Final[Mapping[str, _PgTable]] = MappingProxyType(
             },
             field=_ROW_FIELDS,
             lapsed=_ROW_REMOVALS + " ?| {v}::text[]",
+            not_high=None,
         ),
     }
 )
@@ -470,6 +493,8 @@ async def _select_pg(
         if name not in spec.field:
             return []
         terms.append(spec.field[name].format(v=bind(value)))
+        if name == "tags" and spec.not_high is not None and names_people(sel.tags):
+            terms.append(spec.not_high)
     # A head's time is the naive UTC text its row holds; a block's a timestamptz.
     at = to_naive_utc if spec.naive else as_aware_utc
     if sel.since is not None:
@@ -758,7 +783,9 @@ async def cited(
 @dataclass(frozen=True, slots=True)
 class Head:
     """The live row of an item a list names: its table, where it is stored, its key, title,
-    version and revision, and its label columns."""
+    version and revision, its label columns, and a memory's writer, by which a caller's own
+    row of a set it reads on its own rows alone is judged ('' for a document, which names no
+    writer a read judges by)."""
 
     table: str
     namespace: str
@@ -769,14 +796,15 @@ class Head:
     label_set_id: int
     input_namespaces: tuple[str, ...]
     reach_removed: tuple[str, ...]
+    writer: str = ""
 
 
 @dataclass(frozen=True, slots=True)
 class _HeadOf:
     """How a head of an item kind is read: its table, the column that keys it beside the
     namespace, and the columns of each live row: its key, the id its write's audit row
-    names it by (a memory's own id, a document's source), its title, version, revision and
-    label columns; a read adds its terms (`_heads_sql`)."""
+    names it by (a memory's own id, a document's source), its title, version, revision,
+    label columns and writer (`Head.writer`); a read adds its terms (`_heads_sql`)."""
 
     table: str
     key: str
@@ -795,24 +823,27 @@ _HEAD_OF: Final = {
         key="memory_key",
         columns="namespace, memory_key AS item_key, toString(memory_id) AS item_id,"
         f" substringUTF8(memory_key, 1, {TITLE_MAX}) AS title, version, 0 AS revision,"
-        " label_set_id, input_namespaces, reach_removed",
+        " label_set_id, input_namespaces, reach_removed, actor AS writer",
     ),
     "knowledge": _HeadOf(
         table="loom.documents",
         key="source_uri",
         columns="namespace, source_uri AS item_key, source_uri AS item_id,"
         f" substringUTF8(if(title != '', title, source_uri), 1, {TITLE_MAX}) AS title, version,"
-        " revision, label_set_id, input_namespaces, reach_removed",
+        " revision, label_set_id, input_namespaces, reach_removed, '' AS writer",
     ),
 }
 
 
-def _heads_sql(h: _HeadOf, match: str, condition: str, by: str) -> str:
+def _heads_sql(
+    h: _HeadOf, match: str, condition: str, by: str, newest: str = "version DESC"
+) -> str:
     """The live rows of `h` that `match` names under `condition`, one row for each value
-    of `by` (its newest version), in a fixed order and at most `cap`."""
+    of `by` (its first by `newest`: its newest version), in a fixed order and at most
+    `cap`."""
     return (
         f"{h.sql} AND {match} AND {condition}"
-        f" ORDER BY {by}, version DESC LIMIT 1 BY {by} LIMIT {{cap:UInt32}}"
+        f" ORDER BY {by}, {newest} LIMIT 1 BY {by} LIMIT {{cap:UInt32}}"
     )
 
 
@@ -827,6 +858,7 @@ def _head(h: _HeadOf, r: Mapping[str, Any]) -> Head:
         label_set_id=set_ids.u64(int(r["label_set_id"] or 0)),
         input_namespaces=tuple(str(e) for e in r["input_namespaces"] or ()),
         reach_removed=tuple(str(e) for e in r["reach_removed"] or ()),
+        writer=str(r.get("writer") or ""),
     )
 
 
@@ -874,7 +906,9 @@ async def write_heads(
     id its audit row names it by: a memory by its own id, which names one row of the
     identity tuple, a document by its source. Read under no label condition: the caller
     titles a row only when its own scope admits it. A row since replaced or deleted is
-    absent. One statement per kind."""
+    absent. Of the target's row and its shadow's at one version, the target's own, whose
+    name sorts first, as the read by id answers that tie (`reads._row_by_id`). One
+    statement per kind."""
     names = [target, naming.shadow_of(target)]
     canonical = {u: i for i in memory_ids if (u := _uuid(i)) is not None}
     out: dict[str, Head] = {}
@@ -885,7 +919,8 @@ async def write_heads(
         if not ids:
             continue
         params = {"org": org, "names": names, "ids": ids, "cap": len(ids)}
-        sql = _heads_sql(h, f"namespace IN {{names:Array(String)}} AND {match}", "1", "item_id")
+        named = f"namespace IN {{names:Array(String)}} AND {match}"
+        sql = _heads_sql(h, named, "1", "item_id", "version DESC, namespace")
         with ch.query_tag("governance.labelled.heads"):
             rows = await ch.get_client().query_all(sql, params)
         for r in rows:

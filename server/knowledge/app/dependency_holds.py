@@ -117,6 +117,13 @@ def service_released(url: str) -> bool:
     return held is not None and held.until <= utc_now()
 
 
+def held_for(dep: Dependency, seconds: float) -> Hold:
+    """A hold of one job's or source's `dep` for `seconds` from now, kept nowhere: an
+    org's embedding route held its call, which holds no other org's work."""
+    now = utc_now()
+    return Hold(dep, now, now + timedelta(seconds=seconds), seconds)
+
+
 def renew_upstream(previous: Hold | None) -> Hold:
     """A source's upstream hold from now: `previous`, the one its sync state keeps,
     renewed for the next backoff with its start kept, unless it ended more than

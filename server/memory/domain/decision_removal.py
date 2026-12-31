@@ -13,7 +13,7 @@ from typing import Any, Literal
 
 from server.knowledge.domain.removals import PRIVACY_CAUSES, TERMS_CAUSES
 from server.memory.domain.decision_people import people_tags, sourced_fields
-from server.memory.domain.decision_schema import PEOPLE_FAMILY
+from server.memory.domain.decision_schema import is_people_tag
 from server.memory.domain.decision_versions import (
     VersionRead,
     VersionStamp,
@@ -413,7 +413,7 @@ def _stale_tags(
         # Each emptied field is an optional one (`PEOPLE_FIELDS`), which holds None.
         emptied: dict[str, Any] = dict.fromkeys(step.cleared)
         held = set(people_tags(replace(by_id[current].people, **emptied)))
-    return tuple(sorted({t for t in row_tags if t.lower().startswith(PEOPLE_FAMILY)} - held))
+    return tuple(sorted({t for t in row_tags if is_people_tag(t)} - held))
 
 
 def _edge_fates(

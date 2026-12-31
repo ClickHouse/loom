@@ -22,6 +22,7 @@ import pytest
 
 from server.auth import keyring
 from server.workers import child
+from tests._inner_run import INNER_TIMEOUT_S, run_inner
 
 # The keyring's read as the module has it: `child_stubs` stands it in.
 _KEYRING_READ = keyring.refresh
@@ -313,18 +314,27 @@ def test_the_pipe_line_carries_the_held_terms_token() -> None:
 
 def test_the_child_exits_by_itself_past_the_deadline() -> None:
     """A parent stopped (SIGSTOP) sends no new deadline: the child ends
-    `grace_s` after the last one, whatever its shutdown is doing."""
+    `grace_s` after the last one, whatever its shutdown is doing. The watch reads a manual
+    clock, which its 0.5 s polls move: the first poll passes the deadline and the grace
+    (0.4 s), and the process ends there, while its main thread sleeps."""
     code = (
-        "import threading, time\n"
+        "import os, threading, time\n"
         "from server.workers import child\n"
+        "from tests.unit.clock_fake import ManualClock\n"
+        "clock = child.time = ManualClock()\n"
+        "end_the_process = os._exit\n"
+        "def exit_with_the_clock(code):\n"
+        "    print(clock.t, clock.sleeps, flush=True)\n"
+        "    end_the_process(code)\n"
+        "os._exit = exit_with_the_clock\n"
         "lease = child.ChildLease()\n"
-        "lease.deadline = time.monotonic() + 0.2\n"
+        "lease.deadline = clock.monotonic() + 0.2\n"
         "threading.Thread(target=child.exit_past_deadline, args=(lease, 0.2)).start()\n"
         "time.sleep(30)\n"
     )
-    started = time.monotonic()
-    rc = subprocess.run([sys.executable, "-c", code], timeout=20).returncode
-    assert rc == 1 and time.monotonic() - started < 15
+    done = run_inner([sys.executable, "-c", code])
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert done.stdout.splitlines()[-1:] == ["0.5 [0.5]"], done.stdout + done.stderr
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="PR_SET_PDEATHSIG is Linux")
@@ -336,16 +346,17 @@ def test_the_child_dies_with_its_parent(tmp_path) -> None:
         "from server.workers import child; import os, time; child.die_with_parent(); "
         f"open({str(pid_file)!r}, 'w').write(str(os.getpid())); time.sleep(60)"
     )
+    # The parent sleeps for as long as the test waits for the grandchild's imports.
     parent = (
         "import subprocess, sys, time\n"
         f"subprocess.Popen([sys.executable, '-c', {grandchild!r}])\n"
-        "time.sleep(60)\n"
+        f"time.sleep({INNER_TIMEOUT_S})\n"
     )
     # Its own process group, so the cleanup below reaches a grandchild that never
     # got as far as setting its death signal.
     proc = subprocess.Popen([sys.executable, "-c", parent], start_new_session=True)
     try:
-        deadline = time.monotonic() + 30
+        deadline = time.monotonic() + INNER_TIMEOUT_S
         while not pid_file.exists() or not pid_file.read_text().strip():
             assert time.monotonic() < deadline, "the grandchild never set its death signal"
             time.sleep(0.05)
@@ -403,7 +414,8 @@ def test_the_child_runs_its_own_entry_point_not_the_serving_app() -> None:
         "import sys, server.worker_main\n"
         "assert 'server.main' not in sys.modules, 'the serving app was imported'\n"
     )
-    subprocess.run([sys.executable, "-c", code], check=True, timeout=120)
+    done = run_inner([sys.executable, "-c", code])
+    assert done.returncode == 0, done.stdout + done.stderr
 
 
 class _Ch:
@@ -499,6 +511,57 @@ async def test_the_child_stops_its_loops_before_its_writes_drain(monkeypatch) ->
     monkeypatch.setattr(boot, "freeze_startup_heap", lambda: None)
     await _start_and_stop_child(monkeypatch, _start_services, _Sup(events))
     assert events == ["calibration stopped", "service ended", "workers stopped", "drain"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fails", [False, True])
+async def test_the_child_reads_the_live_replicas_before_a_worker_starts_and_keeps_reading(
+    monkeypatch: pytest.MonkeyPatch, fails: bool
+) -> None:
+    """Its passes ask `every_live_replica_at`, which answers no until a read. A read that
+    fails neither stops the child nor its loop."""
+    from server import boot, worker_main
+    from server.core import instances
+    from server.insights.app import provider_barrier
+    from server.settings import settings
+
+    reads: list[str] = []
+    known: list[bool] = []
+
+    async def _read(_ch: object, **_kw: object) -> list[dict[str, int]]:
+        reads.append("read")
+        if fails:
+            raise ConnectionError("no store")
+        rows = [{"schema_version": 7}]
+        monkeypatch.setattr(instances, "_live", (time.monotonic(), rows))
+        return rows
+
+    async def _start_services(_ch: object) -> list[asyncio.Task[None]]:
+        return []
+
+    class _Reading(_Sup):
+        async def stop_all(self, drain_timeout_s: float = 10.0) -> None:
+            reads.append("stopped")
+
+    monkeypatch.setattr(instances, "_live", None)
+    monkeypatch.setattr(instances, "read_live", _read)
+    monkeypatch.setattr(worker_main, "_drain", AsyncMock())
+    monkeypatch.setattr(provider_barrier, "retire_process", AsyncMock())
+    monkeypatch.setattr(boot, "build_embedder", lambda: None)
+    monkeypatch.setattr(boot, "freeze_startup_heap", lambda: None)
+    workers = _Reading([], on_start=lambda: known.append(instances.every_live_replica_at(7)))
+    await _start_and_stop_child(monkeypatch, _start_services, workers)
+    assert known == [not fails]
+    assert reads == ["read", "stopped"]
+    # The loop reads again each interval, whether or not the read before it failed.
+    monkeypatch.setattr(settings, "instance_heartbeat_seconds", 0.01)
+    reads.clear()
+    task = await instances.start_live_reads(object())
+    try:
+        await _until(lambda: len(reads) >= 3)
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
 
 
 @pytest.mark.asyncio

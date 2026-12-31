@@ -2327,6 +2327,22 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung L \
   holds 8.8 GB of int8 vectors. With `--real-documents` it also runs the generator's
   filtered check, which rung `H3` rests on ([below](#rung-h3)); `--vectors` must then hold
   the 363,254 held-out rows alone, since a slice of a longer file splits its documents.
+- The calibration grid crosses the generator's topics and its document and chunk spreads
+  with its query model: a query is a chunk of a new document, or it is drawn apart from
+  the documents, the sum of 2 to 6 corpus documents' centres moved by a spread. A spec
+  is dropped once its loss over its smaller sizes passes the best whole loss so far, so
+  the pick is the grid's exact minimum. The output records the real figures at each size,
+  which the loss and the check read. Each generator measurement is kept in
+  `rig.measured.jsonl` beside the output with the query count, the training seed and the
+  list, training and probe settings it was made under. A rerun reads back the ones made
+  under its own, so a rerun or a wider grid measures nothing twice; start a new output
+  after a change to the rig's code. With `--check-only` it stops after the generator's
+  checks, the filtered one included, and skips the growth sizes: about 2 hours at 4 BLAS
+  threads (`OMP_NUM_THREADS=4 OPENBLAS_NUM_THREADS=4`), about 4.5 GB at its peak. Rung
+  `L`'s run does not measure the growth sizes: a rerun of `rig` without `--check-only` to
+  the same `--out` reads the calibration and the held-out prediction back, measures the
+  real sizes, the filtered check with `--real-documents` and the growth sizes, and writes
+  the vector-growth section that `judge` reads at rung `L`.
 - `run` draws its corpus from the generator the `--rig` output checked, and refuses one
   that failed the check. It loads the corpus through the content writers onto the
   ClickHouse and Postgres in its environment, which must be the ladder's own and migrated:
@@ -2350,7 +2366,9 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung L \
   continues a run on the same stack, `--rig` and `--out`: a document already written is not
   drawn again, only its vectors that did not land are sent, and the rows the `--out` file
   holds are kept. It refuses an `--out` file that holds a run of another generator,
-  `--documents`, `--seed`, `--queries` or `--ingest-rate`.
+  `--documents`, `--seed`, `--queries` or `--ingest-rate`. The saved `lexical_weight` must
+  match the default of `knowledge.search`. A missing or different weight prevents a resume
+  so the report cannot mix search results from different rankings.
 - One document in 2,000 is namespace-wide: every reader reads it, and the term statistics
   count it, as they count namespace-wide documents alone. The others are access-listed.
   The first namespace holds 3 documents in 10, so at 10^6 documents its slice passes the
@@ -2367,6 +2385,20 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung L \
   its first batch has landed. The rate it reached counts the batches that landed in order,
   over their schedule. The results are saved after each row. On a local object store it
   spends nothing.
+- Beside its batches, which it does not time, the writer adds one document every two seconds
+  and then writes it again as a new version: writes of one document, as a `knowledge.add`
+  and an upsert are. It times each one's batch from once the batch holds its writer bucket's
+  lock, so a write's wait behind the batches is not counted, and the writer's steps (1) to
+  (6) within it, as `server/knowledge/app/content_writer.py` numbers them. It draws its
+  documents and builds their writes and vectors in threads, off the loop that times the
+  writes. The `write_chain` section holds each step's p50 and p99 in the order the steps
+  ran, the chain's p50, p99 and count, and the p99 and count of adds and of upserts. The
+  gate judges the chain's p99 and each kind's, and fails a kind with no write timed. Without
+  `--ingest-rate` the run writes no `write_chain` section, and `judge` fails that gate as
+  not measured.
+- After the searches, the one-namespace class's readers of f = 1 and f = 0.01 each get up to
+  1,000 documents they read by address, warm. The `get` gate judges each reader's p99 against
+  `knowledge.get`'s budget for a content namespace in the settings catalog.
 - `rig` also writes its points to `rig.npz`, beside its output, for the `growth` command.
 - `judge` merges the results files, reads from the model file the lines measured or priced
   before the harness, the cost model's other lines, the reference ingest rate and the
@@ -2400,10 +2432,10 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung L \
 - It runs in the server's environment: the ClickHouse that holds each set's `beir-<set>`
   namespace, whose live chunk rows under the server's embedding model it reads, a Postgres
   the content shards are registered in, and the embedding model the search report names.
-  It refuses a report of another set or of an arm other than the op's defaults with no
-  reranker, and a namespace whose windows are not the ones the report searched: other
-  documents, a window without the report's corpus tag (another corpus or model) or another
-  window count (other chunk settings).
+  It refuses a set named twice, a report of another set or of an arm other than the op's
+  defaults with no reranker, and a namespace whose windows are not the ones the report
+  searched: other documents, a window without the report's corpus tag (another corpus or
+  model) or another window count (other chunk settings).
 - The exhaustive way writes a set into one namespace on one shard, read whole. The lists
   way deals it over 16 namespaces on 16 shards, each slice trained on the rows it holds
   into lists of about 100 rows and read through them. The slices are written and trained
@@ -2412,10 +2444,11 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung L \
   embedder, as a write and a search embed them, and kept in
   `bench/datasets/vectors/answers.sqlite` (`--vectors`): the first run pays for the sets'
   embeddings once more beside the server's ingest, and a rerun pays nothing.
-- The stack's 17 shards are registered on its first run, and a later run must name the
-  same `--writer`, `--search` and `--target-bytes`. Each run places its sets' namespaces
-  afresh under the run id it prints and waits for the term statistics as rung `L` does;
-  the directory may hold only the ladder's orgs.
+- A stack's 17 shards are registered on its first run, in databases named after
+  `--database`. Every run names the same `--writer` and `--search`, and a later run of the
+  same `--database` names the same `--target-bytes`; a new `--database` registers a stack of
+  its own. Each run places its sets' namespaces afresh under the run id it prints and waits
+  for the term statistics as rung `L` does; the directory may hold only the ladder's orgs.
 - Each answer asks for 100 passages at `knowledge.search`'s lexical weight and fusion
   depth. `--uncut` lifts every search class's deadline, so a slow stack's cuts, which the
   latency gate judges, do not count against the answers. Each row holds the queries, each

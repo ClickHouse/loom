@@ -1348,8 +1348,8 @@ async def _late_rows_left(
             deleted = await table.delete_ns(org, scope, before=cut, ch=ch)
         else:
             deleted = await table.delete_user(org, spellings, up_to_recorded=True, ch=ch)
-    # The recount decides what is left, not the wait: a later run's delete carries the same
-    # tag, and its wait can return on the earlier, finished one.
+    # The recount decides what is left, not the wait: a row that landed after the delete was
+    # sent is still stored when its mutation ends.
     left = await count() if deleted else 0
     print(f"    late {table.name}: deleted {deleted}; left {left}")
     return left

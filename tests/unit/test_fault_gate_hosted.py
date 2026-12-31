@@ -18,7 +18,6 @@ import copy
 import inspect
 import os
 import re
-import subprocess
 import sys
 import time
 from collections.abc import Iterator
@@ -35,6 +34,7 @@ from scripts.gates.testsupport.fault_gate.embedder import DIM, StubEmbedder
 from scripts.gates.testsupport.fault_gate.oracle import Erasure, Hit, Read, Write
 from scripts.gates.testsupport.fault_gate.workload import Answer, Workload
 from server.core import paths
+from tests._inner_run import run_inner
 from tests.unit.clock_fake import ManualClock, idle_time
 
 WORKFLOW = paths.REPO_ROOT / ".github/workflows/fault-gate-hosted.yml"
@@ -130,13 +130,8 @@ def test_the_gate_imports_without_pytest() -> None:
     )
     # The image's path (deploy/fault-proxy/Dockerfile): the tree, then the Python SDK.
     path = os.pathsep.join([str(paths.REPO_ROOT), str(paths.REPO_ROOT / "sdk" / "python")])
-    done = subprocess.run(
-        [sys.executable, "-c", code],
-        cwd=paths.REPO_ROOT,
-        env={**os.environ, "PYTHONPATH": path},
-        capture_output=True,
-        text=True,
-        timeout=300,
+    done = run_inner(
+        [sys.executable, "-c", code], cwd=paths.REPO_ROOT, env={**os.environ, "PYTHONPATH": path}
     )
     assert done.returncode == 0, done.stderr[-2000:]
     assert done.stdout.split() == [], "modules the image does not hold"

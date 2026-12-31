@@ -22,6 +22,7 @@ from server.erasure.domain.scopes import ERASED
 from server.memory.domain.excerpt import clipped_sql
 from server.memory.domain.memory_types import NON_SEARCHABLE_TYPES
 from server.memory.domain.namespace_shapes import HOOK_READ_KEYS, STRUCTURED_TYPES
+from server.memory.domain.record_writers import writer_hidden
 from server.memory.domain.temporal_sql import served_status_sql
 from server.memory.domain.transcript_rows import TRANSCRIPT_ROW_SQL as _TRANSCRIPT_ROW
 from server.observability.consumer import INSPECTOR_CONSUMERS
@@ -495,11 +496,18 @@ class ProfileReads:
         return int(r.get("n") or 0)
 
     async def active_records(self) -> int:
-        names = label_scope.namespaces_sql(self._label(), self.params)
-        # FINAL: the condition applies to each record's newest version.
+        """The namespace's active records the caller's label scope reads: after FINAL, so the
+        condition applies to each record's newest version, and each judged by its writer's
+        memory row at the key too (`writer_hidden`, every row under the scope's names, read
+        only while the scope leaves rows of the namespace out), as the reads that serve a
+        record judge it."""
+        scope = self._label()
+        names = label_scope.namespaces_sql(scope, self.params)
+        hidden = writer_hidden(scope, self.params, keyed=False)
         r = await self._one(
             "SELECT count() AS n FROM loom.memory_records FINAL "
             f"WHERE org = {{org:String}} AND {names} AND status = 'active'"
+            + (f" AND {hidden}" if hidden else "")
         )
         return int(r.get("n") or 0)
 

@@ -1049,10 +1049,10 @@ def test_resting_documents_whose_field_classes_cannot_be_read_are_not_listed(
     async def supersede(input, *, new_key, new_row, follows):
         return SupersedeResult([old], [])
 
-    async def resting_pages(org, namespace, keys, *, limit, ch=None):
+    async def resting_pages(org, namespace, keys, *, limit, after=None, ch=None):
         return [page]
 
-    async def readable(org, targets, *, verified=False):
+    async def readable(org, targets):
         return set(targets)
 
     async def document_heads(org, targets, *, deleted=False):
@@ -1069,7 +1069,7 @@ def test_resting_documents_whose_field_classes_cannot_be_read_are_not_listed(
     monkeypatch.setattr(h, "supersede_keys", supersede)
     monkeypatch.setattr(h, "resting_documents", resting_documents)
     monkeypatch.setattr(document_links, "resting_pages", resting_pages)
-    monkeypatch.setattr(link_targets, "readable", readable)
+    monkeypatch.setattr(link_targets, "readable_rows", readable)
     monkeypatch.setattr(link_targets, "document_heads", document_heads)
     monkeypatch.setattr(documents, "page_documents", page_documents)
     monkeypatch.setattr(field_masking, "org_classes", unread)
@@ -1275,6 +1275,40 @@ def test_a_stored_provenance_this_build_does_not_know_reads_empty(env) -> None:
         h.handle_decision_precedents(DecisionPrecedentsInput(org="o", namespace="n", query="q"))
     ).precedents
     assert row.answered_via == ""
+
+
+@pytest.mark.parametrize(
+    ("stored", "read"),
+    [
+        pytest.param(10**400, None, id="integer-past-a-float"),
+        pytest.param(float("nan"), None, id="nan"),
+        pytest.param(float("inf"), None, id="infinity"),
+        pytest.param(float("-inf"), None, id="negative-infinity"),
+        pytest.param("0.4", None, id="text"),
+        pytest.param(True, None, id="boolean"),
+        pytest.param(0.4, 0.4, id="number"),
+        pytest.param(1, 1.0, id="integer"),
+    ],
+)
+def test_a_stored_confidence_that_is_no_finite_number_reads_as_none(env, stored, read) -> None:
+    """Fails when a read of a decision whose record stores a confidence that is no
+    finite number does not answer, or serves it (JSON has no token for a NaN or an
+    infinity, and the field takes no boolean): the decision is read with no confidence,
+    in the row and in the JSON answer, and a number a float holds is read as stored."""
+    from server.memory.api.models_decision import DecisionPrecedentsInput
+    from server.transport.arg_check import served
+
+    ch, calls, h = env
+    out = asyncio.run(h.handle_decision_record(record_input()))
+    ch.records[out.memory_key]["confidence"] = stored
+    result = asyncio.run(
+        h.handle_decision_precedents(DecisionPrecedentsInput(org="o", namespace="n", query="q"))
+    )
+    (row,) = result.precedents
+    assert row.confidence == read
+    _result, body = served(result)
+    assert body["precedents"][0]["confidence"] == read
+    json.dumps(body, allow_nan=False)
 
 
 def test_ops_registered_and_search_accepts_decision_type() -> None:
@@ -1844,7 +1878,7 @@ def test_a_pinned_decision_peer_is_marked_conflicted_and_stays_pinned(monkeypatc
     async def mirror(versions, ch=None, **_):
         return None
 
-    monkeypatch.setattr(memory_repo, "heads_by_ids", heads_from(get_by_id))
+    monkeypatch.setattr(memory_repo, "own_heads_by_ids", heads_from(get_by_id))
     monkeypatch.setattr(lifecycle, "heads_by_ids_for_write", heads_from(get_by_id))
     monkeypatch.setattr(lifecycle, "insert_memory_versions", insert)
     monkeypatch.setattr(lifecycle, "mirror_status_to_embeddings", mirror)
