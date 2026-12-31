@@ -918,5 +918,6 @@ __all__ = [
     "serve_shards",
     "set_current",
     "shutdown",
+    "since_lapse_judged",
     "stand_aside_reason",
 ]

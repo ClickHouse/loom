@@ -1890,19 +1890,21 @@ async def test_a_holder_no_lapse_cuts_lapses_the_lease_at_most_twice_for_the_oth
 
 
 @pytest.mark.parametrize(
-    ("mode", "held"),
-    [("clickhouse-only", False), ("postgres", False), ("postgres", True)],
-    ids=["clickhouse-only", "postgres", "postgres-holder"],
+    ("mode", "hold"),
+    [("clickhouse-only", None), ("postgres", None), ("postgres", "late"), ("postgres", "early")],
+    ids=["clickhouse-only", "postgres", "postgres-late-hold", "postgres-early-hold"],
 )
 async def test_a_slow_shutdown_judges_the_pass_it_cuts_when_the_lease_loop_ended(
-    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, mode: str, held: bool
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, mode: str, hold: str | None
 ) -> None:
     """In-process workers: a shutdown ends the lease loop and stops the workers
     `lose_after` later. Fails when a rerun it cuts with the renewals current records its
     interval: the time the shutdown took read as a lapse, and a daily worker would then
-    wait a day. With `held`, the rerun's own hold lapsed the lease just before the
-    shutdown: fails when the cut does not name it `LoopHeld` because the hold ended
-    `lose_after` before the cut."""
+    wait a day. With a `hold`, the lease lapsed just before the shutdown. A `late` hold of
+    the rerun ended as the lease loop ended: fails when the cut does not name it `LoopHeld`
+    because the hold ended `lose_after` before the cut. An `early` one ended more than
+    `lose_after` before the lease loop did: fails when the cut names it, since the window
+    reaches back `lose_after` from the end of the lease loop and no further."""
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
 
@@ -1925,11 +1927,12 @@ async def test_a_slow_shutdown_judges_the_pass_it_cuts_when_the_lease_loop_ended
     running = asyncio.Event()
 
     async def rerun() -> None:
-        if held:
-            # The watch saw this pass hold the loop until now.
+        if hold is not None:
+            # The watch saw this pass's hold end now (`late`) or over `lose_after` ago (`early`).
             ctx = pass_context.current()
             assert ctx is not None
-            ctx.loop_hold_s, ctx.loop_hold_at = lock.cfg.lose_after, lock.clock()
+            ended = lock.clock() if hold == "late" else lock.clock() - lock.cfg.lose_after - 0.5
+            ctx.loop_hold_s, ctx.loop_hold_at = lock.cfg.lose_after, ended
         running.set()
         await asyncio.Event().wait()
 
@@ -1941,8 +1944,8 @@ async def test_a_slow_shutdown_judges_the_pass_it_cuts_when_the_lease_loop_ended
     task = asyncio.create_task(keep_lease(lease, supervisor.start_all, supervisor.stop_all))
     try:
         await asyncio.wait_for(running.wait(), timeout=5)
-        if held:
-            # The hold lapsed the lease: no renewal landed for `lose_after`.
+        if hold is not None:
+            # The lease lapsed: no renewal landed for `lose_after`.
             monkeypatch.setattr(lock, "renew_if_due", lambda: None)
             lock.last_renew -= lock.cfg.lose_after
         task.cancel()  # the lifespan's shutdown ends the lease loop first
@@ -1952,7 +1955,10 @@ async def test_a_slow_shutdown_judges_the_pass_it_cuts_when_the_lease_loop_ended
         await supervisor.stop_all(drain_timeout_s=0.5)
         status_store.reset_for_tests()
     (cut,) = store.of("w")
-    if held:
+    if hold == "late":
         assert tuple(cut[f] for f in _FIELDS) == ("failed", "LoopHeld", 1, "rerun", 3600.0)
+    elif hold == "early":
+        # Not named, but a rerun a lapse cuts waits its interval (`loop_hold.may_have_held`).
+        assert tuple(cut[f] for f in _FIELDS) == ("cancelled", "", 0, "rerun", 3600.0)
     else:
         assert tuple(cut[f] for f in _FIELDS) == ("cancelled", "", 0, "rerun", 0.0)
