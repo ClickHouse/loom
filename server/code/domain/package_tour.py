@@ -5,7 +5,6 @@ from __future__ import annotations
 import io
 import re
 import tokenize
-import tomllib
 from collections import Counter
 from typing import NamedTuple
 
@@ -52,6 +51,7 @@ def _setup_text(text: str) -> str:
     """
     tokens: list[tokenize.TokenInfo] = []
     stack: list[str] = []
+    closed_argument = False
     prev = before = ""
     try:
         for token in tokenize.generate_tokens(io.StringIO(text).readline):
@@ -60,6 +60,12 @@ def _setup_text(text: str) -> str:
                 if token.type == tokenize.NL:
                     tokens.append(token)
                 continue
+            if closed_argument and word not in (",", ")"):
+                return ""
+            closed_argument = False
+            if stack and stack[-1] in ("scripts", "roots"):
+                if token.type != tokenize.STRING and word not in (":", ",", "[", "}"):
+                    return ""
             if stack and stack[-1] == "items":
                 if token.type == tokenize.STRING:
                     if prev not in ("[", ","):
@@ -73,18 +79,21 @@ def _setup_text(text: str) -> str:
                     elif (
                         stack
                         and stack[-1] == "setup"
-                        and (before, prev, word) == ("entry_points", "=", "{")
+                        and before in ("entry_points", "package_dir")
+                        and (prev, word) == ("=", "{")
                     ):
-                        stack.append("scripts")
+                        stack.append("scripts" if before == "entry_points" else "roots")
                     elif stack and stack[-1] == "scripts" and word == "[":
                         stack.append("items")
                     else:
                         stack.append("")
                 elif word in (")", "]", "}") and stack:
-                    stack.pop()
+                    closed_argument = stack.pop() in ("scripts", "roots")
             # A string containing a sample dictionary or a stale group in an
             # unrelated dictionary cannot establish a command.
-            if token.type == tokenize.STRING and "setup" not in stack:
+            if token.type == tokenize.STRING and not (
+                stack and stack[-1] in ("scripts", "roots", "items")
+            ):
                 word = re.sub(r"[^\n]", " ", word)
                 token = token._replace(string=word)
             elif token.type == tokenize.STRING and stack[-1] != "scripts":
@@ -97,12 +106,9 @@ def _setup_text(text: str) -> str:
         return ""
 
 
-def _project_scripts(text: str) -> set[tuple[str, str, str]]:
+def _project_scripts(data: dict[str, object]) -> set[tuple[str, str, str]]:
     """Confirm the line parser's candidates against actual TOML tables."""
-    try:
-        project = tomllib.loads(text).get("project")
-    except (ValueError, RecursionError):
-        return set()
+    project = data.get("project")
     if not isinstance(project, dict):
         return set()
     return {
@@ -140,6 +146,30 @@ def _cfg_script_lines(text: str) -> set[int]:
     return lines
 
 
+def _package_roots(
+    base: str, files: dict[str, str], tables: dict[str, dict[str, object]]
+) -> tuple[str, ...]:
+    """Use the layout parser without pytest's test-only import directories."""
+    roots: list[str] = []
+    for path, text in sorted(files.items()):
+        if path in tables:
+            data = tables[path]
+            tool = data.get("tool")
+            if isinstance(tool, dict):
+                tool.pop("pytest", None)
+            roots.extend(py_layouts._pyproject_roots(base, data))
+        elif path.endswith("setup.cfg"):
+            cfg = py_layouts._ini(text)
+            if cfg is not None:
+                cfg.remove_section("tool:pytest")
+                roots.extend(py_layouts._setup_cfg_roots(base, cfg))
+        else:
+            roots.extend(py_layouts.roots_from_manifest(path, text))
+    return tuple(dict.fromkeys(r for r in roots if ".." not in r.split("/")))[
+        : py_layouts.MAX_ROOTS
+    ]
+
+
 def python_scripts(manifests: dict[str, str]) -> list[Command]:
     """Keep import order per command. One line may declare several commands."""
     projects: dict[str, dict[str, str]] = {}
@@ -148,18 +178,17 @@ def python_scripts(manifests: dict[str, str]) -> list[Command]:
         projects.setdefault(base, {})[path] = _setup_text(text) if name == "setup.py" else text
     commands = []
     for base, files in sorted(projects.items(), key=lambda item: (item[0].count("/"), item[0])):
-        # The import layout also knows about test-only sys.path additions.
-        # A test directory cannot provide the installed command.
-        package_files = {
-            p: re.sub(r"(?im)^([ \t]*)pythonpath(?=[ \t]*[=:])", r"\1_test_path", text)
-            if not p.endswith("setup.py")
-            else text
-            for p, text in files.items()
+        layout = py_layouts.layout_from_texts(files, ())
+        projects_toml = {
+            p: py_layouts._toml(t) or {} for p, t in files.items() if p.endswith("pyproject.toml")
         }
-        layout = py_layouts.layout_from_texts(package_files, ())
+        layout.roots = _package_roots(base, files, projects_toml)
         cfg_lines = {p: _cfg_script_lines(t) for p, t in files.items() if p.endswith("setup.cfg")}
-        tables = {p: _project_scripts(t) for p, t in files.items() if p.endswith("pyproject.toml")}
+        tables = {p: _project_scripts(data) for p, data in projects_toml.items()}
+        counts = Counter((e.manifest, e.group, e.name) for e in layout.entry_points)
         for ep in layout.entry_points[:24]:
+            if counts[ep.manifest, ep.group, ep.name] != 1:
+                continue
             if (
                 ep.manifest in tables
                 and (ep.group, ep.name, f"{ep.module}:{ep.attr}") not in tables[ep.manifest]
