@@ -12,11 +12,15 @@ Namespace `plans` holds record `a`, and its derived shadow record `b`, labelled 
 audience serves `a` and counts `b`; one whose caller does not read it serves `a` and
 counts nothing.
 
+While an erasure fences a record's writer, its history for an audience answers as that
+of a record never written: no version served and none counted.
+
 A defect these fail on: a record of one user served to an audience or dropped with the
 answer still complete, a withheld record served, left uncounted or counted though the
 caller does not read its label, one counted though it falls past a full page, a version
-of a withheld record served in its history, a count that failed reading as complete, or a
-past-time query served to an audience."""
+of a withheld record served in its history, a count that failed reading as complete, a
+past-time query served to an audience, or the history of a fenced record served or
+counted."""
 
 from __future__ import annotations
 
@@ -36,7 +40,7 @@ from server.core.label_scope import LabelScope
 from server.core.naming import shadow_of
 from server.knowledge.app import coverage_tally
 from server.memory.api.models_records import MemoryRecordHistoryInput, MemoryRecordQueryInput
-from server.memory.app import records
+from server.memory.app import past_time, records
 from server.memory.store import record_query
 from tests.unit import clickhouse_local
 
@@ -55,9 +59,20 @@ READS, WITHHELD, NEITHER = (
 )
 
 
+# The fence the erasure ledger answers each read with: none until a test sets one.
+FENCE = [past_time.Fence()]
+
+
 @pytest.fixture
 def ch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> clickhouse_local.KeptCH:
-    """The record tables, the history its view fills, and the client every read takes."""
+    """The record tables, the history its view fills, the client every read takes, and an
+    erasure ledger that answers `FENCE[0]`."""
+
+    async def fence(*_: Any) -> past_time.Fence:
+        return FENCE[0]
+
+    FENCE[0] = past_time.Fence()
+    monkeypatch.setattr(past_time, "_fence", fence)
     local = clickhouse_local.KeptCH(
         tmp_path,
         clickhouse_local.ddl("memory_records"),
@@ -257,3 +272,35 @@ async def test_a_history_serves_no_version_the_audience_cannot_read_and_counts_i
     assert out.rows == []
     assert out.coverage is not None and out.coverage.withheld == {}
     assert _legs(out) == [("memory", "partial", "audience", 0)]
+
+
+@pytest.mark.usefixtures("audience")
+@pytest.mark.parametrize(
+    "fence", [past_time.Fence(users=frozenset({"alice"})), past_time.Fence(whole=True)]
+)
+async def test_the_history_of_a_fenced_record_answers_as_one_never_written(
+    ch: clickhouse_local.KeptCH, held: dict[str, str], scoped: Any, fence: past_time.Fence
+) -> None:
+    """Under a scope that withholds set 7 from the audience, a fence that holds alice
+    leaves the history of her record, partly searched with no fence, as that of a record
+    never written: no version served or counted, and complete. Under alice's user fence
+    `b`, withheld and counted with no fence, is still counted; under a fence over the
+    whole namespace it too answers as one never written. Fails when the history reads no
+    erasure ledger, drops the versions and counts them, or counts no version under any
+    fence."""
+
+    async def history(record_id: str) -> Any:
+        ask = MemoryRecordHistoryInput(org=ORG, namespace=NS, record_id=record_id)
+        return await records.handle_memory_record_history(ask)
+
+    scoped(WITHHELD)
+    alices = await _record(ch, "u", "2026-03-01 12:00:00", user_id="alice")
+    never = await history(str(uuid.uuid4()))
+    assert never.rows == [] and never.coverage is not None and never.coverage.complete
+    assert (await history(held["b"])).coverage.withheld == {"label": 1}
+    FENCE[0] = fence
+    assert await history(alices) == never
+    if fence.whole:
+        assert await history(held["b"]) == never
+    else:
+        assert (await history(held["b"])).coverage.withheld == {"label": 1}
