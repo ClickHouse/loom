@@ -60,13 +60,15 @@ for the read of the document `knowledge.get` serves at an address (in `knowledge
 labels are judged after the read (in `stewardship.assign`, `stewardship.review`,
 `knowledge.schema_checks.run`, `knowledge.source.held`, `knowledge.dataset_get`,
 `knowledge.query`, `knowledge.source.inspect` or `knowledge.source.locate`, among others),
-under a label scope that can leave a row there out, for a list, a count, a search or a
-namespace snapshot that scans a namespace under a label scope that can leave a row out, and,
-in an org that may hold a labelled row, for every such read and scan, a write's read of a
-key's head or versions or of the documents it cites, a change request's settling, a
-dictionary facet's read of live versions and a links read's head read included, or a
-knowledge write by address: a namespace's rows share storage granules with the rows of the
-names sorted beside it, a labelled shadow's among them ([reading labelled
+under a label scope that can leave a row there out, for a list, a count, a search, a
+namespace snapshot, or a report or pass that scans a namespace (`memory.inspect`,
+`memory.outline`, `namespace.audit`, `namespace.validate`, `memory.sweep_expired` and
+`memory.reindex`) under a label scope that can leave a row out, and, in an org that may hold
+a labelled row, for every such read and scan, a write's read of a key's head or versions or
+of the documents it cites, a change request's settling, a dictionary facet's read of live
+versions and a links read's head read included, a knowledge write by address or
+`governance.declassify`'s selection: a namespace's rows share storage granules with the rows
+of the names sorted beside it, a labelled shadow's among them ([reading labelled
 rows](../architecture/labels.md#reading-labelled-rows)). A missing run in a named namespace
 can still show counts.
 
