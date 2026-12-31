@@ -6481,7 +6481,7 @@ async def test_a_copy_the_caller_is_not_served_adds_no_credit(
     when a harm report or a `used` label on a person's kept version, which holds the shared
     row's id under the shadow, counts for a caller whose label scope does not admit it.
     The `flagged` list, a harm count and the unused pin then change with the kept version's
-    credits, and so do the counts `count_sections` stores, for no caller too, the scope a
+    credits, and so do the counts `count_sections` returns, for no caller too, the scope a
     pass reads under."""
     _scoped(monkeypatch, scope)
     _over_the_tables(monkeypatch, _kept_copies(hidden))
