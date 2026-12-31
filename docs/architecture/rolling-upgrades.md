@@ -34614,7 +34614,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_past_time_guard.py` and `tests/unit/test_past_time_name_lines.py`
       check N's side; the mixed-version gate does not check this rule.
 
-1311. **`knowledge.source.list` counts an admin grant it could not verify as the server's
+1314. **`knowledge.source.list` counts an admin grant it could not verify as the server's
       failure** (no migration, no setting, no stored form, no wire field;
       `sources._WorkerViewer.list_admin`). On a request not narrowed to an audience, N
       checks the caller's admin grant on the namespace a list names before any of its
