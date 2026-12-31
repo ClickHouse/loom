@@ -2044,7 +2044,11 @@ person's entry, and the removals that lapsed whose namespace the reader reads, e
 why; a read that takes `fields` keeps the `label` its answer carries, whether or not they
 name it. A holder of a label namespace's declassify role removes it from the labels of
 selected rows after a dry run, and reviews the labelled outputs of the namespaces it
-answers for ([declassify](../../architecture/labels.md#declassify)).
+answers for ([declassify](../../architecture/labels.md#declassify)). A `filter` whose
+`tags` name a people tag of a decision (`decision:owner:<key>`, `decision:maker:<key>`)
+selects no memory whose sensitivity is `high`, on the dry run and on the confirm alike;
+`items` name one ([who decided, who owns
+it](../tasks-and-decisions.md#who-decided-who-owns-it)).
 
 ## Where to use it
 

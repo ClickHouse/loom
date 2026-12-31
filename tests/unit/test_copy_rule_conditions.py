@@ -41,7 +41,7 @@ H1, H2 = "a" * 64, "b" * 64
 _COLUMNS = (
     "org, namespace, agent, user_id, session_id, memory_key, memory_type, value, version, "
     "tags, pinned, actor, content_sha256, verified_by, verified_sha256, created_at, "
-    "updated_at, tombstoned_at"
+    "updated_at, tombstoned_at, sensitivity"
 )
 
 
@@ -60,6 +60,7 @@ def _row(key: str, **over: Any) -> str:
         "verified_sha256": "",
         "updated_at": NOW - timedelta(days=1),
         "tombstoned_at": None,
+        "sensitivity": "",
         **over,
     }
     deleted = "NULL" if f["tombstoned_at"] is None else f"'{f['tombstoned_at']}'"
@@ -67,7 +68,8 @@ def _row(key: str, **over: Any) -> str:
         f"('{ORG}', '{SOURCE}', '{f['agent']}', '{f['user_id']}', '{f['session_id']}', "
         f"'{key}', '{f['memory_type']}', '\"text of {key}\"', 1, {f['tags']!r}, "
         f"{f['pinned']}, '{f['actor']}', '{H1}', '{f['verified_by']}', "
-        f"'{f['verified_sha256']}', '2029-06-01 00:00:00', '{f['updated_at']}', {deleted})"
+        f"'{f['verified_sha256']}', '2029-06-01 00:00:00', '{f['updated_at']}', {deleted}, "
+        f"'{f['sensitivity']}')"
     )
 
 
@@ -88,6 +90,9 @@ _ROWS = (
     # Updated exactly 30 days before NOW, and one second earlier.
     _row("age/at-the-bound", updated_at=NOW - timedelta(days=30)),
     _row("age/past-the-bound", updated_at=NOW - timedelta(days=30, seconds=1)),
+    # Two decisions of one owner, the second `high`.
+    _row("owned/plain", tags=["decision", "decision:owner:ka"]),
+    _row("owned/secret", tags=["decision", "decision:owner:ka"], sensitivity="high"),
 )
 _SETUP = (
     ddl("memory"),
@@ -205,6 +210,18 @@ async def test_a_user_filed_row_is_left_out_a_session_filed_one_is_read_in_key_o
         "runbook/of-a-session",
         "runbook/rollback",
     ]
+
+
+async def test_conditions_that_name_a_people_tag_select_no_high_row() -> None:
+    """A people tag names a decision's owner or decision maker, and a rule copies no
+    `high` value, so it selects none by its people. Fails when conditions that name one,
+    among `tags_any` or `tags_all`, select the `high` row, or when conditions that name
+    no person leave it out."""
+    assert await _selected({"tags_any": ["decision:owner:ka", "absent"]}) == ["owned/plain"]
+    assert await _selected({"tags_all": ["decision", "decision:owner:ka"]}) == ["owned/plain"]
+    both = ["owned/plain", "owned/secret"]
+    assert await _selected({"key_prefix": "owned/"}) == both
+    assert await _selected({"tags_all": ["decision"]}) == both
 
 
 async def test_the_read_stops_at_its_limit() -> None:

@@ -8,7 +8,10 @@ its settings name). Only the current incarnation's entries go: an entry of an ea
 incarnation, and a person's entry, stay. The dry run shows a title only for a row the
 caller's own label scope admits, and counts the rest by how many of their label namespaces
 the caller does not read. Its `preview_sha256` covers the selected rows' versions, so a
-confirm whose selection changed since is refused `preview_changed`.
+confirm whose selection changed since is refused `preview_changed`. A filter whose tags
+name a people tag of a decision selects no `high` memory, on the dry run and the confirm
+alike (`store.selector_sql`), and its answer reports no store figures; `items` name such
+a memory.
 
 A confirm rewrites each row through its table's writer, under the name its new label
 selects: the target's derived shadow while the label names a namespace, the target once
@@ -64,6 +67,7 @@ from server.memory.api.models_declassify import (
 from server.memory.app import declassify_places, labels, read_receipts, run_reads, webhooks
 from server.memory.app.provenance import writer_actor
 from server.memory.domain import labels as label_rules
+from server.memory.domain.decision_filters import names_people
 from server.memory.domain.labels import TITLE_MAX, ItemKind
 from server.memory.store import declassify as store
 from server.memory.store import label_removals
@@ -482,6 +486,9 @@ async def handle_governance_declassify(
     await request_work.withhold_store_parts_in(org)
     if input.reviewed:
         return await _reviewed(input)
+    if input.filter is not None and names_people(input.filter.tags):
+        # A read that names a person reports no store figures.
+        request_work.withhold_store_parts()
     # The selection reads the target's and its shadow's rows whatever the caller is served,
     # and the rows it passes over count in its figures: decide by the org first.
     await request_work.withhold_store_parts_in(org)

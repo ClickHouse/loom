@@ -28,6 +28,7 @@ from server.memory.domain.capture_review import (
     NOT_DECIDED_REASONS,
     VISIBLE_PROPOSAL_SQL,
 )
+from server.memory.domain.decision_filters import names_people, not_high_sql
 
 
 async def _pending(
@@ -48,7 +49,8 @@ async def _pending(
     only captures (session memories waiting for review): '' every capture, an actor the
     captures that actor wrote; None (the default) every proposal. `visible_to` hides the
     captures another actor wrote, which wait for their own writer's review: None (the
-    default) hides none."""
+    default) hides none. `tags` that name a people tag keep no `high` proposal: the
+    listing serves it without its people tags."""
     params: dict[str, Any] = {"org": org}
     where = [
         "org = {org:String}",
@@ -62,6 +64,8 @@ async def _pending(
     if tags:
         where.append("hasAny(tags, {tags:Array(String)})")
         params["tags"] = list(tags)
+        if names_people(tags):
+            where.append(not_high_sql())
     if keys:
         where.append("memory_key IN {keys:Array(String)}")
         params["keys"] = list(keys)

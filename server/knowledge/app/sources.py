@@ -2291,9 +2291,8 @@ async def _config_shown(
     if not details:
         return {}
     config = domain.answered_config(src)
-    named = recording_scope.PEOPLE_KEYS & config.keys()
-    if named and not await viewer.admin(src):
-        return {k: v for k, v in config.items() if k not in named}
+    if recording_scope.PEOPLE_KEYS & config.keys() and not await viewer.admin(src):
+        return recording_scope.without_people(config)
     return config
 
 
@@ -5173,13 +5172,14 @@ async def _set_profile(
     worker's own registration takes none: its items are its worker's. A preview answers
     the text of the items it lists, so it leaves a read receipt of each, at the revision
     it read, as a read of the items would (`records_receipts`), and it masks none of it,
-    so it is refused where a field class is hidden from the caller. An apply that changed
-    the profile of a source this build re-derives answers the backfill it starts, which
-    runs only where its copies live: none for a mirrored source in a namespace with no
-    live mirror, nor for an assigned one."""
+    so it is refused where a field class is hidden from the caller. A preview answers the
+    source's name and the preview, and nothing of its registration: the op's gate admits
+    a writer, and the registration is the admin's. An apply that changed the profile of a
+    source this build re-derives answers the backfill it starts, which runs only where
+    its copies live: none for a mirrored source in a namespace with no live mirror, nor
+    for an assigned one."""
     if not domain.is_assigned(src):
         _require_native(src)
-    registration = await card_update_registration(src)
     if input.dry_run:
         await field_masking.refuse_hidden(
             src.org, [src.namespace], "knowledge.source.update's profile preview"
@@ -5189,7 +5189,9 @@ async def _set_profile(
             return await source_profile.preview(src, sent)
 
         preview = await records_receipts()(dry_run)(input)
-        return KnowledgeSourceUpdateOutput(name=src.name, preview=preview, **registration)
+        return KnowledgeSourceUpdateOutput(name=src.name, preview=preview)
+    # Read before the apply: a registration that cannot be read fails with nothing stored.
+    registration = await card_update_registration(src)
     answer = await source_profile.apply(src, sent)
     derivation = None
     if answer.changed and domain.governed(src) and await item_links_write.home_of(src):
@@ -5442,7 +5444,10 @@ async def _update(
         and options == src.kind_options
         and config is None
     ):
-        return KnowledgeSourceUpdateOutput(name=src.name, **_registration_answer(src, links.value))
+        return KnowledgeSourceUpdateOutput(
+            name=src.name,
+            **_registration_answer(src, links.value, config_sent=input.config is not None),
+        )
     updated, change, registered = await _commit_update(
         src,
         input,
@@ -5463,9 +5468,18 @@ async def _update(
         name=updated.name,
         added=source_items_view.update_team_items(updated, change.added),
         removed=source_items_view.update_team_items(updated, change.removed),
-        probe=config.probe if config is not None else covered,
+        probe=source_items_view.update_probe(
+            updated, config.probe if config is not None else covered
+        ),
         notice=config.notice if config is not None else "",
-        **_registration_answer(updated, links.value),
+        # A switch alone is stored on the source as it is now (`_commit_update`), whose
+        # config another write may have replaced since this call read it.
+        **_registration_answer(
+            updated,
+            links.value,
+            config_sent=config is not None
+            or (input.config is not None and updated.config == src.config),
+        ),
         boards_added=boards_added,
         boards_removed=boards_removed,
         applied=registered.applied,
@@ -6424,13 +6438,21 @@ async def _set_worker_rate_budget(src: KnowledgeSource, budget: dict[str, Any]) 
             await _update_state(fresh, state, {rate_budget.DETAIL_KEY: budget or None})
 
 
-def _registration_answer(src: KnowledgeSource, recording_links: bool) -> dict[str, Any]:
+def _registration_answer(
+    src: KnowledgeSource, recording_links: bool, *, config_sent: bool = False
+) -> dict[str, Any]:
     """What an update answers of the registration it leaves `src` with, a tracker source's
-    team items as `source_items_view.update_team_items` answers them."""
+    team items as `source_items_view.update_team_items` answers them. An update narrowed
+    to an audience answers the config without the people it names
+    (`recording_scope.PEOPLE_KEYS`) unless the call sent it (`config_sent`): the stored
+    config is then the one the call sent."""
+    config = domain.answered_config(src)
+    if reach.narrowed() and not config_sent:
+        config = recording_scope.without_people(config)
     return {
         "items": source_items_view.update_team_items(src, src.items),
         "include": _answered_include(src),
-        "config": domain.answered_config(src),
+        "config": config,
         "repo": src.repo,
         **options_shown(src),
         "recording_links": recording_links,
@@ -6444,7 +6466,8 @@ async def card_update_registration(src: KnowledgeSource) -> dict[str, Any]:
     (`source_items_view.update_view`) and a tracker source's team items as
     `source_items_view.update_team_items` answers them; and only the repository of a
     connected, crawl or worker source, whose details are its owner's, operator's or
-    worker's."""
+    worker's. Its callers answer it only to a caller they asked for the source's admin
+    grant; a profile preview, which a writer may send, answers none of it."""
     if src.credential_mode != "shared" or domain.is_worker_source(src):
         return {"repo": src.repo}
     answer = _registration_answer(src, await recording_links_in_force(src))

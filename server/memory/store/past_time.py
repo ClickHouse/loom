@@ -85,6 +85,7 @@ from server.erasure.domain.ledger_sql import (
     unfinished_reaching_params,
 )
 from server.identity.domain.read_scope import ReadFilters, row_in_read_scope, scope_and
+from server.memory.domain.decision_filters import keeps_high
 from server.memory.domain.delete_marks import TRACE_BODY_SQL
 from server.memory.domain.expire_reasons import ANONYMIZED_REASON
 from server.memory.domain.memory_types import DEFINITION
@@ -893,6 +894,11 @@ _COUNTED = (
     " OR toUInt64(toUnixTimestamp(assumeNotNull(invalid_at))) * 1000000000 <= {k:UInt64})"
 )
 
+# Whether a key is `high` in any version a reduction reads, and the term that keeps no
+# such key: the one text of the list's reduction and of the search's one-name set.
+_EVER_HIGH = "max(sensitivity = 'high') AS ever_high"
+_NEVER_HIGH = "NOT ever_high"
+
 # The keys after a position, in the mirror's sort order. Written out column by column:
 # a tuple comparison does not narrow the primary-key range, and this form does.
 _AFTER = """
@@ -1047,6 +1053,25 @@ def _key_filters(query: ScopeQuery, scope: ReadFilters, params: dict[str, Any]) 
     return where + scope_and(scope, params)
 
 
+def _admitted(label: LabelScope, world: datetime | None, params: dict[str, Any]) -> str:
+    """The aggregate that says whether `label` admits a version of a key under one name
+    that may decide at the bound: about the record alone the name's head
+    (`_ADMITTED_HEAD`); about the world time `world` the head too, unless a row of it
+    starts after the world time, and then any live version not below the name's last
+    delete (`_HEAD_DECIDES`, `_ADMITTED_LIVE`), the world time's second set in `params`.
+    Empty for a scope that reads no labels, which admits every row."""
+    if not label.reads_labels:
+        return ""
+    if world is None:
+        return _ADMITTED_HEAD
+    world_s = math.floor(as_aware_utc(world).timestamp())
+    if fits_datetime_column(world):
+        params["w_s"] = world_s
+        return f"if({_HEAD_DECIDES}, {_ADMITTED_HEAD}, {_ADMITTED_LIVE})"
+    # Before 1970 the live test, past the end of a DateTime column the head test.
+    return _ADMITTED_LIVE if world_s < 0 else _ADMITTED_HEAD
+
+
 def scope_reduction(
     query: ScopeQuery,
     record_ns: int,
@@ -1068,6 +1093,13 @@ def scope_reduction(
     monthly partitions written after the bound, since a key's first write is never
     later than the settle window after its first stamp. The keys of a user under an
     erasure unfinished since `since_s`, less `margin_s`, are left out (`_UNFENCED`).
+
+    Under a head tag filter that names a people tag a key under a name where one of its
+    versions is `high` is left out whatever its head passes, so a page reads, judges and
+    counts no key by such a name; the list then judges each key it reads across the names
+    the request may read (`decision_filters.keeps_high`). That statement reads the
+    partitions written after the bound too: a key deleted and written again holds its
+    later versions there, and one of them may be `high`.
 
     The mirror is read without `FINAL`, which costs the statement an eighth to a half
     more time by the scope's size. Two rows may share a key and a version with different
@@ -1145,18 +1177,7 @@ def scope_reduction(
         if head.tag_filter is not None:
             tested["head_tags"] = "tags"
             having.append(tag_where(head.tag_filter, params, "head_tags"))
-    if not label.reads_labels:
-        admitted = ""
-    elif world is None:
-        admitted = _ADMITTED_HEAD
-    else:
-        world_s = math.floor(as_aware_utc(world).timestamp())
-        if fits_datetime_column(world):
-            params["w_s"] = world_s
-            admitted = f"if({_HEAD_DECIDES}, {_ADMITTED_HEAD}, {_ADMITTED_LIVE})"
-        else:
-            # Before 1970 the live test, past the end of a DateTime column the head test.
-            admitted = _ADMITTED_LIVE if world_s < 0 else _ADMITTED_HEAD
+    admitted = _admitted(label, world, params)
     selected = f",\n               {admitted} AS admitted" if admitted else ""
     kept = " AND admitted" if admitted else ""
     # Under a label-reading scope each name's versions are read by the names alone, so the
@@ -1167,6 +1188,15 @@ def scope_reduction(
         f"{_head_of(c, state)} AS {name}" for name, c in (heads | tested).items()
     )
     passes = " AND ".join(having[1:])
+    ever_high, never_high, written_by = "", "", _BEGUN_BY_UNTIL
+    if head is not None and not keeps_high(head.tag_filter):
+        # Outside the head test, which a key whose head rows differ passes untested, and
+        # over every version of the key under the name, those of a life begun after the
+        # bound too.
+        ever_high = f",\n               {_EVER_HIGH}"
+        never_high = f" AND {_NEVER_HIGH}"
+        written_by = ""
+        del params["k_settle"]
     sql = f"""
         SELECT {_KEY_COLS}, max(head_version) AS head_version,
                max(head_differs) AS head_differs
@@ -1174,12 +1204,11 @@ def scope_reduction(
         SELECT namespace, {_KEY_COLS},
                {columns},
                {_head_of(state, state)} != {_head_of(state, f"bitNot({state})")} AS head_differs,
-               countIf({_COUNTED}) AS counted_rows{selected}
+               countIf({_COUNTED}) AS counted_rows{selected}{ever_high}
         FROM loom.memory_versions
-        WHERE org = {{org:String}} AND {names}{where}
-          AND created_at <= toDateTime({{k_settle:UInt32}}, 'UTC')
+        WHERE org = {{org:String}} AND {names}{where}{written_by}
         GROUP BY namespace, {_KEY_COLS}
-        HAVING counted_rows > 0{kept} AND (head_differs OR ({passes}))
+        HAVING counted_rows > 0{kept}{never_high} AND (head_differs OR ({passes}))
         )
         GROUP BY {_KEY_COLS}
         ORDER BY {_KEY_COLS}
@@ -1630,9 +1659,8 @@ class ChangedPage:
 _AT_SINCE = _COUNTED.replace("{k:UInt64}", "{since:UInt64}")
 _AT_UNTIL = _COUNTED.replace("{k:UInt64}", "{until:UInt64}")
 _IN_WINDOW = f"{_AT_UNTIL} AND NOT ({_AT_SINCE})"
-# The lives of a key begun by the later bound of a change read, which hold every version
-# that counts at it: the partitions written by then (`created_at`, as in
-# `scope_reduction`).
+# The lives of a key begun by a read's bound (the later bound of a change read), which
+# hold every version that counts at it: the partitions written by then (`created_at`).
 _BEGUN_BY_UNTIL = "\n          AND created_at <= toDateTime({k_settle:UInt32}, 'UTC')"
 # Whether the request may read a version, tested on its own label columns inside the
 # aggregate (`label_scope.fill`), so each bound's version is judged once it is resolved.
