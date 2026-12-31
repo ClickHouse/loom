@@ -1813,6 +1813,16 @@ a document that carries a removal entry after the merge, and a links read's head
 org that may hold a labelled row (`request_work.withhold_store_parts_in`), and one inside a
 links read run uncounted holds nothing back.
 
+The marks read `knowledge.get` starts beside its row's read checks the decisions that the
+parse record at the address names, and reads them, before the read knows whether the row
+at the address is the one it serves. So that read notes nothing on the request until it
+is (`document_reads._marks_apart`). A check of such a decision that could not verify
+(`fail_closed.noting_unverified` with `apart`) and a `degraded` entry, such as a failed
+decision read, are noted once the answer serves the row at the address. They are dropped
+when it serves a shadow's document or a mirror's copy, which a marks read of its own
+judges, or no document. So the ledger row's status and the answer's `degraded` are the
+same with and without a hidden document at the address, as its figures are.
+
 Under a native withhold, the check of an address against it (`copy_freshness.kept`, which
 `served`, `hidden` and `kept_at` call) first reads the tags of every row at its addresses
 (`documents.tags_of`), counted, whatever label columns they carry. An address it leaves out

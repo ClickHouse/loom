@@ -17,8 +17,9 @@ from contextlib import nullcontext, suppress
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from functools import partial
-from typing import TYPE_CHECKING, Any, Final, Literal, cast
+from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, cast
 
+from server.auth import fail_closed
 from server.code.domain import units
 from server.core import audit_label, ifc, invisible_chars, label_scope, naming, pg, request_work
 from server.core.background import gather_pair_or_cancel
@@ -1332,7 +1333,8 @@ async def _current_answer(
     label condition hides included: the marks read its parse record and open marks, and
     the drafts and own reads the withhold's tags. So the request holds its store figures
     back by the target's scope and the org before any of them starts
-    (`documents.judged_scope`)."""
+    (`documents.judged_scope`), and the marks read notes nothing on the request until the
+    row at the address is the one served (`_marks_apart`)."""
     from server.knowledge.app import source_access
     from server.knowledge.store import documents as documents_repo
 
@@ -1340,7 +1342,7 @@ async def _current_answer(
     key = (input.namespace, input.source_uri)
     persons = keep is None or "discussion" in keep  # a discussion left out looks up no person
     # Beside the row's read: the namespace's own document is the usual answer.
-    marks_task = asyncio.create_task(_marks(input.org, key))
+    marks_task = asyncio.create_task(_marks_apart(input.org, key))
     rules_task = asyncio.create_task(
         document_rules.rules_for_reader(input.org, [input.namespace], op="knowledge.get")
     )
@@ -2018,13 +2020,49 @@ async def _review_rules(
     return (await document_rules.rules_for_reader(org, [namespace], op="knowledge.get"))[namespace]
 
 
+class _MarksApart(NamedTuple):
+    """The page a marks read `_marks_apart` starts read (None: the read failed), and what it
+    kept off the request: whether a check it ran could not verify, and its `degraded`
+    entries."""
+
+    page: PageMarks | None
+    unverified: bool
+    notes: list[degradations.Entry]
+
+
+async def _marks_apart(org: str, stored: tuple[str, str]) -> _MarksApart:
+    """`_read_marks` of the address, started beside the row's read, before the row there is
+    known to be served: it reads the parse record and open marks there whatever label
+    columns the document carries, so the checks of the decisions they name and the reads
+    of those decisions follow a row the caller may not be served. What it would note on
+    the request, a check that could not verify (`fail_closed.noting_unverified` apart) and
+    a `degraded` entry, its failure's included (`degradations.scoped`), is kept for
+    `_page_marks`, which notes it once the answer serves that row; an answer that serves
+    another row, or none, drops it."""
+    with degradations.scoped() as notes:
+        page, unverified = await fail_closed.noting_unverified(_read_marks(org, stored), apart=True)
+    return _MarksApart(page, unverified, notes)
+
+
 async def _page_marks(
-    org: str, stored: tuple[str, str], started: asyncio.Task[PageMarks] | None
+    org: str, stored: tuple[str, str], started: asyncio.Task[_MarksApart] | None
 ) -> PageMarks | None:
-    """The marks of the document stored at `stored`: from the read `started` beside the
-    row's, else read now; None when the read failed, after a degradation note."""
+    """The marks of the document stored at `stored`, which the answer serves: from the read
+    `started` beside the row's, noting now what it kept off the request, else read now;
+    None when the read failed, after a degradation note."""
+    if started is None:
+        return await _read_marks(org, stored)
+    page, unverified, notes = await started
+    degradations.restore(notes)
+    if unverified:
+        fail_closed.note_answered_unverified()
+    return page
+
+
+async def _read_marks(org: str, stored: tuple[str, str]) -> PageMarks | None:
+    """`_marks` of `stored`; None when the read failed, after a degradation note."""
     try:
-        return await started if started is not None else await _marks(org, stored)
+        return await _marks(org, stored)
     except Exception as e:  # noqa: BLE001 — a failed marks read leaves the marks out, never fails the get
         degradations.partial("knowledge.get", "marks_unread", error_summary(e))
         return None
