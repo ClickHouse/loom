@@ -34790,8 +34790,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_draft_author_label.py` checks N's side; the mixed-version gate does
       not check this rule.
 
-1262. **A draft records what its author's write decided about its address, and its publish
-      decides over the address from that record** (`541_document_draft_address.sql`;
+1320. **A draft records what its author's write decided about its address, and its publish
+      decides over the address from that record** (`552_document_draft_address.sql`;
       `DraftRow.unserved_version`, `DraftRow.beside_version`; `drafts.DraftBatch.store`,
       `writes._publish_under_claim`; no setting, no wire field). The migration adds
       `unserved_version` and `beside_version` (both UInt64) to `loom.document_drafts`,
@@ -34822,8 +34822,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_hidden_head_draft_publish.py` checks N's side; the mixed-version
       gate does not check this rule.
 
-1263. **A draft records the label its author's write computed, and its publish stores it**
-      (`543_document_draft_label.sql`; `DraftRow.label_recorded`; `drafts.drafted_label`,
+1321. **A draft records the label its author's write computed, and its publish stores it**
+      (`553_document_draft_label.sql`; `DraftRow.label_recorded`; `drafts.drafted_label`,
       `drafts.publish_label`, `drafts._publishable`, `label_sets.CARRYING_TABLES`; no
       setting, no wire field). The migration adds the head columns of `loom.documents`
       (`input_namespaces`, `label_set_id`, `reach_removed`, `derived_from_run`, with their
@@ -34863,7 +34863,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_draft_author_label.py` checks N's side; the mixed-version gate does
       not check this rule.
 
-1264. **A draft is served by the label it records, and an erasure of a label namespace
+1322. **A draft is served by the label it records, and an erasure of a label namespace
       takes each draft that carries its removal** (no migration; `drafts.label_served`,
       `document_drafts._served`, `drafts._hidden_from`, `code_drafts.code_draft_states`,
       `code_drafts.write_code_draft`, `code_drafts.refuse_held`,
