@@ -267,9 +267,8 @@ part and has no id. An entry with no id keeps no Markdown files as documents, th
 documents of a synced source on its trunk code namespace carry no `repo:<id>` tag of
 the entry, no memory and no run is joined to it, and `code.why`, `code.catch_up` and
 `code.draft_doc` answer it as a repository Loom does not index: name it `owner/name` or
-`host/owner/name`
-([rolling upgrades](../architecture/rolling-upgrades.md) says what an upgrade does with
-such an entry).
+`host/owner/name` ([rolling upgrades](../architecture/rolling-upgrades.md) says what an
+upgrade does with such an entry).
 
 `public` is read when `loom code init` first registers the namespace; editing it later
 does not change the join policy, which a maintainer changes with `code.repo.set_access`.

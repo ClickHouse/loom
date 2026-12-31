@@ -1173,9 +1173,9 @@ def test_an_entry_over_a_path_has_an_id_only_where_its_brackets_hold_an_address(
     same way: with a `..` segment in the path, with a zone of letters, digits, `_`, `.`
     and `-`, and with a `:` after the brackets, with a port or without, which is no part
     of the id. Fails when such an entry has an id though the first part of its name
-    holds a square bracket and names no host: a zone that holds any other character,
-    a `%` with no zone after it, written or percent-encoded, brackets around anything
-    but an IPv6 address, text after the brackets that is no port, text before them, or a
+    holds a square bracket and names no host: a zone that holds any other character, a
+    `%` with no zone after it, written or percent-encoded, brackets around anything but
+    an IPv6 address, text after the brackets that is no port, text before them, or a
     percent-encoded `/`. Fails too when a name that is itself `login@host:path` does not
     keep the id of its own host and path, a square bracket in the first part of its path
     included."""

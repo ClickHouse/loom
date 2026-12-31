@@ -34121,7 +34121,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       which each host of N clones again under N's name before its sweep removes the
       directory under N-1's (rule 583); and the `repo_key` `code.repos` answers, which the
       clients compare with the host and path of a checkout's origin, with the key a shown
-      reference states; the candidates a `code.repos` call asks of the public host follow
+      reference states. The candidates a `code.repos` call asks of the public host follow
       the key a reference states on the build that serves the call. The Markdown documents
       of such an entry follow its id on the build whose worker leads (rules 403 and 416):
       a pass of N retires those of an entry N gives no id (rule 379), and a pass of N-1
@@ -34132,20 +34132,20 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       [operator-configured repositories](../features/code-index/repositories.md#operator-configured-repositories)
       says for an edit of such an entry's `repo`, a legal hold placed on the repository
       and an instruction ref included; an operator places the hold again by the entry's
-      `repo:<id>` after the first ingest pass of N. The provider, the PR source and the
-      coverage host of such an entry are the same on both builds. N's `code.repo.add` and
-      `code.repo.remote_branches` take a URL on a host in brackets whose path,
-      percent-decoded, folds above the host to `local/<10 hex>/<name>`, as both builds
-      take one on a host name. N-1 answers it `BAD_REPO` where the address holds no `.`,
-      and a worker of N-1 starts no clone or fetch for the row N stored (rule 667) until
-      it runs N. No fleet gate. After a rollback N-1 derives its own key and id again: its
-      next pass writes the Markdown documents under its id, where it derives one, and
-      retires those under N's, a source's documents take its tag again, and the other rows
-      keep the id they were written with. To keep one key and one id while both builds
-      serve, name the entry `[address]/owner/name` before the upgrade, with the address in
-      hex groups and no `..` segment in the path (`[2001:db8::1]/owner/name`): both
-      builds, and the build before rule 853, read that name alike.
-      `tests/unit/test_code_remote_spec.py` and
+      `repo:<id>`, where N gives it one, after the first ingest pass of N. The provider,
+      the PR source and the coverage host of such an entry are the same on both builds.
+      N's `code.repo.add` and `code.repo.remote_branches` take a URL on a host in brackets
+      whose path, percent-decoded, folds above the host to `local/<10 hex>/<name>`, as
+      both builds take one on a host name. N-1 answers it `BAD_REPO` where the address
+      holds no `.`, and a worker of N-1 starts no clone or fetch for the row N stored
+      (rule 667) until it runs N. No fleet gate. After a rollback N-1 derives its own key
+      and id again: its next pass writes the Markdown documents under its id, where it
+      derives one, and retires those under N's, a source's documents take its tag again,
+      and the other rows keep the id they were written with. To keep one key and one id
+      while both builds serve, name the entry `[address]/owner/name` before the upgrade,
+      with the address in hex groups and no `..` segment in the path
+      (`[2001:db8::1]/owner/name`): both builds, and the build before rule 853, read that
+      name alike. `tests/unit/test_code_remote_spec.py` and
       `tests/unit/test_repo_config_inheritance.py` check N's side; the mixed-version gate
       does not check this rule.
 
