@@ -40,6 +40,8 @@ from server.settings import settings
 log = logging.getLogger(__name__)
 
 _REASON = "person removed"
+# What a refusal of the first round asks for: a removal sent again finds what it left.
+_AGAIN = "send the removal again"
 
 
 async def _person_of(org: str, subject: str) -> str | None:
@@ -158,9 +160,8 @@ async def handle_remove(input: PersonRemoveInput) -> PersonRemoveOutput:
     actor = writer_actor("admin")
     person, names = await member(org, input.subject)
     # Read before anything changes: the release blanks the owner that finds them.
-    owned, shared = await _owned(org, names)
-    own = list(owned)
-    await _refuse_unread(org, own)
+    own, shared = await _owned(org, names)
+    await _refuse_unread(org, own, _AGAIN)
     admin_rows = await _org_admin_rows(org, person, names)
     out = PersonRemoveOutput(
         org=org,
@@ -180,26 +181,33 @@ async def handle_remove(input: PersonRemoveInput) -> PersonRemoveOutput:
         done = await _revoke_up_to_now(org, names, actor)
         out.grants_revoked = await _revoke_grants(org, names, actor)
         if own:
-            out.erasure_ids.append(await _erase_own(org, own, actor))
+            out.erasure_ids.append(await _erase_own(org, own, actor, _AGAIN))
         if input.erase_rows:
             erased = await erasure.erase_user(org, person, requester=actor)
-            out.erasure_ids.append(_completed(erased.erasure_id, erased.status))
+            out.erasure_ids.append(_completed(erased.erasure_id, erased.status, _AGAIN))
         if own:
-            done = await _release_own(org, own, names, actor, out)
+            done = await _release_own(org, own, names, actor, out, _AGAIN)
         # A token the person got after the first cutoff (a sign-in before the release, or
         # one an upstream minter issued) may have registered a namespace, been given a
         # personal one or been granted one since the reads above: revoke and read again.
         # Once, without waiting: another replica applies the last revocation at its next
-        # refresh, so what such a token makes there after this read is left to a repeat
-        # of the removal (docs/architecture/security.md#removing-a-person).
-        out.grants_revoked += await _revoke_grants(org, names, actor)
-        found, out.shared_owned = await _owned(org, names)
-        new = [ns for ns in found if ns not in owned]
+        # successful refresh, so what such a token makes there after this read is left to a
+        # repeat of the removal (docs/architecture/security.md#removing-a-person). The
+        # account's release, when it ran, untied the person's email from them, so a refusal
+        # from here on asks for a removal of each spelling.
+        again = _resend(names)
+        try:
+            out.grants_revoked += await _revoke_grants(org, names, actor)
+            found, out.shared_owned = await _owned(org, names)
+        except Exception as e:  # re-raised as 503 naming the removals that finish it
+            log.exception("person.remove: the second read in org %s failed", log_value(org))
+            # The dashboard shows this message as it is, so it names no wire field.
+            raise BackendUnavailableError(
+                "the person's grants could not be revoked and their namespaces read again "
+                f"after the last revocation: {again}"
+            ) from e
+        new = [ns for ns in found if ns not in own]
         if new:
-            # The account's release, when it ran, untied the person's email from them: a
-            # resend finds these only under the spelling that owns them.
-            owners = sorted({found[ns] for ns in new})
-            again = "send the removal again for " + " and for ".join(map(quoted_name, owners))
             await _refuse_unread(org, new, again)
             out.erasure_ids.append(await _erase_own(org, new, actor, again))
             out.erased_namespaces = [*own, *new]
@@ -217,9 +225,14 @@ async def handle_remove(input: PersonRemoveInput) -> PersonRemoveOutput:
     return out
 
 
-async def _erase_own(
-    org: str, own: list[str], actor: str, again: str = "send the removal again"
-) -> str:
+def _resend(names: list[str]) -> str:
+    """A removal to send again for each of `names`: once the person's account is released,
+    a removal of one spelling no longer reaches what another holds."""
+    each = "each of " if len(names) > 1 else ""
+    return f"{_AGAIN} for {each}" + ", ".join(map(quoted_name, names))
+
+
+async def _erase_own(org: str, own: list[str], actor: str, again: str) -> str:
     """Erase the person's own namespaces `own` in one erasure: its id, once it completed
     (`_completed`, whose 503 ends with `again`)."""
     erased = await namespace_purge.erase_namespaces(
@@ -234,7 +247,7 @@ async def _release_own(
     names: list[str],
     actor: str,
     out: PersonRemoveOutput,
-    again: str = "send the removal again",
+    again: str,
 ) -> list[tuple[str, subject_revocation.Revoked]]:
     """Release each of the person's own namespaces `own`, adding each that had a row to
     `out.released`, then revoke `names` again: that revocation. A failed release's 503
@@ -277,9 +290,10 @@ async def _release(org: str, namespace: str, actor: str, again: str) -> bool:
         # The dashboard shows this message as it is, so it names no wire field.
         raise BackendUnavailableError(
             f"the release of {name} in org {quoted_name(org)} did not finish: {again}, and "
-            f"unless its answer names {name} among the namespaces it released, release "
-            f"{name} with /v1/admin/claim_release (the dashboard's Release a namespace "
-            "claim, on the Users page), or the tokens of its bots keep it until they expire"
+            f"unless a removal's answer names {name} among the namespaces it released, "
+            f"release {name} with /v1/admin/claim_release (the dashboard's Release a "
+            "namespace claim, on the Users page), or the tokens of its bots keep it until "
+            "they expire"
         ) from e
     return released is not None
 
@@ -308,13 +322,12 @@ async def _revoke_after_release(
             "person.remove: the revocation after the release in org %s failed", log_value(org)
         )
         where = quoted_name(org)
-        # One removal a spelling: a release of the person's account unties their email
-        # from them, so a removal of their handle that still finds them revokes it alone.
-        each = "each of " if len(names) > 1 else ""
-        resend = "send the removal again for " + each + ", ".join(map(quoted_name, names))
+        resend = _resend(names)
+        # Keyed to the answers, not to a 404: a removal of the handle that still finds the
+        # email revokes it too, and its release can leave the email's own removal a 404.
         by_platform_admin = (
-            "if a removal answers 404, a platform admin revokes the spelling it was sent for "
-            f"in org {where} with loom revoke-token --subject --org"
+            f"a platform admin revokes in org {where}, with loom revoke-token --subject "
+            "--org, each spelling that no removal's answer names among those it revoked"
         )
         # The dashboard shows these messages as they are, so they name no wire field.
         if unreleased is None:
@@ -337,54 +350,52 @@ async def _revoke_after_release(
         raise BackendUnavailableError(message) from e
 
 
-async def _owned(org: str, names: list[str]) -> tuple[dict[str, str], list[str]]:
-    """The namespaces of `org`, in any state, owned under one of `names`: the person's own
-    places, which the removal erases (the namespace Loom provisioned for them,
+async def _owned(org: str, names: list[str]) -> tuple[list[str], list[str]]:
+    """The namespaces of `org`, in any state, owned under one of `names`, in two lists: the
+    person's own places, which the removal erases (the namespace Loom provisioned for them,
     `personal-…`, the one single sign-on gave them, `u-…`, and the account namespace named
-    after them), each with the owner it stores, and the shared namespaces they own, which
-    stay the org's."""
-    own: dict[str, str] = {}
-    accounts: dict[str, str] = {}
+    after them), and the shared namespaces they own, which stay the org's."""
+    own: list[str] = []
+    accounts: list[str] = []
     shared: list[str] = []
     for ns, owner in await namespaces_repo.owned_by(org, names):
         if owner == ns:  # an account claimed at sign-up names itself as its owner
-            accounts[ns] = owner
+            accounts.append(ns)
         elif is_own_namespace(ns):
-            own[ns] = owner
+            own.append(ns)
         else:
             shared.append(ns)
     # Accounts are released last: the release clears the contact email that ties the
     # person's other spellings, which a retry reads to find their other namespaces.
-    return own | accounts, shared
+    return own + accounts, shared
 
 
-async def _refuse_unread(org: str, namespaces: list[str], again: str | None = None) -> None:
+async def _refuse_unread(org: str, namespaces: list[str], again: str) -> None:
     """Refuse a removal whose erasure would cover a namespace the caller's org-wide read
     does not show: a restricted namespace the org admin holds no grant on. Checked before
-    any step, and for an own namespace the second read finds, before its erasure, where
-    each refusal ends with `again`, the resend that finds it. The org admin opens one only
+    any step, and for an own namespace the second read finds, before its erasure; each
+    refusal ends with `again`, the resend that finds it. The org admin opens one only
     through a grant of its own, and an erasure it could not read the receipt of would
     answer no receipt. With auth off nothing is hidden."""
     auth = current_auth()
     if auth is None:
         return
     gate = authz.CachedGate(auth, org)
-    retry = again or "retry"
     for ns in namespaces:
         try:
             shown = await org_wide_read_shows(gate, ns)
         except ClassificationUnavailable as e:
             raise BackendUnavailableError(
-                f"the repository registry could not be read; {retry}", operation="code_repos"
+                f"the repository registry could not be read; {again}", operation="code_repos"
             ) from e
         if shown is None:
             raise BackendUnavailableError(
-                f"whether this caller reads {quoted_name(ns)} could not be read; {retry}"
+                f"whether this caller reads {quoted_name(ns)} could not be read; {again}"
             )
         if not shown:
             raise AuthInsufficientError(
                 f"the person's own namespace {quoted_name(ns)} is restricted: grant yourself "
-                f"access to it first, then {again or 'remove the person'}"
+                f"access to it first, then {again}"
             )
 
 
@@ -419,7 +430,7 @@ async def _revoke_org_admin(org: str, rows: list[str], actor: str) -> bool:
     return revoked
 
 
-def _completed(erasure_id: str, status: str, again: str = "send the removal again") -> str:
+def _completed(erasure_id: str, status: str, again: str) -> str:
     """`erasure_id`, once its saga completed. One that failed, handed what was left to
     recovery near its deadline, or could not write its row, answers 503, ending with
     `again`, before the release after it runs: the release blanks the owner and the

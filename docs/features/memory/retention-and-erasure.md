@@ -754,26 +754,28 @@ order:
    `/v1/admin/claim_release` does.
 6. Once the releases ran, or one of them failed, every spelling is revoked again up to the
    current time: until the release the person's password and single sign-on link still
-   signed them in, and this ends a token they got that way after step 2. If this
-   revocation fails, the call answers 503 naming the spellings: send the removal again for
-   each, since a release of the person's account unties their email from them, and for each
-   that answers 404 a platform admin revokes that spelling
-   (`loom revoke-token --subject --org`). When a release failed too, that 503 also names the
+   signed them in, and this ends a token they got that way after step 2. If this revocation
+   fails, the call answers 503 naming the spellings: send the removal again for each, since
+   a release of the person's account unties their email from them, and a platform admin
+   revokes each spelling that no removal's answer lists in `subjects`
+   (`loom revoke-token --subject --org`). While the email still ties the person, the
+   removal of their handle revokes the email too and can leave the email's own removal a
+   404, which needs no platform admin. When a release failed too, that 503 also names the
    namespace to release.
 7. The person's grants are revoked again and their namespaces read again: a token they got
    after step 2 may have registered a namespace, been given a `personal-…` one or been
    granted one while the call ran. An own namespace this read finds is erased under one more
    erasure id, released and followed by one more revocation, as in steps 4 to 6, and a
    shared one is listed in `shared_owned`. When step 5 released the person's account, that
-   release untied their email from them, so a 503 or a 403 (below) that leaves such a
-   namespace in place names the spelling that owns it: send the removal again for that
-   spelling. Other replicas apply step 6's revocation at their next refresh, within
-   `jwt_revocation_cache_ttl_seconds` (30 s by default), so until then a token from before
-   it can still make a namespace there after this read: a repeat of the removal sent once
-   that time has passed finds it, sent for each spelling the answer lists in `subjects` when
-   step 5 released the account. A sign-in after this step is a new arrival: a repeat of the
-   removal finds the person by what that token made, and deprovisioning them at the identity
-   provider stops it.
+   release untied their email from them, so a 503 or a 403 (below) from this step on names a
+   removal to send again for each spelling. Other replicas apply step 6's revocation at
+   their next successful refresh, normally within `jwt_revocation_cache_ttl_seconds` (30 s
+   by default) and at most `jwt_revocation_max_stale_seconds` (600 s by default) while their
+   refreshes fail, so until then a token from before it can still make a namespace there
+   after this read: a repeat of the removal sent after that refresh finds it, sent for each
+   spelling the answer lists in `subjects` when step 5 released the account. A sign-in after
+   this step is a new arrival: a repeat of the removal finds the person by what that token
+   made, and deprovisioning them at the identity provider stops it.
 
 The erasures run before the release: the release clears the owner that finds the person's
 own namespaces and the address that ties their spellings, which a retry and a resumed
@@ -787,7 +789,7 @@ release it with `/v1/admin/claim_release` (the dashboard's **Release a namespace
 the Users page). A person's own namespace that is restricted and holds no grant of the
 caller's is refused with 403 before any step: the org admin grants itself access to it, then
 removes the person. One that step 7 finds is refused before its erasure, and the 403 names
-the spelling to send the removal again for.
+a removal to send again for each spelling.
 `dry_run: true` answers what the call would revoke and erase, with every count 0, and
 changes nothing; the dashboard lists those namespaces before it asks to confirm.
 

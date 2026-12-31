@@ -1185,10 +1185,13 @@ so its 503 names the namespace: unless the retry's answer lists it in `released`
 admin releases it with `/v1/admin/claim_release`. The 503 of the second revocation, when it
 fails as well, names the namespace too, and the op is not idempotent, so no SDK resends a
 503 and hides it behind the retry's answer. The second revocation's 503 names a removal to
-send again for each spelling, and a platform admin's revocation of each spelling whose
-removal answers 404: a release of the person's account unties their email from them, so a
-removal of their handle that still finds them, by a shared namespace they own, revokes the
-handle alone.
+send again for each spelling, and a platform admin's revocation of each spelling that no
+removal's answer lists in `subjects`: a release of the person's account unties their email
+from them, so a removal of their handle that still finds them, by a shared namespace they
+own, revokes the handle alone, and one of the email answers 404. A 404 alone does not call
+for the platform admin, whose revocation is outright: while the email still ties the person,
+the removal of their handle revokes the email too, and its release of their account can
+leave the email's own removal a 404.
 
 After the second revocation the person's grants are revoked again and their namespaces read
 again: a token they got after the first cutoff, by signing in before the release or from an
@@ -1197,9 +1200,9 @@ granted one while the call ran. An own namespace this read finds is refused with
 org-wide read hides it from the caller, as before the first step, and otherwise erased under
 one more erasure id, released and followed by one more revocation; a shared one is listed in
 `shared_owned`. When the removal released the person's account, that release untied their
-email from them, so a retry no longer finds a namespace owned under it: a refusal of this
-round that leaves such a namespace in place, a 403, a 503 for a read check, an erasure or a
-release, names the spellings that own them, which the org admin sends the removal again for.
+email from them, so a retry of their handle no longer finds a namespace or a grant held
+under the email: every refusal of this round, from its grant pass and read on, names a
+removal to send again for each spelling.
 
 The spellings are those a verified email or a verified alias ties to the person
 (`aliases.verified_tie`), never one only an unverified email ties. A revocation by an
@@ -1225,20 +1228,22 @@ its sign-in settings, which the removal leaves unchanged. The erasures run befor
 release because the release clears the owner that finds the person's own namespaces and the
 address that ties their spellings: a retry after a failure in between finds both. The second
 read comes after the last revocation, which ends the tokens the person got before it at once
-only in the process that wrote it. Another replica applies it at its next refresh of the
-revocation list, within `jwt_revocation_cache_ttl_seconds` (30 s by default), and until then
-such a token can still make a namespace there that lands after the read. The call does not
-wait that out, which would hold every removal for the refresh: a repeat of the removal sent
-once that time has passed finds what such a token made, and a token issued after the last
-revocation belongs to a new arrival, whom a repeat finds the same way and deprovisioning at
-the identity provider stops. So one more round, with no loop. When the account's release
-ran, a repeat no longer ties the person's email to them, so it is sent for each spelling the
-answer lists in `subjects`, and the second round's refusals name the owner to send it for.
-The `user_id` erasure of `erase_rows` is `erasure.request`'s, whose steps read the spellings
-again at each step and on resume. What the person wrote into shared namespaces stays, as the
-namespace's content, and so does a shared namespace they own, with their name as its owner
-until an org admin gives it another; the answer names both (`memories_written_left`,
-`shared_owned`). A SCIM `DELETE` ends the person's access the same way, grants included
+only in the process that wrote it. Another replica applies it at its next successful refresh
+of the revocation list: normally within `jwt_revocation_cache_ttl_seconds` (30 s by
+default), and while its refreshes fail at most `jwt_revocation_max_stale_seconds` (600 s by
+default), past which it refuses every token. Until then such a token can still make a
+namespace there that lands after the read. The call does not wait that out, which would hold
+every removal for the refresh: a repeat of the removal sent after that refresh finds what
+such a token made, and a token issued after the last revocation belongs to a new arrival,
+whom a repeat finds the same way and deprovisioning at the identity provider stops. So one
+more round, with no loop. When the account's release ran, a repeat no longer ties the
+person's email to them, so it is sent for each spelling the answer lists in `subjects`, and
+the second round's refusals name a removal for each spelling. The `user_id` erasure of
+`erase_rows` is `erasure.request`'s, whose steps read the spellings again at each step and
+on resume. What the person wrote into shared namespaces stays, as the namespace's content,
+and so does a shared namespace they own, with their name as its owner until an org admin
+gives it another; the answer names both (`memories_written_left`, `shared_owned`). A SCIM
+`DELETE` ends the person's access the same way, grants included
 (`account_lifecycle.revoke_grants`, bound to `person_remove.revoke_grants`), but erases and
 releases nothing and leaves the org admin row: the provider re-creating the user brings the
 account back, which an erasure would not.
