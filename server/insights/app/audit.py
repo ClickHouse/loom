@@ -31,8 +31,7 @@ from server.knowledge.app import mirrors, sources
 from server.knowledge.app.removal_audit import (
     PURGED,
     address_sha256,
-    listed_delete,
-    listed_delete_withheld,
+    counts_served,
     sha256_hmac,
 )
 from server.knowledge.domain.source_links import (
@@ -296,35 +295,15 @@ async def _listed_deletes_matched(org: str, checked: str | None) -> bool:
     """Whether a document check of namespace `checked` matches the `knowledge.delete` rows
     that name their addresses in a list (`audit_repo.list_page`'s `listed_deletes`): only
     for a caller whose label scope of the namespace leaves none of its rows out
-    (`LabelScope.leaves_out`), as `_deletes_withheld` answers such a row whole. The row of
-    a retirement page or of a released hold's delete may count and name an assigned
-    source's copy the caller is not served: one an earlier build wrote, before the upgrade
-    or beside it, and one this build wrote where the org held no labelled row then.
-    Decided from the scope before any row is read; True, reading none, without a document
-    check."""
+    (`LabelScope.leaves_out`), as `removal_audit.counts_served` answers such a row whole.
+    The row of a retirement page or of a released hold's delete may count and name a
+    document the caller is not served: one an earlier build wrote, before the upgrade or
+    beside it, one this build wrote where the org held no labelled row then, and a native
+    source's release delete. Decided from the scope before any row is read; True, reading
+    none, without a document check."""
     if checked is None:
         return True
     return not (await label_scope.scope(org, [checked])).leaves_out(checked)
-
-
-async def _deletes_withheld(org: str, page: Sequence[audit_repo.AuditRow]) -> dict[int, str]:
-    """By `id`, the subject each `knowledge.delete` row of `page` that names its addresses
-    in a list (`removal_audit.listed_delete`) is answered with where the caller's label
-    scope of the row's namespace leaves a row out: no count and no hash
-    (`listed_delete_withheld`), as this build writes it wherever the org may hold a
-    labelled row, since one an earlier build or an unlabelled org wrote may count and name
-    a copy the caller is not served. One scope of the rows' namespaces, none without such
-    a row; the rows it is asked about are those the caller is served."""
-    parsed = {id(r): json_object(r.subject) for r in page}
-    found = [r for r in page if listed_delete(r.event_type, parsed[id(r)])]
-    if not found:
-        return {}
-    held = await label_scope.scope(org, sorted({r.namespace for r in found}))
-    return {
-        id(r): listed_delete_withheld(json_object(audit_label.without_labels(r.subject)))
-        for r in found
-        if held.leaves_out(r.namespace)
-    }
 
 
 def _matched(document: audit_repo.DocumentMatch) -> dict[str, Any]:
@@ -388,9 +367,10 @@ async def _caller_rows(org: str, page: list[audit_repo.AuditRow]) -> list[AuditL
     reads them, the namespaces an account's, a token's or a consent's row lists as held
     only as the caller's read of the whole org shows them, beside the namespace the row
     is filed under, a repository group edit's members, or a trunk access change's
-    branches, only to one `code.repos` lists them to, and the count and address hashes of
-    a retirement page's or a released hold's `knowledge.delete` row only to one whose
-    label scope of its namespace leaves no row out (`_deletes_withheld`).
+    branches, only to one `code.repos` lists them to, and what a retirement page's or a
+    released hold's `knowledge.delete` row, or a removal's row, counts and names of its
+    namespace's documents only to one whose label scope of that namespace leaves no row
+    out (`removal_audit.counts_served`).
 
     A page of `org_wide_pages` holds the rows of `limit` rows read, so which served rows
     share one depends on the rows left out: the label filter runs as a page's does
@@ -432,14 +412,12 @@ async def _answered(
     admin_of = await administered_namespaces(
         org, (r.namespace for r in page if names_an_admin(r.event_type, r.subject))
     )
-    withheld = await _deletes_withheld(org, page)
+    served = await counts_served(org, [(r.event_type, r.namespace) for r in page])
     rows = [
         AuditListRow(
             **{
                 **r.model_dump(),
-                "subject": withheld[id(r)]
-                if id(r) in withheld
-                else caller_audit_subject(
+                "subject": caller_audit_subject(
                     r.event_type,
                     r.subject,
                     org=org,
@@ -447,10 +425,11 @@ async def _answered(
                     readable_names=readable | {r.namespace},
                     listed_namespaces=listed,
                     names_admins=r.namespace in admin_of,
+                    counts_served=counted,
                 ),
             }
         )
-        for r in page
+        for r, counted in zip(page, served, strict=True)
     ]
     # `row_hash` covers the stored subject, so a row whose subject leaves a name, a count
     # or an error's text out answers none. The labels alone (`audit_label.without_labels`)

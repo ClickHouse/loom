@@ -340,3 +340,38 @@ def receipt_subject(
     }
     subject.update((k, v) for k, v in optional.items() if v not in ("", None, []))
     return subject
+
+
+# The audit rows whose subject counts or names documents of a namespace, which may carry
+# a removal entry a reader of the namespace does not hold: a `knowledge.delete` row that
+# names its addresses in a list (a retirement page's and a released hold's delete,
+# `address_hmacs` and an earlier build's `address_sha256s`) and a removal's row, which
+# counts the documents left (`documents_pending`) and those a legal hold keeps
+# (`documents_on_hold`). A person's delete and a sync's retirement of one document name
+# one `source_uri` and count nothing.
+COUNTING_EVENTS: Final = frozenset({"knowledge.delete", "knowledge.source.remove"})
+LISTED_ADDRESSES: Final = ("address_hmacs", "address_sha256s")
+REMOVAL_COUNTS: Final = ("documents_pending", "documents_on_hold")
+
+
+def listed_delete(event_type: str, subject: object) -> bool:
+    """Whether the row of `event_type` with the parsed `subject` is a `knowledge.delete`
+    row that names its addresses in a list (`LISTED_ADDRESSES`)."""
+    return (
+        event_type == "knowledge.delete"
+        and isinstance(subject, dict)
+        and any(f in subject for f in LISTED_ADDRESSES)
+    )
+
+
+def uncounted(event_type: str, subject: Mapping[str, Any]) -> dict[str, Any]:
+    """`subject`, a parsed row of one of COUNTING_EVENTS, with nothing that counts or names
+    its documents: a `listed_delete` row's `documents` null and neither address list, as a
+    retirement writes one wherever the org may hold a labelled row; a removal's counts
+    null. Any other subject as given."""
+    if listed_delete(event_type, subject):
+        kept = {k: v for k, v in subject.items() if k not in LISTED_ADDRESSES}
+        return {**kept, "documents": None}
+    if event_type == "knowledge.source.remove":
+        return {**subject, **{k: None for k in REMOVAL_COUNTS if k in subject}}
+    return dict(subject)

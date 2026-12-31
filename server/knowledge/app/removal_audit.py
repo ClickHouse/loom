@@ -16,9 +16,10 @@ from datetime import datetime
 from typing import Any
 
 from server.auth import namespace_labels
+from server.core import label_scope
 from server.core.errors import BadConfigError
 from server.knowledge.domain.removal_request import names_an_address, requester_of
-from server.knowledge.domain.removals import Removal, decision_subject
+from server.knowledge.domain.removals import COUNTING_EVENTS, Removal, decision_subject
 from server.observability import audit
 
 PURGED = "knowledge.document.purged"
@@ -68,28 +69,20 @@ async def copies_audited(org: str, namespace: str, uris: Sequence[str]) -> dict[
     return documents_counted(org, namespace, uris)
 
 
-# The fields a `knowledge.delete` row of a retirement page or of a released hold's delete
-# names its addresses in, this build's and an earlier build's: a person's delete and a
-# sync's retirement of one document name one `source_uri` instead.
-LISTED_ADDRESSES = ("address_hmacs", "address_sha256s")
-
-
-def listed_delete(event_type: str, subject: Any) -> bool:
-    """Whether the stored row of `event_type` with the parsed `subject` is a
-    `knowledge.delete` row that names its addresses in a list (`LISTED_ADDRESSES`), one
-    `audit.list` reads as `audit_repo.list_page`'s `listed_deletes` term does."""
-    return (
-        event_type == "knowledge.delete"
-        and isinstance(subject, dict)
-        and any(f in subject for f in LISTED_ADDRESSES)
-    )
-
-
-def listed_delete_withheld(subject: dict[str, Any]) -> str:
-    """A `listed_delete` row's subject with no count and no address hash, as
-    `copies_audited` writes one wherever the org may hold a labelled row."""
-    kept = {k: v for k, v in subject.items() if k not in LISTED_ADDRESSES}
-    return json.dumps({**kept, "documents": None}, sort_keys=True)
+async def counts_served(org: str, rows: Sequence[tuple[str, str]]) -> list[bool]:
+    """For each (event type, namespace) of `rows`, whether its audit row is answered with
+    what it counts and names of the namespace's documents (`removals.COUNTING_EVENTS`):
+    only where the caller's label scope of that namespace leaves none of its rows out, so
+    it holds every removal entry a document there can carry. A row an earlier build wrote,
+    or one written where the org held no labelled row, may count or name a document the
+    caller is not served. Decided by the scope of the row's namespace alone, one scope of
+    the namespaces of such rows; True for a row of any other event, and no scope read
+    without one."""
+    counting = sorted({ns for event, ns in rows if event in COUNTING_EVENTS})
+    if not counting:
+        return [True] * len(rows)
+    held = await label_scope.scope(org, counting)
+    return [event not in COUNTING_EVENTS or not held.leaves_out(ns) for event, ns in rows]
 
 
 def documents_counted(org: str, namespace: str, uris: Sequence[str]) -> dict[str, Any]:

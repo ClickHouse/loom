@@ -2361,7 +2361,8 @@ describe("RetireSourceDialog and legal holds", () => {
   });
 
   // Fails when a removal for good that withholds its counts, held ones included, is said to
-  // remove every copy: its answer counts 0 on hold whatever a hold keeps.
+  // remove every copy, or names the hold because the list showed a held count: its answer
+  // counts 0 on hold whatever a hold keeps, and its words are the same for every caller.
   it("says held documents stay uncounted when the answer withholds its counts", async () => {
     vi.mocked(removeKnowledgeSource).mockResolvedValue({
       name: "design-docs",
@@ -2388,7 +2389,7 @@ describe("RetireSourceDialog and legal holds", () => {
     fireEvent.click(screen.getByRole("button", { name: "Retire source" }));
     await waitFor(() => expect(onRetired).toHaveBeenCalled());
     expect(vi.mocked(toast).mock.calls[0]?.[0]).toBe(
-      "Retired design-docs; its copies are being removed for good. Documents on legal hold stay; their count is not shown.",
+      "Retired design-docs; its copies are being removed for good. Documents a namespace admin preserves stay; their count is not shown.",
     );
   });
 

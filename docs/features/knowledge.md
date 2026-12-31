@@ -1220,15 +1220,15 @@ the copies it found. It removes copies for up to 20 seconds, then answers
 `documents_pending`, the copies left, `documents_on_hold` and `change_id`. A mirrored
 source's copies are removed from the namespace's mirror, and its counts are withheld,
 those a legal hold keeps among them (`documents_withheld`), as are an assigned source's
-from a caller whose labels may hide one of its copies. The namespace's admins are emailed which source lost how many documents and
-why, never a title, an address or who asked; a mirrored source's mail, and in an org that
-may hold a labelled row an assigned source's and the call's audit row, names no count. The
-row also carries the request for the sync worker, even when no document is counted yet (a
-sync turn running at that moment may still write one); the worker removes what is left the
-same way and clears the request once none is left. A request whose change cannot be read
-waits: the worker never retires those documents restorably instead. The call waits for
-every live server to run the release that records the removal (`OVERLOADED`, reason
-`rollout_incomplete`), and
+from a caller whose labels may hide one of its copies. The namespace's admins are
+emailed which source lost how many documents and why, never a title, an address or who
+asked; a mirrored source's mail, and in an org that may hold a labelled row an assigned
+source's and the call's audit row, names no count. The row also carries the request for
+the sync worker, even when no document is counted yet (a sync turn running at that
+moment may still write one); the worker removes what is left the same way and clears the
+request once none is left. A request whose change cannot be read waits: the worker never
+retires those documents restorably instead. The call waits for every live server to run
+the release that records the removal (`OVERLOADED`, reason `rollout_incomplete`), and
 MCP refuses `delete_documents`. A worker source's owner, with the writer role, or the
 namespace's administrator removes it the same way; it keeps its stored registration, and
 its copies are queued for retirement either way, uncounted, as for any mirrored source,

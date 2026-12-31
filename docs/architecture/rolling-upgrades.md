@@ -29610,37 +29610,41 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       no step. `tests/unit/test_source_turn_counts_labels.py` checks N's side; the
       mixed-version gate does not check this rule.
 
-1139. **A namespace assignment's retirement rows, retirement records, decision counts,
-      held counts and narrowing decisions name nothing a reader's labels may hide** (no
+1139. **A namespace assignment's retirement rows, retirement records, decision counts, held
+      counts and narrowing decisions name nothing a reader's labels may hide** (no
       migration, no setting, no wire field; `removal_audit.copies_audited`,
-      `audit._deletes_withheld`, `decision_narrowing.preview`). Wherever the org may hold
-      a labelled row, N writes the `knowledge.delete` row of a retirement page of an
+      `removal_audit.counts_served`, `decision_narrowing.preview`). Wherever the org may
+      hold a labelled row, N writes the `knowledge.delete` row of a retirement page of an
       assigned source's copies, and the one a released legal hold files for such copies,
       with `documents` null and no `address_hmacs`, and a removal for good's row with
-      `documents_on_hold` null. To a reader whose scope of the namespace leaves a row out,
-      N's `audit.list` answers every `knowledge.delete` row that lists its addresses
-      (`address_hmacs`, `address_sha256s`) with `documents` null, neither list and no
-      `row_hash`, and its document check matches none of them, whichever build wrote the
-      row. To a caller whose scope of the namespace may leave a copy out, a namespace admin
-      included, N answers no `retirements` and zero `cascade` and `decisions` in
+      `documents_on_hold` null. To a reader whose scope of the row's namespace leaves a row
+      out, N's `audit.list` and erasure export answer every `knowledge.delete` row that
+      lists its addresses (`address_hmacs`, `address_sha256s`) with `documents` null and
+      neither list, and every `knowledge.source.remove` row with `documents_pending` and
+      `documents_on_hold` null, each with no `row_hash`, and the document check matches none
+      of the listed rows, whichever build wrote the row and whatever source it names, a
+      native one's included. A snapshot's audit tail from N answers every caller so. To a
+      caller whose scope of the namespace may leave a copy out, a namespace admin included,
+      N answers no `retirements` and zero `cascade` and `decisions` in
       `knowledge.source.inspect`, a null `cascade`, `documents_on_hold` and
       `deferred_deletions` in `knowledge.source.list`, a removal's `documents_on_hold` 0
       with `documents_withheld`, and a narrowing preview's `decisions` null. A mirrored
-      source's removal for good answers `documents_on_hold` 0 to every caller and records
-      it null, as it answers and records `documents_pending`. N-1 writes both rows with the
-      count and the keyed hashes, records the held count in the removal's row, answers
-      every row as stored and matches it in a document check, and answers every one of
-      those counts and keys. While both builds serve, a page or a release N-1 retires
-      leaves a row that counts and names its copies: N-1's `audit.list` serves it and its
-      document check matches it, N's withholds and leaves it out for such a reader. The
-      same caller can be answered the counts, the rows and a preview's keys from N-1 and
-      none from N; the dashboard and the CLI show whichever build answered, and a null
-      `decisions` shows the narrowing with no decision line, as a server that sends none.
-      Both builds retire, hold and record the same copies. A rollback needs no step; the
-      rows N wrote stay without counts. `tests/unit/test_source_retirement_labels.py`,
-      `tests/unit/test_source_remove_privacy.py` and
-      `tests/unit/test_decision_narrowing.py` check N's side; the mixed-version gate does
-      not check this rule.
+      source's removal for good answers `documents_on_hold` 0 to every caller and records it
+      null, as it answers and records `documents_pending`. N-1 writes both rows with the
+      count and the keyed hashes, records the held count in the removal's row, answers every
+      row as stored in `audit.list`, an erasure export and a snapshot's tail, matches it in
+      a document check, and answers every one of those counts and keys. While both builds
+      serve, a page or a release N-1 retires leaves a row that counts and names its copies:
+      N-1's `audit.list`, export and snapshot tail serve it and its document check matches
+      it, N's withhold it and leave it out for such a reader. The same caller can be
+      answered the counts, the rows and a preview's keys from N-1 and none from N, and two
+      snapshots or exports of one namespace, one from each build, can differ in those rows;
+      the dashboard and the CLI show whichever build answered, and a null `decisions` shows
+      the narrowing with no decision line, as a server that sends none. Both builds retire,
+      hold and record the same copies. A rollback needs no step; the rows N wrote stay
+      without counts. `tests/unit/test_source_retirement_labels.py`,
+      `tests/unit/test_source_remove_privacy.py` and `tests/unit/test_decision_narrowing.py`
+      check N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 

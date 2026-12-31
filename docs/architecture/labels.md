@@ -1241,11 +1241,11 @@ figure, no `retirements`, zero `cascade` and `decisions` in inspect, a null `cas
 `documents_on_hold` and `deferred_deletions` in the list, which still names the holds on
 the source, and a removal's `documents_pending` and `documents_on_hold` 0 with
 `documents_withheld`, restorable or for good; every caller is answered so while the
-removals cannot be read. A namespace admin's
-role holds no removal entry, so it is no exception. The scope decides before any read,
-from the removal summary, and reads no copy, record or decision; the request loads it
-once, and only where the namespace holds such a source. The catalogue's card counts every
-copy, so its progress passes no admitted figure for such a source to such a caller.
+removals cannot be read. A namespace admin's role holds no removal entry, so it is no
+exception. The scope decides before any read, from the removal summary, and reads no copy,
+record or decision; the request loads it once, and only where the namespace holds such a
+source. The catalogue's card counts every copy, so its progress passes no admitted figure
+for such a source to such a caller.
 
 A switch preview's narrowing (`decision_narrowing.preview`) answers `decisions` null, its
 counts and its list of affected keys withheld, to a caller whose scope leaves a row of the
@@ -1272,25 +1272,32 @@ org's, so one labelled row anywhere in the org leaves these rows uncounted in ev
 namespace, for an admin served every copy too, who reads the copies' removals in
 `retirements`.
 
-Such a row written before this rule, by a build without it beside this one, or while the
-org held no labelled row, still counts and names its copies, and `audit.list` serves it.
-So it is cut on reading too, by the reader's scope of the row's namespace: to a reader whose
-scope leaves a row out, `audit.list` answers each `knowledge.delete` row that names its
-addresses in a list (`address_hmacs`, or an earlier build's `address_sha256s`) with a null
-`documents`, neither list and no `row_hash` (`audit._deletes_withheld`), and its document
-check leaves such rows out in the same statement (`audit_repo.list_page`'s
-`listed_deletes`), decided from the scope before any row is read. A person's delete and a
-sync's retirement of one document name one `source_uri` and are matched as before. A new
-row is null at write as well: an erasure export and a snapshot's audit tail serve the
-stored subject, and those serve an older row as stored.
+Such a row written before this rule, by a build without it beside this one, or while the org
+held no labelled row, still counts and names its documents, and so does a removal's row
+written so. So each reader cuts it too, by the reader's scope of the row's namespace alone
+(`removal_audit.counts_served`, `caller_audit_subject`'s `counts_served`): to a reader whose
+scope of that namespace leaves a row out, `audit.list` and an erasure export answer each
+`knowledge.delete` row that names its addresses in a list (`address_hmacs`, or an earlier
+build's `address_sha256s`) with a null `documents` and neither list, and a removal's row
+(`knowledge.source.remove`) with a null `documents_pending` and `documents_on_hold`
+(`removals.uncounted`), each with no `row_hash`. A snapshot's audit tail answers every
+caller so, as it withholds a write's cited documents: it leaves the server in a file no
+scope check reads later. The document check of `audit.list` leaves the listed rows out in
+the same statement (`audit_repo.list_page`'s `listed_deletes`), decided from the scope
+before any row is read. The cut takes every listed row, so also a released hold's delete of
+a native source's documents, which this build writes with its count and hashes: to such a
+reader, a document check on a held document of a native source shows the hold's deferral and
+no longer the delete that ran at its release. A person's delete and a sync's retirement of
+one document name one `source_uri` and are matched as before.
 
 What these rows still tell such a reader: that a row exists. A retirement writes one row a
 page of up to 500 copies (`ASSIGNED_PAGE`) and a release one a page of up to 500, source
 and decision, so a source whose every copy is hidden from the reader still has rows, a
-source with none has none, and their number steps up every 500 copies. The mail does the same. The receipt a revocation purge
-files in the audit log (`knowledge.source.copies_purged`) still names its counts and
-holds, and so does each `knowledge.document.removed`, `.deferred` and `.purged` row a
-removal for good writes for a copy, one a copy; every reader of the namespace reads them.
+source with none has none, and their number steps up every 500 copies. The mail does the
+same. The receipt a revocation purge files in the audit log
+(`knowledge.source.copies_purged`) still names its counts and holds, and so does each
+`knowledge.document.removed`, `.deferred` and `.purged` row a removal for good writes for
+a copy, one a copy; every reader of the namespace reads them.
 
 The org-wide read of an id's holders takes every namespace's heads of the id, a kept
 version's and those of a namespace the caller cannot reach too: `reads.live_heads` with no

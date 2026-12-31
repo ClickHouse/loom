@@ -165,9 +165,10 @@ async def handle_namespace_snapshot(
             # An erasure failure an older build wrote with the driver's text is cut. A
             # repository group edit's member names, the branches a trunk access change
             # wrote, the admins a label settings change names (counted, as for any reader
-            # but an admin) and the documents a write cited are withheld for every
-            # caller: the tail leaves the server inside the snapshot, a file read later by
-            # people no scope check saw.
+            # but an admin), the documents a write cited, and the counts and address
+            # hashes of a retirement page's, a released hold's and a removal's row (no
+            # `counts_served`) are withheld for every caller: the tail leaves the server
+            # inside the snapshot, a file read later by people no scope check saw.
             subject_json=caller_audit_subject(
                 event, subject, org=input.org, readable_names=told, withhold_items=True
             ),

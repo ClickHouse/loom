@@ -152,6 +152,7 @@ from server.identity.app.restricted_access import administered_namespaces
 from server.identity.domain.label_settings_audit import names_an_admin
 from server.insights.app import audit_pages, export_receipts
 from server.knowledge.app import removal_requests
+from server.knowledge.app.removal_audit import counts_served
 from server.knowledge.app.sources_unread import sources_without_reader
 from server.memory.app.copy_rule_audit import readable_names, scoped_ledger_row
 from server.memory.app.provenance import session_owner, writer_actor
@@ -825,8 +826,11 @@ async def _as_answered(
     an account's, a token's or a consent's row lists as held only as the caller's read of
     the whole org shows them, beside the namespace the row is filed under, and a
     repository group edit's members, or a trunk access change's branches, only to one
-    `code.repos` lists them to. With `notes` false, for rows the call only decides about,
-    a restricted namespace a check passes leaves no access row (`readable_names`)."""
+    `code.repos` lists them to, and what a retirement page's or a released hold's
+    `knowledge.delete` row, or a removal's row, counts and names of its namespace's
+    documents only to one whose label scope of that namespace leaves no row out
+    (`removal_audit.counts_served`). With `notes` false, for rows the call only decides
+    about, a restricted namespace a check passes leaves no access row (`readable_names`)."""
     events = [(str(r.get("event_type")), str(r.get("subject"))) for r in aud_rows]
     readable = await readable_names(
         org,
@@ -846,6 +850,9 @@ async def _as_answered(
             if names_an_admin(event, subject)
         ),
     )
+    served = await counts_served(
+        org, [(str(r.get("event_type")), str(r.get("namespace"))) for r in aud_rows]
+    )
     ledger = [scoped_ledger_row(r, readable, org) for r in evt_rows]
     audited = [
         {
@@ -858,9 +865,10 @@ async def _as_answered(
                 readable_names=readable | {str(r.get("namespace"))},
                 listed_namespaces=listed,
                 names_admins=str(r.get("namespace")) in admin_of,
+                counts_served=counted,
             ),
         }
-        for r, (event, subject) in zip(aud_rows, events, strict=True)
+        for r, (event, subject), counted in zip(aud_rows, events, served, strict=True)
     ]
     return ledger, audited
 

@@ -1833,7 +1833,7 @@ def _withhold_unserved(
 
 
 def _withhold_held(
-    found: Sequence[KnowledgeSource], entries: Sequence[Any], every_copy: bool
+    found: Sequence[KnowledgeSource], entries: Sequence[KnowledgeSourceEntry], every_copy: bool
 ) -> None:
     """Withhold, as `_withhold_unserved` the turn counts, the documents a legal hold
     preserves and the deletions waiting on one of each source of `found` whose copies carry

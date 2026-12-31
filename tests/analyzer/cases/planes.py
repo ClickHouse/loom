@@ -1950,10 +1950,10 @@ async def _insights_reports(ch: RecordingCH, c: dict[str, Any]) -> None:
 async def _document_check(ch: RecordingCH, c: dict[str, Any]) -> None:
     """A document check's reads: the address hashes of a source's documents one day's
     `.removed` and `.deferred` rows name, the page of rows about one document, with and
-    without the rows that list their addresses, the page of one document's purges in a namespace's mirrors, the ids of the sources whose copies
-    live in a mirror, and the team ids its Slack links resolve through (in Postgres mode
-    the source rows and the sync states' copies are read from Postgres, which this drive
-    answers with none)."""
+    without the rows that list their addresses, the page of one document's purges in a
+    namespace's mirrors, the ids of the sources whose copies live in a mirror, and the
+    team ids its Slack links resolve through (in Postgres mode the source rows and the
+    sync states' copies are read from Postgres, which this drive answers with none)."""
     from server.core import pg_cursors
     from server.insights.store import audit as A
     from server.knowledge.store import pg_sources

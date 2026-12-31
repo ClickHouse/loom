@@ -23,6 +23,7 @@ from server.core.audit_label import without_items, without_labels
 from server.core.errors import stored_caller_text
 from server.identity.domain.label_settings_audit import CHANGED_EVENT as LABEL_SETTINGS_EVENT
 from server.identity.domain.label_settings_audit import scoped_label_subject
+from server.knowledge.domain.removals import COUNTING_EVENTS, uncounted
 from server.memory.domain.audit_naming import NAMING_EVENTS, scoped_naming_subject
 from server.memory.domain.copy_rules import (
     RUN_EVENT,
@@ -100,6 +101,7 @@ def caller_audit_subject(
     listed_namespaces: frozenset[str] = frozenset(),
     names_admins: bool = False,
     withhold_items: bool = False,
+    counts_served: bool = False,
 ) -> str:
     """An audit row's subject as `audit.list`, `erasure.export` and a snapshot's audit
     tail return it: without the labels of the rows it names (`audit_label.without_labels`;
@@ -117,6 +119,13 @@ def caller_audit_subject(
     (`restricted_access.administered_namespaces`): a label settings change's subject
     names the admins who lose the namespace only then, and counts them for any other
     caller (`scoped_label_subject`).
+
+    `counts_served` says the caller's label scope of the row's namespace leaves none of its
+    rows out (`removal_audit.counts_served`): only then is a row that counts or names the
+    namespace's documents answered with them, a retirement page's or a released hold's
+    `knowledge.delete` row and a removal's row (`removals.COUNTING_EVENTS`). Otherwise it
+    is answered `removals.uncounted`, as this build writes such a row wherever the org may
+    hold a labelled row; a subject that is no JSON object is answered as stored.
 
     A copy rule run's subject counts the memories of the rule's source namespace, and
     it, a rule save's and a copy's (`memory.copy_to`, `memory.cross_promote`) name that
@@ -146,6 +155,8 @@ def caller_audit_subject(
     subject = without_labels(subject)
     if withhold_items:
         subject = without_items(subject)
+    if event_type in COUNTING_EVENTS and not counts_served:
+        return _uncounted_subject(event_type, subject)
     if event_type in NAMING_OPS:
         return scoped_audit_subject(event_type, subject, listed_namespaces)
     if event_type in SOURCE_NAMING_EVENTS:
@@ -202,6 +213,19 @@ def _kept(was: Any, now: Any) -> Iterator[str]:
         yield from (json.dumps(item, sort_keys=True) for item in now if item in was)
     elif now == was:
         yield json.dumps(now, sort_keys=True)
+
+
+def _uncounted_subject(event_type: str, subject: str) -> str:
+    """`caller_audit_subject` of a row of `removals.COUNTING_EVENTS` to a caller not served
+    its counts: as stored when there is nothing to cut."""
+    try:
+        parsed = json.loads(subject)
+    except ValueError:
+        return subject
+    if not isinstance(parsed, dict):
+        return subject
+    cut = uncounted(event_type, parsed)
+    return subject if cut == parsed else json.dumps(cut, sort_keys=True)
 
 
 def _copy_subject(event_type: str, subject: str, readable_names: frozenset[str]) -> str:

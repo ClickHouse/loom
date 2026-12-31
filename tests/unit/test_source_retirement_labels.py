@@ -8,8 +8,9 @@ retires, go to every reader of the namespace, whose scopes the writer does not h
 neither counts the copies nor names their keyed hashes wherever the org may hold a labelled
 row; a removal for good's row records no copies a legal hold keeps either. Such a row an
 earlier build wrote, or one written while the org held no labelled row, still counts and
-names them, so `audit.list` answers it with neither, and its document check matches none
-of them, to a reader whose scope of the namespace leaves a row out. The source's
+names them, so `audit.list` and an erasure export answer it with neither, and the document
+check matches none of them, to a reader whose scope of the namespace leaves a row out, and
+a snapshot's audit tail answers every caller so. The source's
 retirements, the decisions mined from its copies, the documents a legal hold keeps, and a
 switch preview's decisions go only to a caller whose scope of the namespace leaves no row
 out, decided before any read.
@@ -360,10 +361,12 @@ def _page_subjects(copy: str) -> list[dict[str, Any]]:
     ]
 
 
-def _stored(subjects: list[dict[str, Any]]) -> list[audit_store.AuditRow]:
-    """`subjects` as the writer stores their `knowledge.delete` rows, each with its hash."""
+def _stored(
+    subjects: list[dict[str, Any]], event_type: str = "knowledge.delete"
+) -> list[audit_store.AuditRow]:
+    """`subjects` as the writer stores their `event_type` rows, each with its hash."""
     rows = [
-        audit.audit_row("knowledge.delete", ORG, HOME, "sync", s, request_id=f"r{i}", ts=AT)
+        audit.audit_row(event_type, ORG, HOME, "sync", s, request_id=f"r{i}", ts=AT)
         for i, s in enumerate(subjects)
     ]
     return [
@@ -477,3 +480,125 @@ async def test_a_page_row_is_answered_as_stored_to_a_reader_served_every_row(
     rows = _stored(_page_subjects("hidden"))
     served = await audit_list._caller_rows(ORG, rows)
     assert [(r.subject, r.row_hash) for r in served] == [(r.subject, r.row_hash) for r in rows]
+
+
+REMOVAL = {"org": ORG, "namespace": HOME, "name": "notes", "delete_documents": True}
+
+
+def _removal_subject(copy: str) -> dict[str, Any]:
+    """The row of a removal for good as an earlier build wrote it: it counts the copies left
+    and those a legal hold keeps, the hidden copy among them in its world."""
+    hidden = 1 if copy == "hidden" else 0
+    return {
+        **REMOVAL,
+        "reason": "privacy",
+        "requester": "user:root",
+        "documents_pending": 1 + hidden,
+        "documents_on_hold": hidden,
+        "change_id": "c1",
+    }
+
+
+def _older(copy: str) -> list[audit_store.AuditRow]:
+    """The rows of `_page_subjects` and a removal's row, as an earlier build stored them."""
+    removal = _stored([_removal_subject(copy)], "knowledge.source.remove")
+    return [*_stored(_page_subjects(copy)), *removal]
+
+
+# What a reader not served every row of the namespace reads of `_older`, in either world.
+WITHHELD = [
+    {"source_name": "notes", "reason": "removed", "documents": None},
+    {"source_name": "notes", "reason": "removed", "documents": None},
+    {"source_uri": DELETED},
+    {
+        **REMOVAL,
+        "reason": "privacy",
+        "requester": "user:root",
+        "documents_pending": None,
+        "documents_on_hold": None,
+        "change_id": "c1",
+    },
+]
+
+
+@pytest.mark.parametrize("copy", ["absent", "hidden"])
+async def test_an_older_removal_row_answers_no_count_to_a_reader_whose_scope_hides_a_row(
+    monkeypatch: pytest.MonkeyPatch, copy: str
+) -> None:
+    """Fails when `audit.list` answers a reader whose scope of the namespace leaves a row out
+    the copies an earlier build's removal row counts as left or held (2 and 1 in the world
+    with the hidden copy, 1 and 0 without), or the stored row's hash."""
+    _scoped(monkeypatch, hides=True)
+    [served] = await audit_list._caller_rows(ORG, _older(copy)[3:])
+    assert (json.loads(served.subject), served.row_hash) == (WITHHELD[3], "")
+
+
+@pytest.mark.parametrize("copy", ["absent", "hidden"])
+async def test_a_namespace_export_answers_no_count_or_hash_of_an_older_row_to_a_hidden_reader(
+    monkeypatch: pytest.MonkeyPatch, copy: str
+) -> None:
+    """Fails when an erasure export of the namespace answers a reader whose scope of it
+    leaves a row out a count or an address hash an earlier build's page or removal row
+    holds; a person's delete is answered as stored."""
+    from server.erasure.app import handlers
+
+    _scoped(monkeypatch, hides=True)
+    rows: list[dict[str, object]] = [
+        {"event_type": r.event_type, "namespace": r.namespace, "subject": r.subject}
+        for r in _older(copy)
+    ]
+    _, audited = await handlers._as_answered(ORG, [], rows)
+    assert [json.loads(str(r["subject"])) for r in audited] == WITHHELD
+
+
+async def test_a_namespace_export_answers_an_older_row_as_stored_to_a_reader_served_every_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.erasure.app import handlers
+
+    _scoped(monkeypatch, hides=False)
+    rows: list[dict[str, object]] = [
+        {"event_type": r.event_type, "namespace": r.namespace, "subject": r.subject}
+        for r in _older("hidden")
+    ]
+    _, audited = await handlers._as_answered(ORG, [], rows)
+    assert [r["subject"] for r in audited] == [r["subject"] for r in rows]
+
+
+@pytest.mark.parametrize("hides", [True, False], ids=["unheld", "every"])
+@pytest.mark.parametrize("copy", ["absent", "hidden"])
+async def test_a_snapshot_tail_answers_no_count_or_hash_of_an_older_row_to_any_caller(
+    monkeypatch: pytest.MonkeyPatch, copy: str, hides: bool
+) -> None:
+    """Fails when a snapshot's audit tail holds a count or an address hash an earlier
+    build's page or removal row holds, for any caller: the file leaves the server, and its
+    readers' scopes are checked by nobody."""
+    import server.identity.app.namespace as registry
+    import server.identity.app.namespace_snapshot as ns_handlers
+    import server.memory.app.namespace_types as types
+    from server.identity.api.models import NamespaceSnapshotInput
+
+    stored = [r.model_dump() for r in _older(copy)]
+
+    class _CH:
+        async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
+            return stored if "loom.audit_log" in sql else []
+
+        async def query_one(self, sql: str, params: Any = None, **_: Any) -> None:
+            return None
+
+        async def insert(self, *a: Any, **k: Any) -> None:
+            return None
+
+    async def _no_types(org: str, namespace: str) -> list[Any]:
+        return []
+
+    _scoped(monkeypatch, hides=hides)
+    monkeypatch.setattr(ns_handlers, "get_client", lambda: _CH())
+    monkeypatch.setattr(types, "list_type_configs", _no_types)
+    monkeypatch.setattr(registry, "resolve_subject", lambda *a: "alice")
+    out = await ns_handlers.handle_namespace_snapshot(
+        NamespaceSnapshotInput(org=ORG, namespace=HOME, include_audit_tail_n=10)
+    )
+    tail = sorted(json.dumps(json.loads(a.subject_json), sort_keys=True) for a in out.audit_tail)
+    assert tail == sorted(json.dumps(w, sort_keys=True) for w in WITHHELD)
