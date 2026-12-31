@@ -2210,7 +2210,11 @@ async def rows_at_keys(
         {_SEQUENTIAL if sequential else ""}
         """
     sql = label_scope.fill(sql, label, params, table="loom.memory")
-    rows = await (ch or _default_client()).query_all(sql, params=params)
+    # Parallel FINAL ranges reread their boundary granules. One key fits a single
+    # range on the common path. Keep the caller's parallelism for batches.
+    rows = await (ch or _default_client()).query_all(
+        sql, params=params, settings={"max_threads": 1} if len(keys) == 1 else None
+    )
     for r in rows:
         r["content_sha256"] = hash_text(r.get("content_sha256"))
         if served is not None:
