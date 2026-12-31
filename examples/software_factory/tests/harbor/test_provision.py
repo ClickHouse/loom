@@ -1,6 +1,7 @@
 """Provisioning owns exact resources and never substitutes fake native evidence."""
 
 import json
+import os
 import subprocess
 import tempfile
 import unittest
@@ -159,6 +160,36 @@ class ProvisioningContracts(unittest.TestCase):
         self.assertEqual(git(mirror, "show", commit + ":source.py"), "value = 1")
         self.assertTrue((mirror / "shallow").is_file())
         self.assertEqual(git(source, "for-each-ref"), "")
+
+    def test_start_reads_a_checkout_that_another_user_owns(self):
+        # Host git configuration stays out, so a trusted '*' there cannot hide a regression.
+        isolated = {**os.environ, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
+
+        def git(*args):
+            subprocess.run(["git", "-C", str(self.source), *args], check=True, env=isolated)
+
+        git("init", "-q")
+        identity = ["-c", "user.name=agent", "-c", "user.email=agent@example.com"]
+        git(*identity, "commit", "-q", "--allow-empty", "-m", "base")
+
+        commands = []
+
+        def foreign(command, **kwargs):
+            # Git's own test switch makes the checkout look owned by another user.
+            commands.append(command)
+            kwargs["env"] = {**isolated, "GIT_TEST_ASSUME_DIFFERENT_OWNER": "1"}
+            return subprocess.run(command, **kwargs)
+
+        self.provision.run = foreign
+        # The empty checkout has no Dockerfile, so start refuses after three source reads:
+        # the revision, the dirty check and the build context's file list.
+        with self.assertRaisesRegex(PermissionError, "Native build input is not a regular"):
+            self.provision.start()
+        self.assertEqual(len(commands), 3)
+        # Only this checkout is trusted, never a wildcard.
+        for command in commands:
+            safe = [arg for arg in command if arg.startswith("safe.directory=")]
+            self.assertEqual(safe, [f"safe.directory={self.source.resolve()}"])
 
     def test_runtime_build_uses_the_local_model_stage_in_the_same_recipe(self):
         owner = self.provision.owner
