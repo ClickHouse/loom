@@ -219,8 +219,8 @@ async def test_an_attributed_captures_durable_check_is_its_derived_shadows_text(
 async def test_a_routed_orgs_skill_description_check_goes_to_its_route(
     endpoint: _Endpoint, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when the check's embed names no namespace, or one other than the checked
-    namespace: the route holds it, and the check falls back to exact matching alone."""
+    """Fails when the check's embed names no namespace, or the built-in's empty one: the
+    route holds it, and the check falls back to exact matching alone."""
     store = skill_store.install(monkeypatch)
     for seq, act in enumerate(("save", "publish"), start=1):
         store.add("ship", seq, act, 1, "1" * 64, namespace="P", description="Ship a release.")
