@@ -48,9 +48,9 @@ caller may not be served, and for a blacklist sweep (`blacklist.sweep`, or `blac
 with `sweep`), which also removes matches its caller cannot read. They are omitted too for a
 read by key, id or working-memory block, at a past time too, under a label scope that can
 leave a version at the key out, and, in an org that may hold a labelled row, for every such
-read, a write's read of a key's head or versions included, or a knowledge write by address:
-a namespace's rows share storage granules with the rows of the names sorted beside it, a
-labelled shadow's among them
+read, a write's read of a key's head or versions and a change request's settling included,
+or a knowledge write by address: a namespace's rows share storage granules with the rows of
+the names sorted beside it, a labelled shadow's among them
 ([reading labelled rows](../architecture/labels.md#reading-labelled-rows)). A missing run in
 a named namespace can still show counts.
 

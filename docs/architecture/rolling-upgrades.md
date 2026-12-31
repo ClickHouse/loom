@@ -29754,12 +29754,11 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       verify marks no answer on N, whichever holder's scope it was, where N-1 marks the
       answer the server's, a hidden holder's scope included: on N a miss whose head such a
       check left out in a namespace the caller reaches answers as a plain miss, which N-1
-      marks. N reads no head of an id that is no UUID.
-      While both builds serve, what N-1 reports and records for such a request still
-      follows a version at the key or a holder of the id that the caller is not served. A
-      rollback needs no step.
-      `tests/unit/test_keyed_read_store_figures.py` checks N's side; the mixed-version
-      gate does not check this rule.
+      marks. N reads no head of an id that is no UUID. While both builds serve, what N-1
+      reports and records for such a request still follows a version at the key or a holder
+      of the id that the caller is not served. A rollback needs no step.
+      `tests/unit/test_keyed_read_store_figures.py` checks N's side; the mixed-version gate
+      does not check this rule.
 
 1141. **The other reads at keys, ids or a block's identity that can take a row their caller
       is not served hold the request's store figures back too** (no migration, no setting,

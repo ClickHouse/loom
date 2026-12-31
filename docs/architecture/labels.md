@@ -1214,18 +1214,19 @@ request's target notes a handler check and, under a platform grant, a
 
 A read of a key's or an id's heads whatever its caller reads holds the figures back in an
 org that may hold a labelled row (`request_work.withhold_store_parts_in`, which asks
-`namespace_labels.may_hold_labelled_rows`, a yes when the org's label state cannot be
-read): a write's head read (`get_by_key_for_write`, `heads_by_ids_for_write`,
+`namespace_labels.may_hold_labelled_rows`, a yes when the org's label state cannot be read):
+a write's head read (`get_by_key_for_write`, `heads_by_ids_for_write`,
 `kind_heads_for_write`), a write's read of its writer's own shadow rows of any set (the
-`own_actor` clause of `get_by_id` and the other reads above, which `memory.update_by_id`
-and a share read the row they revise by), the read of a key's versions under both names
-(`live_heads_of_key`, which `labels.key_pair` reads for `memory.set`,
-`memory.update_by_id`, `memory.unpin` and `memory.delete` alike;
-`label_heads_by_identity_keys`, which `labels.key_pairs` reads for `memory.bulk_set`;
-`records.active_records_of_key`; `settling_heads_by_ids`, the shared heads of ids a change
-request is filed and decided on) and a Postgres `memory.record.write` of a key, whose
-transaction reads the key's head. What the write does next follows a version its caller is
-not served too. So do the reads of a key's rows of one name under every identity
+`own_actor` clause of `get_by_id` and the other reads above, which `memory.update_by_id` and
+a share read the row they revise by), the read of a key's versions under both names
+(`live_heads_of_key`, which `labels.key_pair` reads for `memory.set`, `memory.update_by_id`,
+`memory.unpin` and `memory.delete` alike; `label_heads_by_identity_keys`, which
+`labels.key_pairs` reads for `memory.bulk_set`; `records.active_records_of_key`;
+`settling_heads_by_ids`, the shared heads of ids a change request is filed and decided on,
+which also settle the open requests `memory.change_requests` lists, its open total and the
+`change_request` kind of `namespace.worklist`) and a Postgres `memory.record.write` of a
+key, whose transaction reads the key's head. What the write does next follows a version its
+caller is not served too. So do the reads of a key's rows of one name under every identity
 (`reads.served_key_rows`, which `memory.delete` reads to put back the chunks a key's rows
 share, `pending_heads_by_keys`, `fact_ids_by_keys`, `key_heads_across_sessions`), the label
 judge of a link's ends under both names (`reads._judged`, for `memory.backlinks`,
@@ -1238,21 +1239,21 @@ carries a removal its caller does not hold, the shadow's runs uncounted, and a c
 evaluation (`copy_rules._evaluate`), which holds them itself: its read of the rule's copies
 under the destination and its shadow (`copy_rules.copies`) reads them whatever its caller
 reads, and runs for an empty list of keys, where `rows_at_keys` reads nothing. A user
-correction's team row (`user_corrections_ops._write_team`) and a move's read of the
-source's move markers (`move._keeps_chain`) pass the plain filter to `rows_at_keys` and to
-the rule's ladder (`upstream_reads._ladder`), which hold them back.
-Under ClickHouse a record read under a scope that leaves removed rows out
-judges each record by its writer's row through `label_heads_by_identity_keys`
-(`record_query.hidden_records`), so it holds them back as well; under Postgres
-`pg_records.hidden_heads` judges the records inside its one statement, which runs whether or
-not it hides one, and holds nothing back. In an org with no label set and no removal entry
-no row is hidden from any reader, and those requests keep their figures. Whether a write's
-answer carries them then tells one fact of the org, that it has held a labelled row, which
-does not clear, as a keyed call's ledger row arguments tell it (`gates.note_key_org`).
-Another replica learns of the org's first label set or removal entry when it sees the org's
-watermark move, up to `acl_watermark_poll_seconds` after the write that stored it
-(`grant_cache.org_value`); until then that replica's answers keep their figures, as for an
-org with no labelled row. Private work counts no statement and holds nothing back.
+correction's team row (`user_corrections_ops._write_team`) and a move's read of the source's
+move markers (`move._keeps_chain`) pass the plain filter to `rows_at_keys` and to the rule's
+ladder (`upstream_reads._ladder`), which hold them back. Under ClickHouse a record read
+under a scope that leaves removed rows out judges each record by its writer's row through
+`label_heads_by_identity_keys` (`record_query.hidden_records`), so it holds them back as
+well; under Postgres `pg_records.hidden_heads` judges the records inside its one statement,
+which runs whether or not it hides one, and holds nothing back. In an org with no label set
+and no removal entry no row is hidden from any reader, and those requests keep their
+figures. Whether a write's answer carries them then tells one fact of the org, that it has
+held a labelled row, which does not clear, as a keyed call's ledger row arguments tell it
+(`gates.note_key_org`). Another replica learns of the org's first label set or removal entry
+when it sees the org's watermark move, up to `acl_watermark_poll_seconds` after the write
+that stored it (`grant_cache.org_value`); until then that replica's answers keep their
+figures, as for an org with no labelled row. Private work counts no statement and holds
+nothing back.
 
 An evidence export (`memory.export_evidence`) reads the whole namespace, and refuses a
 request bound below it, as `memory.backlinks` does. It serves a typed link or a chunk only
