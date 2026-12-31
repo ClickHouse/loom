@@ -33485,7 +33485,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       rollback needs no step. `tests/unit/test_compliance_window.py` checks N's side; the
       mixed-version gate does not check this rule.
 
-1266. **`memory.record.conflicts` serves no conflict row that quotes a record of a user an
+1273. **`memory.record.conflicts` serves no conflict row that quotes a record of a user an
       unfinished erasure names** (no migration, setting, stored form or wire field;
       `records._unfenced_conflicts`). N reads the erasure ledger after the conflict
       statement, as `memory.record.query` at a past time does, and while it names a user
@@ -33509,7 +33509,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_memory_changes.py` check N's side; the mixed-version gate does not
       check this rule.
 
-1267. **The erasure fence leaves out the decision extractor's keys and typed records from
+1274. **The erasure fence leaves out the decision extractor's keys and typed records from
       every read of stored history, and `memory.record.history` applies it** (no
       migration, setting, stored form or wire field; `past_time.Fence.drops_writer`).
       While an erasure of a person's words whose decision reach covers the namespace is
