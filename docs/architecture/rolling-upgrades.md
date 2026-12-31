@@ -30515,6 +30515,24 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_blacklist_sweep.py` and `tests/unit/test_pg_authority.py` check N's
       side; the mixed-version gate does not check this rule.
 
+1164. **A links read reads no finding record or decision at the end of a row its owner
+      check drops** (no migration, no setting, no wire field; no stored row changes
+      shape). N resolves the records and decisions that own a page's rows, those at the
+      ends of rows an item the read may read asserts (the seed, or an owner an earlier
+      page admitted) and a version of the decision that owns its row, read in that
+      decision's own statements (`item_links_read._read_first`), before the owner check,
+      and those at the other ends once the check keeps a row toward them
+      (`item_links_read._held_ends`), in a second round of the same reads. N-1 resolves
+      every end before the check, so a failed records read, a failed decisions read or the
+      check of a per-item decision whose plan cannot read its access lists names
+      `knowledge: finding_records_unread`, `knowledge: decisions_unread` or
+      `knowledge: mirror_unread` in `degraded`, and logs the failure, for the end of a row
+      the reader may not read too. While both serve, a request whose read fails that way
+      where only such a row names a record or a decision lists the note on N-1 and not on
+      N, unless the read of that row's owner fails; the links and items an answer serves
+      are the same on both. A rollback needs no step. `tests/unit/test_item_links_read.py`
+      checks N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
