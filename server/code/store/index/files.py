@@ -1,17 +1,19 @@
 """Reads over loom.code_files and loom.code_chunks: live file and chunk rows
 for ingest diffs, path lookups, chunk spans and texts, and the chunk pages
-the read path assembles.
+the read path assembles. The paths whose facet, contract or registration rows
+outlived their file row, and the rows a file past the size cap kept, are read
+here too.
 """
 
 from __future__ import annotations
 
 from itertools import batched
-from typing import Any
+from typing import Any, Literal
 
 from server.code.domain.index.test_gate import TEST_PATH_PATTERN
 from server.code.store.index.base import CodeRepoBase
 from server.code.store.index.repair_evidence import RetiredRow
-from server.code.store.index.sql import SYMBOL_KEY, _batched, _gather_batched, _hex
+from server.code.store.index.sql import EXACT_OFF, SYMBOL_KEY, _batched, _gather_batched, _hex
 from server.core import ch_params
 from server.core.final_reads import keyed_by_index
 
@@ -28,6 +30,9 @@ REPAIR_DONE_COLUMNS: tuple[str, ...] = (
     "row_id",
     "version",
 )
+
+# The tables whose rows `orphan_paths` finds outliving their file row
+OrphanTable = Literal["code_test_facets", "code_contract_facets", "code_registrations"]
 
 # not a setting: the prefixes one glob_hits statement reads; its text grows with each
 GLOB_PREFIXES_MAX = 32
@@ -600,6 +605,81 @@ class FilesMixin(CodeRepoBase):
             ORDER BY path LIMIT {limit:UInt32}
             """,
             {"org": org, "ns": ns, "after": after, "limit": limit},
+        )
+        return [str(r["path"]) for r in rows]
+
+    async def orphan_paths(
+        self, org: str, ns: str, table: OrphanTable, grace_s: int, limit: int
+    ) -> list[str]:
+        """The first `limit` paths, in path order, with live rows in `table` and no live
+        `code_files` row, whose newest row is older than `grace_s` seconds: the rows of a file
+        deleted or renamed while a build that did not retire them served. One statement; the
+        live paths are one key range of `code_files`. Exact mode is off: `path` is a sort-key
+        column of each table."""
+        rows = await self._ch.query_all(
+            f"""
+            SELECT path
+            FROM loom.{table} FINAL
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+              AND tombstoned_at IS NULL
+              AND path NOT IN (
+                  SELECT path FROM loom.code_files FINAL
+                  WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                    AND tombstoned_at IS NULL
+              )
+            GROUP BY path
+            HAVING max(version) < toUnixTimestamp64Nano(now64(9)) - {{grace_s:UInt32}} * 1000000000
+            ORDER BY path
+            LIMIT {{limit:UInt32}}
+            {EXACT_OFF}
+            """,
+            {"org": org, "ns": ns, "grace_s": grace_s, "limit": limit},
+        )
+        return [str(r["path"]) for r in rows]
+
+    async def oversize_leftover_paths(
+        self, org: str, ns: str, model: str, prefix: str, grace_s: int, limit: int
+    ) -> list[str]:
+        """The first `limit` paths, in path order, whose live file row records no chunk and an
+        `index_error` that starts with `prefix` (the size cap's stage), and that still hold a
+        live chunk row of `model` or a live treesitter symbol row, the newest of those rows
+        older than `grace_s` seconds. One statement: the error rows are a key range of
+        `code_files` and the chunks are read by key. The symbols are read through their `path`
+        skip index, in exact mode, since `path` is not in their sort key and a key's newest
+        version can live at another path; past a few dozen error rows that index skips little,
+        so the statement reads the namespace's treesitter symbols."""
+        oversize = """
+            SELECT path FROM loom.code_files FINAL
+            WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL
+              AND chunk_count = 0 AND startsWith(index_error, {prefix:String})
+        """
+        rows = await self._ch.query_all(
+            f"""
+            SELECT path FROM (
+                SELECT path, max(version) AS newest FROM {_chunk_table(model)} FINAL
+                WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                  AND embedding_model = {{model:String}}
+                  AND path IN ({oversize}) AND tombstoned_at IS NULL
+                GROUP BY path
+                UNION ALL
+                SELECT path, max(version) AS newest FROM loom.code_symbols FINAL
+                WHERE org = {{org:String}} AND namespace = {{ns:String}} AND tier = 'treesitter'
+                  AND path IN ({oversize}) AND tombstoned_at IS NULL
+                GROUP BY path
+            )
+            GROUP BY path
+            HAVING max(newest) < toUnixTimestamp64Nano(now64(9)) - {{grace_s:UInt32}} * 1000000000
+            ORDER BY path
+            LIMIT {{limit:UInt32}}
+            """,
+            {
+                "org": org,
+                "ns": ns,
+                "model": model,
+                "prefix": prefix,
+                "grace_s": grace_s,
+                "limit": limit,
+            },
         )
         return [str(r["path"]) for r in rows]
 

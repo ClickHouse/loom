@@ -53,18 +53,20 @@ repository or a namespace with a default label only once the namespace's own adm
 in for the route's host ([opting in](#opting-in)). A namespace whose classification cannot
 be read counts as unclassified. Each process reads the repositories and opt-ins of every
 routed org it embedded for in one statement each every
-`LOOM_EMBEDDING_ROUTE_SCOPE_REFRESH_S`; the process that registers a repository or writes an
-opt-in drops its org's copy at once.
+`LOOM_EMBEDDING_ROUTE_SCOPE_REFRESH_S`; it reads an org new to its copy at that org's first
+call, and again at the next refresh when that read fails. The process that registers a
+repository or writes an opt-in drops its org's copy at once, and a read already running then
+keeps nothing it read.
 
 A call's own scope is the namespaces of the text it carries:
 
-| Call                                                                                                                                   | Its scope                                                                                                                                                                                                                                                                                                                                                                                            |
-| -------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A write's embedding (`memory.set`, `memory.bulk_set`, a copy, a knowledge write)                                                       | The namespace the row is stored in and the namespaces its label names (`embedding_route.storing`). A row stored in a derived shadow is the shadow's text.                                                                                                                                                                                                                                            |
-| A background job's call (`customer.for_org`)                                                                                           | The namespace of the row's attribution.                                                                                                                                                                                                                                                                                                                                                              |
-| A call that names carried text (`endpoint_posture.carrying`)                                                                           | Those namespaces.                                                                                                                                                                                                                                                                                                                                                                                    |
-| A read that embeds stored text (an instruction plan's close-match check, a capture's durable check, a skill check's description match) | The namespace the text is stored in (`embedding_route.storing`). A plan makes one call per namespace its rules are stored in, with their rows' label removals, and sends the client's startup lines in the call of the first rule's namespace, or of its target for a rule stored in a derived shadow. A skill check sends the checked description and the built-in skills' in its namespace's call. |
-| A search's query (`embedding_route.reading`)                                                                                           | The namespaces the search reads; unnamed when it fans out or reads a reach it does not list (a task's taken-up namespaces, a person's private notes, a marked audience).                                                                                                                                                                                                                             |
+| Call                                                                                                                                   | Its scope                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| -------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A write's embedding (`memory.set`, `memory.bulk_set`, a copy, a knowledge write)                                                       | The namespace the row is stored in and the namespaces its label names (`embedding_route.storing`). A row stored in a derived shadow is the shadow's text.                                                                                                                                                                                                                                                                                           |
+| A background job's call (`customer.for_org`)                                                                                           | The namespace of the row's attribution.                                                                                                                                                                                                                                                                                                                                                                                                             |
+| A call that names carried text (`endpoint_posture.carrying`)                                                                           | Those namespaces.                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| A read that embeds stored text (an instruction plan's close-match check, a capture's durable check, a skill check's description match) | The namespace the text is stored in (`embedding_route.storing`). A plan makes one call per namespace its rules are stored in, with their rows' label removals, and sends the client's startup lines in the call of the plan's first namespace, the first the request names, alone when none of its rules is stored there, whichever rule ranks first. A skill check sends the checked description and the built-in skills' in its namespace's call. |
+| A search's query (`embedding_route.reading`)                                                                                           | The namespaces the search reads; unnamed when it fans out or reads a reach it does not list (a task's taken-up namespaces, a person's private notes, a marked audience).                                                                                                                                                                                                                                                                            |
 
 A call is routed when every namespace of its scope is in the route's scope and the route
 serves the embedder's space. It goes to the deployment's embedder when none is. A call of
@@ -197,8 +199,8 @@ An org admin's URL is tenant input (`server/clients/embedding_route.py`):
   calls comes from the embedding worker and the drain, which run in one or a few processes,
   so a fleet-wide split would leave each of them a small share of the endpoint; an endpoint
   that takes fewer calls answers 429, or 503 with `Retry-After`, which Loom treats as
-  back-pressure. A verification's requests use a client of their own and wait for no route
-  call.
+  back-pressure. A verification's requests use a client of their own and take no place in
+  the route's concurrency, but wait behind route calls for a reply buffer, below.
 - A process holds at most `LOOM_EMBEDDING_ROUTE_REPLY_BUFFER_MB` of route replies at once,
   each up to about 3.2 MB. A call that finds no room within its timeout, or that spent most
   of its timeout waiting for it, is held as back-pressure, never counted against the route.
@@ -251,9 +253,15 @@ give routed calls a lane of their own beside the deployment's calls:
   buffers. Both lanes stop starting calls at half the pass's deadline and are cut at three
   quarters.
 - The content drain hands a routed group to the turn's lane as it picks it and keeps
-  picking; an org whose route has no call free is passed over until one frees, so a routed
-  org drains at its route's pace. A route call still running when the turn ends is cut, its
-  chunks left queued; what the part's calls brought back before it still lands.
+  picking; an org whose route for any role its next chunk's models need has no call free is
+  passed over until one frees, so a routed org drains at its route's pace. A model's role
+  follows from the model: the content endpoint's goes to the `content` route, a prefix of
+  the served model to the `served` one. A group is one namespace's chunks with their models
+  of one route role, each sized and bounded by its own route: a chunk whose two models of a
+  switch go through the org's two routes, or a route and the deployment's embedder, is sent
+  and lands once in each, so neither waits on the other. A route call still running when the
+  turn ends is cut, its chunks left queued; what the part's calls brought back before it
+  still lands.
 
 Inside a lane (`embedding_route.isolating`), a route that does not answer raises
 `ProviderUnavailableError` instead of a hold. The worker then probes the route with its own

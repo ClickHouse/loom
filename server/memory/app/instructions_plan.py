@@ -759,24 +759,17 @@ class _Planner:
         """Each memory's score as last folded, by the rule of `usage_score.helped_sql`: a
         row folded for another memory of the key, in another session, is not its own."""
         helped = {m.key: m.reinforcement for m in memories}
-        by_ns: dict[str, list[_Memory]] = defaultdict(list)
-        for m in memories:
-            if not m.pinned:
-                by_ns[m.namespace].append(m)
-        ch = get_client()
-        found = await asyncio.gather(
-            *(
-                fetch_reinforcement(
-                    ch, org=self.org, namespace=ns, memory_keys=[m.memory_key for m in of]
-                )
-                for ns, of in by_ns.items()
-            )
+        unpinned = [m for m in memories if not m.pinned]
+        folded = await fetch_reinforcement(
+            get_client(),
+            org=self.org,
+            namespaces=[m.namespace for m in unpinned],
+            memory_keys=[m.memory_key for m in unpinned],
         )
-        for folded, of in zip(found, by_ns.values(), strict=True):
-            for m in of:
-                hit = folded.get((m.agent, m.user_id, m.memory_key))
-                if hit is not None and hit.memory_id == m.memory_id:
-                    helped[m.key] = max(m.reinforcement, hit.score)
+        for m in unpinned:
+            hit = folded.get((m.namespace, m.agent, m.user_id, m.memory_key))
+            if hit is not None and hit.memory_id == m.memory_id:
+                helped[m.key] = max(m.reinforcement, hit.score)
         return helped
 
     # -- 3. the lines Loom wrote earlier
@@ -1282,10 +1275,11 @@ class _Planner:
         """The rules' vectors, then the startup lines': one call per namespace the rules are
         stored in, which an org's embedding route judges by that namespace and its rows'
         label removals, as it judged their writes (`document_vectors`). The startup lines,
-        the client's own text, are judged as text of the first rule's namespace (its target,
-        for a rule stored in a derived shadow) and go in that namespace's call, alone when
-        no rule is stored there. The calls run together, within one timeout."""
-        first = target_of(rules[0].memory.namespace)
+        the client's own text, are judged as text of the plan's first namespace, the first
+        the request names, and go in its call, alone when no rule is stored there: which
+        route carries them never turns on how the rules rank. The calls run together,
+        within one timeout."""
+        first = self.namespaces[0]
         stored: dict[str, list[int]] = {first: []}
         for i, rule in enumerate(rules):
             stored.setdefault(rule.memory.namespace, []).append(i)

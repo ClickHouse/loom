@@ -737,7 +737,7 @@ class PrecisionBucket(BaseModel):
 
     # channel (frontmatter, inline, automatic), state (changed, missing, unresolved, moved),
     # change_kind (signature, body), def_kind (leaf, container) or closer (mirror, person,
-    # agent, worker).
+    # agent, worker; a `replaced` close counts under no closer).
     dimension: Literal["channel", "state", "change_kind", "def_kind", "closer"]
     value: str
     # Parts closed by a text or anchor change (or by removing the section of code that is

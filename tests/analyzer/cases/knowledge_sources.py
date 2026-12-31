@@ -2,9 +2,10 @@
 link reads and a decision's lineage erase, a writer's read-back of its own rows at an end
 and a source's board state, the decisions holding a lineage link to a purged one, the
 reads of field-class masking, the one-column card reads, the decision mining worker's
-reads and budget, the candidate reads of a `not_linked` filter, and the reads of an
-upstream tenant's registrations: the org's sources of a kind that hold their own
-credential, and the count of the items two sources' copies share."""
+reads and budget, the candidate reads of a `not_linked` filter, a page of the samples an
+extractor audit's counts judge, and the reads of an upstream tenant's registrations: the
+org's sources of a kind that hold their own credential, and the count of the items two
+sources' copies share."""
 
 from __future__ import annotations
 
@@ -40,6 +41,7 @@ from server.knowledge.store import (
     field_classes,
     group_members,
     item_links,
+    link_audits,
     mining_spend,
     org_lists,
     presenters,
@@ -444,6 +446,13 @@ async def _acknowledged(ch: RecordingCH, _c: dict[str, Any]) -> None:
     await sources.acknowledged_in(ORG, [NS, "col-a/handbook"], ch=ch)
 
 
+async def _audit_counts(ch: RecordingCH, _c: dict[str, Any]) -> None:
+    """A page of the samples an extractor audit's counts judge, after the last id of the
+    page before."""
+    audit = (ORG, NS, "tickets", "ticket_refs", 2)
+    await link_audits.counted_samples(*audit, after="00000000000000a1", limit=2_000, ch=ch)
+
+
 async def _copy_titles(ch: RecordingCH, _c: dict[str, Any]) -> None:
     """The titles of a source's copies by item id, which a source's exposure reads."""
     await sources.copy_titles(ORG, NS, "src:wiki", ["p1", "p2"], ch=ch)
@@ -544,6 +553,7 @@ def cases() -> list[Case]:
         Case("org_list_leaves", org_lists.__name__, _leaves, {}),
         Case("item_link_owned_ends", item_links.__name__, _owned_ends, {}),
         Case("item_link_lineage_holders", item_links.__name__, _holders, {}),
+        Case("link_audit_counts", link_audits.__name__, _audit_counts, {}),
         Case(
             "item_link_reads",
             item_links.__name__,

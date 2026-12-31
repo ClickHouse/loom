@@ -17,7 +17,9 @@ apart, each with its items, and counts the kept rows it leaves out. Every row ca
 deployment's seal. A restore reinstates a row with the entries of the stored version it
 matches in a namespace its caller administers, else with those its seal covers, and writes
 any other row as its caller's content, settled by the caller's per-item reads
-(`restore_plan`)."""
+(`restore_plan`). It leaves out a decision's or another kind's row whose label is stored
+apart, which no typed record would pair with in the shadow (`labels.kind_row_apart`), and
+one matched to a stored version its caller is not served, wherever that version lies."""
 
 from __future__ import annotations
 
@@ -412,12 +414,15 @@ class RestoreCounts:
     """What a restore's answer counts of the payload rows it could not verify: those it
     wrote as its caller's content, of them those kept in the caller's own scope or
     labelled by the caller's per-item reads, and those it did not write because an entry
-    names another person."""
+    names another person; and of every payload row, the kind's or decision's rows it did
+    not write because their label would store them apart (`labels.kind_row_apart`) or the
+    stored version they matched is not served to the caller."""
 
     written_as_content: int = 0
     kept: int = 0
     labelled: int = 0
     skipped_foreign_person: int = 0
+    skipped_kind_row_apart: int = 0
 
     def count(self, row: RestoredRow) -> None:
         """Count `row`, which the restore wrote."""
@@ -459,18 +464,23 @@ async def restore_plan(
     settled by its per-item reads (`labels.restore_reads`, `labels.restored_label`),
     keeping a person entry of the caller's own, filed under that person, and tagged
     (`restored_tag`) when kept or labelled. Such a row with a person entry, plain or kept,
-    that names anyone else is not written, and the counts it answers hold those alone: the
+    that names anyone else is not written. Nor is a decision's or another kind's row whose
+    label is stored apart (`labels.kind_row_apart`), which would lie in the target's
+    derived shadow beside no typed record, judged by the row and the label it was given
+    alone; nor one matched to a stored version the caller is not served, wherever that
+    version lies (`_unserved_kind_rows`). The counts it answers hold those alone: the
     caller counts each row once it is written (`RestoreCounts.count`). Raises 503 when a
-    grant, a seal or the caller's reads cannot be read, and refuses as a write's label
-    does (422 `label_too_wide` or `per_item_label_over_limit`)."""
+    grant, the sealing root, the caller's reads or the label state cannot be read, and
+    refuses as a write's label does (422 `label_too_wide` or `per_item_label_over_limit`)."""
     by_version = await _by_version(org, memories, ch=ch)
+    unserved = await _unserved_kind_rows(org, memories, by_version)
     out: list[RestoredRow | None] = []
     content: list[tuple[int, Any]] = []
     # The id of each item set the sealed rows carry, read once per set.
     set_ids: dict[tuple[ItemRef, ...], int] = {(): 0}
     for i, m in enumerate(memories):
-        if (label := by_version.get(i)) is not None:
-            out.append(RestoredRow(m, label))
+        if (hit := by_version.get(i)) is not None:
+            out.append(RestoredRow(m, hit.label))
         elif m.seal and secrets_at_rest.mac_ok(
             SEAL_PURPOSE, seal_text(payload_org, source_namespace, m), m.seal
         ):
@@ -489,7 +499,43 @@ async def restore_plan(
             read, found = await labels.restore_reads(ctx)
             for i, m in content:
                 out[i] = await _as_content(ctx, m, read, found, snapshot_id, counts)
-    return [r for r in out if r is not None], counts
+    planned = [
+        r
+        for i, r in enumerate(out)
+        if r is not None and i not in unserved and not _kind_row_apart(r)
+    ]
+    counts.skipped_kind_row_apart = sum(r is not None for r in out) - len(planned)
+    return planned, counts
+
+
+def _kind_row_apart(row: RestoredRow) -> bool:
+    """Whether `row` would be a kind's or a decision's row stored in the target's derived
+    shadow (`labels.kind_row_apart`), under the tags it is stored with."""
+    tags = row.memory.tags if row.tags is None else row.tags
+    return labels.kind_row_apart(row.label, row.memory.memory_type, tags)
+
+
+async def _unserved_kind_rows(
+    org: str, memories: Sequence[Any], matched: Mapping[int, _Matched]
+) -> frozenset[int]:
+    """The payload indexes of the decision's or other kind's rows (`labels.is_kind_row`, by
+    the payload row's type and tags) whose matched stored version the caller is not
+    served (`labels.served_by`, under its label scope of the version's namespace). A
+    restore leaves each out whatever that version's label, so whether such a row is
+    counted `skipped_kind_row_apart` says nothing of where a version the caller does not
+    read lies: only whether the caller is served it, which a read of it answers. No scope
+    is read when no kind's row matched."""
+    kinds: dict[str, dict[int, list[HistoryTarget]]] = {}
+    for i, hit in matched.items():
+        m = memories[i]
+        if labels.is_kind_row(m.memory_type, m.tags):
+            kinds.setdefault(naming.target_of(hit.version.namespace), {})[i] = [hit.version]
+    unserved: set[int] = set()
+    for target, versions in sorted(kinds.items()):
+        scope = await label_scope.scope(org, [target])
+        served = await labels.served_by(org, versions, scope)
+        unserved |= {i for i, version in served.items() if version is None}
+    return frozenset(unserved)
 
 
 async def _as_content(
@@ -548,14 +594,22 @@ def _version_span(m: Any) -> tuple[int, int, int]:
     return v, v - slack, v + slack
 
 
-async def _by_version(org: str, memories: Sequence[Any], *, ch: Any) -> dict[int, LabelSet]:
-    """By payload index, the label of each row whose memory id and version name a stored
-    version of `org` whose content hash its text gives, in a namespace (or its derived
-    shadow) the caller administers: that version's entries and removals, and the items
-    its label set carries, as stored. A row with no exact version takes the stored version
-    of its text nearest the number it sends (`_version_span`). A stored version the caller
-    does not administer verifies nothing; a grant that cannot be read refuses the restore
-    (503), so no row is written as the caller's content for want of it."""
+class _Matched(NamedTuple):
+    """The stored version a payload row matched (`_by_version`), and the label it takes."""
+
+    label: LabelSet
+    version: HistoryTarget
+
+
+async def _by_version(org: str, memories: Sequence[Any], *, ch: Any) -> dict[int, _Matched]:
+    """By payload index, the stored version each row's memory id and version name, of `org`
+    and whose content hash its text gives, in a namespace (or its derived shadow) the
+    caller administers, with the label it takes: that version's entries and removals, and
+    the items its label set carries, as stored. A row with no exact version takes the
+    stored version of its text nearest the number it sends (`_version_span`). A stored
+    version the caller does not administer verifies nothing; a grant that cannot be read
+    refuses the restore (503), so no row is written as the caller's content for want of
+    it."""
     from server.operations.base import Role  # handlers import lazily: operations import us
 
     spans = [_version_span(m) for m in memories]
@@ -580,11 +634,11 @@ async def _by_version(org: str, memories: Sequence[Any], *, ch: Any) -> dict[int
         carried = await labels.items_of_sets(org, {p for p in sets if p[1]})
     except Exception as e:  # any failure refuses (503): no version is reinstated without its items
         raise DerivationPendingError(labels.DERIVATION_PENDING_TEXT) from e
-    out: dict[int, LabelSet] = {}
+    out: dict[int, _Matched] = {}
     for i, t in matched.items():
         item_set, items = carried.get((t.namespace, t.label_set_id), (0, ()))
         label = _label(t.input_namespaces, t.reach_removed)
-        out[i] = replace(label, items=items, item_set_id=item_set)
+        out[i] = _Matched(replace(label, items=items, item_set_id=item_set), t)
     return out
 
 
