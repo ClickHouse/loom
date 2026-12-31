@@ -13,7 +13,12 @@ from fastapi import HTTPException
 from pydantic import ValidationError as PydanticValidationError
 
 from server.core import label_scope, lease_writes, naming
-from server.core.errors import AuthInsufficientError, BackendUnavailableError, ValidationError
+from server.core.errors import (
+    AuthInsufficientError,
+    BackendUnavailableError,
+    DerivedFromMirrorError,
+    ValidationError,
+)
 from server.memory.api.models_context_offload import ContextFetchInput, ContextOffloadInput
 from server.memory.api.models_working_memory import (
     WorkingMemoryAppendInput,
@@ -429,12 +434,10 @@ def _labelled_head(content: str, char_limit: int) -> dict[str, Any]:
 
 def _admit_labelled_head(monkeypatch: pytest.MonkeyPatch) -> None:
     """Have the request read the head `_labelled_head` builds, whose set carries no item."""
-    from server.core.label_scope import LabelScope
-
     shadow = naming.shadow_of("n")
 
-    async def scope(org: str, targets: Any) -> LabelScope:
-        return LabelScope(targets=("n",), shadows={shadow: (12345,)})
+    async def scope(org: str, targets: Any) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=("n",), shadows={shadow: (12345,)})
 
     async def namespace_only(
         org: str, namespace: str, label_set: int
@@ -622,8 +625,8 @@ async def test_an_overflow_refusal_leaves_the_option_out_for_a_summary_postgres_
     """Fails when, under the Postgres authority, the 422 of an overflowing append sent
     with a `compact_summary` Postgres cannot store names `on_overflow="compact"`, which
     the offload refuses with 422 naming `summary`; when that refusal reads or writes an
-    archive or hands the store a row; or when the 422 leaves the option out for a summary
-    Postgres stores."""
+    archive, hands the store a row or sends ClickHouse an insert; or when the 422 leaves
+    the option out for a summary Postgres stores."""
     head = _head_row(_OLDER, char_limit=320)
     ch = StubCH()
     _patch_ch(monkeypatch, ch)
@@ -687,9 +690,9 @@ async def test_text_postgres_cannot_store_is_refused_before_any_other_overflow_r
     """Fails when, under the Postgres authority, an overflowing append sent with
     `on_overflow="compact"` whose addition holds a NUL character and that meets one more
     refusal answers that one in place of the store's 422 for content it cannot store, or
-    when either refusal archives a slice, takes the archive's lease or hands the store a
-    row. The same append with the NUL left out answers the other refusal, so both hold
-    at once."""
+    when either refusal archives a slice, takes the archive's lease, hands the store a
+    row or sends ClickHouse an insert. The same append with the NUL left out answers the
+    other refusal, so both hold at once."""
     other = _ALSO_REFUSED[state]
     ch = StubCH()
     _patch_ch(monkeypatch, ch)
@@ -1588,8 +1591,6 @@ async def test_a_refused_archive_takes_no_lease_and_its_retry_takes_one(monkeypa
 
 @pytest.mark.asyncio
 async def test_caller_summary_cannot_drop_item_attribution(monkeypatch: pytest.MonkeyPatch) -> None:
-    from server.core.errors import DerivedFromMirrorError
-
     async def refuse(ctx: labels.WriteContext, text: str) -> None:
         raise DerivedFromMirrorError(text, namespaces=())
 

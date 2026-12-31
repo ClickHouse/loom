@@ -518,7 +518,7 @@ async def test_a_failed_check_sends_nothing_inside_the_lease(monkeypatch, op) ->
 
 
 @pytest.mark.parametrize("option", ["error", "compact"])
-async def test_an_addition_over_the_default_limit_to_a_missing_block_is_refused_and_sends_nothing(
+async def test_an_addition_over_the_default_limit_to_a_missing_block_is_refused_and_stores_nothing(
     monkeypatch, option: str
 ) -> None:
     """Fails when an addition one character over the default `char_limit`, sent to a
