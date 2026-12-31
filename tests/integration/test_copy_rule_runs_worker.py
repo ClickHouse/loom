@@ -31,6 +31,7 @@ import pytest
 from server.auth import revocation
 from server.core import pg
 from server.memory.app import copy_rule_unattended as unattended
+from server.memory.app.copy_rule_standing import OwnerStanding
 from server.memory.domain.copy_rules import MAX_PENDING
 from server.memory.store import copy_rules as rule_store
 from server.memory.workers import copy_rule_runs as worker
@@ -371,12 +372,12 @@ async def test_a_failed_run_is_retried_once_in_the_pass_and_is_due_again_in_an_h
     rule = _Due(control_plane_url, ch_client, mint_test_token, "runbook/deploys")
     asked: list[str] = []
 
-    async def unread(*_: Any) -> str:
+    async def unread(*_: Any) -> OwnerStanding:
         asked.append("standing")
-        return "unverified"
+        return OwnerStanding("unverified")
 
     with monkeypatch.context() as patch:
-        patch.setattr(unattended, "standing", unread)
+        patch.setattr(unattended, "owner_standing", unread)
         done = await own_pass(rule.org)
         # Not due inside the hour, whatever the interval.
         assert await own_pass(rule.org) == NOTHING

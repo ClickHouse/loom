@@ -1439,8 +1439,9 @@ def attach(app: FastAPI) -> None:
 async def me_route_measured(request: Request, call_next: Any) -> Response:
     """A `/v1/me/*` route is an operation. Every request under `/v1/me/` gets
     the request id, the work bag, `Server-Timing` (`server_timing_header`) and
-    the query tag `me <request_id>`, which the matched route's `tag_route`
-    dependency replaces with `<operation> <request_id>` for its handler. A
+    the query tag `me <request_id> <call tag>`, which the matched route's
+    `tag_route` dependency replaces with `<operation> <request_id> <call tag>` for
+    its handler. A
     request a route answers, whatever its status, files one ledger row
     (`_file_me_row`), the same as every registered operation. So does a request
     whose route raises an error no handler of the app turns into an answer: the

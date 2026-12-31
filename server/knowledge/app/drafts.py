@@ -246,7 +246,13 @@ class DraftBatch:
         self._outdated: dict[tuple[str, str], str] = {}  # (source_uri, draft_id) -> note
 
     async def store(
-        self, source_uri: str, prior: DocumentRow | None, proposal: Proposal
+        self,
+        source_uri: str,
+        prior: DocumentRow | None,
+        proposal: Proposal,
+        *,
+        unserved: DocumentRow | None = None,
+        beside: int = 0,
     ) -> DraftStored | write_outcome.Settled:
         """Hold `proposal`, written over `prior` (the head read under the claim), as the
         author's draft of the document. A proposal the live document already holds is
@@ -256,7 +262,16 @@ class DraftBatch:
         open draft its hash names, from any session, else on its session's own
         (`drafts.builds_on`); one that does not is a conflict (`_conflict`); a new draft
         past the limits raises DraftLimitError 409. Drafts a newer revision overtook are
-        stored `outdated` on the way."""
+        stored `outdated` on the way. `unserved`: the row at the address, live or deleted,
+        when the author is not served it (`prior` None). The other authors' drafts there
+        are that document's, which its delete outdates: only the author's own drafts are
+        judged, and the dry run plans as at an address that holds nothing (`_dry_run`).
+        Its version and `beside`, the version of the live document under the other name
+        of the address that the write would remove with its row (0 for none), are stored
+        on the new draft version for its publish (`DraftRow.unserved_version`,
+        `DraftRow.beside_version`), and `over_removed` records the deleted row a removal
+        leaves in its place. A retry keeps the version its author stored, with what it
+        recorded, whatever the address holds now."""
         head = write_outcome.live_of(prior)
         if not proposal.sends_links() and holds(prior, proposal):
             return write_outcome.Settled("unchanged", head, None)
@@ -274,8 +289,9 @@ class DraftBatch:
             return _conflict(rows, mine, head, last, actor=actor, expected=expected)
         if own is None:
             await self._count_new()
+        hidden = unserved is not None
         dry = await _dry_run(
-            self.org, self.namespace, source_uri, prior, self.stamp, proposal, self.at
+            self.org, self.namespace, source_uri, prior, self.stamp, proposal, self.at, hidden
         )
         row = _draft_row(
             self.org,
@@ -290,10 +306,17 @@ class DraftBatch:
             dry,
             self.at,
         )
-        row = replace(row, token_creator=await self._token_creator())
+        row = replace(
+            row,
+            token_creator=await self._token_creator(),
+            unserved_version=documents_repo.version_of(unserved),
+            beside_version=beside,
+        )
         self._new.append(row)
         note = drafts.outdated_note(live)
-        self._outdated |= {(source_uri, r.draft_id): note for r in drafts.stale_open(rows, live)}
+        # Over a hidden document the other authors' drafts are its: its delete outdates them.
+        stale = [r for r in drafts.stale_open(rows, live) if not hidden or r.actor == actor]
+        self._outdated |= {(source_uri, r.draft_id): note for r in stale}
         source = _source_name(prior, source_uri)
         return DraftStored("draft", row, head, last, source_name=source)
 
@@ -308,6 +331,25 @@ class DraftBatch:
             for f in stale
         ]
         await store.insert([*outdated, *self._new])
+
+    def over_removed(self, rows: Mapping[str, DocumentRow | None]) -> None:
+        """Record on the new draft versions at `rows`' addresses, stored over a live row
+        their author is not served (`store`'s `unserved`), the row each address holds once
+        the write removed that row, by source_uri: the deleted row there, whose version the
+        publish decides over as over none, or None for one an erasure took since."""
+        self._new = [
+            replace(r, unserved_version=documents_repo.version_of(rows[r.source_uri]))
+            if r.source_uri in rows
+            else r
+            for r in self._new
+        ]
+
+    def withdraw(self, source_uris: Collection[str]) -> None:
+        """Drop what `store` decided for `source_uris`, so `flush` writes none of it: the
+        drafts over a head whose removal was refused (`writes._store_bulk_under_claim`).
+        The limits keep them counted for the documents decided after them."""
+        self._new = [r for r in self._new if r.source_uri not in source_uris]
+        self._outdated = {k: v for k, v in self._outdated.items() if k[0] not in source_uris}
 
     async def _rows_of(self, source_uri: str) -> list[DraftRow]:
         if self._rows is None:
@@ -487,11 +529,15 @@ async def _dry_run(
     stamp: Mapping[str, str],
     p: Proposal,
     at: datetime,
+    hidden: bool,
 ) -> _DryRun:
     """The publish of the draft text planned over the live document and its open marks,
     with nothing inserted: the parts it closes, the marks it leaves open and the commit it
     anchors each code namespace at. A plan that fails stores a draft whose publish closes
-    no part and anchors at the tip, as a write whose effects were deferred."""
+    no part and anchors at the tip, as a write whose effects were deferred. `hidden`: the
+    address holds a document the author is not served, whose parse record and open marks
+    are read, as at any address, and planned over as none, so no anchor row is read for
+    them and none of its marks is kept open."""
     from server.knowledge.app import anchoring  # anchoring reads these modules' callers
 
     # not served: the planned row decides the marks and anchors, which answer by id
@@ -516,6 +562,9 @@ async def _dry_run(
     writer = stamp["actor"]
     channel = client_channel.resolve(None, actor=writer)
     try:
+        wave = await anchoring.WaveReads.read([(org, namespace, source_uri)], answers=False)
+        if hidden:
+            wave = anchoring.WaveReads({}, {}, links_open=wave.links_open)
         plan = await anchoring.plan_revision(
             doc,
             writer=writer,
@@ -523,6 +572,7 @@ async def _dry_run(
             at=at,
             close=anchoring.close_of(doc, writer, at, channel=channel),
             prior=prior,
+            wave=wave,
         )
     except Exception as e:  # noqa: BLE001 — the draft is stored without its dry run; its publish closes no part
         log.warning(
@@ -1564,12 +1614,21 @@ async def _publish(
 
 
 def _publish_of(draft: DraftRow, publisher: str, channel: str) -> DraftPublish:
-    """The person's publish of this version of the draft, as its write carries it."""
+    """The person's publish of this version of the draft, as its write carries it, with
+    what the author's write decided about the address, which the publish decides over in
+    the place of the person's label scope (`writes._publish_under_claim`)."""
     from server.knowledge.app import writes  # writes stores drafts through this module
 
     anchor_at, draft_clears = drafts.publish_inputs(draft)
     return writes.DraftPublish(
-        publisher, draft.draft_id, draft.version, channel, anchor_at, draft_clears
+        publisher,
+        draft.draft_id,
+        draft.version,
+        channel,
+        anchor_at,
+        draft_clears,
+        unserved_version=draft.unserved_version,
+        beside_version=draft.beside_version,
     )
 
 

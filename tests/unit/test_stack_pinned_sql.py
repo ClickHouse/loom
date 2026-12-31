@@ -52,7 +52,7 @@ async def test_the_stack_pins_only_keys_whose_newest_version_is_pinned(
 
     monkeypatch.setattr(stack, "current_file_rows", same_rows)
     monkeypatch.setattr(stack, "recall_guidance_with_events", no_guidance)
-    ch = _Seen(tmp_path, ddl("memory"), ddl("memory_usage_totals"), ddl("memory_reinforcement"))
+    ch = _Seen(tmp_path, ddl("memory"), ddl("memory_usage_totals"), ddl("memory_folds"))
     for row in (
         _row("x", "unpinned-later", 1, 1),
         _row("x", "unpinned-later", 2, 0),
@@ -101,7 +101,7 @@ async def test_each_stack_section_hands_its_guidance_read_rows_with_every_fact(
 
     monkeypatch.setattr(stack, "current_file_rows", same_rows)
     monkeypatch.setattr(stack, "recall_guidance_with_events", no_guidance)
-    ch = _Seen(tmp_path, ddl("memory"), ddl("memory_usage_totals"), ddl("memory_reinforcement"))
+    ch = _Seen(tmp_path, ddl("memory"), ddl("memory_usage_totals"), ddl("memory_folds"))
     await ch.execute(_row("x", "pinned", 1, 1))
     await ch.execute(_row("x", "recent", 1, 0))
     asked = MemoryStackInput(org="o", namespace="ns", agent="x")

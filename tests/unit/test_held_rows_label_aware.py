@@ -512,6 +512,10 @@ async def test_the_label_term_reads_a_granule_a_held_document_under_no_rows_budg
     assert client.settings == [None, None]
 
 
+async def _admin() -> bool:
+    return True
+
+
 class _Sync:
     held_now: int | None = None
 
@@ -534,7 +538,7 @@ async def test_held_now_counts_no_value_of_a_document_the_callers_labels_hide(
         client = held.at(worlds[("docs", hidden)], _documents(hidden))
         entries = [_Entry()]
         _, timing, ledger, withheld = await _answered(
-            lambda: sources._count_held("acme", "docs", [source()], entries)  # type: ignore[arg-type]
+            lambda: sources._count_held("acme", "docs", [source()], entries, admin=_admin)  # type: ignore[arg-type]
         )
         return entries[0].sync.held_now, client.sent, timing, ledger, withheld
 

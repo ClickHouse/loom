@@ -7,8 +7,9 @@ from typing import Any
 from uuid import UUID
 
 from server.core import embedding_space, instances
+from server.core.errors import BackendUnavailableError
 from server.core.secrets_at_rest import seal, unseal
-from server.core.token_counter import TokenCounter
+from server.embedding.embedder import Embedder
 from server.insights.app.provider_barrier import (
     SHUTDOWN_RETIRE_S,
     acknowledge_drain,
@@ -60,7 +61,7 @@ def _target(row: dict[str, Any]) -> tuple[Any, tuple[str, str, int, str, bool]]:
     )
 
 
-async def queued_target() -> tuple[str, str, TokenCounter] | None:
+async def queued_target() -> tuple[str, str, Embedder] | None:
     """The embedding space a queued or running model change moves to, the model label its
     rows are stored under and its target embedder; None when no change is pending, for a
     target no embedding route can stand in for (bedrock, gemini), and for one whose
@@ -78,6 +79,36 @@ async def queued_target() -> tuple[str, str, TokenCounter] | None:
     except (ValueError, RuntimeError, KeyError):
         return None
     return target_space(identity), embedding_space.served_label(provider, model, dim), target
+
+
+# The pending configuration (id, state) whose target `_note_target` last told the routes.
+_noted: tuple[str, str] | None = None
+
+
+def _note_target(candidate: dict[str, Any] | None) -> None:
+    """Tell the embedding routes the space a pending model change moves to ('' for none):
+    Health names the orgs whose route its rebuild waits on. Worked out once per change and
+    state, so its sealed configuration is not opened at every step; a configuration that
+    could not be opened for now (a sealing root not unwrapped yet) is tried again at the
+    next step."""
+    from server.llm import embedding_route
+
+    global _noted
+    noted = None if candidate is None else (str(candidate["config_id"]), str(candidate["state"]))
+    if noted == _noted:
+        return
+    space = ""
+    if candidate is not None and candidate["state"] != "failed":
+        try:
+            space = target_space(_target(candidate)[1])
+        except BackendUnavailableError as e:
+            log.info("provider coordinator: no target space for now (%s)", type(e).__name__)
+            embedding_route.note_target("")
+            return
+        except Exception as e:  # noqa: BLE001 — Health's note must never stop the step
+            log.info("provider coordinator: no target space (%s)", type(e).__name__)
+    _noted = noted
+    embedding_route.note_target(space)
 
 
 async def _freeze_recipe(
@@ -148,6 +179,7 @@ async def coordinate_once(rows: list[dict[str, Any]]) -> None:
         except Exception as e:  # noqa: BLE001 — a failed sweep never blocks this process's acknowledgement
             log.warning("provider participant sweep failed: %s", repr(e)[:200])
     candidate = pending_configuration(rows)
+    _note_target(candidate)
     if candidate is None:
         return
     # A build before `RETIREMENTS_CARRIED_MIGRATION` carries no retirement to the label its

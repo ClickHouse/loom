@@ -24,6 +24,7 @@ from server.core.errors import BackendUnavailableError, ErasureRunningError
 from server.knowledge.domain.access_groups import AccessScope
 from server.knowledge.domain.content_postings import full_keys
 from server.knowledge.store import vector_codes
+from server.knowledge.store.content_postings import DOC_KEY8
 from server.knowledge.store.content_search import HeadCheck, head_terms
 
 GET: Final = "/* content:get */"
@@ -395,11 +396,13 @@ def list_sql(
     after: tuple[int, bytes] | None,
     limit: int,
     window: int,
+    owned: Mapping[int, tuple[int, int]] | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """`knowledge.list` of `ns_ids` on one shard: the newest heads of the `window` documents
-    past `after` (ns_id, doc_key) in key order, each passing when it is live (or deleted,
-    for `keep.deleted`) and passes the head check and `keep`. One row each of the first
-    `limit` passing heads, and one of the window's last head (`last`), passing or not, with
+    past `after` (ns_id, doc_key) in key order, of those the shard owns of a namespace of
+    `owned` (`vector_codes.owned_term`), each passing when it is live (or deleted, for
+    `keep.deleted`) and passes the head check and `keep`. One row each of the first `limit`
+    passing heads, and one of the window's last head (`last`), passing or not, with
     `scanned`, the heads the window read."""
     params: dict[str, Any] = {
         "org_id": org_id,
@@ -418,8 +421,9 @@ def list_sql(
     if keep.tags:
         params["l_tags"] = list(keep.tags)
         terms.append("hasAny(h.tags, {l_tags:Array(String)})")
+    mine = vector_codes.owned_term(params, owned or {}, DOC_KEY8.format("doc_key"))
     window_heads = _heads(
-        _past(params, "doc_key", after, inclusive=False),
+        _past(params, "doc_key", after, inclusive=False) + mine,
         " ORDER BY ns_id, doc_key LIMIT {window:UInt32}",
     )
     ordered = "ORDER BY ns_id, doc_key"
@@ -449,9 +453,11 @@ def grep_terms_sql(
     start: tuple[int, int] | None,
     inclusive: bool,
     limit: int,
+    owned: Mapping[int, tuple[int, int]] | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """Grep's narrowing on one shard: the documents of `ns_ids` from `start` (ns_id,
-    posting key; past it unless `inclusive`) whose readable postings
+    posting key; past it unless `inclusive`), of those the shard owns of a namespace of
+    `owned` (`vector_codes.owned_term`), whose readable postings
     (`vector_codes.readable_sql`) of one version hold every term of one of `branches`, the
     first `limit` by key, one row a (document, version). It reads the terms' postings by
     key; the postings key holds the term and level before the posting key, so the bound on
@@ -469,6 +475,7 @@ def grep_terms_sql(
         f"hasAll(groupUniqArray(term), {{t_b{i}:Array(UInt64)}})" for i in range(len(branches))
     )
     past = _past(params, "doc_key8", start, inclusive=inclusive)
+    past += vector_codes.owned_term(params, owned or {}, "doc_key8")
     data = (
         f"WITH {', '.join(readable)} SELECT 1 AS found, ns_id, doc_key8, content_version "
         "FROM postings PREWHERE org_id = {org_id:UInt64} AND ns_id IN {ns:Array(UInt64)} "

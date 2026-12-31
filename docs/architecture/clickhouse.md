@@ -30,7 +30,7 @@ Retention is in [Partitioning and TTL](#partitioning-and-ttl).
 | Family                       | Main tables                                                                                                                                                                                                                                                                                                     | Written by                                                                                                                                     |
 | ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
 | Memory facts                 | `memory`, `memory_versions`, `shared`, `shared_versions`, `working_memory`                                                                                                                                                                                                                                      | `memory.set`, `memory.bulk_set`, lifecycle ops, `working_memory.*`; `memory_versions_mv` fills the history                                     |
-| Memory embeddings            | `memory_embeddings`, `memory_reinforcement`, `memory_term_freq`, `memory_doc_stats`, `memory_spelling_freq`                                                                                                                                                                                                     | The same write paths (`build_embedding_row`); `embedding_worker` fills stubs; `usage_fold`; refreshable views for BM25 and the spelling counts |
+| Memory embeddings            | `memory_embeddings`, `memory_folds`, `memory_term_freq`, `memory_doc_stats`, `memory_spelling_freq`                                                                                                                                                                                                             | The same write paths (`build_embedding_row`); `embedding_worker` fills stubs; `usage_fold`; refreshable views for BM25 and the spelling counts |
 | Evidence and chunks          | `memory_evidence`, `memory_chunks`, `memory_chunk_sources`, `memory_belief_sources`, `session_summaries`, `derived_facts`                                                                                                                                                                                       | `set_from_messages` projections, consolidation                                                                                                 |
 | Records and taxonomy         | `memory_records`, `memory_record_versions`, `memory_record_fields`, `memory_record_conflicts`, `memory_schemas`, `memory_schema_fields`, `categories`, `memory_categories`                                                                                                                                      | `memory.record.*`, `namespace.*`, category assignment                                                                                          |
 | Write-path state             | `memory_extraction_queue`, `memory_projection_failures`, `memory_drops`, `blacklist`, `blacklist_version`, `conflict_allowlist`, `learnings_queue`, `consolidation_runs`, `memory_ask_precedents`                                                                                                               | Deferred extraction, fail-open projections, `blacklist.*`, `conflicts.resolve`, `memory.consolidate`, `memory.ask`                             |
@@ -450,26 +450,84 @@ an older version of that key, so a condition on ids is tested again after `FINAL
 keeps one `FINAL` read (`final_sql`) for its own few rows: two steps measured slower for
 them in a small namespace, the chain read included.
 
-An org-wide scope leaves mirrors, code stores, derived shadows and the org layer out by the
-form of their names (`naming.not_reserved_sql`). The sort key cannot narrow to that term: a
-reserved name sorts among the names a scope admits, such as `acl-team` beside a mirror's
-`acl-<24 hex>`. So the ledger tables (`agent_events`, `agent_events_private`,
+An org-wide scope leaves mirrors, code stores, derived shadows and the org layer out by
+the form of their names (`naming.not_reserved_sql`). The sort key cannot narrow to that
+term: a reserved name sorts among the names a scope admits, such as `acl-team` beside a
+mirror's `acl-<24 hex>`. So the ledger tables (`agent_events`, `agent_events_private`,
 `agent_cost_rollup_daily`, `agent_turn_usage`) carry the minmax skip index
-`reserved_namespace_minmax` on the term's expression (migration 537), and an org admin's
-ledger read skips the granules that hold only reserved namespaces' rows, so the rows it
-counts do not grow with theirs. ClickHouse matches an index to a condition on its own
-expression, or to a column of it compared with a constant, on which it evaluates the
-expression: the roll-up's sentinel branch (`namespace = ''`) keeps the skip that way.
+`reserved_namespace_minmax` on the term's expression (the
+`ledger_reserved_namespace_index` migration), and an org admin's ledger read skips the
+granules that hold only reserved namespaces' rows, so the rows it counts do not grow with
+theirs. ClickHouse matches an index to a condition on its own expression, or to a column
+of it compared with a constant, on which it evaluates the expression: the roll-up's
+sentinel branch (`namespace = ''`) keeps the skip that way.
 `tests/unit/test_reserved_namespace_index.py` checks that each table's index is the one
 `naming.reserved_name_sql` renders, and measures the reads. The turn ledger's read runs
-under `FINAL` and sends `use_skip_indexes_if_final = 1`, without which `FINAL` reads no skip
-index. Range terms over the `acl-` and `crs-` prefixes would also leave out names such as
-`acl-team`, and no range holds the `~derived` shadows. A part written before migration 537
-has no index until a merge rewrites it, and a past month's parts, already merged, may never
-be merged again, so a window over those months reads their reserved rows.
+under `FINAL` and sends `use_skip_indexes_if_final = 1`, without which `FINAL` reads no
+skip index. Range terms over the `acl-` and `crs-` prefixes would also leave out names
+such as `acl-team`, and no range holds the `~derived` shadows. A part written before the
+`ledger_reserved_namespace_index` migration has no index until a merge rewrites it, and a
+past month's parts, already merged, may never be merged again, so a window over those
+months reads their reserved rows.
 `ALTER TABLE loom.<table> MATERIALIZE INDEX reserved_namespace_minmax` on each of the four
 tables builds the index into every part; it is a mutation, which no migration runs, so an
 operator runs it at a quiet time.
+
+The other org-wide reads of tables whose reserved namespaces hold rows skip them through
+the same index (the `org_reads_reserved_namespace_index` migration): the speaker preview's
+namespace list (`documents`, `discussion_turns`), the vector index's namespace counts
+(`chunks`), a user's erasure export (`chunks`, `conversations`, `memory`, `audit_log`),
+the erasure's count of the memories a writer left, the decision owners' counts and the
+analytics export's namespaces (`memory`), `memory.owner_report` (`memory`,
+`memory_usage_totals`), the decision namespaces and the namespaces holding a decision
+(`memory_records`), and the operator's audit summary and an org-wide `audit.list`
+(`audit_log`). The `FINAL` reads among them, and the turn ledger's, send
+`use_skip_indexes_if_final = 1` and `use_skip_indexes_if_final_exact_mode = 0`
+(`naming.FINAL_SKIPS_RESERVED`), which apply to every `FINAL` read in the statement. Exact
+mode also reads every granule of every part whose key range meets a kept granule's: a
+small fresh part whose one granule holds rows of `acl-team` and `team-a` spans
+`acl-team~derived` and the code stores between them, so a read in exact mode reads all
+their rows in the merged parts, and its rows read grow with theirs whenever a partition
+that takes writes holds such a part. The org-wide decision owners' count, which only the
+gauge's pass runs, sends `use_skip_indexes_if_final = 1` with exact mode on and reads by
+every index: a worker read with no caller keeps the indexes. One namespace's count sends
+neither setting.
+
+Without exact mode the reads take only the kept granules of each part, and a skip index is
+safe only on sort-key columns, whose values every version of a key shares, so that no
+skipped granule holds a version of a kept key. `memory_records` and `agent_turn_usage`,
+and the `label_sets`, `service_accounts` and `namespaces` that these statements also read
+under `FINAL`, have no other kind, and `tests/unit/test_reserved_namespace_index.py`
+checks that they keep none.
+
+`loom.memory` has indexes on `status`, `tags` and other columns outside its sort key,
+which without exact mode would skip the granule of a key's newest version and keep an
+older one, so its reads send `naming.MEMORY_FINAL_SKIPS_RESERVED`, which names each in
+`ignore_data_skipping_indices` (`naming.MEMORY_UNKEYED_INDEXES`; the same test checks that
+the list holds every unkeyed index of the table and no keyed one). A new unkeyed index on
+`loom.memory` goes on that list one release before the migration that adds it, on `main`
+before the line of the release before that migration is cut, since a patch carries no
+migration. ClickHouse ignores a listed name the table lacks, and during a rolling upgrade
+the older build reads the newer schema with its own list, so that list must already name
+the index ([rolling upgrades](rolling-upgrades.md#the-rules)). A first unkeyed index on
+one of the other tables takes the same order, with an ignore list on the reads that send
+these settings.
+
+On `chunks` the index is not among the text indexes
+`exclude_materialize_skip_indexes_on_merge` names, so merges build it whatever
+`knowledge_text_index_merges` says. Parts written before the
+`org_reads_reserved_namespace_index` migration read as before until a merge rewrites them,
+and the same `MATERIALIZE INDEX` step on each of these tables builds the index at once.
+
+The org-wide reads of the other tables gain nothing from the index. The rows of `events`,
+`code_search_outcome`, `memory_exposures`, `conversation_threads` and `learnings_queue`
+take the namespace of the request that wrote them, never a reserved one, and the `CHECK`
+of `read_receipts` refuses a reserved name. A reserved namespace holds a few state rows in
+`knowledge_sources`, `code_index_state` and `knowledge_source_stats`. The read of
+`code_pr_history` lists its namespaces, which the sort key narrows to, and the read of
+`memory_versions` finds its rows by `memory_id` through that column's bloom index. The
+oldest open job of `knowledge_ingestions`, a worker's gauge over every org, scans every
+open job, which the index would not change.
 
 Sort and partition keys are `CREATE`-only. A migration that changes one declares
 `-- loom: rebuild-if-empty <table>` above the full `CREATE TABLE`. The runner swaps an
@@ -811,7 +869,7 @@ flowchart LR
   G -- "entity_degree_mv" --> DEG[(entity_degree)]
   U[(memory_usage_events)] -- "memory_usage_totals_mv" --> UT[(memory_usage_totals)]
   UT --> UF[usage_fold]
-  UF --> R[(memory_reinforcement)]
+  UF --> R[(memory_folds)]
   UT -. "read with memory" .-> M
 ```
 
@@ -995,7 +1053,7 @@ flush never fails a request; a crash loses the queue.
   `embedding_dim > 0`. A minmax index on `embedding_dim` lets the `embedding_worker`'s
   scan for stubs skip every granule without a stub.
 - **No in-place updates on vector tables.** Write, fold, reject and tombstone paths write
-  new versions; reinforcement lives in `memory_reinforcement`. A lightweight `UPDATE` on
+  new versions; reinforcement lives in `memory_folds`. A lightweight `UPDATE` on
   `memory_embeddings` would leave a patch part, and the patch-parts probe keeps
   codes-first reads off for the whole table until it merges.
 - **One model per row.** `embedding_model` is in the sort key, so a search compares only
@@ -3364,12 +3422,33 @@ The `code_chunks` 3-gram index answers substring grep: it narrows granules and t
 `lower(content) LIKE '%…%'` guard; a literal under three characters cannot use it.
 
 Skip indexes prune the rest: `bloom_filter` on `tags`, `entities`, `files`, `concepts`,
-`memory_id`, `content_sha256`; `ngrambf_v1` on `memory_key` and code symbol names; `minmax`
-on `valid_to`, `invalid_at`, `version`, `embedding_dim`; `set` on `status` and
-`memory_type`. A read of `loom.memory` by a large set of keys, such as the page statement
-of `decision.review_queue`, sets `ignore_data_skipping_indices = 'memory_key_ngram'`: the
-sort key already narrows it, and checking each key against each granule's ngram filter
-took seconds for 75,000 keys.
+`memory_id`, `content_sha256` and `memory_key`; `ngrambf_v1` on `memory_key` and code
+symbol names; `minmax` on `valid_to`, `invalid_at`, `version`, `embedding_dim`; `set` on
+`status` and `memory_type`. A read of `loom.memory` by a large set of keys, such as the
+page statement of `decision.review_queue`, sets
+`ignore_data_skipping_indices = 'memory_key_ngram'`: the sort key already narrows it, and
+checking each key against each granule's ngram filter took seconds for 75,000 keys.
+
+`loom.memory` sorts by `agent`, `user_id` and `session_id` before `memory_key`, so a read
+by exact key that names no identity (`reads.rows_at_keys`, `usage.newest_key_ids`,
+`private_notes.keys_held`) narrows to its namespace through the sort key and no further.
+`memory_key_ngram` drops a granule only when it lacks one of the key's 3-grams, which
+granules of keys that differ only in a number often do not. `memory_key_bloom`, a
+`bloom_filter(0.001)` on the whole key in blocks of four granules, drops the granules that
+do not hold the key: a point read of a key that a few rows hold reads a few blocks of the
+namespace instead of all of it. A key that hundreds of sessions hold has a row in a
+granule of each, and its read still reads those blocks; a read of tens of such keys reads
+most of the namespace. The filter is sized for 0.1% rather than the 1% of the other bloom
+filters because each false positive adds a block of four scattered granules to a read
+under `FINAL`. Inserts and merges write it into every new part; a part stored before
+migration 542 has it once the out-of-band build has run
+([upgrades](../operations/upgrades.md#exact-key-reads-of-memory)), since an old month's
+parts rarely merge again. Under `FINAL`, a read whose other conditions use an index on a
+column outside the sort key (`status_skip`, `type_skip`) reads back every granule whose
+key range meets one the indexes kept (`use_skip_indexes_if_final_exact_mode`), which in a
+namespace of many sessions is nearly all of them, so the key's index narrows such a read
+little. The review queue's page statement, which ignores `memory_key_ngram`, keeps
+`memory_key_bloom`: its pass over 75,000 keys costs about 10 ms at most.
 
 ### The word split
 
@@ -4365,7 +4444,7 @@ adapter, with their memory links, that `facts.expire_by_adapter` expires.
 
 - **Usage counters** never mutate `loom.memory`. A reader takes the greater of the row's
   counters and its `memory_usage_totals` sums (`server/core/usage_counters.py`), and the
-  usage fold only inserts `memory_reinforcement` rows
+  usage fold only inserts `memory_folds` rows
   (`server/memory/workers/usage_fold.py`). The totals' `bumped_at` is the time an event
   reached ClickHouse, so an event that lands late is still folded on the next pass.
 
@@ -4405,18 +4484,20 @@ adapter, with their memory links, that `facts.expire_by_adapter` expires.
   The totals are keyed by `memory_id`, so one writer's memories spread over every granule of
   the namespace's totals. A statement that orders one writer's rows by how much they helped
   (`memory.list` by score, the stack's recent section) joins the count the fold last wrote
-  into the writer's `memory_reinforcement` rows instead, a read of that writer's prefix of
-  the table's key. Its order follows the fold, and it raises only the rows it serves to the
-  totals by id. That table holds one row per `(agent, user_id, memory_key)`: of a key one
-  writer holds in two sessions, only the memory the fold wrote last takes the folded count.
-  The other is ordered by its own row's, its write's value. Under the Postgres authority the
+  into the writer's `memory_folds` rows instead, a read of that writer's prefix of the
+  table's key under the statement's namespace and its derived shadow. Its order follows the
+  fold, and it raises only the rows it serves to the totals by id. That table holds one row
+  per memory, keyed by `(namespace, agent, user_id, memory_key, memory_id)`, with no session
+  and no label column, and the join matches a row by its stored name and memory id: each
+  copy of a key, in another session or in the shadow, takes its own folded count, and a
+  copy the reader is not served changes no count it is. Under the Postgres authority the
   score list serves its heads' counter rows, which the same fold writes by memory, in the
   same order.
 
-  A build that counts differently from the one that wrote the rows folds every total once
-  more. The first pass that finds every replica on migration `366_usage_formula_gate.sql`
-  starts from the first total, and the cursors it saves from then on end with the count's
-  name, so no later leader starts over
+  A build whose fold writes a different table, or counts differently, from the build that
+  wrote the rows folds every total once more. The first pass that finds every replica on
+  migration `550_memory_folds.sql` starts from the first total, and the cursors it saves
+  from then on end with the fold's name, so no later leader starts over
   ([rolling upgrades](rolling-upgrades.md#the-rules)).
 
   A row's counters are those of its last write, so a full-version insert cannot undo a
@@ -4739,18 +4820,23 @@ Every statement carries a `log_comment` setting naming its origin, so `system.qu
 groups by operation and joins Loom's ledger. It is a setting, not query text, so plans and
 query hashes are unaffected.
 
-| Origin                          | `log_comment`                                                                                                                                                                                                                                                                                                          |
-| ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| HTTP or MCP request             | `<op> <request_id>` (for example `memory.search 5f…`)                                                                                                                                                                                                                                                                  |
-| Caller-API request (`/v1/me/*`) | `me.<route> <request_id>` in the route, `me <request_id>` before it runs                                                                                                                                                                                                                                               |
-| Refresh of a per-process copy   | `polled_copy.<name>`, or `namespace_classification.refresh` for an org's classification snapshot, not the tag of the request that finds the read due                                                                                                                                                                   |
-| Worker pass                     | `worker.<name>`                                                                                                                                                                                                                                                                                                        |
-| Document source's turn          | `worker.<name>.turn st_<id>` for a sync turn, `worker.decision_mining st_<id>` for its decision mining, else `worker.<name>:<source id>` (`worker.<name>` alone in a turn the request worker starts); empty when mirrored; its [revalidation pass](document-sources.md#revalidation) appends ` knowledge.revalidation` |
-| Readiness check                 | `readiness.<name>`, whichever probe or op evaluates it                                                                                                                                                                                                                                                                 |
-| `loom` command                  | `cli.<command>[.<subcommand>]` (not `loom serve`)                                                                                                                                                                                                                                                                      |
-| Anything else                   | `untagged:<module>.<function>` of the caller                                                                                                                                                                                                                                                                           |
+| Origin                          | `log_comment`                                                                                                                                                                                                                                                                                                                                |
+| ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| HTTP or MCP request             | `<op> <request_id> <call tag>` (for example `memory.search 5f… 9c…`)                                                                                                                                                                                                                                                                         |
+| Caller-API request (`/v1/me/*`) | `me.<route> <request_id> <call tag>` in the route, `me <request_id> <call tag>` before it runs                                                                                                                                                                                                                                               |
+| Refresh of a per-process copy   | `polled_copy.<name>`, `namespace_classification.refresh` for an org's classification snapshot, or `knowledge.extractor_serving` for an org's extractor serving index, read on a miss too; not the tag of the request that finds the read due or waits on it                                                                                  |
+| Worker pass                     | `worker.<name>`                                                                                                                                                                                                                                                                                                                              |
+| Document source's turn          | `worker.<name>.turn st_<id> <call tag>` for a sync turn, `worker.decision_mining st_<id> <call tag>` for its decision mining, else `worker.<name>:<source id>` (`worker.<name>` alone in a turn the request worker starts); empty when mirrored; its [revalidation pass](document-sources.md#revalidation) appends ` knowledge.revalidation` |
+| Readiness check                 | `readiness.<name>`, whichever probe or op evaluates it                                                                                                                                                                                                                                                                                       |
+| `loom` command                  | `cli.<command>[.<subcommand>]` (not `loom serve`)                                                                                                                                                                                                                                                                                            |
+| Anything else                   | `untagged:<module>.<function>` of the caller                                                                                                                                                                                                                                                                                                 |
 
-Request statements also send
+The call tag is 128 random bits, sent as 32 hex digits, that the server mints for each
+call (`request_ids.bind_request`, a source turn's `source_context.for_source`) and records
+on the call's ledger rows as `call_tag`, a `UUID` (the zero UUID on a row of no call). The
+request id can be the caller's own `X-Request-Id`, so two calls can share
+it; the call tag no caller chooses, so `cost.summary` joins a ledger row to its own call's
+statements by the operation and the call tag alone. Request statements also send
 `query_id = "<request_id>:<n>:<nonce>"`. `n` counts the request's statements and the
 nonce is drawn once per request, so two requests that carry the same caller id never
 send the same `query_id`. A carried insert prefixes it with `loom-carry/<process>/`.
@@ -4759,22 +4845,30 @@ statement-shape hash and the first 200 characters; a statement that carries a se
 one run as the analyst, gets the hash alone. A new background loop calls
 `server.core.ch.set_query_tag(...)`; work scheduled from a request keeps the request's tag.
 Private work inside a request (`diagnostics.private_work`), which counts in none of the
-request's work, sends no request id: its `log_comment` is empty, or the first word of the
+request's work, sends no request id or call tag: its `log_comment` is empty, or the first word of the
 tag alone under `ch.op_named` (`<op>` for an audit page's reads, the measure, source-name
 and grouped `idp_group` reads of `cost.summary`, a derived shadow's document heads read by
-address, the read that fills one of the process caches below, and the lookup of the
-namespaces that hold an id an op is addressed by, with each holder's reach check:
+address, the replaces edges and their declaring namespaces read inside a request
+(`link_targets.replacing`), the read that fills one of the process caches below, the access
+reads below that take in other principals' rows, and the lookup of the namespaces that hold
+an id an op is addressed by, with each holder's reach check:
 `reads.live_heads` with no namespace, `id_namespace._holders_verdicts`, and
-`past_time.namespaces_of_id` for a read at a past time; `ch.uncounted_in_request`; for a
+`past_time.namespaces_of_id` for a read at a past time; `ch.uncounted_in_request`, and
+for a document write's effects on other documents, and its wave that holds a derived
+shadow's document, `context.uncounted_apart` in `document_effects`; for a
 links read's pages and the reads that find its starting items, `knowledge.links.read`,
 `knowledge.links.expand`, `knowledge.links.filter`, `knowledge.links.derived` or
-`code.bisect.causes`, and the op itself for a tracker's edges, the decision chain and the
-code plane's closing read), it sends no `query_id` of Loom's (ClickHouse assigns one), and
-it records no span. A refusal's write of its pattern's hit count, which runs after the
-refusal answered (`blacklist_guard.note_hit`), is private work of the refusing request too,
-under `ch.op_named` (`<op>`). Private work's statements are left out of the statement
-capture (`LOOM_CH_CAPTURE_STATEMENTS`), and their `log_comment` carries no shape digest
-(`LOOM_CH_LOG_COMMENT_STATEMENT_DIGEST`) and no `seq@<site>`
+`code.bisect.causes`, and the op itself for a tracker's edges, the decision chain, the
+code plane's closing read, the pages built from a document that `knowledge.inspect` lists
+and the documents that rest on a decision, `knowledge.links.audit` for an extractor audit's walk, its read
+and check of a sample to label and the reads and checks of its counts, and `knowledge.source.update` for a
+source profile preview's sample and its checks, of which the tags reads of a native
+withhold send `copy_withheld_tags`), it sends no `query_id` of Loom's (ClickHouse assigns
+one), and it records no span. A refusal's write of its pattern's hit
+count, which runs after the refusal answered (`blacklist_guard.note_hit`), is private work
+of the refusing request too, under `ch.op_named` (`<op>`). Private work's statements are
+left out of the statement capture (`LOOM_CH_CAPTURE_STATEMENTS`), and their `log_comment`
+carries no shape digest (`LOOM_CH_LOG_COMMENT_STATEMENT_DIGEST`) and no `seq@<site>`
 (`LOOM_CH_LOG_COMMENT_SEQ_SITE`). The request that finds one of these caches
 empty or expired fills it as private work, and one that joins a fill under way counts none
 of it. Each holds state past the caller's scope that every caller of the process reads, so
@@ -4789,26 +4883,60 @@ request read first:
 - the deployment's content shards and warehouses (`content_directory.registry`) and the
   patch parts of the memory copy's table (`patch_parts.patch_free`);
 - an org's rows past the caller's namespaces: its vector index state, the shadows a search
-  reads through their copy, the serving state of its extractors (whose read carries
-  `knowledge.extractor_serving`), the key kinds its source profiles declare (whose read
-  carries `knowledge.source.key_kinds`), the namespaces of its entity kinds and person
-  kinds, its namespace kinds (under the Postgres authority every per-org registry
-  snapshot, `registry_snapshots.OrgSnapshots`), the people who left its directory and
-  their person keys (`decision_owners.inactive_keys`), and its code repository groups;
+  reads through their copy, the key kinds its source profiles declare (whose read carries
+  `knowledge.source.key_kinds`), the namespaces of its entity kinds and person kinds, its
+  namespace kinds (under the Postgres authority every per-org registry snapshot,
+  `registry_snapshots.OrgSnapshots`), the people who left its directory and their person
+  keys (`decision_owners.inactive_keys`), and its code repository groups;
 - every org's rows: the blacklist's patterns, with the watermark or the generations that
   say they changed, and the registries of tracker sources, tracker bindings and code
   repositories.
+
+Those access reads are every read of the grant cache (a grant map, or an org value such as
+the collection tree, the groups or the labels), the gate's read of one namespace's grants
+(`authz.read_grant_role`), the subject reads of `server.auth.aliases` (`aliases._rows`,
+`aliases._tie_rows`, `aliases.account_handles`) and every read in `server.auth.alias_rows`,
+the account check of a namespace admin's person export (`aliases.held_by_loom_principal`
+with its namespaces), the statement that folds each granted spelling onto its person for a
+grant listing, a member count and a grant resolution (`grants._PERSON_OF`), a reader's
+contact rows (`reader_identity.resolve_reader` and `resolve_readers`), the mail guard's
+person stores (`mail_guard.facts_for`), three other reads that check a verified email
+(`namespaces.login_emails`, `admin_users._contacts` and the whole-org statement of
+`aliases.held_by_loom_principal`), `person.remove`'s read of the links of the account it
+releases (`sso_links.forget_account`), the reads before a link write (`sso_links._write`),
+the mail limits' counts (`Attempts.counts_apart` in `server.auth.attempts`), all of a join
+request's or a source removal's search for the admins to mail (`invites.tell_admins`,
+`admin_mail.tell_source_admins`), under ClickHouse-only every read of a bot's row or a
+subject's revocations by key (`revocation.stored`, `revocation._next_version`,
+`revocation.revoked_outright`, `revocation._read_revocations`, `machines._stored`,
+`machines._save`) and the read of the bots that name a namespace (`machines.naming`), the
+router index's reads of who still holds an address once an account or grant write took it
+off (`identity_index.named`, `identity_index.granted`) and, under ClickHouse-only, the
+read of the namespaces a caller's grants name ([sharing](sharing.md#read-cost)).
+
+An org's extractor serving index is read in no request at all: whichever caller misses it
+or finds it due starts its read in a context of its own (`link_audits._shared_read`), which
+sends `knowledge.extractor_serving` in `log_comment`.
 
 A readiness check is the exception: its answer is cached for every probe and op, so its
 statements carry `readiness.<name>` and no request's `query_id`, also when an op such as
 `ops.incidents` evaluates it, and `cost.summary` counts them on no call.
 A step whose reads are told apart from the rest of its request runs them under
 `server.core.ch.query_step_tag(<step>)`, which adds the step's name after the request's
-tag and so keeps the operation and the request id first: `namespace.tune <id>
-code.domain_types` for the reads that draft entity types from code, and `facts.traverse
-<id> memory.facts_closure` for a closure's walk: its hops and the identity reads for the
+tag and so keeps the operation, the request id and the call tag first:
+`namespace.tune <id> <call tag> code.domain_types` for the reads that draft entity types
+from code, and `facts.traverse <id> <call tag> memory.facts_closure` for a closure's walk: its hops and the identity reads for the
 names they reach. A step that `after_write.schedule` runs beside its caller (not detached)
 carries its name after the caller's tag the same way, a request's or a background pass's.
+So do a connected account's disconnect (`knowledge.connected_accounts.disconnect`), its
+stop (`knowledge.connected_accounts.stop`) and a subject revocation's stop of the subject's
+connected accounts (`knowledge.connected_accounts.stop_subjects`), and the statements the
+request sends after them carry its own tag. A subject revocation's reads past its org are
+the request's private work (`ch.uncounted_in_request`): the subject's sign-in sessions,
+whose rows the sort key of `loom.oauth_state` (`record_type`, `id`) does not narrow by
+subject or org, and, for a revocation that holds in every org, the tokens the subject made
+in every org and the stop of every org's connected accounts ([connected
+accounts](document-sources.md#connected-accounts)).
 
 ```sql
 -- ClickHouse work per operation over the last hour
@@ -4824,9 +4952,9 @@ GROUP BY op
 ORDER BY read_bytes DESC;
 ```
 
-A document source's turn runs under its own id (`st_<id>`), the `request_id` of the
-turn's ledger row, whose `args['source_id']` names the source: `cost.summary` reads the
-turn's work per source by that join. The statements of a source's worker outside a turn's
+A document source's turn runs under its own id (`st_<id>`) and call tag, the
+`request_id` and `call_tag` of the turn's ledger row, whose `args['source_id']` names the
+source: `cost.summary` reads the turn's work per source by the call tag. The statements of a source's worker outside a turn's
 ledger row, such as the turn's start, name the source itself (a turn the request worker
 starts names only the worker, since its marker carries no source id); the query gives
 them a row per source, and grouping by `splitByChar(':', op)[1]` instead gives a row per
@@ -5071,8 +5199,10 @@ the audit verifier's walk (a window it closes holds every row Postgres published
 the pass; [audit](../features/observability/audit.md#the-verifier-worker)), the facet read
 of a `knowledge.get` that explains its facets or may leave text out (the item's derivation
 record, then its facet values, which a derive writes before the record;
-[links](links.md#facets)), a knowledge delete's read after a restore and, under the
-Postgres authority, five more: the read that confirms a knowledge head ClickHouse does
+[links](links.md#facets)), a knowledge delete's read after a restore, under the
+ClickHouse authority the read that settles whether a failed text write's document row
+landed ([knowledge](../features/knowledge.md#concurrent-edits)) and, under the Postgres
+authority, five more: the read that confirms a knowledge head ClickHouse does
 not hold, the erasure's read of the document ids it refuses afterwards, a publication's
 read of the privacy removal records in state `purged` at the addresses it claimed, which
 decides the deliveries it sends
@@ -5090,7 +5220,9 @@ process to one replica, which covers each of them, the facet read included;
 `loom.auth_attempts`, `loom.signing_keys` or `loom.chunk_vector_state`, and under the
 Postgres authority `loom.conversation_states`, has more than one. A save's tombstone
 check does not rest on this: on such a cluster it asks every replica and refuses the save
-when one does not answer.
+when one does not answer. Nor does a text write's settle: on such a cluster it asks every
+replica `LOOM_CH_CLUSTER` lists, finds the row absent only when none holds it, and keeps
+the write's chunks when one does not answer.
 
 **A delete that empties the last quorum part.** On ReplicatedMergeTree, Keeper names the
 last part an insert with `insert_quorum_parallel = 0` wrote to each partition, and a
@@ -5239,7 +5371,19 @@ token or a reader a row's access list leaves out, or passes an erasure with rows
 live. Such a statement runs inside `ch.decision_reads()`, which adds
 `use_query_condition_cache = 0` over a caller's own value as each statement in the block
 is built, tasks spawned inside it included, or sends `ch.decision_settings()` itself. The
-funnels that do are the erasure residue census, the speaker erasure's census, its copy of
+funnels that do are the erasure residue census, the erasure ledger's fences, each at
+sequential consistency (`server/erasure/store/ledger.py`: the erasures unfinished since a
+reader started, of an org or that may reach a namespace, which decide what the reader keeps
+or serves, and the namespace and user erasures and session sagas that will still run, which
+a source add waits for, a user erasure's steps judge another user's rows by and a session
+delete reuses), the statement of a past-time memory read that reads that fence beside its
+refusal sizes (`past_time.ledger_and_sizes`), the other reads of the ledger an erasure's
+outcome rests on (the users a content restore leaves out, `content_restores.erasures_since`;
+whether the conflict resolver may write in an org, read again before each write, and the
+orgs its pass and a projection repair leave out, both at sequential consistency,
+`conflict_resolver.under_erasure` and `erasing_orgs`; and the orgs whose just-written link
+rows of gone memories are dropped, `code_links.erasing_orgs`), the speaker erasure's
+census, its copy of
 the preview record under the erasure's id, which every step erases by, and the reads of the
 record's marker and the copy's that say whether it copies a namespace or fails
 `preview_stale` (`_copy_preview`, `_preview_held`) and whether a journal replay lists the

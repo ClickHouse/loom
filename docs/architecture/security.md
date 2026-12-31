@@ -683,15 +683,16 @@ that org's admins gave it, audited in the org.
   (`tests/unit/test_raw_route_platform_access.py` holds every such route that calls the gate
   to it).
 - **In another org the operator is `platform:<subject>`** (`principals.subject_in`,
-  `actor_in`, `in_org`). Its grants and aliases are read under that subject, so a member of
-  the org who shares the operator's handle lends it no grant, standing or inherited role
-  (`code.repos`, `grants.pending_for_me`, the collection reads), no verified identity to
-  read mirrored lists as (`reader_identity.reader_in`), no row kept for or labelled to the
-  member and no publication request naming it (`run_reads.person_read_as`,
-  `namespace_labels.requested`), no question the member asked (`tasks.per_item.identities`),
-  no consent of the member's to revoke or opt out of as the member (`delegation.revoke`), no
-  connected account of the member's for a live source's golden check (`live.source.approve`)
-  and no namespace to own (`own_namespace.caller_owns`). The person behind its token there
+  `actor_in`, `in_org`, and `context.caller_in` for the request's caller). Its grants and
+  aliases are read under that subject, so a member of the org who shares the operator's
+  handle lends it no grant, standing or inherited role (`code.repos`,
+  `grants.pending_for_me`, the collection reads), no verified identity to read mirrored
+  lists as (`reader_identity.reader_in`), no row kept for or labelled to the member and no
+  publication request naming it (`run_reads.person_read_as`, `namespace_labels.requested`),
+  no question the member asked (`tasks.per_item.identities`), no consent of the member's to
+  revoke or opt out of as the member (`delegation.revoke`), no connected account of the
+  member's for a live source's golden check (`live.source.approve`) and no namespace to own
+  (`own_namespace.caller_owns`). The person behind its token there
   (`own_namespace.person_behind`, `knowledge.people.token_person`, both of which take the
   org) is that subject too: its knowledge reports, corrections, gap misses and decision
   labels name it, never the member, and it keeps no private notes in that org, where no home
@@ -703,16 +704,20 @@ that org's admins gave it, audited in the org.
   model calls and read receipts read. The self-service ops act as it
   (`namespace.resolve_subject`), and an op that matches its caller against a subject a row
   names, such as a task's poster or the subject that assigned a source, matches it, never
-  the member (`tasks.common._caller_subject`). It creates nothing there: the creator of a
-  namespace, a collection, a repository or a tracker source administers it, so
+  the member (`tasks.common._caller_subject`). The keys a call is held to name it as it is
+  there too: its rate-limit actor bucket (`gates.rate_limit`), a report cursor bound to its
+  caller (`vector_search_report.paged`) and its replay row (`gates.idempotency_check`),
+  whose key stays hashed over its own org and subject. It creates nothing there: the creator
+  of a namespace, a collection, a repository or a tracker source administers it, so
   `namespace.register` of a new name, `namespace.restore`, `collection.create`,
   `code.repo.add` and `tracker.source.add` refuse it before any write, and `code.repo.add`
   before it reads the remote (`registration.refuse_platform_creator`).
   `tests/unit/test_subject_in_census.py` fails on a grant read passed a token's subject
-  straight, an `actor_for` call fed one outside `server/core/principals.py`, and an unlisted
+  straight, an `actor_for` call fed one outside `server/core/principals.py`, an unlisted
   read of a token's subject (`auth.subject` or `getattr(auth, "subject")`) or call of a
   person helper (`person_behind`, `token_person`, `reader_subject`, `signed_in_subject`,
-  `live_accounts_subject`), each listed with why it needs no spelling in an org.
+  `live_accounts_subject`), each listed with why it needs no spelling in an org, and
+  `context.caller_in` written out by hand.
 - **The operator's identity steps run only in an open org** (`org_claims.open_to`): one with
   no live org admin row, no sign-in connection that names an admin group (enabled or not),
   and no namespace row or live grant but the caller's own, a row with no owner counting as
@@ -1179,7 +1184,29 @@ retry finish that release, which ends the tokens of the bots registered on the n
 so its 503 names the namespace: unless the retry's answer lists it in `released`, the org
 admin releases it with `/v1/admin/claim_release`. The 503 of the second revocation, when it
 fails as well, names the namespace too, and the op is not idempotent, so no SDK resends a
-503 and hides it behind the retry's answer.
+503 and hides it behind the retry's answer. The second revocation's 503 names a removal to
+send again for each spelling, and a platform admin's revocation of each spelling that no
+removal's answer lists in `subjects`: a release of the person's account unties their email
+from them, so a removal of their handle that still finds them, by a shared namespace they
+own, revokes the handle alone, and one of the email answers 404. A 404 alone does not call
+for the platform admin: while the email still ties the person, the removal of their handle
+revokes the email too, and its release of their account can make the email's own removal
+answer 404. The platform admin revokes up to the current time, as the removal does, with
+`/v1/admin/revoke_subject` and `issued_before`: the host command
+`loom revoke-token --subject` revokes outright without `--issued-before`, and with it ends
+neither the service accounts the person created nor their connected accounts.
+
+After the second revocation the person's grants are revoked again and their namespaces read
+again: a token they got after the first cutoff, by signing in before the release or from an
+upstream minter, may have registered a namespace, been given a `personal-…` one or been
+granted one while the call ran. An own namespace this read finds is refused with 403 when an
+org-wide read hides it from the caller, as before the first step, and otherwise erased under
+one more erasure id, released and followed by one more revocation; a shared one is listed in
+`shared_owned`. When the removal released the person's account, that release untied their
+email from them, so a retry of their handle no longer finds a namespace or a grant held
+under the email: each 503 of this round, from its grant pass and read on, and the 403 of a
+hidden namespace name a removal to send again for each spelling, in one letter case each: a
+removal finds its subject in any case.
 
 The spellings are those a verified email or a verified alias ties to the person
 (`aliases.verified_tie`), never one only an unverified email ties. A revocation by an
@@ -1203,12 +1230,24 @@ the person's handle and verified addresses from the org for good, an operator's 
 alone. Whether the person may sign in to the org again stays with its identity provider and
 its sign-in settings, which the removal leaves unchanged. The erasures run before the
 release because the release clears the owner that finds the person's own namespaces and the
-address that ties their spellings: a retry after a failure in between finds both. The
-`user_id` erasure of `erase_rows` is `erasure.request`'s, whose steps read the spellings
-again at each step and on resume. What the person wrote into shared namespaces stays, as
-the namespace's content, and so does a shared namespace they own, with their name as its
-owner until an org admin gives it another; the answer names both (`memories_written_left`,
-`shared_owned`). A SCIM `DELETE` ends the person's access the same way, grants included
+address that ties their spellings: a retry after a failure in between finds both. The second
+read comes after the last revocation, which ends the tokens the person got before it at once
+only in the process that wrote it. Another replica applies it at its next successful refresh
+of the revocation list: normally within `jwt_revocation_cache_ttl_seconds` (30 s by
+default), and while its refreshes fail at most `jwt_revocation_max_stale_seconds` (600 s by
+default), past which it refuses every token. Until then such a token can still make a
+namespace there that lands after the read. The call does not wait that out, which would hold
+every removal for the refresh: a repeat of the removal sent after that refresh finds what
+such a token made, and a token issued after the last revocation belongs to a new arrival,
+whom a repeat finds the same way and deprovisioning at the identity provider stops. So one
+more round, with no loop. When the account's release ran, a repeat no longer ties the
+person's email to them, so it is sent for each spelling the answer lists in `subjects`, and
+the second round's 503s and 403 name a removal for each spelling. The `user_id` erasure of
+`erase_rows` is `erasure.request`'s, whose steps read the spellings again at each step and
+on resume. What the person wrote into shared namespaces stays, as the namespace's content,
+and so does a shared namespace they own, with their name as its owner until an org admin
+gives it another; the answer names both (`memories_written_left`, `shared_owned`). A SCIM
+`DELETE` ends the person's access the same way, grants included
 (`account_lifecycle.revoke_grants`, bound to `person_remove.revoke_grants`), but erases and
 releases nothing and leaves the org admin row: the provider re-creating the user brings the
 account back, which an erasure would not.
@@ -2133,6 +2172,13 @@ another until it refreshes. The memo's version (`search_memo.MEMO_VERSION`) and 
 answer cache's policy (`answers_entry._ANSWER_POLICY`) are in their keys and change with
 these rules, so a row or an entry an earlier build stored is not served.
 
+`code.first_build` takes the repository of the code namespace's PR history. The linked tracker
+must list it in `repos` and, for private builds, in the audience's containers. A PR
+number or commit can occur in several repositories. Both build reads filter by
+repository before counting or limiting runs and include it in the cache key. A source
+without a [repository column](../features/tracker/record-contract.md) cannot serve
+build history.
+
 The bot registry is not a listing of what a namespace holds. `/v1/admin/bots.list`, for a
 token that wields `platform_admin`, shows the bots of the orgs that admit the caller, and
 `loom bot list`, for an operator on the host, the bots of every org. These two show a
@@ -2492,10 +2538,15 @@ and in every scope.
   `memory.set`, `memory.copy_to` and `memory.cross_promote` judge a labelled row before they
   store its label state (`protection_gate.refuse_row`). A delete names in its record no
   version the caller is not served and may not delete, and leaves it.
-- **One read a pass.** `memory.set`, `memory.update` and `memory.bulk_set` hand a rule they
-  read before their commit to it (`review_policy.known`), so one answer judges the write.
-  Under Postgres they take the policy generations before that read, so a rule changed after
-  it stops the commit.
+- **One read a pass.** `memory.set`, `memory.update`, `memory.bulk_set`, `memory.copy_to`
+  and `memory.cross_promote` hand a rule they read before their commit to it
+  (`review_policy.known`), so one answer judges the write. Under Postgres they take the
+  policy generations before that read, so a rule changed after it stops the commit. A copy
+  takes them only where its commit reads a rule, as the commit would, and only once its
+  search document is embedded. A generation that moved by its commit, its own label
+  state's where that is new to the namespace (`grant_cache.changed`) included, runs its
+  pass again over the generations as they are, as a `memory.set` pass does, at most
+  `LOOM_PG_ADMISSION_ROUNDS` passes in all (`copy_ops._committed_copy`).
 - **Skip and count.** An operation or a worker over many memories asks once
   (`protection_gate.skipper`) and leaves each protected row, counted in
   `loom.memory.protected` and, where the operation answers, in `skipped_protected`. The
@@ -2704,8 +2755,9 @@ auditor's. The team's namespace never holds it (`server/memory/app/private_notes
   answers 409 `KEY_TAKEN` with both texts, the team's withheld when it is of high sensitivity. A
   superseded or rejected row holds no key, but a lock on the one the move would write over,
   `no_delete` too, refuses it (423 `LOCKED`). The key a note had before a rename, a missing or
-  ended note and a caller whose private notes are not read (a service account, a read
-  narrowed to an audience) answer the same 404.
+  ended note and a caller whose private notes are not read (`private_notes.reach`, such as a
+  token that is not a person's, an operator in an org other than its own, a read narrowed to
+  an audience or a token that does not reach the person's own namespace) answer the same 404.
 
 ### Who decides a proposal
 
@@ -5367,9 +5419,13 @@ no search leg returns it. The other reads that could serve its value follow thre
 - Listed without the value: `memory.list` (no value or hash, `value_truncated: true`, and
   `contains` does not search it), `conflicts.list`, `memory.proposals`, `memory.suggestions`
   (an empty excerpt for a `high` end, and an empty reason and quote when either end is
-  `high`), and the preview of a `memory.move` dry run. A `high` decision that a read serves
-  without its value carries no people field and no check flag either
-  ([who decided, who owns it](../features/tasks-and-decisions.md#who-decided-who-owns-it)).
+  `high`), the preview of a `memory.move` dry run, and `erasure.speaker_preview` (an empty
+  `outcome` for a `high` decision it lists). A `high` decision that a read serves without
+  its value carries no people field and no check flag either, and the reads, filters and
+  tag counts that
+  [who decided, who owns it](../features/tasks-and-decisions.md#who-decided-who-owns-it)
+  lists serve none of its people tags (`decision:owner:<key>`, `decision:maker:<key>`),
+  keep it under no person and count it under no people tag.
 - Read by key and audited: `memory.get`, `memory.get_by_id`, `memory.bulk_get`,
   `memory.history` (one row per version it serves of a row with any `high` version, since
   the version before a sweep labelled the row holds the same value unlabelled; a redacted
@@ -5655,10 +5711,10 @@ memory and not its version, so a profile built from another version of it is scr
 The named version and every profile version reached are scrubbed in one statement per
 version table, so the redaction issues two mutations however many profile versions name
 the memory, and a third when a shared copy promoted from the key holds the text. The
-cached answers and ask precedents whose window held a scrubbed profile key or a shared
-copy's key are deleted with those of the memory's own key. A window records bare keys, and
-every user's profile has the same key, so this reach is org-wide: one redaction clears
-every cached answer and precedent in the org that rendered any user's profile, in every
+cached answers and ask precedents that list a scrubbed profile key or a shared copy's key
+are deleted with those of the memory's own key. A row lists bare keys, and every user's
+profile has the same key, so this reach is org-wide: one redaction clears every cached
+answer and precedent in the org that lists a profile key the redaction reached, in every
 namespace, and each profile key reached adds one deletion per table. A profile version
 whose trace names no memory ids (`profile.fold:<label>` alone, as a build that does not
 record its sources writes it, including an older build during a rolling upgrade) is not

@@ -442,6 +442,8 @@ async def test_stored_neighbours_same_scope_key(monkeypatch: pytest.MonkeyPatch)
     from server.memory.app import handlers
 
     class _Embedder:
+        dim = 1
+
         async def embed_many(self, texts: list[str]) -> list[list[float]]:
             return [[0.0] for _ in texts]
 

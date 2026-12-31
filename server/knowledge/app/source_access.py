@@ -22,6 +22,7 @@ from server.auth.aliases import canonical_subject
 from server.auth.answer_tokens import is_answer_token
 from server.auth.authz import check_authorized
 from server.auth.context import current_auth
+from server.auth.fail_closed import keeping_unverified
 from server.auth.jwt import AuthInfo
 from server.auth.reader_identity import (
     BotReader,
@@ -407,9 +408,10 @@ class ReadPlan:
     def unpresented(self) -> list[ObservedSource]:
         """The observed sources the plan binds that the caller is told to connect to and
         present to read: none unless the plan read its sources and the caller is a person
-        who could present (`could_present`); then each whose presenter row of theirs is
-        not presenting or waiting. Never an item or a count of a source's items."""
-        if not self.marked or self.unread or self.failed or not could_present(self._auth):
+        who could present in the plan's org (`could_present`); then each whose presenter
+        row of theirs is not presenting or waiting. Never an item or a count of a source's
+        items."""
+        if not self.marked or self.unread or self.failed or not could_present(self._auth, self.org):
             return []
         rows = self._presenting or {}
         return [
@@ -648,8 +650,10 @@ class ReadPlan:
                 return []
             try:
                 # Decision statements: a wrong read admits a row to a reader. The tag is
-                # the check's alone: the caller's later statements keep their own.
-                with (
+                # the check's alone: the caller's later statements keep their own. A
+                # check that could not verify marks the answer whatever private work the
+                # caller runs this in (`keeping_unverified`).
+                with keeping_unverified(
                     query_tag("knowledge.mirror.check"),
                     sequential_reads(),
                     private_work(),
@@ -695,7 +699,8 @@ class ReadPlan:
                 return frozenset()
             try:
                 # Decision statements: a wrong read admits a row or a count to a reader.
-                with (
+                # A check that could not verify marks the answer, as in `check`.
+                with keeping_unverified(
                     query_tag("knowledge.mirror.check"),
                     sequential_reads(),
                     private_work(),
@@ -801,8 +806,11 @@ class ReadPlan:
         async with self._checking:
             if self.failed or self.unread or not getattr(self, held) or not candidates:
                 return []
-            # Decision statements: a wrong read discloses a copy in a count.
-            with query_tag(tag), sequential_reads(), private_work(), decision_reads():
+            # Decision statements: a wrong read discloses a copy in a count. A check that
+            # could not verify marks the answer, as in `check`.
+            with keeping_unverified(
+                query_tag(tag), sequential_reads(), private_work(), decision_reads()
+            ):
                 await self._refresh_scope()
                 # Read by name: the refresh replaces the mapping.
                 return await self._items(candidates, getattr(self, held), chunks=chunks)
@@ -1260,8 +1268,9 @@ async def current_access_admits(
     if access.unread:
         return None
     try:
-        # Decision statements: a wrong read admits an item to a reader.
-        with sequential_reads(), private_work(), decision_reads():
+        # Decision statements: a wrong read admits an item to a reader. A check that could
+        # not verify marks the answer whatever private work the caller runs this in.
+        with keeping_unverified(sequential_reads(), private_work(), decision_reads()):
             identity = await resolve_reader(org, reader) if reader else None
             key = (copy_namespace, source_id)
             declared = {key: evidence} if evidence is not None and evidence.org else {}
@@ -1316,9 +1325,11 @@ async def _bot_admits(
     from server.auth import bot_flags
 
     mapped = principals_mapped(reads_as, (await bot_flags.for_subject(org, bot)).reads_as)
-    # Only a mapped email the list names can admit: the others are never looked up.
+    # Only a mapped email the list names can admit, but every mapped email is looked up,
+    # as a plan's are (`_prepare`): a lookup that fails marks the answer by the mapping
+    # alone, never by what the list names.
     named = mapped.emails.intersection(access.emails)
-    emails = named - await persons_among(org, named)
+    emails = named - await persons_among(org, mapped.emails)
     wanted = {(*key, g) for g in access.groups if g in mapped.groups and bound_s > 0}
     rows = (
         (await org_groups(org, sorted(wanted), declared, frozenset(), capped=False))[0]
@@ -1378,13 +1389,12 @@ def _worker_copies() -> bool:
     return settings.knowledge_source_worker_copies_enabled
 
 
-def could_present(auth: AuthInfo | None) -> bool:
-    """Whether the person behind `auth` could present to an observed source themselves:
-    a person's own primary sign-in session (`sessions.is_primary_session`), or a token
-    that reads as its creator (`reader_subject`) that no bot holds under a delegation,
-    acts for nobody and answers for no bot; never a bot, a service token, a delegated or
-    an acting-for call."""
-    if auth is None:
+def could_present(auth: AuthInfo | None, org: str) -> bool:
+    """Whether the person behind `auth` could present to an observed source of `org`
+    themselves: in the token's own org alone, where `presenter_set` takes its person, and
+    there a person's own primary sign-in session (`sessions.is_primary_session`) or a token
+    that reads as its creator (`reader_subject`), held by no bot and acting for nobody."""
+    if auth is None or auth.org != org:
         return False
     if is_primary_session(auth):
         return True
@@ -1545,7 +1555,9 @@ async def prepare(
     # The request's query tag stays: a tag set here would outlive this step and take the
     # request id off every later read of the request.
     try:
-        with sequential_reads():
+        # A check that could not verify, the gate's or one the plan's sources take, marks
+        # the answer whatever private work the caller prepares the plan in.
+        with keeping_unverified(sequential_reads()):
             for namespace in sorted(set(namespaces)):
                 await check_authorized(auth, Role.VIEWER, org, namespace)
             # Only an `sa:` token on its own reads a bot row (`bot_name`), and the registry's
