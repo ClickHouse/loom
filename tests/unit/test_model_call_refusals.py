@@ -31,7 +31,7 @@ from server.settings import Settings, settings
 from tests.unit.clock_fake import ManualClock
 from tests.unit.model_client import through_the_model_client
 from tests.unit.not_public import NOT_PUBLIC, NotPublic, not_public, unfiltered_lines
-from tests.unit.switch_state import switch_off
+from tests.unit.switch_state import routes_read_now, switch_off
 
 _BUSY = "The agent has too many inference requests in progress. Retry later."
 
@@ -157,7 +157,9 @@ def wire(
     for reset in (gateway._reset_for_tests, identity._reset_for_tests, llm_client.reset):
         reset()
     provider_health.reset()
+    # The manual clock can be ahead of both reads in the boot fixture.
     switch_off()
+    routes_read_now({})
     genai._identity.set(None)
     token = current_auth_var.set(None)
     yield gw
