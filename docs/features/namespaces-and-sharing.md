@@ -2228,10 +2228,12 @@ from the reader (the org has ever stored a label set or holds a removal entry), 
 only the links out of a key that holds a live memory the reader can see, and a window
 ends after 100,000 of those: a link out of a memory the reader's labels hide neither
 fills the 2,000 nor dates a change, so the answer is the one the reader gets where that
-memory was never written. Finding those keys reads the namespace's memories, about one
-scan of them for the first statement and one or two for each window. Elsewhere no memory
-is hidden from the reader, and every counted link counts, one out of a deleted memory's
-key too. A namespace with no link the read takes answers after one statement, which runs
+memory was never written. Each window is then one statement, which also finds where the
+window ends, so the read sends as many statements as where those memories were never
+written. Finding those keys reads the namespace's memories, about one scan of them for
+the first statement and one for each window. Elsewhere no memory is hidden from the
+reader, and every counted link counts, one out of a deleted memory's key too. A
+namespace with no link the read takes answers after one statement, which runs
 for what is left of the call's 3-second budget less 0.3 seconds; one cut short leaves
 the kind unavailable. The read then stops at the namespace's end, after 2.5 seconds, or
 what is left of the budget less 0.3 seconds if that is shorter, which it keeps for the
