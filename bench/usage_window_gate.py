@@ -229,7 +229,7 @@ def fold(
     local: Local, dump: Dump, days: int, holders: dict[FoldKey, str] | None = None
 ) -> tuple[dict[FoldKey, Folded], dict[FoldKey, str]]:
     """Each identity's folded (reinforcement, clock) under a retention of `days`, keyed by
-    (agent, user_id, memory_key), and the memory that folded it last; an identity with no
+    (namespace, agent, user_id, memory_key), and the memory that folded it last; an identity with no
     reinforcing activity is absent. A memory's write-time base replaces only a row it
     folded itself (`usage_fold._keep_own_resets`): `holders`, the N = 0 replay's end state,
     stands in for the rows before the replay. The dump holds only each memory's last
@@ -257,7 +257,7 @@ def fold(
     held = dict(holders or {})
     # The last refold's row is the identity's newest, as in the ReplacingMergeTree.
     for target in sorted(targets, key=lambda x: dump.refold_at[(x.org, x.namespace, x.memory_id)]):
-        ident = (target.agent, target.user_id, target.memory_key)
+        ident = (target.namespace, target.agent, target.user_id, target.memory_key)
         if target.reinforcement is None or (target.resets and held.get(ident) != target.memory_id):
             continue
         folded[ident] = Folded(int(target.reinforcement), target.last_activity, target.memory_id)
@@ -327,8 +327,8 @@ def quarantine_changes(dump: Dump, days: int, threshold: int) -> int | None:
 
 
 def pools(
-    dump: Dump, eligible: list[tuple[str, str, str]], queries: int, size: int, seed: int
-) -> Iterator[list[tuple[tuple[str, str, str], float]]]:
+    dump: Dump, eligible: list[FoldKey], queries: int, size: int, seed: int
+) -> Iterator[list[tuple[FoldKey, float]]]:
     """Seeded pools of memory identities with uniform base scores."""
     rng = random.Random(seed)
     for _ in range(queries):
@@ -337,19 +337,20 @@ def pools(
 
 
 def top(
-    pool: list[tuple[tuple[str, str, str], float]],
+    pool: list[tuple[FoldKey, float]],
     folded: dict[FoldKey, Folded],
-    base: dict[tuple[str, str, str], dict[str, Any]],
+    base: dict[FoldKey, dict[str, Any]],
     now: datetime,
-) -> frozenset[tuple[str, str, str]]:
+) -> frozenset[FoldKey]:
     rows: list[dict[str, Any]] = []
     for ident, score in pool:
         m = base[ident]
         rows.append(
             {
-                "agent": ident[0],
-                "user_id": ident[1],
-                "memory_key": ident[2],
+                "namespace": ident[0],
+                "agent": ident[1],
+                "user_id": ident[2],
+                "memory_key": ident[3],
                 "rank_score": score,
                 "reinforcement_sql": 0.0,
                 "reinforcement_base": int(m["reinforcement_count"] or 1),
@@ -389,7 +390,10 @@ def run(
         baseline, holders = fold(local, dump, 0)
         folds = {days: fold(local, dump, days, holders)[0] for days in candidates}
     demote = settings.memory_negative_demote_threshold if threshold is None else threshold
-    base = {(str(m["agent"]), str(m["user_id"]), str(m["memory_key"])): m for m in dump.memories}
+    base = {
+        (str(m["namespace"]), str(m["agent"]), str(m["user_id"]), str(m["memory_key"])): m
+        for m in dump.memories
+    }
     eligible = sorted(k for k in baseline if k in base)
     drawn = list(pools(dump, eligible, queries, pool, seed))
     reference = [top(p, baseline, base, dump.newest) for p in drawn]

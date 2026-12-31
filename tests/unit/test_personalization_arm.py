@@ -31,6 +31,7 @@ class StubCH:
 
 def _row(**kw) -> dict[str, Any]:
     base = dict(
+        namespace="n",
         memory_key="k1",
         memory_type="preference",
         content_excerpt="likes tea",

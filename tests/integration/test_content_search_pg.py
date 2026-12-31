@@ -23,6 +23,7 @@ import json
 import uuid
 from collections.abc import AsyncIterator, Callable, Sequence
 from datetime import UTC, datetime
+from itertools import batched
 from typing import Any
 
 import numpy as np
@@ -46,7 +47,13 @@ from tests.integration._content_shards import Shards, refresh_term_stats, writer
 from tests.integration._resources import ch_client_from_env
 from tests.integration.test_content_writers_pg import _heads, _namespace, _narrow, _write
 from tests.integration.test_vector_leg_pg import CLUSTERS, _group, _query, _values
-from tests.unit.test_content_search import WIDEST, cut_ranges_bounds, widest_reads, widest_scope
+from tests.unit.test_content_search import (
+    LEXICAL,
+    WIDEST,
+    cut_ranges_bounds,
+    widest_reads,
+    widest_scope,
+)
 
 pytestmark = pytest.mark.asyncio
 
@@ -144,7 +151,7 @@ async def _search(
 ) -> content_search.ContentAnswer:
     caller = principals() | frozenset(readers)
     return await content_search.search(
-        entry.org, [entry.namespace], "zebra crossing", caller, limit=5
+        entry.org, [entry.namespace], "zebra crossing", caller, limit=5, lexical_weight=LEXICAL
     )
 
 
@@ -217,6 +224,7 @@ async def test_a_whole_org_search_sends_one_candidate_statement_to_each_shard(
             "zebra crossing plain",
             principals(),
             limit=5,
+            lexical_weight=LEXICAL,
             whole_org=True,
         )
     assert (answer.shards, answer.answered) == (2, 2)
@@ -307,8 +315,11 @@ def _defines(monkeypatch: pytest.MonkeyPatch, defined: dict[tuple[str, str], Any
 async def _vectors(entry: content_directory.Entry, texts: dict[int, str]) -> None:
     """Documents `texts` (index to text) written with their vectors, document `i` in cluster
     `i % CLUSTERS`."""
-    writes = [_write(entry, text, uri=_uri(i)) for i, text in texts.items()]
-    assert await cw.write(entry.org, entry.namespace, 0, writes) == [None] * len(writes)
+    # Each document sends a term-count insert alongside the other tables.
+    # Keep the 90-document fixture within the writer's connection pool.
+    writes = (_write(entry, text, uri=_uri(i)) for i, text in texts.items())
+    for batch in batched(writes, 32):
+        assert await cw.write(entry.org, entry.namespace, 0, batch) == [None] * len(batch)
     vectors = []
     for i in texts:
         [head] = await _heads(entry, _uri(i))
@@ -347,8 +358,10 @@ async def _glossary_search(
     **kw: Any,
 ) -> content_search.ContentAnswer:
     caller = principals() | frozenset(readers)
+    # Give both legs equal weight so a glossary-only hit can reach the page
+    # among the near vector matches in these fixtures.
     return await content_search.search(
-        entry.org, [entry.namespace], query, caller, limit=limit, **kw
+        entry.org, [entry.namespace], query, caller, limit=limit, lexical_weight=1.0, **kw
     )
 
 
@@ -415,7 +428,7 @@ async def test_a_name_two_namespaces_in_scope_define_differently_adds_nothing(
     _sent(monkeypatch, params)
     answer = await content_search.search(
         org, ["docs", "team"], "how does Atlas work", principals(), limit=5,
-        glossary=True, glossary_namespaces=["docs", "team"],
+        lexical_weight=LEXICAL, glossary=True, glossary_namespaces=["docs", "team"],
     )  # fmt: skip
     assert answer.glossary is not None and answer.glossary.status == "ambiguous"
     assert sorted(d.namespace for d in answer.glossary.definitions) == ["docs", "team"]

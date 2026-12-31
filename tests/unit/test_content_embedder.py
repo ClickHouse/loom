@@ -174,6 +174,7 @@ def test_empty_content_settings_embed_with_the_embedding_provider_at_the_prefix(
     embedder = content_embedding.content_embedder(settings.content_model())
     assert isinstance(embedder, PrefixEmbedder)
     assert embedder.base is served and embedder.dim == 1024
+    assert content_embedding.route_role(settings.content_model()) == "served"
 
 
 @pytest.mark.parametrize(
@@ -212,7 +213,11 @@ def test_a_namespace_still_serving_a_prefix_embeds_with_it_beside_the_endpoint(
     assert settings.content_model_refusal(prefix) is None
     assert settings.content_model_refusal(MODEL) is None
     assert isinstance(content_embedding.content_embedder(prefix), PrefixEmbedder)
-    assert isinstance(content_embedding.content_embedder(MODEL), compatible.CompatibleEmbedder)
+    endpoint = content_embedding.content_embedder(MODEL)
+    assert isinstance(endpoint, compatible.CompatibleEmbedder)
+    # The drain reads a model's route role without its embedder, so the two must agree.
+    assert content_embedding.route_role(MODEL) == endpoint.route_role == "content"
+    assert content_embedding.route_role(prefix) == served.route_role == "served"
     older = "open-weights/embed-older"
     assert "LOOM_CONTENT_EMBEDDING_PROVIDER=compatible" in str(
         settings.content_model_refusal(older)

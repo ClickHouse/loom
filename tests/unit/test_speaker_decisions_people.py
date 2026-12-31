@@ -375,8 +375,18 @@ async def test_a_rewrite_clearing_the_persons_keys_deletes_only_the_conflicts_ho
     tables = ("memory_records", "memory_record_fields", "memory_record_versions")
     ch = KeptCH(tmp_path, *(ddl(t) for t in (*tables, "memory_record_conflicts")))
     await ch.insert("loom.memory_record_conflicts", rows)
+    # The record as the rewrite wrote it at 9; it holds no row, so no copy is written.
+    row = {"record_id": rid, "record_json": json.dumps({"owner_ref": _side([])}), "version": 9}
     await record_rewrites.delete_below(
-        "acme", NS, SCHEMA_NAME, "k1", [rid], ["owner_ref"], version=9, conflict_keys=PKEYS, ch=ch
+        "acme",
+        NS,
+        SCHEMA_NAME,
+        "k1",
+        {rid: row},
+        ["owner_ref"],
+        version=9,
+        conflict_keys=PKEYS,
+        ch=ch,
     )
     left = await ch.query_all("SELECT version FROM loom.memory_record_conflicts ORDER BY version")
     assert [list(sides)[r["version"]] for r in left] == [

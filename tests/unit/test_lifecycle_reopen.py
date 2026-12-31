@@ -9,7 +9,7 @@ from datetime import datetime
 
 import pytest
 
-from server.memory.store import lifecycle
+from server.memory.store import embeddings, lifecycle
 from server.memory.store.rows import identity_key
 from tests.unit.test_status_mirror import _CH, _existing, _wire
 
@@ -43,6 +43,14 @@ async def test_a_rejected_head_is_reopened_with_its_vectors(
     monkeypatch.setattr(lifecycle, "heads_by_ids_for_write", heads_by_ids)
     monkeypatch.setattr(lifecycle, "_head_versions", head_versions)
     monkeypatch.setattr("server.memory.store.write_fence.memory_rows_by_identity_keys", current)
+    reads: list[object] = []
+    live_rows = embeddings._live_rows_for_keys
+
+    async def counted(*args: object, **kw: object) -> object:
+        reads.append(args)
+        return await live_rows(*args, **kw)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(embeddings, "_live_rows_for_keys", counted)
     assert await lifecycle.reopen_by_id("o", "n", "m1", ch=ch) is True
     (memory,) = [rows for table, rows in ch.inserts if table == "loom.memory"]
     assert [(r["status"], r["rejection_reason"], r["updated_at"]) for r in memory] == [
@@ -50,6 +58,7 @@ async def test_a_rejected_head_is_reopened_with_its_vectors(
     ]
     vectors = [r for table, rows in ch.inserts if table == "loom.memory_embeddings" for r in rows]
     assert vectors and {r["status"] for r in vectors} == {"active"}
+    assert len(reads) == 1
 
 
 async def test_a_head_that_is_not_rejected_is_left(monkeypatch: pytest.MonkeyPatch) -> None:
