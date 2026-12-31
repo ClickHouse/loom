@@ -16,7 +16,8 @@ statement puts them. A read under a scope an open publication
 request widens renders the requested version's term (`label.requested`), and the counts of
 what an audience withheld for their label read those rows alone (`label.withheld_count`,
 `label.record_audience`). A list's change watermark reads the newest version among a
-shadow's rows under the scope (`label.list_watermark`).
+shadow's rows under the scope (`label.list_watermark`). A source's held list and its
+count keep each held row by its document's newest row (`label.held_rows`).
 """
 
 from __future__ import annotations
@@ -405,6 +406,18 @@ async def _list_watermark(ch: RecordingCH, c: dict[str, Any]) -> None:
     await reads.readable_shadow_version(ORG, label, kept_sets=(3,), ch=ch)
 
 
+async def _held_rows(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """A page of a source's held list, at its start and after a position, and the held
+    values' count, each keeping a held row by its document's newest row under a scope
+    that leaves rows of the namespace out (`held_items._label_admitted_term`)."""
+    from server.knowledge.store import held_items
+
+    scope = label_for((NS,))
+    for after in (("", ""), ("kb://handbook/a.md", "k")):
+        await held_items.listed(ORG, NS, "handbook", after, limit=201, scope=scope, ch=ch)
+    await held_items.held_counts(ORG, NS, ["handbook", "wiki"], cap=201, scope=scope, ch=ch)
+
+
 def cases() -> list[Case]:
     by_name = {c.name: c for c in [*search.cases(), *legs.cases(), *planes.cases()]}
     out = []
@@ -495,4 +508,12 @@ def cases() -> list[Case]:
         )
     )
     out.append(Case("label.record_audience", "server.memory.app.records", _record_audience, {}))
+    out.append(
+        Case(
+            "label.held_rows",
+            "server.knowledge.store.held_items",
+            _under_forms(_held_rows),
+            {"label": FORMS},
+        )
+    )
     return out

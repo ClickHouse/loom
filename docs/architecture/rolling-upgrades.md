@@ -29983,10 +29983,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       ledger row, where the org may hold a labelled row. N-1 keeps them. While both builds
       serve, a caller whose labels hide a document of the namespace gets either answer, and
       a cursor either build issued reads on in the other, since both seal the same position
-      of the same key order. Both builds write the same rows. Labels are unreleased, so no
-      deployment holds such a document before N. No operator step is needed, and a rollback
-      needs no step. `tests/unit/test_held_rows_label_aware.py` checks N's side; the
-      mixed-version gate does not check this rule.
+      of the same key order. Both builds write the same rows. No operator step is needed,
+      and a rollback needs no step: N-1 answers as before and leaves nothing for N to read
+      again. `tests/unit/test_held_rows_label_aware.py` checks N's side; the mixed-version
+      gate does not check this rule.
 
 ## What checks them
 

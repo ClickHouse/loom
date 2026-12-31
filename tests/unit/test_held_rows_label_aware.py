@@ -3,12 +3,15 @@ of a source list's `held_now`. The read of the held rows judges each row's docum
 the statement (`held_items.listed`, `held_items.held_counts`), so such rows fill no page
 of the list, end no run of its pages, place no cursor and add nothing to the count.
 
-Each case runs the statements on clickhouse-local in two worlds, one without and one with
-a hidden document whose held rows fill five pages of the list, and checks that both
-answer alike: the items, the cursor, `held_now`, the statements sent, `Server-Timing` and
-the ledger row's store figures, which the request holds back because the statements read
-past the hidden rows (`documents.judged_scope`). A scope that leaves no row of the
-namespace out sends the statements it sent before, with no read of `loom.documents`."""
+The cases run the statements on clickhouse-local. Two worlds, one without and one with a
+hidden document's held rows, answer alike: the items, the cursor, `held_now`, the
+statements sent, `Server-Timing` and the ledger row's store figures, which the request
+holds back because the statements read past the hidden rows (`documents.judged_scope`).
+That holds where the hidden rows fill five pages of the list, and where they sit between
+the readable values of a full page and the cursor it issues. A document is judged by its
+newest row, a deleted one included, wherever its versions are stored, and a held value
+whose document has no row keeps none. A scope that leaves no row of the namespace out
+sends the statements it sent before, with no read of `loom.documents`."""
 
 from __future__ import annotations
 
@@ -52,53 +55,118 @@ STORED_AT = datetime.fromisoformat(HELD_AT)
 _DATED = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}")
 
 
-def _document(home: str, uri: str, removed: list[str]) -> str:
+def _document(
+    home: str,
+    uri: str,
+    removed: list[str],
+    *,
+    version: int = 50,
+    stored: str = HELD_AT,
+    deleted: bool = False,
+) -> str:
+    """One row of the document at `uri` in its own insert, stored at `stored`, whose month
+    is its partition."""
+    gone = f"'{stored}'" if deleted else "NULL"
     return (
         "INSERT INTO loom.documents (org, namespace, source_uri, title, content, tags, "
         "version, superseded_at, ingested_at, revision, reach_removed) VALUES "
-        f"('acme', '{home}', '{uri}', 'Runbook', 'text', [], 50, NULL, '{HELD_AT}', 2, "
-        f"{removed!r})"
+        f"('acme', '{home}', '{uri}', 'Runbook', 'text', [], {version}, {gone}, '{stored}', "
+        f"2, {removed!r})"
     )
 
 
-def _held(home: str, uri: str, rows: int, first: int) -> str:
-    """`rows` held rows of the document at `uri`, at its revision, numbered from `first`."""
+def _held(home: str, uri: str, rows: int, first: int, name: str = "wiki") -> str:
+    """`rows` held rows of the document at `uri`, at its revision, numbered from `first`,
+    of the source `name`."""
     return (
         "INSERT INTO loom.knowledge_held_items (org, namespace, source_uri, match_hmac, "
         "item_id, placeholder_ref, kind, source_name, revision, preview, sealed_span, state, "
         "held_at, version) "
         f"SELECT 'acme', '{home}', '{uri}', leftPad(hex(number), 64, '0'), "
-        "leftPad(hex(number), 24, '0'), '0a1b2c3d', 'github_token', 'wiki', 2, "
+        f"leftPad(hex(number), 24, '0'), '0a1b2c3d', 'github_token', '{name}', 2, "
         f"'deploy with [secret held]', 'sealed', 'held', toDateTime64('{HELD_AT}', 3), 10 "
         f"FROM numbers({first}, {rows})"
     )
 
 
-def _world(path: Path, home: str, hidden: bool) -> Path:
-    """The database of a world under `path`: the document at OPEN with one held value, and
-    in the second world the document at HIDDEN, which carries REMOVED, with its values."""
-    setup = [
-        ddl("knowledge_held_items"),
-        ddl("documents"),
-        _document(home, OPEN, []),
-        _held(home, OPEN, 1, 1),
-    ]
-    if hidden:
-        setup += [_document(home, HIDDEN, [REMOVED]), _held(home, HIDDEN, HIDDEN_ROWS, 1000)]
-    run(setup, "SELECT 1", path=path)
+def _built(path: Path, *rows: str) -> Path:
+    """A database under `path` that holds `rows`, each insert its own part."""
+    run([ddl("knowledge_held_items"), ddl("documents"), *rows], "SELECT 1", path=path)
     return path
 
 
 @pytest.fixture(scope="module")
 def worlds(tmp_path_factory: pytest.TempPathFactory) -> dict[tuple[str, bool], Path]:
     """Each world's database, by its home namespace and whether it holds the hidden
-    document; read only, so every case shares them."""
+    document: the document at OPEN with one held value, and in the second world the
+    document at HIDDEN, which carries REMOVED, with five pages of values. Read only, so
+    every case shares them."""
     if CLICKHOUSE is None:
         return {}
+    out = {}
+    for home in ("docs", MIRROR):
+        open_rows = (_document(home, OPEN, []), _held(home, OPEN, 1, 1))
+        hidden_rows = (_document(home, HIDDEN, [REMOVED]), _held(home, HIDDEN, HIDDEN_ROWS, 1000))
+        for hidden in (False, True):
+            path = tmp_path_factory.mktemp("held")
+            out[(home, hidden)] = _built(path, *open_rows, *(hidden_rows if hidden else ()))
+    return out
+
+
+# The documents of the world of versions, each with one held value of its own source and
+# one of the source `wiki`: its newest row, stored in a later month than the row before it,
+# carries REMOVED over a readable row; the reverse; deleted, carrying REMOVED over a
+# readable row; deleted, carrying none over a row that carries REMOVED; and an address
+# with no row.
+NEWEST_HIDDEN = "kb://acme/a.md"
+NEWEST_READ = "kb://acme/b.md"
+DELETED_HIDDEN = "kb://acme/c.md"
+DELETED_READ = "kb://acme/d.md"
+NO_DOCUMENT = "kb://acme/e.md"
+LATER = "2026-12-02 10:00:00"
+
+
+@pytest.fixture(scope="module")
+def versions(tmp_path_factory: pytest.TempPathFactory) -> Path | None:
+    if CLICKHOUSE is None:
+        return None
+    rows = [
+        _document("docs", NEWEST_HIDDEN, []),
+        _document("docs", NEWEST_HIDDEN, [REMOVED], version=60, stored=LATER),
+        _document("docs", NEWEST_READ, [REMOVED]),
+        _document("docs", NEWEST_READ, [], version=60, stored=LATER),
+        _document("docs", DELETED_HIDDEN, []),
+        _document("docs", DELETED_HIDDEN, [REMOVED], version=60, stored=LATER, deleted=True),
+        _document("docs", DELETED_READ, [REMOVED]),
+        _document("docs", DELETED_READ, [], version=60, stored=LATER, deleted=True),
+    ]
+    uris = (NEWEST_HIDDEN, NEWEST_READ, DELETED_HIDDEN, DELETED_READ, NO_DOCUMENT)
+    for n, uri in enumerate(uris):
+        rows += [_held("docs", uri, 1, 10 * n, name=uri[-4]), _held("docs", uri, 1, 10 * n + 5)]
+    return _built(tmp_path_factory.mktemp("versions"), *rows)
+
+
+# The documents of the paged worlds: two readable ones whose values fill a page and
+# begin the next, and between them, in the second world, a hidden one.
+FIRST = "kb://acme/p1.md"
+BETWEEN = "kb://acme/p2.md"
+LAST = "kb://acme/p3.md"
+
+
+@pytest.fixture(scope="module")
+def paged(tmp_path_factory: pytest.TempPathFactory) -> dict[bool, Path]:
+    if CLICKHOUSE is None:
+        return {}
+    readable = (
+        _document("docs", FIRST, []),
+        _held("docs", FIRST, 150, 1),
+        _document("docs", LAST, []),
+        _held("docs", LAST, 100, 2000),
+    )
+    hidden = (_document("docs", BETWEEN, [REMOVED]), _held("docs", BETWEEN, HIDDEN_ROWS, 5000))
     return {
-        (home, hidden): _world(tmp_path_factory.mktemp("held"), home, hidden)
-        for home in ("docs", MIRROR)
-        for hidden in (False, True)
+        False: _built(tmp_path_factory.mktemp("paged"), *readable),
+        True: _built(tmp_path_factory.mktemp("paged"), *readable, *hidden),
     }
 
 
@@ -190,13 +258,19 @@ class _Held:
         monkeypatch.setattr(copy_freshness, "served", served)
         monkeypatch.setattr(label_scope, "scope", scope_of)
 
-    def at(self, path: Path, *, hidden: bool) -> _Local:
-        """Point both stores at a world's database, `hidden` whether it holds HIDDEN."""
+    def at(self, path: Path, documents: dict[str, list[str]]) -> _Local:
+        """Point both stores at a world's database, whose `documents` carry these
+        removals."""
         client = _Local(path)
-        self.documents = {OPEN: [], **({HIDDEN: [REMOVED]} if hidden else {})}
+        self.documents = documents
         self.monkeypatch.setattr(store, "_default_client", lambda: client)
         self.monkeypatch.setattr(documents_repo, "_default_client", lambda: client)
         return client
+
+
+def _documents(hidden: bool) -> dict[str, list[str]]:
+    """The documents of a world of `worlds`, with their removals."""
+    return {OPEN: [], **({HIDDEN: [REMOVED]} if hidden else {})}
 
 
 def _head(uri: str, removed: list[str]) -> dict[str, Any]:
@@ -227,20 +301,23 @@ async def _answered(call: Callable[[], Awaitable[Any]]) -> tuple[Any, str, dict[
     return answer, timing, ledger, bag.store_parts_withheld
 
 
-def _list() -> Any:
-    held = KnowledgeSourceHeldInput(org="acme", namespace="docs", name="wiki")
-    return app.handle_knowledge_source_held(held)
-
-
-async def _listed(held: _Held, path: Path, *, hidden: bool) -> tuple[Any, ...]:
+async def _listed(
+    held: _Held, path: Path, documents: dict[str, list[str]], cursor: str = ""
+) -> tuple[Any, ...]:
     """A held list in one world: its items, where its cursor reads on ('' for none), the
-    statements it sent, `Server-Timing`, the ledger row's store figures and whether it
-    held them back."""
-    client = held.at(path, hidden=hidden)
-    out, timing, ledger, withheld = await _answered(_list)
+    cursor itself, the statements it sent, `Server-Timing`, the ledger row's store figures
+    and whether it held them back."""
+    client = held.at(path, documents)
+    body = KnowledgeSourceHeldInput(org="acme", namespace="docs", name="wiki", cursor=cursor)
+    out, timing, ledger, withheld = await _answered(lambda: app.handle_knowledge_source_held(body))
     at = app._after(out.next_cursor, app._digest(held.world.src)) if out.next_cursor else ""
     items = [i.model_dump(mode="json") for i in out.items]
-    return items, at, client.sent, timing, ledger, withheld
+    return items, at, out.next_cursor, client.sent, timing, ledger, withheld
+
+
+def _alike(listed: tuple[Any, ...]) -> tuple[Any, ...]:
+    """`_listed` less the cursor itself, which is sealed afresh at each call."""
+    return listed[:2] + listed[3:]
 
 
 @needs_clickhouse
@@ -258,12 +335,69 @@ async def test_a_hidden_documents_held_rows_fill_no_page_and_place_no_cursor(
     end the run with no item and a cursor, where the world without them lists the open
     document's value and no cursor, after more statements."""
     held = _Held(monkeypatch, home=home, scope=_scopes(home)[scope], postgres=postgres)
-    without = await _listed(held, worlds[(home, False)], hidden=False)
-    assert await _listed(held, worlds[(home, True)], hidden=True) == without
-    items, at, sent, timing, ledger, withheld = without
+    without = await _listed(held, worlds[(home, False)], _documents(False))
+    hidden = await _listed(held, worlds[(home, True)], _documents(True))
+    assert _alike(hidden) == _alike(without)
+    items, at, _, sent, timing, ledger, withheld = without
     assert [(i["source_uri"], i["revision"]) for i in items] == [(OPEN, 2)] and at == ""
     assert sum("FROM loom.knowledge_held_items FINAL" in s for s in sent) == 1
     assert (timing, ledger, withheld) == ("app;dur=5", {}, True)
+
+
+@needs_clickhouse
+@pytest.mark.parametrize("scope", ["leaves a removal out", "removals unread"])
+async def test_a_full_page_issues_the_same_cursor_with_hidden_rows_between_its_values(
+    paged: dict[bool, Path], monkeypatch: pytest.MonkeyPatch, scope: str
+) -> None:
+    """Fails when a hidden document's held rows count toward a page: with them between the
+    readable values, the first page lists fewer of those values and its cursor reads on
+    from among the hidden rows. Both worlds list the first 200 readable values, issue a
+    cursor at the same position, and list the rest from it."""
+    held = _Held(monkeypatch, home="docs", scope=_scopes("docs")[scope], postgres=False)
+    readable: dict[str, list[str]] = {FIRST: [], LAST: []}
+    worlds = {False: readable, True: {**readable, BETWEEN: [REMOVED]}}
+    first = {h: await _listed(held, paged[h], worlds[h]) for h in (False, True)}
+    assert _alike(first[True]) == _alike(first[False])
+    items, at, cursor, _, timing, ledger, withheld = first[False]
+    assert [i["source_uri"] for i in items] == [FIRST] * 150 + [LAST] * 50
+    assert at == (LAST, items[-1]["item_id"].rjust(64, "0"))
+    assert (timing, ledger, withheld) == ("app;dur=5", {}, True)
+    rest = {h: await _listed(held, paged[h], worlds[h], first[h][2]) for h in (False, True)}
+    assert _alike(rest[True]) == _alike(rest[False])
+    assert [i["source_uri"] for i in rest[False][0]] == [LAST] * 50 and rest[False][1] == ""
+
+
+@needs_clickhouse
+@pytest.mark.parametrize("scope", ["leaves a removal out", "removals unread"])
+async def test_a_document_is_judged_by_its_newest_row_a_deleted_one_included(
+    versions: Path, scope: str
+) -> None:
+    """Fails when the statements judge a document by any of its rows, or by its live rows
+    alone, or keep a held value whose document has no row: the count and the page keep
+    the values of the document whose newest row is readable and of the deleted one whose
+    newest row is readable, and none of the others."""
+    client = _Local(versions)
+    hiding = _scopes("docs")[scope]
+    names = [u[-4] for u in (NEWEST_HIDDEN, NEWEST_READ, DELETED_HIDDEN, DELETED_READ)]
+    counts = await store.held_counts(
+        "acme",
+        "docs",
+        [*names, NO_DOCUMENT[-4]],
+        cap=201,
+        scope=hiding,
+        ch=client,  # type: ignore[arg-type]
+    )
+    assert counts == {NEWEST_READ[-4]: 1, DELETED_READ[-4]: 1}
+    rows = await store.listed(
+        "acme",
+        "docs",
+        "wiki",
+        ("", ""),
+        limit=201,
+        scope=hiding,
+        ch=client,  # type: ignore[arg-type]
+    )
+    assert [r["source_uri"] for r in rows] == [NEWEST_READ, DELETED_READ]
 
 
 class _Sync:
@@ -285,7 +419,7 @@ async def test_held_now_counts_no_value_of_a_document_the_callers_labels_hide(
     held = _Held(monkeypatch, home="docs", scope=_scopes("docs")[scope], postgres=False)
 
     async def count(hidden: bool) -> tuple[Any, ...]:
-        client = held.at(worlds[("docs", hidden)], hidden=hidden)
+        client = held.at(worlds[("docs", hidden)], _documents(hidden))
         entries = [_Entry()]
         _, timing, ledger, withheld = await _answered(
             lambda: sources._count_held("acme", "docs", [source()], entries)  # type: ignore[arg-type]

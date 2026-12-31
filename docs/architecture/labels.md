@@ -1332,10 +1332,12 @@ fill no page, end no run of the list's five pages and place no cursor: the items
 `next_cursor` and the statements a list sends are those of a source that holds no such
 row. `held_now` on `knowledge.source.list` counts the same way (`held_items.held_counts`),
 so it counts no value of a hidden document. Under the Postgres authority those statements
-judge the row ClickHouse holds: the list judges a head committed above it after the read,
-and a document whose head is not yet published to ClickHouse lists and counts none of its
-values until it is. A scope that leaves no row of the namespace out sends the statements
-it would send with no label, which read no document.
+judge the row ClickHouse holds. A document whose committed head newly hides it while that
+row still admits it fills pages, until the list's head check leaves its values out after
+the read, and counts in `held_now`, until the head is published to ClickHouse. A document
+whose head is not yet published at all lists and counts none of its values until it is.
+A scope that leaves no row of the namespace out sends the statements it would send with
+no label, which read no document.
 
 Each of these reads takes that scope, and holds the store figures back by it and the org
 (`documents.judged_scope`), before its first read of the held rows: a release or a purge

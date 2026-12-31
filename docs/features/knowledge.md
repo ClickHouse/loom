@@ -10859,8 +10859,10 @@ above 0, "Held (200+)" past 200), or with `loom sources held --namespace <ns> --
   most five pages of stored rows, so a source whose rows are mostly left out can answer
   fewer items, or none, with a `next_cursor`; the cursor's position is sealed and names
   no document. Those pages hold no value of a document whose
-  [labels](../architecture/labels.md#reading-labelled-rows) hide it from the admin, so
-  such values change neither the items nor the cursor. On a mirrored source the list holds what the admin may read when it is
+  [labels](../architecture/labels.md#reading-labelled-rows) hide it from the admin,
+  judged by the document's row in ClickHouse, so such values change neither the items nor
+  the cursor. Under the Postgres memory authority, a document whose newer head hides it
+  and is not yet published to ClickHouse is judged by its earlier row until it is. On a mirrored source the list holds what the admin may read when it is
   sent, and a list that held a document's values, sent again with the same idempotency
   key, reads again.
 - `action: "release"` with `item_id` stores the decision, then rewrites the document's
@@ -10905,9 +10907,10 @@ value, or a purge of a released one, is refused (422, `reason` `held_item_purged
 deleted one included, and on a mirrored source a value of a document the admin may not
 read, answer 404 alike, before the confirm and the legal holds are checked. The list leaves
 out such values with no count. `held_now` is null for a mirrored source, and on a namespace
-source it counts no value of a document the caller's labels hide. Where labels can hide a
-document of the namespace, the call's `Server-Timing` carries no `ch` or `pg` part, and
-neither does that of `knowledge.source.list`. A value that cannot be opened, because the secret it was sealed under is not set,
+source it counts no value of a document the caller's labels hide, judged by the document's
+row in ClickHouse as the list's pages are. Where labels can hide a document of the
+namespace, the call's `Server-Timing` carries no `ch` or `pg` part, and neither does that
+of `knowledge.source.list`. A value that cannot be opened, because the secret it was sealed under is not set,
 answers 503 `BACKEND_UNAVAILABLE` with `reason: "sealing_unavailable"`, `retryable:
 false` and no retry hint; nothing is written. Until every replica screens, the op answers
 503 `OVERLOADED` (`reason: "rollout_incomplete"`). A release or a purge waits longer, until

@@ -394,8 +394,8 @@ async def listed(
 ) -> list[dict[str, Any]]:
     """Up to `limit` held rows of the source's documents in key order after `after`, a
     (source_uri, match_hmac) position, less the rows of a document the request's `scope`
-    of the namespace hides (`_readable`): what the held list shows of each, never the
-    sealed value."""
+    of the namespace hides (`_label_admitted_term`): what the held list shows of each,
+    never the sealed value."""
     client = ch or _default_client()
     params: dict[str, Any] = {
         "org": org,
@@ -405,7 +405,7 @@ async def listed(
         "after_key": after[1],
         "limit": limit,
     }
-    readable = _readable(
+    admitted = _label_admitted_term(
         scope,
         namespace,
         params,
@@ -418,26 +418,34 @@ async def listed(
             "WHERE org = {org:String} AND namespace = {ns:String} AND source_name = {name:String} "
             "AND state = 'held' AND removed = 0 "
             "AND (source_uri, match_hmac) > ({after_uri:String}, {after_key:String})"
-            f"{readable} ORDER BY source_uri, match_hmac LIMIT {{limit:UInt32}}",
+            f"{admitted} ORDER BY source_uri, match_hmac LIMIT {{limit:UInt32}}",
             params=params,
         )
     return [dict(r) for r in rows]
 
 
-def _readable(scope: LabelScope, namespace: str, params: dict[str, Any], candidates: str) -> str:
+def _label_admitted_term(
+    scope: LabelScope, namespace: str, params: dict[str, Any], candidates: str
+) -> str:
     """A term that keeps a held row of `namespace` only where `scope` admits the newest
     `loom.documents` row of its document there, a deleted one included, as
     `documents.label_hidden` judges a document; '' while the condition leaves no row of
     `namespace` out, as it then admits every one. Its values are bound in `params`, beside
     `org` and `ns`. A held row carries no label column (`label_scope.UNLABELLED_TABLES`):
     its document's row carries the label, which any write of the document may change, so
-    the statement that reads the held rows judges that row. It reads the documents by key
-    at the addresses the namespace's held rows that match `candidates` name, and at no
-    others: at most the granules of `loom.documents` that hold those documents' rows.
-    It reads past a hidden document's held rows and its row, and neither reaches the
-    statement's answer or how many rows it answers. An address with no row in
-    `loom.documents` keeps none of its held rows: under the Postgres authority a document
-    whose head is committed and not yet published there is left out until it is."""
+    the statement that reads the held rows judges that row.
+
+    The term adds two reads to the statement. A pass over the namespace's held rows that
+    match `candidates`, unmerged, collects their addresses: the key holds no source, so it
+    reads every source's rows in the key range `candidates` bounds and keeps the source's.
+    The documents at those addresses are then read by key and merged, their key, version
+    and label columns alone. `loom.documents` is partitioned by month, so each address
+    costs a granule in every partition, and once the held documents outnumber a
+    partition's granules the read covers the namespace's documents. It reads past a hidden
+    document's held rows and its row, and neither reaches the statement's answer or how
+    many rows it answers. An address with no row in `loom.documents` keeps none of its
+    held rows: under the Postgres authority a document whose head is committed and not
+    yet published there is left out until it is."""
     if not scope.leaves_out(namespace):
         return ""
     names = label_scope.namespaces_sql(label_scope.without_shadows(scope), params, prefix="lh")
@@ -534,7 +542,8 @@ async def held_counts(
 ) -> dict[str, int]:
     """{source_name: held rows, at most `cap`} of the sources whose documents hold a held
     value, less the rows of a document the request's `scope` of the namespace hides
-    (`_readable`); one grouped statement for each list of names a parameter carries."""
+    (`_label_admitted_term`); one grouped statement for each list of names a parameter
+    carries."""
     client = ch or _default_client()
     out: dict[str, int] = {}
     for part in ch_params.chunks(sorted(set(source_names))):
@@ -545,13 +554,15 @@ async def held_counts(
             "cap": cap,
             "limit": len(part),
         }
-        readable = _readable(scope, namespace, params, "source_name IN {names:Array(String)}")
+        admitted = _label_admitted_term(
+            scope, namespace, params, "source_name IN {names:Array(String)}"
+        )
         with query_tag("knowledge.held.count"):
             rows = await client.query_all(
                 f"SELECT source_name, least(count(), {{cap:UInt32}}) AS n FROM {TABLE} FINAL "
                 "WHERE org = {org:String} AND namespace = {ns:String} "
                 "AND source_name IN {names:Array(String)} AND state = 'held' AND removed = 0"
-                f"{readable} GROUP BY source_name LIMIT {{limit:UInt32}}",
+                f"{admitted} GROUP BY source_name LIMIT {{limit:UInt32}}",
                 params=params,
             )
         out |= {str(r["source_name"]): int(r["n"]) for r in rows}
