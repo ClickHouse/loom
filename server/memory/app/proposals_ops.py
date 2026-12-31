@@ -12,7 +12,7 @@ from dataclasses import asdict
 from datetime import datetime
 from typing import Any
 
-from server.core import ch_params, label_scope
+from server.core import ch_params, label_scope, request_work
 from server.core.ch import get_client, sequential_reads
 from server.core.cursors import decode_bound_cursor, encode_bound_cursor
 from server.core.datetimes import naive_utc_now as _now
@@ -49,6 +49,8 @@ from server.memory.domain.capture_review import (
     live_peers,
     split_peers,
 )
+from server.memory.domain.decision_filters import names_people
+from server.memory.domain.decision_schema import without_people_tags
 from server.memory.domain.delete_marks import copy_rule_of
 from server.memory.domain.proposal_policy import ProposalPolicy
 from server.memory.domain.provenance import fenced_class
@@ -280,6 +282,9 @@ async def _read_proposals(
 ) -> MemoryProposalsOutput:
     from server.memory.app import proposals as _p
 
+    if names_people(input.tags):
+        # A read that names a person reports no store figures.
+        request_work.withhold_store_parts()
     ch = get_client()
     # A capture waits for its own writer's review: it is hidden from anyone else, unless
     # the namespace is the caller's own.
@@ -323,6 +328,7 @@ async def _read_proposals(
         stated[mid] = (str(r.get("source_class") or ""), str(r.get("source_trace") or ""))
         said_by = memory_stage.said_by_of(r.get("tags") or ())
         stage = memory_stage.row_stage(r)
+        tags = _listed_tags(r, sensitivity)
         proposal = MemoryProposal(
             memory_key=key,
             memory_id=mid,
@@ -333,7 +339,7 @@ async def _read_proposals(
             actor=str(r.get("actor") or ""),
             memory_type=str(r.get("memory_type") or ""),
             sensitivity=sensitivity,
-            tags=[str(t) for t in (r.get("tags") or [])],
+            tags=tags,
             created_at=str(r.get("created") or ""),
             graded_passes=c.passes,
             graded_fails=c.fails,
@@ -348,11 +354,7 @@ async def _read_proposals(
             copied_from=copied_from,
             copy_rule=copy_rule,
             # The tags a keep of the capture writes, so an edit of it writes the same.
-            kept_tags=(
-                memory_stage.adopted_tags(r.get("tags") or [], roles=("user",))
-                if input.mine
-                else []
-            ),
+            kept_tags=memory_stage.adopted_tags(tags, roles=("user",)) if input.mine else [],
             # Last written before the cutoff: the expiry rule drops it within 3 days.
             expiring=int(r.get("updated") or 0) < expiring_cut,
             said_by=said_by,
@@ -446,6 +448,13 @@ async def _name_copy_sources(org: str, proposals: list[MemoryProposal]) -> None:
     for p in proposals:
         if p.copied_from not in named:
             p.copied_from = ""
+
+
+def _listed_tags(row: Mapping[str, Any], sensitivity: str) -> list[str]:
+    """The tags a proposal lists. A `high` one is listed without its text, so without the
+    people tags of a decision, which name its owner and decision maker as the text does."""
+    tags = [str(t) for t in (row.get("tags") or [])]
+    return without_people_tags(tags) if sensitivity == "high" else tags
 
 
 def _copy_origin(row: Mapping[str, Any]) -> tuple[str, str]:

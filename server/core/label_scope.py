@@ -61,6 +61,7 @@ from server.core import ch_params, collection_tree, naming, per_item_scope, read
 from server.core.hashing import hash_text, sha256_value
 from server.core.per_item_scope import Rows
 from server.core.principals import EVERYONE, PUBLIC
+from server.core.read_envelope import WithheldReason
 from server.core.set_ids import pg_int64
 
 # The migration that adds the columns and the label state tables
@@ -1189,10 +1190,14 @@ class LabelScope:
     pairs a platform grant admitted the caller on while the scope was built, its gate's and
     its items' checks, which each read that takes the scope notes for the call
     (`request_work.note_platform_access`), so a request whose first read of the scope kept
-    them off notes them where a later one takes it. The condition reads none of
-    `shadows_unread`, `items_unchecked`, `items_past_bound`, `removals_unverified`,
-    `withhold`, `uncounted`, `loaded`, `kept`, `left_out`, `clamped` and `platform_access`,
-    so `cache_key` leaves them out. `kept` decides one term beside the condition,
+    them off notes them where a later one takes it. `withheld` holds the namespaces the
+    audience cut while the scope was built, by the reason each is noted under, which each
+    read that takes the scope notes for the request (`reach.note_withheld`) as its build
+    did; none for a build inside `reach.noted_apart`, whose cuts stay in that block. The
+    condition reads none of `shadows_unread`, `items_unchecked`, `items_past_bound`,
+    `removals_unverified`, `withhold`, `uncounted`, `loaded`, `kept`, `left_out`,
+    `clamped`, `platform_access` and `withheld`, so `cache_key` leaves them out. `kept`
+    decides one term beside the condition,
     `unkept_and`, which only the statements of a read of memory or of a document at a past
     time and of the list of deleted documents (`knowledge.store.documents.list_deleted`,
     which also binds `kept` itself for a request that reads no set of the shadow) add, and
@@ -1229,6 +1234,7 @@ class LabelScope:
     withhold: Mapping[str, tuple[int, ...]] = field(default_factory=dict)
     shadows_only: bool = False
     platform_access: frozenset[tuple[str, str]] = frozenset()
+    withheld: tuple[tuple[str, WithheldReason], ...] = ()
 
     @property
     def narrows(self) -> bool:

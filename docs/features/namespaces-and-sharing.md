@@ -813,8 +813,9 @@ label](../architecture/labels.md#default-label) and every label and removal the 
 ([labels](../architecture/labels.md#lapsed-removals)). A copy keeps the source's type and tags, so a copy of a
 decision's, requirement's, hypothesis's or experiment's row, or of one tagged a decision, whose label names a namespace
 or a person is refused 422 `label_too_wide` with `detail.cause` `record`: such a row is stored in its namespace, beside
-its typed record ([typed records](../architecture/labels.md#typed-records)). The Python SDK reaches it through
-`agent.client`:
+its typed record ([typed records](../architecture/labels.md#typed-records)). So is a copy of any row not kept for one
+person whose label stores it apart to a `target_key` that holds such a row you read: copy it under another key, one
+that holds no such row. The Python SDK reaches it through `agent.client`:
 
 ```python
 from loom import Agent
@@ -1838,14 +1839,31 @@ apply, runs a read of its own; in a namespace with no labels every caller under 
 scope shares one, so forty such calls at once, from one member of the namespace or from
 forty, cost two reads of each kind.
 The `upstream_changed`, `link_suggestion`, `change_request`, `learning`,
-`misleading_memory`, `question`, `correction` and `names_replaced` kinds are the
-exception: their answers depend on the caller, so each one's read is shared only by the
-calls of one caller under one principal.
+`misleading_memory`, `question`, `correction`, `names_replaced`, `skill_evidence_changed`,
+`labelled_output`, `discussion_decision`, `decision_owner_inactive`,
+`decision_owner_unadmitted`, `publication_requested`, `publication_declined`,
+`label_item_gone` and `kept_person_inactive` kinds are the exception: their answers depend
+on the caller, so each one's read is shared only by the calls of one caller under one
+principal and one token, on one org host, for one audience and per-item scope. These
+decide what such a read finds in other namespaces: `skill_evidence_changed` judges each
+memory a skill cites under the caller's labels in the namespace it is cited in, which the
+label scope of the worklist's namespace does not cover, and off an org host alone a
+token's `platform_admin` counts.
 That read starts after the call asked, so the answer holds what the caller wrote before
 the call. Its statements run under the request of the call that asked first, which is
-the caller whose ClickHouse quota they count against. A read that fails is `unavailable`
-in each call it answers, and a read is cancelled once every call it answers was
-cancelled. Nothing is kept once the calls are answered.
+the caller whose ClickHouse quota they count against. Each call it answers notes what the
+read served as if it had read it on its own: the rows go on the
+[record of the call's run reads](runs.md#run-reads-and-parent-runs), their labels on the
+call's audit rows that name them, and a read that served rows through a mirror's per-item
+check marks each answer `mirrored: true`. A call of a kind read per caller also takes what
+the read's checks noted, since they ran under its own token and reach: the
+`namespace.platform_access` audit row of each namespace a platform grant admitted it to,
+the namespaces its audience cut, and a check that could not be verified, which counts the
+call as the server's failure. A read every caller shares ran its checks as the caller of
+the call that started it, so those stay with that call. A read that fails is
+`unavailable` in each call it answers, which still takes those notes, and a read is
+cancelled once every call it answers was cancelled. Nothing is kept once the calls are
+answered.
 
 #### Who looks after an item
 
@@ -1968,7 +1986,9 @@ identity provider deactivated or removed over SCIM: one entry per person and nam
 whatever the decisions' dates and whether a person confirmed them. A decision is open
 while it is active (not superseded, rejected, conflicted, deleted, expired or past its
 stated validity) and has no recorded outcome. An owner is matched by the person keys of
-its owner tags, never by a name. Each
+its owner tags, never by a name. A decision whose sensitivity is `high` counts in no
+entry, and neither this kind nor the review kind `owner_inactive` lists it: a worklist
+entry and a review queue row serve such a decision without its people. Each
 entry has `target_kind` `memory`, `state` `open`, in `open_count` the person's open
 decisions, in `waiting_since` the oldest one's said time, in `target_key`, `agent` and
 `ref` that decision's key, writer agent and id, which `loom review show` reads, and in
@@ -1983,8 +2003,8 @@ and neither does one whose record quotes no owner. Of the other kinds, only
 `entity_suggestion`, `kept_person_inactive`, `decision_orphaned` and
 `decision_owner_unadmitted` carry `open_count`.
 `loom worklist` names
-`loom review list --kind owner_inactive`, which lists every open decision whose owner
-left. The dashboard's Decisions tab lists each entry above its rows ("Dana Lee left. 3
+`loom review list --kind owner_inactive`, which lists the decisions the entries count.
+The dashboard's Decisions tab lists each entry above its rows ("Dana Lee left. 3
 open decisions they own need a new owner.") with **Show decisions whose owner left**,
 which filters the tab to them. The kind's `total` counts the entries, one per person, and
 `capped` says that the directory held more deactivated people than one read takes
@@ -2045,11 +2065,14 @@ they review
 answers one entry for the collection, and none while there are none: `target_kind`
 `memory`, `label` `Decisions whose owner lost access`, `target_key` and `ref` empty,
 since the entry names no person and no decision, `state` `open` (or `capped`, below), in
-`open_count` the number of them, and in `waiting_since` the oldest one's said time. An
-owner who left is counted by `decision_owner_inactive` instead, and an owner whose item
-cannot be judged by neither. The entry counts among the newest 1,000 of the collection's
-open per-item decisions; when more are open, `state` is `capped` and `open_count` is a
-floor, and `decision.review_queue` with `kind: owner_unadmitted` pages through every one.
+`open_count` the number of them, and in `waiting_since` the oldest one's said time. A
+decision whose owner left is counted by `decision_owner_inactive` instead, unless it is
+`high`: `decision_owner_inactive` counts no `high` decision, and this kind judges the
+owner of one by the item's list whether or not the owner left. An owner whose item cannot
+be judged is counted by neither. The entry counts among the newest 1,000 of the
+collection's open per-item decisions; when more are open, `state` is `capped` and
+`open_count` is a floor, and `decision.review_queue` with `kind: owner_unadmitted` pages
+through every one.
 
 The kind is listed to a reader of the collection (`settle_op: decision.review`,
 `settle_role: writer`), since a person who took part in the item reviews it below writer.

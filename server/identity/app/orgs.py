@@ -374,6 +374,7 @@ async def handle_delete(inp: OrgDeleteInput) -> OrgDeleted:
         reason=reason,
         receipt_sha256=digest,
         reissue=inp.reissue_receipt,
+        version=inp.version,
     )
     if row.get("delete_receipt_sha256") != digest:
         receipt = ""  # a resend, or a start of a scheduled deletion, keeps the first receipt
