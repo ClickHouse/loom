@@ -216,9 +216,7 @@ async def handle_code_ask(input: CodeAskInput) -> CodeAskOutput:
         abstain_reason=res.abstain_reason,
         retrieval_confidence=(res.retrieval.retrieval_confidence if res.retrieval else 0.0),
         tokens_returned=res.tokens_returned,
-        context_tokens=(
-            res.retrieval.tokens_returned if res.retrieval and res.source == "synthesized" else 0
-        ),
+        context_tokens=res.context_tokens,
         trace_run_id=trace_run_id,
     )
     # The namespace the citations' read receipts are filed in.

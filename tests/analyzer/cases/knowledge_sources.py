@@ -41,6 +41,7 @@ from server.knowledge.store import (
     group_members,
     item_links,
     mining_spend,
+    org_lists,
     presenters,
     slack_removals,
     source_access,
@@ -228,6 +229,15 @@ async def _slack_removals(ch: RecordingCH, c: dict[str, Any]) -> None:
     # The retention-returns probe's days, from the start of a round and after its cursor.
     for after in (("", date(1970, 1, 1)), ("C0123ABCD", date(2026, 11, 3))):
         await slack_removals.retention_removed_days(ORG, NS, "eng-slack", after=after, ch=ch)
+
+
+async def _mentions(ch: RecordingCH, c: dict[str, Any]) -> None:
+    # Two ends exercise the settings on each side of the union.
+    await item_links.mention_examples(ORG, [1, 2], [NS], per_key=2, ch=ch)
+
+
+async def _leaves(ch: RecordingCH, c: dict[str, Any]) -> None:
+    await org_lists.leaves(1, MODEL, 1, [1, 2], from_sums=False, client=ch)
 
 
 async def _links(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -530,6 +540,8 @@ def cases() -> list[Case]:
             {},
             rows=rows_by_substring({"SELECT DISTINCT pass_id": [{"pass_id": "pass-0"}]}),
         ),
+        Case("item_link_mentions", item_links.__name__, _mentions, {}),
+        Case("org_list_leaves", org_lists.__name__, _leaves, {}),
         Case("item_link_owned_ends", item_links.__name__, _owned_ends, {}),
         Case("item_link_lineage_holders", item_links.__name__, _holders, {}),
         Case(

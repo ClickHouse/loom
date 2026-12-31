@@ -4666,7 +4666,9 @@ Connected accounts page for its kind, never an item of it or a count
 ([source notes](../reference/read-envelope.md#source-notes-and-rechecks)); a search
 that names sources gets the notes of those alone. Only a
 person's own sign-in session, or a token that reads as the person who minted it, gets the
-note; a bot, a service token, a delegated call and one acting for someone else get none.
+note, and only in its own org; a bot, a service token, a delegated call, one acting for
+someone else and an operator reading another org's namespace through a
+[platform grant](../guides/tokens-and-grants.md#platform-grants) get none.
 In Settings → Connected accounts, **Present to** offers each source with the opt-in for
 items only the person can open, where the source offers it; for a kind not connected
 yet, **Connect and present** connects the account and then presents under the notice the
@@ -10809,7 +10811,8 @@ to where the document goes; a held value whose placeholder the text no longer ho
 deleted with its sealed copy and preview, under a
 [legal hold](../architecture/legal-holds.md#held-values) too: a hold covers the document's
 text and keeps no sealed copy apart from it.
-The held rows of a write whose document row does not land are taken back with it.
+The held rows of a write whose document row is known not to have landed are taken back
+with its chunks ([concurrent edits](#concurrent-edits)).
 
 `knowledge_secret_policy_default` (default `redact`, changed at runtime) is the policy of
 every write that names no source. A namespace admin sets one source's policy with
@@ -12581,6 +12584,51 @@ A write that waits more than 10 seconds for the claim stores nothing and answers
 op is idempotent, so sending it again is safe. A write whose claim cannot be read
 answers 503 `BACKEND_UNAVAILABLE` and stores nothing.
 
+A text write whose store fails retires the chunks it inserted and takes back the held
+rows it put in when its document row is known not to have landed. That is so when no
+commit may have and no attempt of its insert may have written (`ch.write_attempts`): one
+its own checks stopped before the send, one ClickHouse refused before the statement ran
+or was too busy to admit, one the insert's guard refused, or one with no connection
+opened to send it on. Under the ClickHouse authority a row that may have landed is
+settled first, a row whose insert a cancel cut (a client gone) included. The write waits
+until the insert's sends the server left unanswered can no longer run: none of them is in
+any replica's `system.processes` once their start deadline (15 s) has passed, or their
+bound has (`rmt_carry.unanswered_over`). A send answered with code 319
+(`UNKNOWN_STATUS_OF_INSERT`) counts as unanswered. The write then reads the row at its
+version, and cleans up when no server holds it:
+
+- On a single server or on SharedMergeTree, one read with sequential consistency, which
+  sees every insert acknowledged before it. On SharedMergeTree the wait before it asks
+  every replica, so `LOOM_CH_CLUSTER` must name a cluster of one shard listing every
+  replica (ClickHouse Cloud's default, `default`, does). With a name the server does not
+  know, `''` or one of more than one shard, the write keeps its chunks with a warning.
+- On a self-hosted ReplicatedMergeTree cluster, each replica that `LOOM_CH_CLUSTER`
+  lists, through `clusterAllReplicas`: a sequentially consistent read there can miss a
+  row another replica acknowledged. A replica that does not answer fails the read, and
+  so does a `LOOM_CH_CLUSTER` (default `default`) that is `''` or one the server does not
+  know, one of more than one shard, or one that lists fewer replicas than Loom's tables
+  have.
+
+That verdict must come by the latest a send under the claim can start, less one
+statement's bound for the read and the cleanup's first sends: the cleanup's own inserts
+are sent under the claim, and their guard refuses one that starts later. That latest
+start is the claim's end plus the 15 s start allowance, less 5 s for the error of the
+server clock's reading. With the source claim's 24 s block and 9 s statement bound, the
+verdict is due 1 s after the block's end, so a write whose send got no answer is settled
+only when its store fails at least 14 s before the block ends. A row whose verdict cannot
+come by then keeps both, logged as soon as that is known. The cleanup and the settle run
+to their end, the claim held, however often the request is cancelled, and a cancelled
+or timed-out request answers only once they end.
+
+A row that is in, or may be, keeps both: one the read finds on any server, a commit whose
+answer was lost under the Postgres authority, a row still to publish, or a row in whose
+older chunks were not retired. A row that may not have landed keeps them too when the
+settle cannot read, or cannot have its verdict within the claim: search can then serve
+its chunks until the source is written again. So can a row whose insert was answered
+with code 319 and whose part the read found, when ClickHouse later removes that part
+because Keeper never recorded it: the chunks are kept for a document that is gone.
+Sending the write again stores a new version and retires the older chunks.
+
 Every answer says what the call did:
 
 | Op                                  | `outcome`                                                                                                                                                                                                                                        | `revision`                                                | `written`              |
@@ -12856,7 +12904,7 @@ removed it, so the restored document has none) or `none`. Otherwise `reason` say
 
 | `reason`            | Meaning                                                                                                                                                                                                                                             |
 | ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `not_found`         | The namespace holds no document at this `source_uri` (never written, or removed by an erasure or a retention TTL).                                                                                                                                  |
+| `not_found`         | The namespace holds no document at this `source_uri` that the caller may read (never written, removed by an erasure or a retention TTL, or one whose [label](../architecture/labels.md#reading-labelled-rows) leaves the caller out).               |
 | `live`              | Nothing to restore. `doc_id` and `revision` name the live version, which may be a later write.                                                                                                                                                      |
 | `revision_mismatch` | The deleted document is not at `if_revision`.                                                                                                                                                                                                       |
 | `not_restorable`    | A delete did not retire it (it has no chunks), an erasure reached its original or one still covers it, or it is a copy whose source now keeps its copies in the namespace's mirror ([switching who reads a source](#switching-who-reads-a-source)). |
@@ -12871,9 +12919,9 @@ source whose token stayed revoked purges its copies, or `excluded_author`, as a 
 source removes a thread only authors it leaves out wrote, or one no person wrote in under
 its bot thread rule), `purged_at` when it
 was purged (when it was removed, while the purge is still to run), and `doc_id` the
-removed document. Restore answers it whether or not the purge has run yet,
-and before `not_found` when no row is left. A removal a legal hold deferred answers
-nothing: the document restores as any deleted one
+removed document. Restore answers it whether or not the purge has run yet, and before
+`not_found` when no row is left, or none the caller may read. A removal a legal hold
+deferred answers nothing: the document restores as any deleted one
 ([decision lineage](../architecture/decision-lineage.md#purge)).
 
 Under the Postgres authority a delete that a restore of ClickHouse older than the restore
@@ -12917,8 +12965,11 @@ A restore also brings back the decisions mined from the document that the decisi
 cascade retired when it was deleted, within 14 days of their retirement, after the
 document is live again: `decisions_restored` counts them in the namespaces the caller
 may read, and `decisions_not_restored` counts those that stay retired: `replaced` (a
-newer row or another writer's took the key, or a person deleted, blacklisted or
-redacted its text since) and `expired` (retired more than 14 days ago). A decision whose
+newer row or another writer's took the key, a person deleted, blacklisted or redacted
+its text since, or its row carries a
+[removal entry](../architecture/labels.md#reading-labelled-rows) you do not hold, which
+counts as a decision with no row and is revived by the `decision_cascade` worker within
+the 14 days) and `expired` (retired more than 14 days ago). A decision whose
 restore failed counts in neither: the answer notes the degradation `decisions_deferred`,
 and the `decision_cascade` worker restores it within the 14 days. A decision purged
 after a privacy removal never comes back.
@@ -12926,7 +12977,11 @@ after a privacy removal never comes back.
 Before a delete, `knowledge.inspect` with `decisions_of` (up to 50 addresses) answers,
 per address, the decisions a removal would retire or purge (`decisions_unfrozen`) and
 those it would keep because a person stood behind them (`decisions_frozen`); it reads
-no other section.
+no other section. Both count only decisions you can read: one in a namespace you do not
+read, or whose row carries a
+[removal entry](../architecture/labels.md#reading-labelled-rows) you do not hold, counts
+in neither, as a decision with no row does. Another document that keeps a decision live
+counts as no document when it carries a removal entry you do not hold.
 
 `knowledge.list` with `deleted_only: true` lists the namespace's deleted documents a
 restore can still bring back, newest deletion first, with `uri_prefix` and `cursor`; a
@@ -12938,7 +12993,8 @@ sync's own delete); `deleted_source`; `moved_to`, for a moved document the names
 went to when the caller reads it; `decisions_retired`, the decisions the cascade
 retired for it; of those and the ones it has not retired yet, `decisions_restorable`,
 the ones a restore now brings back, with `decisions_restorable_until` and
-`decisions_restorable_ids` (at most 50); and `deleted_reason`, the first that holds:
+`decisions_restorable_ids` (at most 50), each over the decisions the caller can read as
+`decisions_of` counts them; and `deleted_reason`, the first that holds:
 
 | `deleted_reason` | Meaning                                                  | Restore                                                                                          |
 | ---------------- | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
@@ -13708,9 +13764,13 @@ the rest a double.
 `snapshot_id` the caller reviewed (`409 PRECONDITION_FAILED` once another serves) and, in
 `columns`, the types to change (`{"amount": "number"}`); a retype types the rows again
 from the stored extraction under a new snapshot, rejecting the values that do not fit, and
-answers `retyped: true`. An approval answers every clarification but `past_capacity`. The
-next revision of the source keeps the approval when its columns are the same names in the
-same order, and is inferred again otherwise. A text write over the source, or
+answers `retyped: true`. An approval answers every clarification but `past_capacity`. A
+document the caller's labels do not let it read answers `found: false` from both ops, as
+an address that holds nothing does, and an approval of it changes no dataset. The audit
+row of an approval of a document the caller reads carries that document's label, so only
+its readers are served the row ([labels](../architecture/labels.md#reading-labelled-rows)).
+The next revision of the source keeps the approval when its columns are the same names in
+the same order, and is inferred again otherwise. A text write over the source, or
 `knowledge.delete`, stops serving its datasets; `knowledge.update_metadata` keeps them
 ([datasets](../architecture/document-extraction.md#datasets)). A metadata edit takes
 the source's claim, so it waits while an ingest's publish or an approval of the source

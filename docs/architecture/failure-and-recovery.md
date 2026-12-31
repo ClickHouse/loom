@@ -1173,6 +1173,7 @@ keeps that share of itself for orgs that hold little of it (`server/core/tenant_
 | Document bucket listings    | 4 (listings and deletes)                                          | S x reserve |
 | Code index status slots     | 8 (the status slots of a process)                                 | S x reserve |
 | `curator.status` turns      | 2 (`CALLS_AT_ONCE`)                                               | S x reserve |
+| Embedding reply buffers     | `calls_at_once()` from `LOOM_EMBEDDING_ROUTE_REPLY_BUFFER_MB`     | S x reserve |
 | Auth check slots            | `LOOM_AUTH_ATTEMPTS_CONCURRENCY` (8)                              | S x reserve |
 | Postgres pooled connections | `LOOM_PG_POOL_MAX_SIZE` + 2                                       | the 2 added |
 
@@ -1245,7 +1246,8 @@ the deployment at a time.
 
 A code index status counts against the org of its namespace, whichever call started it; a
 `curator.status` call against the org of its tenant slot; and the auth check of a token
-exchange against the org of its trust, once its bot or workload is proved.
+exchange against the org of its trust, once its bot or workload is proved. A reply buffer
+counts against the org of the embedding route, including during verification.
 
 - **The rule.** Any org takes units while the pool, with them, holds at most S - R. Past
   that only an org holding at most f = R / 8 units (rounded up, at least 2 for Postgres
@@ -1521,16 +1523,18 @@ the vector scans every other org waits on. These bounds keep that cost per tenan
   `memory.bulk_set` that stores a row in it, or an op that writes through them, carries
   `memory.search: namespace_over_scan_ceiling` on `degraded`, and `namespace.audit` reports
   the finding `namespace_over_scan_ceiling` with the rows past the ceiling (at 0 the audit
-  neither runs the check nor lists it as skipped). The measurements count memories; the flag
-  counts the most the fact leg's scan of the namespace reads: every row of
-  `memory_embeddings`, both scopes, tombstones, unmerged versions and another model's rows
-  included. Chunk vectors, which the chunk leg scans beside it, are not counted. A delete
-  keeps its tombstone row, so it does not shrink the count; an `erasure.request` of the
-  namespace removes every row of it, for one being retired. It is a flag, not a
-  bound: the write is stored, and one that stores nothing (a merge) is not flagged. The
-  write never waits for the count: each process counts in the background and judges a write
-  by its last count, so a write before the namespace's first count in the process, or after
-  a failed count, carries no flag. The count's lifetime and bounds are the
+  neither runs the check nor lists it as skipped; for a caller whose label scope leaves rows
+  of the namespace out it does not run the check and lists it in `skipped` as
+  `label_scoped`, since its count would take rows that caller is not served). The
+  measurements count memories; the flag counts the most the fact leg's scan of the namespace
+  reads: every row of `memory_embeddings`, both scopes, tombstones, unmerged versions and
+  another model's rows included. Chunk vectors, which the chunk leg scans beside it, are not
+  counted. A delete keeps its tombstone row, so it does not shrink the count; an
+  `erasure.request` of the namespace removes every row of it, for one being retired. It is a
+  flag, not a bound: the write is stored, and one that stores nothing (a merge) is not
+  flagged. The write never waits for the count: each process counts in the background and
+  judges a write by its last count, so a write before the namespace's first count in the
+  process, or after a failed count, carries no flag. The count's lifetime and bounds are the
   `LOOM_NAMESPACE_SCAN_SIZE_*` settings in the [configuration
   reference](../reference/configuration.md).
 - **Scope ceiling.** Past `LOOM_SEARCH_SCOPE_CEILING_ROWS` vector rows (default 1,000,000;

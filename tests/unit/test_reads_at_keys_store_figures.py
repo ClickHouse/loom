@@ -699,6 +699,12 @@ def _block(namespace: str, label_set: int, content: str, version: int) -> str:
     )
 
 
+def _one(inserts: list[str]) -> str:
+    """The single-row inserts as one insert of their rows."""
+    head = inserts[0].split(" VALUES ", 1)[0]
+    return f"{head} VALUES " + ", ".join(i.split(" VALUES ", 1)[1] for i in inserts)
+
+
 HIDDEN = "hidden " + "h" * 4000
 # Each statement, the tables it reads, and the row its caller is served beside the
 # shadow's row of another label set at the same key.
@@ -741,7 +747,11 @@ async def test_a_hidden_row_at_the_key_grows_the_rows_the_read_reads(
 ) -> None:
     """Why the figures are held back: each statement, run on clickhouse-local over the
     production table, reads one more row with the shadow's row of another label set at the
-    key, each insert a part of its own, than with the served row alone."""
+    key than with the served row alone. The two rows are written in one insert, so in
+    `loom.memory` and `loom.memory_versions` they share the granule the read keeps; in a part
+    of its own, `loom.memory`'s reserved-namespace index rules out the namespace's term and
+    its label-set index the shadow's set, and the read skips the row. `loom.working_memory`
+    is partitioned by namespace, and its block read takes the hidden row in its answer."""
     monkeypatch.setattr(pg, "enabled", lambda: False)
     scope_of(READS_A_SET)
     read, tables, row = STATEMENTS[name]
@@ -754,7 +764,7 @@ async def test_a_hidden_row_at_the_key_grows_the_rows_the_read_reads(
     for case, rows in {"alone": [served], "beside a hidden row": [served, hidden]}.items():
         with tempfile.TemporaryDirectory() as path:
             answer, read_rows[case] = rows_read(
-                call.sql, call.params, path=Path(path), setup=[*map(ddl, tables), *rows]
+                call.sql, call.params, path=Path(path), setup=[*map(ddl, tables), _one(rows)]
             )
         assert answer, case
     assert read_rows["beside a hidden row"] > read_rows["alone"], read_rows

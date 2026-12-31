@@ -15,8 +15,8 @@ import logging
 import math
 import weakref
 from collections import defaultdict
-from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Mapping, Sequence
-from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from contextlib import AbstractAsyncContextManager, asynccontextmanager, nullcontext
 from datetime import UTC, date, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
@@ -29,11 +29,9 @@ from server.core.ch import (
     get_client,
     uncounted_in_request,
 )
-from server.core.datetimes import naive_utc_now
 from server.core.naming import named
 from server.core.repo_base import _CHClient
 from server.core.slots import LoopSemaphores, loop_semaphore, org_shared_slot
-from server.identity.app import registration
 from server.insights.api.models_cost import (
     GROUP_BY_VALUES,
     TOP_OPS,
@@ -251,48 +249,28 @@ async def _compute(
     groups: ExternalData | None,
     ch: _CHClient,
 ) -> tuple[tuple[list[dict[str, Any]], float], date | None]:
-    """Compute's rows and total for the tuples of `raw_rows`, and the first day it counts:
-    the first the query log holds on every replica, and for a caller who is not an org
-    admin of the org no earlier than the first whose statements the org's ledger rows
-    still cover (`ledger_kept_from`). Such a caller's read leaves a marked or held call out
-    by its rows, and once retention drops a row the query log still holds the call's
-    statements, which would count again under a call sent with the same id. The bound is
-    the org's, not the caller's namespaces': a call in a namespace the caller does not read
-    can share the tag of one it does. The retention read and then the statement run beside
-    the query log's read, as decision statements (`ch.decision_reads`); when the first day
-    falls after the window no statement runs and nothing counts."""
+    """Compute's rows and total for the tuples of `raw_rows`, and the first day it counts,
+    the first the query log holds on every replica (`usage_measures.compute_from`), for
+    every caller alike. The two reads run side by side. For a caller who is not an org
+    admin of the org the statement leaves the marked and held rows out, so what it answers
+    decides which calls the caller reads the compute of: it runs as a decision statement
+    (`ch.decision_reads`)."""
+    org_admin = _org_admin(input.org)
 
-    def rows(counted_from: date | None, org_admin: bool) -> Coroutine[Any, Any, Any]:
-        return usage_measures.compute_rows(
-            where,
-            params,
-            dims=dims,
-            of_rows=raw_rows,
-            org_admin=org_admin,
-            counted_from=counted_from,
-            groups=groups,
-            ch=ch,
-        )
-
-    async def kept() -> tuple[tuple[list[dict[str, Any]], float], date | None]:
-        # What the retention reads and the left-out scan answer decides which calls the
-        # caller reads the compute of: decision statements.
-        with decision_reads():
-            days, settled_at = await registration.ledger_retention(input.org, ch=ch)
-            kept_from = measures_domain.ledger_kept_from(
-                naive_utc_now().date(), shortest_days=days, settled_at=settled_at
+    async def rows() -> tuple[list[dict[str, Any]], float]:
+        with nullcontext() if org_admin else decision_reads():
+            return await usage_measures.compute_rows(
+                where,
+                params,
+                dims=dims,
+                of_rows=raw_rows,
+                org_admin=org_admin,
+                groups=groups,
+                ch=ch,
             )
-            if kept_from is not None and kept_from > input.to_date:
-                return ([], 0.0), kept_from
-            return await rows(kept_from, False), kept_from
 
     logged_read = usage_measures.compute_from(input.from_date, input.to_date, ch=ch)
-    if _org_admin(input.org):
-        return await gather_pair_or_cancel(rows(None, True), logged_read)
-    (computed, kept_from), logged = await gather_pair_or_cancel(kept(), logged_read)
-    if logged is None or kept_from is None:
-        return computed, logged
-    return computed, max(logged, kept_from)
+    return await gather_pair_or_cancel(rows(), logged_read)
 
 
 async def _measures_and_names(
@@ -322,8 +300,7 @@ async def _measures_and_names(
     wanted = set(input.measures)
     computed = "compute" in wanted
     if computed:
-        # What the compute statement reads (every org's statements in the query log and,
-        # for a caller who is not an org admin, the org's ledger in every namespace) counts
+        # What the compute statement reads (every org's statements in the query log) counts
         # in no figure: the measure reads run as private work (`gather_uncounted`), and the
         # summary holds its store parts back for every caller, as a held request whose row
         # says so.
@@ -524,9 +501,10 @@ async def handle_cost_summary(input: CostSummaryInput) -> CostSummaryOutput:
     if input.namespace:
         scope_where, scope_params = cost_store.namespace_scope(input.namespace)
     else:
-        # Org-wide query: scope to the caller's namespaces unless they're a
-        # platform / org admin (the Loom operator). Without this, a regular
-        # user lands on the Usage tab and sees the entire org's LLM spend.
+        # Org-wide query: scope to the caller's namespaces unless it reads the org whole
+        # (`context.reads_every_namespace`: an org admin's own token, or an org admin's flat
+        # `*` claim in its org) or auth is off; platform_admin reads no org whole. Without
+        # this, a regular user lands on the Usage tab and sees the entire org's LLM spend.
         from server.auth.context import resolve_org_scope
 
         scope = await resolve_org_scope(input.org)
@@ -672,9 +650,9 @@ async def handle_budget_status(input: BudgetStatusInput) -> BudgetStatusOutput:
             unpriced_ops=unpriced if disclose_spend else None,
         )
 
-    # Org-wide rollup. Same scoping as cost.summary: a regular user
-    # without ORG_ADMIN sees only their accessible namespaces; a
-    # platform/org admin (the Loom operator) sees everything.
+    # Org-wide rollup, scoped as cost.summary is (`resolve_org_scope`): a caller that reads
+    # the org whole (`context.reads_every_namespace`) sees every namespace it may read, any
+    # other caller only its accessible namespaces.
     from server.auth.context import resolve_org_scope
 
     org_scope = await resolve_org_scope(input.org)
@@ -815,7 +793,7 @@ async def handle_cost_agent_summary(input: CostAgentSummaryInput) -> CostAgentSu
     """Rollup of loom.agent_turn_usage (FINAL — the ledger is a
     ReplacingMergeTree keyed on session + message). Same org scoping as
     cost.summary: an org-wide call sees only the caller's namespaces unless
-    they are an operator."""
+    it reads the org whole (`context.reads_every_namespace`)."""
 
     dims = list(input.group_by)
     scope_where = ""

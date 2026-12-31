@@ -89,3 +89,23 @@ def needs_function_loop(request: pytest.FixtureRequest) -> None:
         pytest.fail(
             f"{request.fixturename} needs an async test function, not a plain one under the mark"
         )
+
+
+def needs_session_loop(request: pytest.FixtureRequest) -> None:
+    """Fails the case unless it is a coroutine function on the session loop, in the name of
+    the fixture `request` is for: the first line of a fixture declared with no `loop_scope`
+    that runs its loop, the session loop, on a manual clock (`idle_time`). Under
+    `pytest.mark.asyncio(loop_scope="function")`, or in a plain function, that loop is not
+    the one the case waits on: the clock never moves there, and a deadline read from it
+    never passes."""
+    marker = request.node.get_closest_marker("asyncio")
+    marked = {} if marker is None else marker.kwargs
+    scope = (
+        marked.get("loop_scope")
+        or marked.get("scope")
+        or request.config.getini("asyncio_default_test_loop_scope")
+    )
+    if scope != "session":
+        pytest.fail(f"{request.fixturename} needs the session loop, not loop_scope={scope!r}")
+    if not pytest_asyncio.is_async_test(request.node):
+        pytest.fail(f"{request.fixturename} needs an async test function, not a plain one")

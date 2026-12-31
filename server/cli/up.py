@@ -548,8 +548,7 @@ def _install_line(base_url: str, token: str) -> str:
     """The `loom install` that wires another client to this stack: it names the address
     the stack answers on when a run given no `--server-url` resolves another, and ends
     in the token placeholder unless a run given no `--token` resolves the stack's
-    `token`. A stack in single-user mode has none, and `loom install` stores one: the
-    reader supplies it."""
+    `token`. A stack in single-user mode has none, and `loom install` needs none for it."""
     from server.cli.install import printed_server, printed_token
 
     return printed_command(["loom", "install"], [*printed_server(base_url), *printed_token(token)])
