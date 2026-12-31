@@ -4741,9 +4741,10 @@ reads of `server.auth.aliases` (`aliases._rows`, `aliases._tie_rows`,
 folds each granted spelling onto its person for a grant listing, a member count and a
 grant resolution (`grants._PERSON_OF`), a reader's contact rows
 (`reader_identity.resolve_reader` and `resolve_readers`), the mail guard's person stores
-(`mail_guard.facts_for`), the other reads that check a verified email
+(`mail_guard.facts_for`), three other reads that check a verified email
 (`namespaces.login_emails`, `admin_users._contacts`, `aliases.held_by_loom_principal`),
-an org's registry snapshots
+`person.remove`'s read of the links of the account it releases
+(`sso_links.forget_account`), an org's registry snapshots
 (`registry_snapshots.OrgSnapshots`) and, under ClickHouse-only, its namespace kinds
 (`namespace_kinds`) and the read of the namespaces a caller's grants name
 ([sharing](sharing.md#read-cost)).

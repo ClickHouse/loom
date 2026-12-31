@@ -1289,13 +1289,19 @@ path, and of whose an address is, do too:
 - the mail guard's person stores (`mail_guard.facts_for`), which a mail source's
   assignment, its preview and a `knowledge.source.update` with mail fields read: each
   holds other people's addresses;
-- the other reads that check a verified email: the addresses of the admins a
-  `namespace.join` request, a source's removal or an org deletion mails
-  (`namespaces.login_emails`), the users' contact rows of `admin.users`
-  (`admin_users._contacts`), and whether an address names a Loom principal for
-  `person.export` (`aliases.held_by_loom_principal`), which also reads the org's whole
-  ledger on a false answer. Under ClickHouse-only each reads every org's SSO links, and
-  the request counts none of it, the org's own rows included;
+- three other reads that check a verified email. Under ClickHouse-only each reads every
+  account of the org and every org's SSO links, so the request counts none of it, the
+  org's own rows included. They are the addresses an admin mail goes to
+  (`namespaces.login_emails`), under either authority: the admins a `namespace.join`
+  request or a source's removal mails, none of them the caller, or the caller's own
+  address for an org deletion's receipt. Under ClickHouse-only, the contact rows of
+  `admin.users` (`admin_users._contacts`). And the principal check's statement, whether
+  an address names a Loom principal for `person.export`
+  (`aliases.held_by_loom_principal`), which also reads the org's whole ledger on a false
+  answer; its head reads stay counted under the Postgres authority;
+- the read of the links of the account `person.remove` releases
+  (`sso_links.forget_account`), which under ClickHouse-only reads every org's SSO links;
+  each write that drops one of them is keyed by its email and stays counted;
 - the org's namespace kinds (`namespace_kinds`), which under ClickHouse-only read every
   namespace of the org, and the registry snapshots the Postgres authority keeps of an
   org's kinds and classification (`registry_snapshots.OrgSnapshots`);

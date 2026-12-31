@@ -29,7 +29,7 @@ from typing import Any, NamedTuple
 
 from server.auth import aliases, pg_sso_links
 from server.core import boot_copies, governance_journal, grant_cache, mode_steps, pg, pg_registry
-from server.core.ch import get_client
+from server.core.ch import get_client, uncounted_in_request
 from server.core.versions import next_version
 
 TABLE = "loom.sso_links"
@@ -288,7 +288,10 @@ async def linked(email: str) -> list[tuple[str, str]]:
 
 async def forget_account(org: str, namespace: str, by: str, *, ch: Any = None) -> None:
     """Drop every link to (org, namespace): it was released, and a next holder
-    of the name is not the person who linked it."""
+    of the name is not the person who linked it. Under ClickHouse-only the read of the
+    namespace's links scans every org's links, the table sorting by `email` first, so
+    inside a request it is private work and the request counts none of it; each write it
+    drives is keyed by its email and stays counted. A failure still raises."""
     if pg.enabled():
         from server.auth.authz import identity_write
 
@@ -299,11 +302,12 @@ async def forget_account(org: str, namespace: str, by: str, *, ch: Any = None) -
             aliases.invalidate_org(org)
         return
     ch = ch or get_client()
-    rows = await ch.query_all(
-        f"SELECT email FROM {TABLE} FINAL WHERE org = {{org:String}} "
-        "AND namespace = {ns:String} AND linked = 1",
-        params={"org": org, "ns": namespace},
-    )
+    with uncounted_in_request():
+        rows = await ch.query_all(
+            f"SELECT email FROM {TABLE} FINAL WHERE org = {{org:String}} "
+            "AND namespace = {ns:String} AND linked = 1",
+            params={"org": org, "ns": namespace},
+        )
     for r in rows:
         await _write(r["email"], [(org, namespace)], by, linked=0, ch=ch)
 

@@ -396,10 +396,11 @@ async def login_emails(org: str, subjects: list[str], *, ch: _CHClient | None = 
     names nobody, so a sign-up that typed another person's address gets none of their mail.
     One email per address, in address order.
 
-    None of it is the caller's: the admins a join or a removal mails, or an org's owners.
-    Under ClickHouse-only it reads every account of the org and every org's SSO links
-    (`VERIFIED_EMAIL_SQL`), so inside a request it is private work under either authority
-    and the request counts none of it; a failure still raises."""
+    Under ClickHouse-only the statement reads every account of the org and every org's SSO
+    links (`VERIFIED_EMAIL_SQL`), so inside a request it is private work under either
+    authority and the request counts none of it: the admins a join or a removal mails,
+    none of them the caller, or the caller's own address for an org deletion's receipt. A
+    failure still raises."""
     subs = [s.lower() for s in subjects]
     if pg.enabled():
         with uncounted_in_request():

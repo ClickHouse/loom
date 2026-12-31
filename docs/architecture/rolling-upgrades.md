@@ -29507,18 +29507,21 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       Postgres authority the read of the spellings' accounts, `grants._person_of`), a
       reader's contact rows (`reader_identity.resolve_reader` and `resolve_readers`), the
       mail guard's person stores (`mail_guard.facts_for`), the addresses an admin mail
-      goes to (`namespaces.login_emails`), the contact rows of `admin.users`
-      (`admin_users._contacts`) and the principal check of `person.export`
-      (`aliases.held_by_loom_principal`). Under ClickHouse-only those reads take in every
-      account or alias of the org; a grant fold's statement also reads the namespace's
-      grants, and the principal check the org's ledger; and a read that checks a verified
-      email or joins a link reads every org's SSO links (`grant_sql.VERIFIED_EMAIL_SQL`).
-      Their statements count in no `ch` or `pg` part of `Server-Timing` and in none of the
-      ledger row's statement figures, and carry the op alone in `log_comment`
-      (`ch.op_named`), so `cost.summary`'s compute CPU leaves them out. N-1 counts every
-      one of those reads in the request. While both serve, a request's figures and its
-      compute CPU include them or not by the build that served it; the answers and the
-      statements are the same on both. A rollback needs no step.
+      goes to (`namespaces.login_emails`), under ClickHouse-only the contact rows of
+      `admin.users` (`admin_users._contacts`), the principal check's statement for
+      `person.export` (`aliases.held_by_loom_principal`; its head reads stay counted under
+      the Postgres authority) and `person.remove`'s read of the links of the account it
+      releases (`sso_links.forget_account`; each write after it stays counted). Under
+      ClickHouse-only a read of accounts or aliases takes in every account or alias of the
+      org; a grant fold's statement also reads the namespace's grants, and the principal
+      check the org's ledger; and a read that checks a verified email, joins a link or
+      reads a namespace's links reads every org's SSO links
+      (`grant_sql.VERIFIED_EMAIL_SQL`). Their statements count in no `ch` or `pg` part of
+      `Server-Timing` and in none of the ledger row's statement figures, and carry the op
+      alone in `log_comment` (`ch.op_named`), so `cost.summary`'s compute CPU leaves them
+      out. N-1 counts every one of those reads in the request. While both serve, a
+      request's figures and its compute CPU include them or not by the build that served
+      it; the answers and the statements are the same on both. A rollback needs no step.
       `tests/unit/test_account_reads_apart.py` checks N's side; the mixed-version gate
       does not check this rule.
 

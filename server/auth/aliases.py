@@ -1113,7 +1113,8 @@ async def held_by_loom_principal(org: str, email: str, *, ch: object | None = No
     The statement reads the org's whole ledger on a false answer, and under ClickHouse-only
     every account of the org and every org's SSO links (`VERIFIED_EMAIL_SQL`), so inside a
     request it is private work under either authority and the request counts none of it,
-    the person's own rows included, as with a grant fold."""
+    the person's own rows included, as with a grant fold. Under the Postgres authority the
+    head reads before it, by key, stay counted."""
     from server.core import pg, pg_grants
     from server.core.ch import (
         class_timeout_s,
