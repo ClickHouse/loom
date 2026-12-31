@@ -1219,7 +1219,8 @@ def _beside_a_replaced_row() -> list[Any]:
     return [_hit("m1", excerpt="favorite color: blue"), _replaced("m2", "lives in Oslo", "m7")]
 
 
-# The start of the line a synthesis prompt prints for the superseded row `m2`.
+# The line a synthesis prompt prints for the superseded row `m2`, from its key to the start
+# of its fence.
 _REPLACED_LINE = "[m2] (semantic) [superseded 2026-01-05; replaced by m7] <<memory m2 "
 
 
