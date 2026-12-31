@@ -1438,7 +1438,7 @@ version it was written over, and the rollback's audit row names who rolled back
   not read; a row of a set it reads only on the rows it wrote is read when it wrote it.
   The keys of the namespace itself count the same way when a
   [lapsed removal](../../architecture/labels.md#lapsed-removals) the caller does not hold
-  hides some of its rows, or the removals cannot be read: a row that carries the removal
+  hides some of its rows: a row that carries the removal
   is a row the caller does not read. A key whose live row and version at `as_of` the
   caller reads counts as any key does. A key of which it reads one row counts as what it
   sees: under `reinstate` when it reads the version at `as_of` and not the live row, and
@@ -1460,6 +1460,17 @@ version it was written over, and the rollback's audit row names who rolled back
   session, in the namespace and its shadow, wherever it changed since `as_of`. A reader of
   that version without the administrator role cannot run the rollback, and no other op
   writes that version back.
+- While the caller's label scope hides rows it may read, a rollback answers 503
+  `label_state_unavailable` and plans and writes nothing, a dry run as an applied one,
+  since it would delete a key whose version at `as_of` is one of those rows where a whole
+  read sets it back. The scope hides such rows while the removals, the shadow's label
+  sets, a grant that decides what the caller reads or an item's access check could not be
+  read, or a check of them could not verify: send the rollback again. It hides them too
+  while the organization holds more removal entries than `label_removals_max`, the shadow
+  more label sets than one read loads (50,000), or the shadow's label sets that carry
+  items and whose entries the caller holds number more than 1,000 or hold more than 20,000
+  item rows. The rollback is then refused again until the organization holds fewer; only
+  `label_removals_max` is a setting an operator can raise.
 - In the shadow, and in the namespace when the caller's reads of it leave rows out, the
   call writes a key, to delete or to set back, only over the live row it read: a live row
   written since, whatever its label, is left and counts under `skipped_already_gone`;

@@ -219,6 +219,9 @@ async def handle_namespace_rollback(
     await refuse_non_person(input.org, input.namespace)
     now = datetime.now(UTC)
     as_of, retention_days, version_at = await _instant(input, now)
+    # Nor a plan by a scope that hides rows the caller may read: it would delete a key whose
+    # version then is one of them.
+    await memory_rollback.refuse_short_scope(input.org, input.namespace)
 
     # A key written just before is planned too. A rollback that applies also waits for the
     # search documents: each stub keeps the resolver mark of the vector row it replaces.
