@@ -10,6 +10,7 @@ from xml.etree import ElementTree
 import pytest
 
 from tests import _worker_status as w
+from tests._inner_run import INNER_TIMEOUT_S
 
 pytest_plugins = ("pytester",)
 
@@ -196,7 +197,7 @@ def test_plugin_preserves_real_pytest_failures_and_junit(pytester, monkeypatch):
         args = ["-p", "xdist.plugin", "-n", "1", f"--junitxml={report}"]
         if enabled:
             args += ["-p", "tests._worker_status"]
-        result = pytester.runpytest_subprocess(*args, timeout=600)
+        result = pytester.runpytest_subprocess(*args, timeout=INNER_TIMEOUT_S)
         result.assert_outcomes(passed=1, failed=2)
         assert result.ret == pytest.ExitCode.TESTS_FAILED
         cases = ElementTree.parse(report).findall(".//testcase")
@@ -238,7 +239,7 @@ def test_native_refusal_metadata_reaches_pytest_cli_without_starting_tests(pytes
     )
     pytester.makepyfile("def test_must_not_start(): assert False, 'worker-started-canary'")
     result = pytester.runpytest_subprocess(
-        "-p", "tests._worker_status", "--native-worker-signatures", "-q", timeout=600
+        "-p", "tests._worker_status", "--native-worker-signatures", "-q", timeout=INNER_TIMEOUT_S
     )
     assert result.ret == pytest.ExitCode.USAGE_ERROR
     output = result.stdout.str() + result.stderr.str()

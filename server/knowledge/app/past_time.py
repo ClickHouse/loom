@@ -72,6 +72,7 @@ from server.knowledge.domain import doc_lines
 from server.knowledge.domain.chunk_metadata import read_structure
 from server.knowledge.store import past_time as store
 from server.knowledge.store.documents import DocumentRow
+from server.llm.embedding_route import Reads
 from server.memory.app import labels as write_labels
 from server.memory.app.read_receipts import note_document, note_served_rows, row_label
 from server.memory.app.search import pg_validation
@@ -674,7 +675,8 @@ async def search_past(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
     async with pg_validation.published_reads(org, [ns]):
         with sequential_reads(), query_tag("knowledge.past_time.search"):
             embedder = get_embedder()
-            query_vec = await bounded_embed(embedder, input.query)
+            # The addressed namespace alone: no mirrored copy keeps a history.
+            query_vec = await bounded_embed(embedder, input.query, reads=Reads.of(org, (ns,)))
             endpoint = live._rerank_endpoint(input)
             pool = live._rerank_pool(endpoint)
             query = _query_at(input, asked, embedder.model_name, query_vec, pool)

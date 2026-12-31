@@ -1276,7 +1276,8 @@ path do too:
   ClickHouse-only each reads every account of the org, or every alias;
 - the org's namespace kinds (`namespace_kinds`), which under ClickHouse-only read every
   namespace of the org, and the registry snapshots the Postgres authority keeps of an
-  org's kinds and classification (`registry_snapshots.OrgSnapshots`);
+  org's kinds and classification (`registry_snapshots.OrgSnapshots`), filled as the
+  process caches of [query attribution](clickhouse.md#query-attribution) are;
 - under ClickHouse-only, the read of the namespaces a flat or delegated token's grants
   name, which scans the org's grants as a grant map does.
 

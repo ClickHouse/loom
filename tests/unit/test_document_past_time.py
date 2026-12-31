@@ -16,6 +16,7 @@ skip without the `clickhouse` binary.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import replace
@@ -49,7 +50,7 @@ from server.knowledge.store import datasets as datasets_store
 from server.knowledge.store import documents as documents_store
 from server.knowledge.store import past_time as past_store
 from server.knowledge.store.documents import DocumentRow
-from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, RecordedCH, ddl
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, RecordedCH, ddl, run
 from tests.unit.source_claims_fake import claims as claims  # the fixture
 from tests.unit.withheld_copies import withhold
 
@@ -2476,6 +2477,42 @@ async def test_the_kept_sets_a_reader_does_not_read_are_bound_in_parameters_that
     assert (await reads(_KEPT_HOLDER))[1] == (await reads(replace(_KEPT_HOLDER, kept={})))[1]
     unread = (await reads(replace(reader, shadows={})))[1]
     assert not any("uk_shadow" in params for _sql, params in unread)
+
+
+# A line of `EXPLAIN actions = 1` that filters a statement's rows, a `PREWHERE` one too, by
+# the kept-set term over an empty list.
+_KEPT_TERM_FILTER = re.compile(
+    r"\b(?:Prewhere filter|Filter) column: .*\bhas\(\[\], label_set_id\)"
+)
+# The settings under which `EXPLAIN` shows the plan of a subquery an `IN` reads.
+_SUBQUERY_PLANS = {"use_index_for_in_with_subqueries": 0, "optimize_move_to_prewhere": 0}
+
+
+@needs_clickhouse
+async def test_with_no_kept_set_to_leave_out_each_read_still_filters_by_the_kept_term(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The plans on the real tables (`EXPLAIN actions = 1`). For a reader of a set of the
+    shadow and no kept set it does not read, the document read at a time, by revision and
+    the ingestions then (`passages_at`, `passages_of_revision`, `ingestions_at`) each
+    still filter their rows by `has` over the empty list, so each reads `label_set_id` as
+    it does with a kept set to leave out, and the bytes it reads do not tell the reader
+    whether the shadow keeps one. The term of `passages_of_revision` sits in its inner
+    pick, a subquery whose plan `EXPLAIN` shows where the set it builds reads no index
+    (`use_index_for_in_with_subqueries`) and no filter moves to `PREWHERE`; neither setting
+    changes which terms a plan folds. Fails when the list is bound inline: ClickHouse
+    folds `IN` over an empty list parameter out of the plan, so that inner pick reads no
+    `label_set_id`."""
+    asked = past_time._Asked.at(utc_now() - timedelta(days=1))
+    tables = _kept_world(asked, kept=False)
+    _scoped(monkeypatch, replace(_KEPT_READER, kept={}))
+    await _read_then(tables, asked)
+    termed = [(sql, params) for sql, params in tables.sent if "uk_shadow" in params]
+    assert len(termed) == 3 and all(params["uk_sets"] == [] for _sql, params in termed)
+    for sql, params in termed:
+        rows = run(tables.setup, f"EXPLAIN actions = 1 {sql}", params, settings=_SUBQUERY_PLANS)
+        plan = [r["explain"] for r in rows]
+        assert any(_KEPT_TERM_FILTER.search(line) for line in plan), (sql, plan)
 
 
 # ------------------------------------------- a search and what ranked its lexical leg

@@ -472,6 +472,7 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
         (("namespace", "text"), ("record_id", "uuid"), ("field_name", "text")),
     ),
     Batch("loom.org_model_calls", ()),
+    Batch("loom.org_embedding_endpoints", (("role", "text"),)),
     Batch("loom.namespace_types", (("namespace", "text"), ("memory_type", "text"))),
     Batch("loom.org_retention", ()),
     Batch("loom.sql_access", (("namespace", "text"), ("user_name", "text"))),
@@ -556,6 +557,10 @@ PG_ORG_CONTENT: dict[str, str] = {
     "loom.content_namespaces": (
         "the content shard step, once no shard holds a row of the org: each row names where "
         "the org's rows are (`content_directory.forget_org`)."
+    ),
+    "loom.content_moves": (
+        "the content shard step, before the namespaces' rows: a flipped move's row names the "
+        "source copy the step waits for (`content_directory.forget_org`)."
     ),
     "loom.content_shards": (
         "the content shard step, once each dedicated database is dropped "

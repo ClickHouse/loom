@@ -378,7 +378,11 @@ APPLIES = frozenset(
         "knowledge.app.link_targets._usable_targets",
         "knowledge.app.link_targets.newly_replaced",
         "knowledge.app.link_targets.readable",
+        "knowledge.app.link_targets.readable_rows",
         "knowledge.app.links_read._dependants",
+        "knowledge.app.links_read._judged_replacers",
+        "knowledge.app.links_read._named",
+        "knowledge.app.links_read._readable_rows",
         "knowledge.app.links_read.named_sources",
         "knowledge.app.links_read.serve",
         "knowledge.app.list_directory.list_directory",
@@ -595,12 +599,19 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     # the heads a write or the links leg observes a page's sources against, and the live
     # documents an erasure's focus names
     "knowledge.app.link_targets.document_heads": "writer",
+    # the label check of a page's replacers, whose reach and withheld copies are checked
+    # next for the replacers it keeps
+    "knowledge.app.links_read._label_hidden": (
+        "inner",
+        "knowledge.app.links_read._judged_replacers",
+    ),
     "knowledge.app.links_read.titled": (
         "inner",
         "knowledge.app.drafts._replaced",
         "knowledge.app.links_read._dependants",
+        "knowledge.app.links_read._judged_replacers",
+        "knowledge.app.links_read._named",
         "knowledge.app.links_read.named_sources",
-        "knowledge.app.links_read.serve",
         "knowledge.app.resting_documents.resting_documents",
     ),
     # whether a live document replaces each of a search's hits, the rule of their
@@ -709,16 +720,18 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.media_sources._write_original": "worker",
     "knowledge.app.tune.document_drafts": "count",
     "knowledge.app.writes._bulk_delete": "writer",
-    "knowledge.app.writes._bulk_delete_judged": "writer",
+    "knowledge.app.writes._bulk_delete_served": "writer",
     "knowledge.app.writes._bulk_priors": "writer",
     "knowledge.app.writes._bulk_write": "writer",
     "knowledge.app.writes._claim_rows": "writer",
     "knowledge.app.writes._delete": "writer",
     "knowledge.app.writes._delete_found": "writer",
+    "knowledge.app.writes._delete_stored": "writer",
     "knowledge.app.writes._duplicate_chunks": "writer",
     "knowledge.app.writes._duplicate_of": "writer",
     "knowledge.app.writes._head_after_removing_unserved": "writer",
     "knowledge.app.writes._heads_left_out": "writer",
+    "knowledge.app.writes._over_unserved": "writer",
     "knowledge.app.writes._prior_counts": "writer",
     "knowledge.app.writes._rebuild": "writer",
     "knowledge.app.writes._remove_document": "writer",

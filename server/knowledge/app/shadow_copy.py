@@ -57,7 +57,7 @@ from dataclasses import dataclass, field
 from typing import Any, Final
 
 from server.core import governance_journal, instances, naming, org_registry, write_deadline
-from server.core.ch import get_client, query_tag, unscoped_write_limit_s
+from server.core.ch import get_client, query_tag, uncounted_in_request, unscoped_write_limit_s
 from server.core.error_summary import error_summary
 from server.core.logging_config import log_value
 from server.core.repo_base import _CHClient
@@ -160,16 +160,19 @@ async def _readable(org: str) -> frozenset[tuple[str, str]]:
     row says `ready` for the model and is not `stale`. The beats are read first, as
     `index_state.verified_states` reads them, so the time between the two reads never
     makes a row look newer than a beat, and the answer is kept `vi.STATE_CACHE_SECONDS`.
-    None while either cannot be read, an answer that is not kept."""
+    None while either cannot be read, an answer that is not kept. The reads are of every
+    process sharing the store and every shadow of the org, so they are the request's
+    private work (`ch.uncounted_in_request`)."""
     hit = _gates.get(org)
     if hit is not None:
         return hit
     started = time.monotonic()
     try:
-        below_ms, _live = await instances.read_below(
-            get_client(), vector_copy.SHADOW_COPY_MIGRATION
-        )
-        rows = await index_state.read_slots(DOCUMENT_INDEX, [SLOT], org=org)
+        with uncounted_in_request():
+            below_ms, _live = await instances.read_below(
+                get_client(), vector_copy.SHADOW_COPY_MIGRATION
+            )
+            rows = await index_state.read_slots(DOCUMENT_INDEX, [SLOT], org=org)
     except Exception as e:  # noqa: BLE001 — a search scans the shadows' chunks rather than fail
         log.warning(
             "shadow copy of %s: unread, its shadows are scanned: %s",

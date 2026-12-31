@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -222,7 +223,11 @@ def test_registry_gives_the_three_tables_a_user_predicate_and_an_owner() -> None
     assert _LISTED_KEYS == (
         f"arrayFlatten(arrayMap(k -> [k, concat('observation:', k)], {_QUOTED_KEYS}))"
     )
-    assert by_table["loom.llm_response_cache"].user_pred == f"hasAny(window_keys, {_LISTED_KEYS})"
+    # the cache by key, or by an empty list stored up to the recorded second
+    assert by_table["loom.llm_response_cache"].user_pred == (
+        f"(hasAny(window_keys, {_LISTED_KEYS}) OR "
+        "(empty(window_keys) AND created_at <= {recorded_at:DateTime}))"
+    )
     assert by_table["loom.memory_ask_precedents"].user_pred == (
         f"hasAny(arrayConcat(window_keys, cited_keys), {_LISTED_KEYS})"
     )
@@ -235,15 +240,15 @@ def test_registry_gives_the_three_tables_a_user_predicate_and_an_owner() -> None
 def test_cache_and_precedent_user_deletes_match_by_window_key_within_the_org() -> None:
     ch = _RecCH(count=3, keys=["k1", "k2"])
     n = asyncio.run(graph_steps.delete_llm_response_cache_by_user("o", "alice", ch=ch))
-    assert n == 3
+    assert n == 6  # three by key, then three that list none
     # the keys are read with the census's own subquery, then bound
     ((read_sql, read_params),) = ch.reads
     assert read_sql == f"SELECT {_LISTED_KEYS} AS keys" and read_params == {
         "org": "o",
         "uid": "alice",
     }
-    ((count_sql, count_params),) = ch.queries
-    ((mut_sql, mut_params),) = ch.commands
+    (count_sql, count_params), _ = ch.queries
+    (mut_sql, mut_params), _ = ch.commands
     assert count_sql == (
         "SELECT count() AS n FROM loom.llm_response_cache WHERE org = {org:String} "
         "AND hasAny(window_keys, {keys:Array(String)})"
@@ -271,6 +276,48 @@ def test_cache_and_precedent_user_deletes_match_by_window_key_within_the_org() -
     ch = _RecCH(count=1, keys=["k1"])
     asyncio.run(graph_steps.delete_code_answers_by_user("o", "alice", ch=ch))
     assert ch.reads == [(f"SELECT {_QUOTED_KEYS} AS keys", {"org": "o", "uid": "alice"})]
+
+
+def test_a_user_erasure_deletes_the_orgs_cached_responses_that_list_no_key_after_those_it_deletes_by_key() -> (
+    None
+):
+    """Fails when the cache step of a user erasure sends no delete of the org's cached
+    responses that list no key, sends it before its deletes by key or once a slice of
+    keys, sends it only for a user who has a key, or bounds it by the recorded second."""
+    count = "SELECT count() AS n FROM loom.llm_response_cache WHERE org = {org:String} AND "
+    delete = "ALTER TABLE loom.llm_response_cache DELETE WHERE (org = {org:String} AND "
+    by_key, no_key = "hasAny(window_keys, {keys:Array(String)})", "empty(window_keys)"
+
+    def sent_for_no_key(sql: str, params: dict[str, Any]) -> None:
+        # the command goes on with the tag term and the settings, and binds the tag
+        assert sql.startswith(f"{delete}{no_key})")
+        assert params["org"] == "org-a" and not {"keys", "recorded_at"} & set(params)
+
+    ch = _RecCH(count=2, keys=["k1"])
+    assert asyncio.run(graph_steps.delete_llm_response_cache_by_user("org-a", "u1", ch=ch)) == 4
+    assert ch.queries == [
+        (count + by_key, {"org": "org-a", "keys": ["k1"]}),
+        (count + no_key, {"org": "org-a"}),
+    ]
+    (keyed_sql, keyed_params), last = ch.commands
+    assert keyed_sql.startswith(f"{delete}{by_key})") and keyed_params["keys"] == ["k1"]
+    sent_for_no_key(*last)
+    # a user with no key: the one statement
+    ch = _RecCH(count=2)
+    assert asyncio.run(graph_steps.delete_llm_response_cache_by_user("org-a", "u1", ch=ch)) == 2
+    assert ch.queries == [(count + no_key, {"org": "org-a"})]
+    (only,) = ch.commands
+    sent_for_no_key(*only)
+    # keys that take two slices: a delete by key for each slice, then the one statement
+    long_keys = ["k" * (FIELD_BYTES // 2), "m" * (FIELD_BYTES // 2)]
+    ch = _RecCH(count=2, keys=long_keys)
+    assert asyncio.run(graph_steps.delete_llm_response_cache_by_user("org-a", "u1", ch=ch)) == 6
+    assert [sql for sql, _ in ch.queries] == [count + by_key, count + by_key, count + no_key]
+    assert [p.get("keys") for _, p in ch.queries] == [[long_keys[0]], [long_keys[1]], None]
+    *keyed, last = ch.commands
+    assert all(sql.startswith(f"{delete}{by_key})") for sql, _ in keyed)
+    assert [p["keys"] for _, p in keyed] == [[long_keys[0]], [long_keys[1]]]
+    sent_for_no_key(*last)
 
 
 def test_communities_leave_when_only_the_users_memories_linked_the_entity() -> None:
@@ -309,8 +356,15 @@ def test_census_user_scope_counts_the_three_tables_with_the_step_predicates() ->
         )
     )
     by_table = {sql.split("FROM ")[1].split()[0]: sql for sql, _ in ch.queries}
+    bound = {sql.split("FROM ")[1].split()[0]: params for sql, params in ch.queries}
     assert out["loom.llm_response_cache"] == 0
     assert "hasAny(window_keys," in by_table["loom.llm_response_cache"]
+    # the responses that list no key count up to the second the erasure was recorded in
+    assert (
+        "empty(window_keys) AND created_at <= {recorded_at:DateTime}"
+        in by_table["loom.llm_response_cache"]
+    )
+    assert "recorded_at" in bound["loom.llm_response_cache"]
     assert "hasAny(arrayConcat(window_keys, cited_keys)," in by_table["loom.memory_ask_precedents"]
     assert (
         "(namespace, entity) IN (SELECT namespace, entity FROM ("
@@ -323,6 +377,7 @@ def test_census_user_scope_counts_the_three_tables_with_the_step_predicates() ->
     assert (
         "namespace = {ns:String}" in by_table["loom.llm_response_cache"]
         and "hasAny" not in by_table["loom.llm_response_cache"]
+        and "empty(" not in by_table["loom.llm_response_cache"]
     )
 
 
@@ -1108,6 +1163,68 @@ async def test_the_keys_read_from_a_users_rows_select_the_answers_that_list_them
     # the keys the answer steps bind select the row that lists the observation
     assert await graph_steps.delete_answers_listing("org-a", listed, ch=ch) == 2
     assert await left() == ("hijl", "hijl")
+
+
+# (the row's marker, its org, its namespace, the keys it lists, when it was stored): the
+# times are read from the clock of the run, since the table drops a row a week old.
+_AN_HOUR_AGO, _NOW = "now() - INTERVAL 1 HOUR", "now()"
+_CACHED = [
+    ("a", "org-a", "a", ["k1"], _AN_HOUR_AGO),
+    ("b", "org-a", "a", [], _AN_HOUR_AGO),
+    ("c", "org-a", "b", [], _AN_HOUR_AGO),
+    ("d", "org-b", "a", [], _AN_HOUR_AGO),
+    ("e", "org-a", "a", ["k2"], _AN_HOUR_AGO),
+    ("f", "org-a", "a", [], _NOW),
+]
+
+
+def _cached(marker: str, org: str, namespace: str, keys: list[str], stored: str) -> str:
+    return (
+        f"INSERT INTO {_CACHE} (model, key, org, namespace, text, window_keys, created_at)"
+        f" VALUES ('m', '{marker}', '{org}', '{namespace}', 'x', {keys!r}, {stored})"
+    )
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_the_user_step_and_its_census_select_the_orgs_cached_responses_that_list_no_key(
+    tmp_path: Path,
+) -> None:
+    """The cache step of a user erasure and the census entry of its table as real SQL,
+    for an erasure recorded half an hour before the run. Fails when the step leaves a
+    cached response of the org that lists no key, whenever it was stored, or deletes one
+    of another org or one that lists a key of another user; and when the census counts a
+    response that lists no key stored after the recorded second, or counts none the step
+    selects among those stored up to it."""
+    ch = KeptCH(
+        tmp_path,
+        ddl("memory"),
+        ddl("memory_versions"),
+        ddl("llm_response_cache"),
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, memory_key, version)"
+        " VALUES ('org-a', 'a', 'ci', 'u1', 'k1', 1)",
+        *(_cached(*row) for row in _CACHED),
+    )
+    entry = next(s for s in erasure_census._CENSUS if s.table == _CACHE)
+
+    async def counted() -> int:
+        row = await ch.query_one(
+            f"SELECT count() AS n FROM {_CACHE} WHERE org = {{org:String}} AND {entry.user_pred}",
+            {"org": "org-a", "uid": "u1", "recorded_at": erasure_mutations.recorded_at()},
+        )
+        return int(row["n"])
+
+    async def left() -> str:
+        rows = await ch.query_all(f"SELECT key AS k FROM {_CACHE} ORDER BY k")
+        return "".join(r["k"] for r in rows)
+
+    with erasure_mutations.recorded_scope(datetime.now(UTC) - timedelta(minutes=30)):
+        # the one that lists k1 and the two of org-a that list none, stored by then
+        assert await counted() == 3
+        # those three and the one stored since
+        assert await graph_steps.delete_llm_response_cache_by_user("org-a", "u1", ch=ch) == 4
+        assert await left() == "de"
+        assert await counted() == 0
+        assert await graph_steps.delete_llm_response_cache_by_user("org-a", "u1", ch=ch) == 0
 
 
 # ---------------------------------------------------------------------------

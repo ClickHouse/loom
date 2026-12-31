@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 
 from server.core import ch as ch_mod
-from server.core import tenant_slots
+from server.core import tenant_pool, tenant_slots
 from server.core.errors import RateLimitedError
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app import scan_ceiling
@@ -1321,7 +1321,11 @@ def counts(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     async def count(org: str, namespace: str, *, ch: Any = None) -> int:
         state["calls"] += 1
-        state["read_as"] = (ch_mod.query_tag_var.get(), ch_mod.quota_key_var.get())
+        state["read_as"] = (
+            ch_mod.query_tag_var.get(),
+            ch_mod.quota_key_var.get(),
+            tenant_pool.current_key(),
+        )
         state["in_request"] = tenant_slots._REQUEST_SCANS.get() is not None
         if state["fail"]:
             raise RuntimeError("clickhouse down")
@@ -1351,14 +1355,15 @@ def _flagged() -> bool:
 async def test_the_count_is_read_as_the_org_s_own_and_not_the_writing_request_s(
     counts: dict[str, Any],
 ) -> None:
-    # one count serves every writer of the namespace: none of their tags or keys is on it
+    # one count serves every writer of the namespace: none of their tags or keys is on it,
+    # and it counts under the org's tenant key, not under `-` with every other org's
     tag = ch_mod.query_tag_var.set("memory.set")
     key = ch_mod.quota_key_var.set("o:alice")
     try:
         with tenant_slots.hold("o"):
             scan_ceiling.flag_write("o", "n")
         await _refreshed()
-        assert counts["read_as"] == ("memory.scan_ceiling_count", "o:")
+        assert counts["read_as"] == ("memory.scan_ceiling_count", "o:", "o")
         assert counts["in_request"] is False  # nor in the writing request's scan count
         # the request's own stay as they were
         assert ch_mod.query_tag_var.get() == "memory.set"

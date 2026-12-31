@@ -47,7 +47,9 @@ a label state read short is judged as any other the condition leaves out: a read
 fewer rows. Under the Postgres authority the heads read beside the ladder are judged the
 same way, each name's apart, so a list whose head is hidden keeps no version even before
 the history holds that head, though a cut the ladder made under that name below it stands
-until then (`upstream.read_ladder`).
+until then (`upstream.read_ladder`). The ladder, the change reads and the Postgres heads
+read the versions a label leaves out too, so a request holds its store figures back by its
+scope (`request_work.withhold_store_parts_under`).
 """
 
 from __future__ import annotations
@@ -58,7 +60,7 @@ from datetime import datetime, timedelta
 from typing import Any, NamedTuple, cast
 from uuid import UUID
 
-from server.core import label_scope, pg
+from server.core import label_scope, pg, request_work
 from server.core.background import gather_or_cancel
 from server.core.ch_params import chunks_multi, rendered_width
 from server.core.datetimes import as_aware_utc, to_naive_utc_second
@@ -385,7 +387,10 @@ async def _ladder(
     each end cuts its own list, named by its name. Else a hidden head answers as missing,
     and an end cuts the identity under both names, named under '', where the run of its
     name below it is not known (`ladder_versions`). Only `by_name` reads each row's oldest
-    admitted version beside it."""
+    admitted version beside it. The versions are read by the names alone and judged after,
+    so the read holds the request's store figures back by `label`
+    (`request_work.withhold_store_parts_under`), a plain one where the org may hold a
+    labelled row."""
     out: dict[str, list[Version]] = {k: [] for k in keys}
     if not keys:
         return NamedLadder(out, set(), {})
@@ -401,6 +406,7 @@ async def _ladder(
     }
     if label is None:
         label = await label_scope.scope(org, [namespace])
+    await request_work.withhold_store_parts_under(org, label)
     sql = _LADDER_VERSIONS_SQL.replace(_SCOPE, scope_and(scope, params))
     if by_name:
         sql = sql.replace(_LABEL_COLUMNS, f", {', '.join(label_scope.DEPENDENT_COLUMNS)}")
@@ -499,11 +505,13 @@ async def pg_head_versions(
     hidden head's name as missing, as `ladder_versions` reads a list a hidden head ends,
     on label state read whole or short, whatever version of it the history holds yet: one
     the history has not received would otherwise leave its older version standing for the
-    key."""
+    key. The heads are judged after they are read, so the read holds the request's store
+    figures back by `label` (`request_work.withhold_store_parts_under`)."""
     if not pg.enabled():
         return {}, set()
     if label is None:
         label = await label_scope.scope(org, [namespace])
+    await request_work.withhold_store_parts_under(org, label)
     # The heads the history's versions are of: not a version a publication request lets in.
     label = label_scope.without_requested(label)
     heads: dict[tuple[str, KeyId], tuple[str, int]] = {}
@@ -757,7 +765,9 @@ async def changed_upstreams(
     below it in its name's list is readable, and one it may read where the version below
     is not (`_CLAIM_CHANGES_SQL`), as the ladder ends a list at its newest hidden version:
     an identity that holds only rows it may not read lists no key and adds no batch to the
-    worklist, and another writer's write over its own hidden row lists none."""
+    worklist, and another writer's write over its own hidden row lists none. The versions
+    are read by the names alone and judged after, so the read holds the request's store
+    figures back by its scope (`request_work.withhold_store_parts_under`)."""
     params: dict[str, Any] = {"org": org, "per": LADDER_VERSIONS + 1, "limit": int(limit)}
     columns: tuple[str, ...] = ("keys", "sinces")
     rows_in: list[tuple[Any, ...]] = sorted(since.items())
@@ -776,6 +786,7 @@ async def changed_upstreams(
     if not rows_in:
         return []
     label = await label_scope.scope(org, [namespace])
+    await request_work.withhold_store_parts_under(org, label)
     sql = _changed_sql(states, label, params).replace(_SCOPE, scope_and(scope, params))
     found: list[tuple[str, datetime]] = []
     for part in chunks_multi(rows_in, widths=lambda r: tuple(map(rendered_width, r))):
