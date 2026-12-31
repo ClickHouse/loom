@@ -31810,7 +31810,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       both. A rollback needs no step. `tests/unit/test_link_audits_app.py` checks N's side;
       the mixed-version gate does not check this rule.
 
-1209. **A `memory.for_file` holds the request's store figures back where a row it reads may
+1211. **A `memory.for_file` holds the request's store figures back where a row it reads may
       be one its caller is not served** (no migration, no setting, no stored form, no wire
       field; `request_work.withhold_store_parts_under`,
       `request_work.withhold_store_parts_in`). N holds back the statement count, rows and
