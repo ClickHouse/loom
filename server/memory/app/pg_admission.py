@@ -434,16 +434,24 @@ async def absorb(
     user_id: str,
     write_scope: tuple[str, ...],
     deadline: float,
+    label_set_id: int = 0,
 ) -> tuple[dict[tuple[str, str], int], list[dict[str, Any]]] | None:
     """The generations and peer rows a `memory.set` verdict is reached again at: each key
     the gap committed replaces what `peers` held for it, and joins them when it is a peer
-    (same type, another key, not the key a move renames, one the request's label scope
-    admits, within `max_distance` on the stored copy). None when the write must read its
+    (same type, another key, not the key a move renames, admitted by the label scope its
+    peers are read under, `conflicts._peer_label` of the write's label set `label_set_id`,
+    and within `max_distance` on the stored copy). None when the write must read its
     peers anew: a policy change, a long gap, or a peer dropped from a full list (a farther
     row may take its place). A key to measure whose vectors are neither staged nor
     published at the write's admission `deadline` raises ProjectionBehindError
     (`_measure`)."""
-    from server.memory.app.conflicts import _own_keys, could_be_peer, peer_row, trim_peers
+    from server.memory.app.conflicts import (
+        _own_keys,
+        _peer_label,
+        could_be_peer,
+        peer_row,
+        trim_peers,
+    )
     from server.memory.store.conflict_candidates import PEER_LIMIT
 
     own = set(_own_keys(memory_key).values())
@@ -457,7 +465,7 @@ async def absorb(
     kept = [p for p in peers if key_in_namespace(p) not in newest]
     if len(peers) >= PEER_LIMIT and len(kept) < len(peers):
         return None
-    label = await label_scope.scope(org, [namespace])
+    label = await _peer_label({"org": org, "ns": namespace}, label_set_id)
     candidates = [
         r
         for r in newest.values()

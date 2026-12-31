@@ -733,11 +733,17 @@ repository code, its stored links' targets, its open drafts and legal hold field
 catalogue's composite cards and admin view, a session's `deletable` flag, a live leg's
 reach, a memory read's code links, cited documents and review roles, the guidance on a
 document a served memory cites (`use_guidance`), a session start's out-of-date slot and
-repositories, an archive's named replacements and the linked trackers. A check over
-namespaces Loom finds itself keeps them when the answer already notes the same unverified
-check, so the mark depends on nothing the answer does not show: the namespaces that hold a
-page's marks (`mark_namespaces_unverified`), a source's overlaps
-(`source_overlaps_unverified`), a consolidation's opened sources
+repositories, an archive's named replacements and the linked trackers. So do two checks
+over namespaces the caller names, is served or may read: the check of the namespaces a
+read names or covers, a collection inside the searched one among them (`readable`), and
+the role checks that decide which field classes a read shows (`field_access.held`), at a
+search's hits and facet counts, a list's rows, a synthesis's cited chunks, the items a
+link read's edges are masked under, a served item's text, a query's columns, a live leg's
+rows, the candidates a link graph's neighbour search finds in its own scope, and a query's
+or a calculation's refusal. A check over namespaces Loom finds itself keeps them when the
+answer already notes the same unverified check, so the mark depends on nothing the answer
+does not show: the namespaces that hold a page's marks (`mark_namespaces_unverified`), a
+source's overlaps (`source_overlaps_unverified`), a consolidation's opened sources
 (`source_opens_unverified`), the namespaces of a read's entities
 (`entity_reach_unverified`) and a session start's kept count (`kept_dropped`). Beside the
 label step's mark, three of these keep a mark of their own, as they do outside private

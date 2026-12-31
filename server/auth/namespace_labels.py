@@ -1055,7 +1055,8 @@ async def _scope(
     whose rule lapsed is held only by a reader the gate admits to its namespace now
     (`reads`, asked once a namespace), at the incarnation the entry names; an answer the
     gate could not verify holds nothing. Either failure, and not the bound, makes the scope
-    `removals_unverified`."""
+    `removals_unverified`. A lapsed entry held is noted too (`LabelScope.lapsed_held`): a
+    write is judged beside none of its rows (`label_scope.beside_write`)."""
     from server.auth.fail_closed import note_answered_unverified
 
     if removals.entries is None:
@@ -1070,11 +1071,12 @@ async def _scope(
     p = await primitives(org, {*of_target, *(r.namespace for e in of_target.values() for r in e)})
     readable: dict[str, bool] = {}
     unheld: dict[str, tuple[str, ...]] = {}
+    lapsed_held: dict[str, tuple[str, ...]] = {}
     unverified = False
     for target, entries in of_target.items():
         facts = label_scope.grant_facts(target, {r.namespace for r in entries}, p)
         gone = label_scope.lapsed(entries, facts)
-        left_out = set()
+        left_out, held = set(), set()
         for r in entries:
             if r.entry not in gone:
                 continue
@@ -1087,11 +1089,16 @@ async def _scope(
                         unverified = True
                     readable[r.namespace] = verdict is True
                 if readable[r.namespace]:
+                    held.add(r.entry)
                     continue
             left_out.add(r.entry)
         if left_out:
             unheld[target] = tuple(sorted(left_out))
-    return LabelScope(targets=targets, unheld=unheld, removals_unverified=unverified)
+        if held:
+            lapsed_held[target] = tuple(sorted(held))
+    return LabelScope(
+        targets=targets, unheld=unheld, lapsed_held=lapsed_held, removals_unverified=unverified
+    )
 
 
 async def _gate_reads(auth: AuthorizationClaims, org: str, namespace: str) -> bool | None:
