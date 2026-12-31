@@ -75,6 +75,26 @@ def test_a_cut_inside_a_code_span_ends_before_the_span():
     assert field(unpaired) == unpaired[:120] + "…"
 
 
+def test_a_cut_by_length_renders_no_full_stop_before_its_ellipsis():
+    """Fails when a compact description keeps a full stop before the "…": a sentence that
+    ends at the limit with no clause mark in the second half of the cut, a stop inside a
+    token at the limit, and a stop before the bracket of a code span the cut falls inside."""
+
+    def field(text: str) -> str:
+        return compact_input_schema({"description": text})["description"]
+
+    first = "Reads " + "word " * 20 + "rows. "
+    second = "It " + "word " * 32 + "ends"
+    assert len(first + second + ".") == 280
+    told = compact_description(first + second + ". A third sentence follows.")
+    assert told == first + second + "…"
+    lead = "Checks " + "word " * 22
+    assert len(lead + "v1.") == 120
+    assert field(lead + "v1.2 of the row and more of it") == lead + "v1…"
+    lead = "Whether " + "word " * 15 + "is refused with 403"
+    assert field(lead + ".(`AUTH_INSUFFICIENT_FOR_A_REVIEW` and the reason)") == lead + "…"
+
+
 def test_input_schema_keeps_the_argument_tree_and_constraints_only():
     c = compact_input_schema(FULL["inputSchema"])
     assert c["required"] == ["memory_key", "value"]

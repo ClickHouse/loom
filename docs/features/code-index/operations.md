@@ -829,6 +829,13 @@ directory matches the repository name. Path filters, exact symbol lookups and
 a reranker's picks keep their order. If search finds no matches, it skips the
 package lookup.
 
+For a question about a named constructor, the default search can show its
+implementation where the class outline would appear. Both search methods
+must find the outline and the method in the same file. The index must place
+the method inside the class. This applies to Python `__init__` and JavaScript
+or TypeScript `constructor`. The file order stays the same. An ambiguous match,
+a question about the class itself or a file preview keeps the usual order.
+
 A client that still sees inline source can pass `delivered_ranges` to
 `code.search` through HTTP or the SDK. Send at most 16 ranges. Each has a
 repository-relative `path`, inclusive `start_line` and `end_line` (1-based,
