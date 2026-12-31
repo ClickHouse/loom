@@ -15,7 +15,7 @@ from typing import Any
 import pytest
 from fastapi import HTTPException
 
-from server.core import label_scope
+from server.core import audit_label, label_scope
 from server.core.errors import OverloadedError
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.domain.addresses import decision_address
@@ -31,6 +31,7 @@ from server.memory.domain.lineage import EXTRACTOR_AGENT, LineageEdge, Quote
 from server.memory.store import WriterRecord
 from server.memory.store.decision_proposals import Proposal
 from server.memory.store.records import DecisionRecord
+from tests.unit._audit_served import served_with_and_without
 
 T0 = datetime(2026, 5, 4, 9, 0, tzinfo=UTC)
 PASSAGE = "We will spill the hash table to disk once it passes the memory limit."
@@ -74,6 +75,8 @@ class _Planes:
         self.forms: list[str] = []  # each edge write's rewrite form
         # (key, record id, said time) of each said time given a version that stored none.
         self.stamped: list[tuple[str, str, datetime]] = []
+        # The decision's row each said time's audit row takes its label from.
+        self.stamped_rows: list[Any] = []
         self.audits: list[tuple[str, dict[str, Any]]] = []
         self.folded: list[LineageEdge] = []
         self.pinned: list[tuple[list[LineageEdge], str]] = []
@@ -297,8 +300,11 @@ class _Planes:
                 raise planes.write_errors.pop(0)
             return f"new-{len(planes.writes)}"
 
-        async def stamp_said(org: str, ns: str, key: str, rid: str, said: datetime) -> datetime:
+        async def stamp_said(
+            org: str, ns: str, key: str, rid: str, said: datetime, *, row: Any = None
+        ) -> datetime:
             planes.stamped.append((key, rid, said))
+            planes.stamped_rows.append(row)
             planes.decisions[key]["said"] = (said - T0).total_seconds() / 3600
             return said
 
@@ -942,6 +948,32 @@ async def test_a_version_or_a_proposal_leaves_its_audit_row(planes: _Planes) -> 
     assert "Spill at half" not in stored and "thread.md" not in stored
 
 
+async def test_a_version_or_a_proposal_on_a_decision_with_a_removal_carries_its_label(
+    planes: _Planes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A document whose decisions carry a removal entry, placed as a change onto a decision
+    whose row carries it, once as a version and once as a proposal. Fails when either audit
+    row holds no label: it names the decision and the document's namespace and address
+    hash, and with no note of the decision's row in the run (`loom decisions extract`
+    notes none) every reader of the namespace would be served it, a reader the removal
+    hides both from included. A reader that holds the entry is served each."""
+    removal = "h#1:hr"
+    planes.add("decision:other", said=1, reach_removed=[removal])
+    planes.add("decision:pinned", said=1, pinned=True, reach_removed=[removal])
+    for key in ("decision:other", "decision:pinned"):
+        planes.hits = [(key, 0.9)]
+        planes.replies = [_verdict(key, "changes")]
+        ctx = planes.ctx(removals=frozenset({removal}))
+        await _placed(ctx, _inp("Spill at half"), _quotes(5), None)
+    assert [s["action"] for _e, s in planes.audits] == ["version", "proposal"]
+    label = {"namespace": "ns", "input_namespaces": [], "label_set_id": 0}
+    labels = [s[audit_label.FIELD] for _e, s in planes.audits]
+    assert labels == [[{**label, "reach_removed": [removal]}]] * 2
+    for event, subject in planes.audits:
+        served = await served_with_and_without(monkeypatch, event, "o", "ns", subject, removal)
+        assert served == [True, False]
+
+
 @pytest.mark.parametrize(("verdict", "audited"), [("same", []), ("changes", [False])])
 async def test_an_edge_that_does_not_land_defers_the_placement(
     planes: _Planes, verdict: str, audited: list[bool]
@@ -966,13 +998,15 @@ async def test_a_version_that_stores_no_said_time_takes_its_author_edges_before_
 ) -> None:
     """Fails when a change is placed against the ingest time of a decision mined before
     versions were kept rather than when its document said it: a change said between the
-    two would go to history, and the older version would stay current."""
+    two would go to history, and the older version would stay current. The said time's
+    audit row takes its label from the decision's row the placement read."""
     planes.add("decision:other", said=None, ingested=9)
     planes.edges["decision:other"] = [replace(_author_edge(), said_at=None, item_time=_at(1))]
     planes.replies = [_verdict("decision:other", "changes")]
     placed = await _placed(planes.ctx(), _inp("Spill at half"), _quotes(5), None)
     assert placed == placing.Placed("version", "decision:other")
     assert planes.stamped == [("decision:other", "rid-decision:other", _at(1))]
+    assert [r.memory_key for r in planes.stamped_rows] == ["decision:other"]
     assert planes.writes == [("decision:other", False, _at(5))]
 
 

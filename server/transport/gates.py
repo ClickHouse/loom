@@ -1402,7 +1402,7 @@ def rate_limit(
     namespace, or names one the gate does not check, draws only the org tier here, and
     only where the early charge could not draw it: for a wildcard-org token, and for a
     call with no token that names a namespace."""
-    from server.core.ratelimit import caller_org, get_limiter, org_charged
+    from server.core.ratelimit import bucket_actor, caller_org, get_limiter, org_charged
 
     org = _rate_limit_org(auth, target)
     try:
@@ -1414,15 +1414,11 @@ def rate_limit(
             if not org or caller_org(auth) or unnamed:
                 return None
             return get_limiter().check_caller(org, None, op.name, traffic_class=traffic)
-        actor = None
-        if auth is not None and target.org:
-            # A delegation token draws its bot's bucket; any other, as it is in the call's org.
-            actor = auth.act or subject_in(auth, target.org)
         return get_limiter().check(
             target.named_namespace,
             op.name,
             org=org,
-            actor=actor,
+            actor=bucket_actor(auth, target.org) if target.org else None,
             traffic_class=traffic,
             org_tier=not org_charged(),
             group=_trust_group(auth),

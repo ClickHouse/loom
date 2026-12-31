@@ -643,7 +643,9 @@ async def test_a_share_over_a_hidden_version_under_the_other_name_counts_as_one_
     counts, or leaves it for after the answer, or answers otherwise than a share at a key
     with no shared version. The version is tombstoned before the answer. Its protection is
     judged as `memory.set` judges a hidden version's, which reads a rule only for a version
-    a person stands behind: this one has none, so the gate sends nothing."""
+    a person stands behind: this one has none, so the gate sends nothing. A share's checks
+    store no label set: the revision stores it right before its row (`update._land_revision`),
+    which this case never reaches."""
     from server.memory.app import labels, share
     from server.memory.domain import protection
     from server.memory.domain.labels import Pair
@@ -667,9 +669,6 @@ async def test_a_share_over_a_hidden_version_under_the_other_name_counts_as_one_
 
         return Resolved("labelled", tuple(items), person, "derived_from_mirror", outside=2)
 
-    async def record_write(*_a: Any, **_kw: Any) -> None:
-        running.note("label set")
-
     async def refuse_early(heads: Any, action: str) -> None:
         # The gate reads the namespace's rule only for a head a person stands behind.
         for head in heads:
@@ -684,7 +683,6 @@ async def test_a_share_over_a_hidden_version_under_the_other_name_counts_as_one_
     monkeypatch.setattr(labels, "request_person", lambda: w.person)
     monkeypatch.setattr(labels, "key_pair", key_pair)
     monkeypatch.setattr(labels, "shared_outcome", shared_outcome)
-    monkeypatch.setattr(labels, "record_write", record_write)
     monkeypatch.setattr(protection_gate, "refuse_early", refuse_early)
 
     async def shared() -> Any:
@@ -699,10 +697,7 @@ async def test_a_share_over_a_hidden_version_under_the_other_name_counts_as_one_
     none = await _call(running, shared, caplog)
     assert hidden.answer == none.answer
     _same_request(hidden, none)
-    assert gone == [hidden_version] and hidden.sent == [
-        ("label set", True),
-        (f"tombstone {kept.T}", False),
-    ]
+    assert gone == [hidden_version] and hidden.sent == [(f"tombstone {kept.T}", False)]
 
 
 # ---------------------------------------------------------------------- the private work
