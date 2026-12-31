@@ -1,8 +1,9 @@
 """The statements over a namespace's records: memory.record.query's field
 predicates over the typed field rows (one row per record), the count of its
 active records, the check of the records whose writer's memory row the request
-may not read, and what a read for an audience left out of memory.record.query and
-memory.record.history (`audience_cost`, `history_audience_cost`)."""
+may not read, what a read for an audience left out of memory.record.query and
+memory.record.history (`audience_cost`, `history_audience_cost`), and the conflicts
+between the field values of records the request reads (`record_conflicts`)."""
 
 from __future__ import annotations
 
@@ -478,10 +479,22 @@ _WRITER_SETTINGS = (
 )
 
 
+def _hidden_by_writer(label: label_scope.LabelScope, namespace: str, params: dict[str, Any]) -> str:
+    """`_HIDDEN_BY_WRITER` under `label`, its values bound in `params`: a writer's row at a
+    record's key is in the record's namespace, never a shadow. Its `/*label:*/` places are
+    left for `label_scope.fill`."""
+    names = label_scope.key_sql(
+        label_scope.without_shadows(label), params, prefix="hw", table="loom.memory"
+    )
+    removals = label_scope.removals_and(label, namespace, params, prefix="hw")
+    return _HIDDEN_BY_WRITER.replace("/*writers*/", names).replace("/*removals*/", removals)
+
+
 def judges_writers(label: label_scope.LabelScope, namespace: str) -> bool:
-    """Whether `record_history_start` under `label` judges records by their writers' rows in
-    `loom.memory` (`_HIDDEN_BY_WRITER`): while it leaves out a removal of `namespace`'s.
-    The statement and the barrier a caller waits at before it both ask it."""
+    """Whether `record_history_start` and `record_conflicts` under `label` judge records by
+    their writers' rows in `loom.memory` (`_HIDDEN_BY_WRITER`): while it leaves out a
+    removal of `namespace`'s. Each statement and the barrier a caller waits at before it
+    ask it."""
     return bool(label_scope.removals_and(label, namespace, {}))
 
 
@@ -516,12 +529,7 @@ async def record_history_start(
         params["users"] = list(fenced_users)
     judged = judges_writers(label, namespace)
     if judged:
-        # A writer's row at a record's key is in the record's namespace, never a shadow.
-        names = label_scope.key_sql(
-            label_scope.without_shadows(label), params, prefix="hw", table="loom.memory"
-        )
-        removals = label_scope.removals_and(label, namespace, params, prefix="hw")
-        terms += _HIDDEN_BY_WRITER.replace("/*writers*/", names).replace("/*removals*/", removals)
+        terms += _hidden_by_writer(label, namespace, params)
     final = " FINAL" if label.reads_labels else ""
     sql = (
         f"SELECT min(version) AS oldest FROM loom.memory_record_versions{final} "
@@ -622,6 +630,64 @@ async def hidden_records(
         if writer in heads and not label_scope.admits(heads[writer], label)
     }
     return {v for v in record_ids if as_uuid(v) in hidden}
+
+
+# A namespace's conflict rows, newest first: `/*filters*/` adds those of the request.
+_CONFLICTS = """
+SELECT schema_name, memory_key, field_name, prior_value, incoming_value,
+       toString(prior_record_id) AS prid, toString(incoming_record_id) AS irid,
+       toString(prior_memory_id) AS pmid, toString(incoming_memory_id) AS imid,
+       detected_at, resolved_at, source_class
+FROM loom.memory_record_conflicts FINAL
+WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL/*filters*/
+ORDER BY detected_at DESC, schema_name, memory_key, field_name
+LIMIT {limit:UInt32}"""
+
+# The records a conflict row may quote to a request whose label scope leaves out rows of
+# the namespace: each record whose own row the condition admits after FINAL (`/*label*/`),
+# less, while it leaves out a removal of the namespace, each active record whose writer's
+# memory row at the key the request may not read (`_HIDDEN_BY_WRITER`), as
+# memory.record.query and memory.record.history leave them out (`hidden_records`).
+_QUOTED_RECORDS = (
+    "SELECT record_id FROM loom.memory_records FINAL WHERE org = {org:String} AND /*label*/"
+)
+
+
+async def record_conflicts(
+    input: Any, label: label_scope.LabelScope, *, ch: _CHClient | None = None
+) -> list[dict[str, Any]]:
+    """The conflict rows of memory.record.conflicts, `input.limit` + 1 at most, under
+    `label`, the request's label scope of `input.namespace`. A conflict row carries no
+    label columns and quotes the values of the two records its fold compared, so while the
+    scope leaves out rows of the namespace (`LabelScope.narrows`) a row is taken only when
+    both are records the request reads (`_QUOTED_RECORDS`), of the row's schema and key,
+    which the request's filters bound too. The judgement runs before the LIMIT, so the page
+    and whether more follow are those of a namespace that never held a record the request
+    may not read. Where it reads the writers' rows it runs as `record_history_start` does:
+    a decision statement at sequential consistency, by the copy of those rows ClickHouse
+    holds, which under the Postgres authority a caller first waits for
+    (`judges_writers`)."""
+    params: dict[str, Any] = {"org": input.org, "ns": input.namespace, "limit": input.limit + 1}
+    keyed = ""
+    if input.schema_name:
+        keyed += " AND schema_name = {schema:String}"
+        params["schema"] = input.schema_name
+    if input.memory_key:
+        keyed += " AND memory_key = {key:String}"
+        params["key"] = input.memory_key
+    terms = keyed + (" AND resolved_at IS NULL" if input.open_only else "")
+    judged = judges_writers(label, input.namespace)
+    if label.narrows:
+        quoted = _QUOTED_RECORDS + keyed
+        if judged:
+            quoted += _hidden_by_writer(label, input.namespace, params)
+        terms += f" AND incoming_record_id IN ({quoted}) AND prior_record_id IN ({quoted})"
+    sql = _CONFLICTS.replace("/*filters*/", terms)
+    if judged:
+        sql += _WRITER_SETTINGS
+    sql = label_scope.fill(sql, label, params, table="loom.memory_records")
+    with decision_reads() if judged else nullcontext():
+        return await (ch or _default_client()).query_all(sql, params)
 
 
 async def audience_cost(
