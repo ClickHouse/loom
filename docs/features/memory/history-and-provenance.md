@@ -1281,11 +1281,12 @@ version of the key: an entry that restates the stored row unchanged writes none.
 operands are deleted before the version is stamped, so a redaction that fails there
 stamps nothing. After an upgrade from a server that stored no hash, an operator repeats
 `memory.redact` on each `(memory_id, version)` stamped `redacted_at` before it, which
-deletes the operands of its text. Only a version whose reason, the part of
-`redaction_reason` before its `|`, is exactly `person erasure` or `source removal` is left
-out: a person erasure or a decision's removal scrubbed it and kept typed records, which a
-`memory.redact` of it, a caller's redaction, deletes. The operands stored with no hash at
-such a version's key stay until another redaction of the key. A version whose reason is
+deletes the operands of its text. The step leaves out a version whose reason, the part of
+`redaction_reason` before its `|`, starts with `expired:anonymize`, an expiry's marker
+that holds no text, and every version of a key one of whose versions has the reason
+exactly `person erasure` or `source removal`: a person erasure or a decision's removal
+scrubbed that version and kept typed records of the key, which a `memory.redact` at the
+key, a caller's redaction, deletes. At any other key a version whose reason is
 `person erasure` followed by an erasure id is repeated like any other: that scrub kept no
 record ([rolling upgrades](../../architecture/rolling-upgrades.md#the-rules)).
 
