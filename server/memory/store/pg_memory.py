@@ -5889,7 +5889,8 @@ async def readable_key_heads(
 
 
 async def newest_version(org: str, namespace: str) -> int:
-    """`reads.namespace_version` as of the last commit; 0 for a namespace with no memory."""
+    """`reads.namespace_version` of every row (`WHOLE_NAMESPACE`, no label scope), as of the
+    last commit; 0 for a namespace with no memory."""
     newest = await pg.fetchval(
         "SELECT max(version) FROM loom.memory_current WHERE org = $1 AND namespace = $2",
         org,
