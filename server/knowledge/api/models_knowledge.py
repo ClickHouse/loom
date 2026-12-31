@@ -3022,9 +3022,9 @@ class KnowledgeUpdateMetadataInput(PerItemInput, AudienceInput):
     reindex: bool = False
     # Edit only this live revision, the `revision` knowledge.get answered; a document at
     # another revision answers `outcome: conflict` with `current` and is left as it is.
-    # Below a newer version no read serves yet, an edit of the named revision that stores
-    # a new row answers the same with a `note` that says so, and one that asks `reindex`
-    # alone is refused 409 `head_unpublished`. No value names a live document at revision
+    # Below a newer version no read serves yet, an edit of the named revision that would
+    # store a new row answers the same with a `note` that says so, and one that asks
+    # `reindex` alone is refused 409 `head_unpublished`. No value names a live document at revision
     # 0, which no write numbered (an edit does not number it). None (the default) edits
     # whatever is live.
     expected_revision: int | None = Field(default=None, ge=0, le=REVISION_MAX)

@@ -3576,12 +3576,13 @@ publish, the reindex of a metadata edit that changes nothing else), of a metadat
 (`knowledge.update_metadata`) and of a delete carries `detail.reason: "head_unpublished"`
 and names both reconciles, and the `conflict` of a text write, of a `knowledge.bulk_add`
 entry, of a metadata edit or of a single delete says in its `note` that reading again
-changes nothing: a guarded metadata edit that stores a new row, or a guarded single
-delete, that names the revision a read serves, or a guarded single delete that finds no
-document served, carries it where the same call without `expected_revision` would answer
-that reason for its own document, not the one under the address's other name
-([labels](labels.md#one-current-version-per-key)), from the same reads. A guarded
-metadata edit that asks `reindex` alone answers its reindex's 409 with the reason.
+changes nothing. A guarded metadata edit carries it when it names the revision a read
+serves and would store a new row, a guarded single delete when it names that revision,
+and a guarded single delete when it finds no document served, each where the same call
+without `expected_revision` would answer that reason for its own document, not the one
+under the address's other name ([labels](labels.md#one-current-version-per-key)), from
+the same reads. A guarded metadata edit that asks `reindex` alone answers its reindex's
+409 with the reason.
 A text write answers either before it stores the original's bytes, embeds or inserts a
 chunk, from a read of the head's version it makes before it reads the document and again
 after it; a list delete, and a single delete of a source with no live row served, answer

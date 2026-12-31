@@ -601,7 +601,8 @@ def test_a_reindex_alone_over_an_unpublished_head_names_the_reason(
     """Fails when a `knowledge.update_metadata` that asks `reindex` and changes nothing
     else answers anything but the refusal of the write it sends, or embeds for it. With
     `expected_revision` at the revision a read serves, it stores no row of its own and its
-    reindex is an upsert without one, so it answers that refusal too, not a `conflict`."""
+    reindex is an upsert without `expected_revision`, so it answers that refusal too, not a
+    `conflict`."""
     _leaves_out_a_head(store, older=True)
     before, commits = store.counts(), store.commits
     edit = KnowledgeUpdateMetadataInput(

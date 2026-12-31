@@ -12585,7 +12585,7 @@ written.
 Under the Postgres authority, after a ClickHouse restore, a newer version that no read
 serves can sit above the revision a read answers until an operator's reconcile publishes
 it. A guarded `knowledge.add` or `knowledge.upsert` that names the revision a read serves,
-a guarded `knowledge.update_metadata` that names it and stores a new row, a
+a guarded `knowledge.update_metadata` that names it and would store a new row, a
 `knowledge.bulk_add` entry that names it, and a guarded `knowledge.delete` that names it
 or, below a newer version the caller would be served, finds no document served, then
 answer `conflict` naming the revision a read serves (0 for none), with a `note` saying
