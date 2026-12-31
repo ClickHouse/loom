@@ -8,10 +8,9 @@ the author's write left over the row its author was not served is decided over a
 so the published row takes none of its label or sticky columns and anchors over none of
 its parse record, and a newer row there as stored; the document under the other name that
 the author's write would have removed with its row goes before the row lands, as private
-work. The answer
-and the statements the publish counts are those of the same publish at an empty address,
-the target's holds read alike whatever the address holds, and a retry of the draft keeps
-what its first write recorded.
+work. The answer and the statements the publish counts are those of the same publish at an
+empty address, the target's holds read alike whatever the address holds, and a retry of
+the draft keeps what its first write recorded.
 
 The seam, the documents in memory and the counting are `test_hidden_head_write_work`'s,
 and the draft writes `test_hidden_head_draft_work`'s.
@@ -301,19 +300,20 @@ async def test_a_draft_held_over_a_hidden_head_publishes_as_at_an_empty_address_
     row no newer than the recorded one is decided over as none, and the publish equals
     the same publish at an empty address."""
     docs, seam, names, _ = await _world(monkeypatch, _upsert, postgres=postgres)
-    names[NS][URI] = _hidden(removed=removed)
+    hidden = names[NS][URI] = _hidden(removed=removed)
     _deciding(monkeypatch, seam)
     await _upsert()
     recorded = _mine(seam)["unserved_version"]
     # The later writer's versions erased: another writer's older version stays, superseded.
-    earlier = {"version": recorded - 5, "revision": 1, "user_id": "earlier", "doc_id": "d-earlier"}
+    earlier = {"version": 5, "revision": 1, "user_id": "earlier", "doc_id": "d-earlier"}
     older = names[NS][URI] = _hidden(removed=False, **earlier)
     said, over_hidden = await _published(seam, monkeypatch)
     mine = names[NS][URI]
     _emptied(docs, seam, names)
     await _upsert()
     first, at_empty = await _published(seam, monkeypatch)
-    assert 0 < older.version < recorded
+    assert older.version < hidden.version == 10
+    assert older.version < recorded
     assert _row(mine) == _row(names[NS][URI])
     assert mine.revision == older.revision + 1
     assert said == first

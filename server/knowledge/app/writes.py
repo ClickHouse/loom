@@ -2242,17 +2242,17 @@ async def _publish_under_claim(
     from what its author's write recorded about the address on the draft and not from the
     label scope of the person who publishes it, so every person's publish of the draft
     does alike: `head`, the address's row under the name it lands in, as none when it is
-    the deleted row the author's write left over a row its author was not served
-    (`_publish_over_none`), and the live document under the other name that the author's
-    write would have removed with its row (`beside_version`), removed before the row lands
-    while that version is still the live one there (`_head_after_removing_unserved`):
-    unannounced, 422 `row_key_held` under a hold, 409 for one moved since. A version
-    stored there since the draft was written stays, as reads resolve the two names by the
-    served one. Every publish reads the holds again, whatever the address holds, as a
-    labelled write does (`_holds_under_claim`), and a hold on a source tag the publish
-    drops refuses it as for `_seen_under_claim` (`_holds_kept`). The other name's row is
-    read as private work, under the op's name (`ch.op_named`): a publish whose draft
-    recorded none sends no such read."""
+    a deleted row no newer than the one the author's write left (`_publish_over_none`),
+    and the live document under the other name that the author's write would have removed
+    with its row (`beside_version`), removed before the row lands while that version is
+    still the live one there (`_head_after_removing_unserved`): unannounced, 422
+    `row_key_held` under a hold, 409 for one moved since. A version stored there since the
+    draft was written stays, as reads resolve the two names by the served one. Every
+    publish reads the holds again, whatever the address holds, as a labelled write does
+    (`_holds_under_claim`), and a hold on a source tag the publish drops refuses it as for
+    `_seen_under_claim` (`_holds_kept`). The other name's row is read as private work,
+    under the op's name (`ch.op_named`): a publish whose draft recorded none sends no such
+    read."""
     target, shadow = naming.key_names(body.namespace)
     other = target if body.namespace == shadow else shadow
     held = await _holds_under_claim(body.org, target)
