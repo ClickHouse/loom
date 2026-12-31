@@ -1543,14 +1543,15 @@ operand, the derived aggregate, the recent graph seeds, the tiers that list the 
 search at a past time with its shared vector leg. Two reads take namespaces the legs may never reach
 and decide under their scope: the read of the spellings a search's names add, over every namespace
 of the search (`entities.held_entity_spellings`), and, under an audience, the read of whether a
-namespace of the search or one the audience cut holds a row of one user (`audience_count._reads`).
-The entity-vector boost, the graph stages and the identity maps skip a namespace whose rows the
-scope leaves out (`graph_support.withheld`). Two reads take every namespace they are given by its
-name with no label condition and load no scope, and a search can end after either without a leg: the
-overlay's gap read under the Postgres memory authority (`overlay.admit`) and, under `entity_type`,
-the read of each namespace's entity names of the type (`type_check.settle`, and `widen` for the
-namespaces read beside the search). Each holds the figures back where the org may hold a labelled
-row (`request_work.withhold_store_parts_in`). A scan under the plain filter of its target holds them
+namespace of the search or one the audience cut holds a row of one user (`audience_count._reads`),
+which also decides under the scope of the label sets the audience withheld there. The entity-vector
+boost, the graph stages and the identity maps skip a namespace whose rows the scope leaves out
+(`graph_support.withheld`). Two reads take every namespace they are given by its name with no label
+condition and load no scope, and a search can end after either without a leg: the overlay's gap read
+under the Postgres memory authority (`overlay.admit`) and, under `entity_type`, the read of each
+namespace's entity names of the type (`type_check.settle`, and `widen` for the namespaces read
+beside the search). Each holds the figures back where the org may hold a labelled row
+(`request_work.withhold_store_parts_in`). A scan under the plain filter of its target holds them
 back there too, as a read at keys does: the granule that holds the target's last rows holds its
 shadow's first rows once their parts merge. In an org that holds no labelled row it keeps its
 figures, unless its request is narrowed to a user or a session ([the request
@@ -1635,6 +1636,14 @@ statement count, rows and bytes whether or not another namespace's rows link to 
 only the request's time (`app` and `handler` in `Server-Timing`, the ledger row's latency)
 grows with the links the read takes. An operator finds the links read in
 `system.query_log` under the op's name, with no request id.
+
+The read of the spellings and the audience's read of user rows judge each row they read by
+the label condition, so no row whose own label columns the condition leaves out decides
+their answers. The read of the spellings keeps a spelling only when it names a version
+whose own label columns the condition admits, a replaced or deleted one included. A held
+spelling joins the names the legs bind, and the search's `identity` entry lists it. The
+audience's read asks only about rows of one user that the request reads under its
+audience's removals ([reading a shadow](#reading-a-shadow)).
 
 The org-wide read of an id's holders takes every namespace's heads of the id, a kept
 version's and those of a namespace the caller cannot reach too: `reads.live_heads` with no
@@ -4661,18 +4670,27 @@ of the documents leg ranks them in one scan beside its page, each over those row
 (`label_scope.withheld_scope`: the withheld set ids under the removals the request leaves
 out, and no row of a target itself). Those ranked at or above the page's last row are
 counted under `withheld.label`, in a count apart from that of the namespaces the audience
-cut, so either stands when the other fails. `memory.record.query` and
-`memory.record.history` count them too, with one statement beside their read that repeats
-its conditions over those rows and over the records of one user, which a read for an
-audience never serves (`record_query.build_audience_cost`, `history_audience_cost`): the
-query counts the records updated no earlier than the last row of a full page, or every one
-of its first `limit` when the page is shorter, and the history every version of the
-record. A record of one user among them leaves the leg partial, as does a request whose
-scope leaves out rows by their removals: it judges a record by its writer's memory row
-too, which no count reads, so no count is sent. The count reads only sets the caller's own
-entries admit, so it never counts a row its caller could not read. Each read that takes
-the scope notes the shadow on the count open around it (`reach.note_label_withheld`), and
-the leg reads partial for the audience until a count of that shadow ran
+cut, so either stands when the other fails. A read for an audience serves no row of one
+user, and no count covers those rows, so beside these reads the memory search asks in one
+statement whether such a row lies in a namespace it reads or one the audience cut, and
+leaves the leg partial when one does (`embeddings.holds_user_rows`). The statement reads
+the rows of each namespace's scope and those of the sets the audience withheld there, under
+the removals the request leaves out, so it never marks for a row its caller could not
+read: a row of a set the caller does not read, or one carrying a removal the request leaves
+out, marks nothing. A row of one user that carries a removal the caller holds and the
+audience does not is left out too and goes uncounted, so the leg can read whole while the
+caller could read such a row there. `memory.record.query` and `memory.record.history` count
+the rows of the withheld sets too, with one statement beside their read that repeats its
+conditions over those rows and over the records of one user, which a read for an audience
+never serves (`record_query.build_audience_cost`, `history_audience_cost`): the query
+counts the records updated no earlier than the last row of a full page, or every one of its
+first `limit` when the page is shorter, and the history every version of the record. A
+record of one user among them leaves the leg partial, as does a request whose scope leaves
+out rows by their removals: it judges a record by its writer's memory row too, which no
+count reads, so no count is sent. The count reads only sets the caller's own entries admit,
+so it never counts a row its caller could not read. Each read that takes the scope notes
+the shadow on the count open around it (`reach.note_label_withheld`), and the leg reads
+partial for the audience until a count of that shadow ran
 (`coverage_tally.labels_counted`). A list, a context pack section other than its knowledge
 section, a keyword-only search, a search of one memory namespace, and a count that fails,
 runs past its wait or finds no free pool slot leave the leg partial, never a zero. A
