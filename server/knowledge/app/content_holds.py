@@ -44,7 +44,7 @@ from datetime import datetime
 from typing import Any, Final
 from uuid import UUID
 
-from server.core import content_directory, content_placement, leases, pg
+from server.core import content_directory, content_placement, leases, org_registry, pg
 from server.core.ch_errors import is_throw_if_refusal
 from server.core.content_directory import Entry, ShardRange
 from server.core.errors import BackendUnavailableError, HoldsUnreadableError
@@ -415,7 +415,9 @@ async def release_holds(result: Released, stop_at: float) -> None:
     namespace's holds cannot be read. A hold on a namespace that is not active keeps its key
     too: it is left, counted `not_active`, and not noted as a failure. A pass reads one page
     of the holds let go from a random start, which keeps holds that stay in place from
-    filling every page."""
+    filling every page. An org a move between cells fences keeps its holds, with their keys,
+    for the cell that serves it after the flip, as its waits are kept
+    (`content_erasure.finish_waits`): both cells reach its shards between the fences."""
     page = int(settings.content_hold_release_page)
     async with pg.connection() as conn:
         let_go = await hold_keys.let_go(conn, page, secrets.randbits(63))
@@ -423,6 +425,8 @@ async def release_holds(result: Released, stop_at: float) -> None:
         if time.monotonic() >= stop_at:
             result.left = True
             return
+        if org_registry.fenced(org):
+            continue
         try:
             await _let_go(org, owner, hold_no, result)
         except HoldsUnreadableError:
