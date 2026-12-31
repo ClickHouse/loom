@@ -1326,8 +1326,8 @@ before it (`request_work.withhold_store_parts_under`), and `knowledge.get`,
 `knowledge.outline` and the chunks read hold them before their first statement
 (`document_reads._serving_scope`); `knowledge.get` holds before it starts its reads of the
 address side by side. Under a scope whose condition reads no label column, and for the
-other callers of the check, a read of a document's versions at a past time among them
-(`past_time._kept`), the tags are those of every row of the target at the address
+other callers of the check, the hit filter of `knowledge.search` at a past time among
+them (`past_time._kept`), the tags are those of every row of the target at the address
 (`documents.tags_of`). The statements that leave the held addresses out of a search or a
 list (`documents.held_addresses_sql`) take the target's rows alone, a row the caller's
 labels hide among them, so a document of the shadow that carries a withheld source's tag

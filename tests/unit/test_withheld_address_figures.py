@@ -480,7 +480,7 @@ def stored(world: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> Callable[.
 
 @needs_clickhouse
 @pytest.mark.parametrize("case", list(_VERSIONS))
-async def test_a_read_of_one_document_judges_the_withhold_by_the_name_it_serves(
+async def test_a_read_of_one_document_judges_the_withhold_by_the_document_it_serves(
     stored: Callable[..., None], case: str
 ) -> None:
     """Fails when the withhold's tags read judges each version on its own: a tagged older

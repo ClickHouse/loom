@@ -931,14 +931,13 @@ async def kept(
     its head (`documents.served_tags`): a document the caller's labels hide withholds no
     address of theirs, nor does a shadow document they are not served, and the document
     they are served is judged by its own tags and its target's. That read still reads the
-    hidden rows in its range, so with `scope` the
-    request's store figures are held back by it and the org first
-    (`request_work.withhold_store_parts_under`). A tags read that fails leaves every such
-    address out and notes `source_withhold_unread`. With `strict`, for a caller to whom a
-    missing address means a deleted document, an address left out because something was
-    not read raises `StampsUnread` instead: a copy address where the stamps were not
-    read, any other where the withhold cards, their sources' registrations or clocks
-    rows, or the tags were not."""
+    hidden rows in its range, so with `scope` the request's store figures are held back by
+    it and the org first (`request_work.withhold_store_parts_under`). A tags read that
+    fails leaves every such address out and notes `source_withhold_unread`. With `strict`,
+    for a caller to whom a missing address means a deleted document, an address left out
+    because something was not read raises `StampsUnread` instead: a copy address where
+    the stamps were not read, any other where the withhold cards, their sources'
+    registrations or clocks rows, or the tags were not."""
     if scope is not None:
         await request_work.withhold_store_parts_under(org, scope)
     asked = list(uris)

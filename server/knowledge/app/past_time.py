@@ -867,9 +867,11 @@ async def _kept(
     and label columns, the live ones `source_claims.served_heads` judges by the rule of
     `_head` and `passages_as_served`, at the read's own consistency, so a document stored
     in the shadow alone is judged by its row there and, under the ClickHouse authority, a
-    hidden head costs no statement an empty address does not. `model` is the embedding
-    model the search legs read. `unread` judges ingestions found under another model
-    (`_left_out`): one with chunks under `model` too is dropped, as the legs read it."""
+    hidden head costs no statement an empty address does not. Unlike `_head`, it judges
+    the withhold with no label scope, by the tags of every row of the target at an address
+    (`copy_freshness.served`). `model` is the embedding model the search legs read.
+    `unread` judges ingestions found under another model (`_left_out`): one with chunks
+    under `model` too is dropped, as the legs read it."""
     org, ns = input.org, input.namespace
     # A source can pass the bound after the legs ranked its copies: such a hit has no
     # head here, so it leaves with the documents that have no row.
