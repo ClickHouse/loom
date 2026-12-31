@@ -366,8 +366,8 @@ def review_choice(
     a rejected decision, else their confirmation, or else their mark still standing on an
     active decision (`decision_review._own_to_withdraw`). A decision stored in its
     namespace's derived shadow (`row.stored_apart`) is offered neither correct nor accept,
-    open or refused: its rewrite refuses it as one with no live record, which
-    decision.review answers to either."""
+    open or refused: decision.review refuses either there 422 `label_too_wide`, as
+    memory.update_by_id refuses its revision."""
     offer = review_offer(
         caller=caller,
         ids=ids,

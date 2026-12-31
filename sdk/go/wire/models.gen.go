@@ -31653,17 +31653,14 @@ type SourceDecisions struct {
 
 // SourceExtractor is a model used by Loom operations.
 type SourceExtractor struct {
-	ID              string            `json:"id"`
-	Version         int64             `json:"version"`
-	Origin          string            `json:"origin"`
-	Matched         *int64            `json:"matched,omitempty"`
-	Linked          *int64            `json:"linked,omitempty"`
-	Dropped         *map[string]int64 `json:"dropped,omitempty"`
-	ReadInPart      *int64            `json:"read_in_part,omitempty"`
-	Serving         Optional[string]  `json:"serving,omitempty"`
-	Labels          Optional[int64]   `json:"labels,omitempty"`
-	LowerBound      Optional[float64] `json:"lower_bound,omitempty"`
-	LabelsToPromote Optional[int64]   `json:"labels_to_promote,omitempty"`
+	ID         string            `json:"id"`
+	Version    int64             `json:"version"`
+	Origin     string            `json:"origin"`
+	Matched    *int64            `json:"matched,omitempty"`
+	Linked     *int64            `json:"linked,omitempty"`
+	Dropped    *map[string]int64 `json:"dropped,omitempty"`
+	ReadInPart *int64            `json:"read_in_part,omitempty"`
+	Serving    Optional[string]  `json:"serving,omitempty"`
 }
 
 // SourceFigures is a model used by Loom operations.

@@ -10,8 +10,8 @@ rows.
   every row of the namespace;
 - `reads.rows_at_keys` (FINAL, by key), `usage.newest_key_ids` (FINAL, by namespace and
   key, with and without a label condition), `usage.live_memories_by_key` (FINAL, the
-  newest live copy) and `private_notes.keys_held` (by key) answer the key's row and read
-  at most two of `memory_key_bloom`'s blocks of four granules;
+  newest live copy) and `private_notes.keys_held` (by key) answer the key's row and, on one
+  thread, read at most two of `memory_key_bloom`'s blocks of four granules;
 - on a table whose rows were stored before migration 542, the migration issues no mutation
   and builds nothing in the stored part, a part inserted after it has the index, and
   `scripts.ops.materialize_partitions` builds it in the stored part with one mutation; the
@@ -59,7 +59,8 @@ KEY = f"k_{4321 % 97}_{4321 % 89}"
 
 class Measured:
     """A client over the database kept under `path` that keeps the rows each statement
-    read."""
+    read, on one thread: a FINAL read on several threads can read more rows for the same
+    key."""
 
     def __init__(self, path: Path) -> None:
         self.path = path
@@ -68,7 +69,8 @@ class Measured:
     async def query_all(
         self, sql: str, params: dict[str, Any] | None = None, *, settings: Any = None
     ) -> list[dict[str, Any]]:
-        rows, read = rows_read(sql, params, path=self.path, settings=settings)
+        one = {**(settings or {}), "max_threads": 1}
+        rows, read = rows_read(sql, params, path=self.path, settings=one)
         self.read.append(read)
         return rows
 

@@ -1276,12 +1276,12 @@ async def test_a_decision_stored_in_the_shadow_offers_no_rewrite(
     reads, ana, monkeypatch, stored, writes
 ):
     """A decision with a pending revision kept under the namespace and an owner whose
-    account left, read by a writer of the namespace or a reader below writer. Stored in
-    the namespace's derived shadow by a labelled write, it fails when the read offers
-    correct or accept, which decision.review refuses for want of a live record, or names
-    either among a reader's refusals; when it names owner_inactive, since decision.review
-    corrects no decision stored there; or when the caller's grants are read on the shadow,
-    which opens to no token, so the namespace's writer is refused every action."""
+    account left, read by a writer of the namespace or a reader below writer. Stored in the
+    namespace's derived shadow, it fails when the read offers correct or accept, which
+    decision.review refuses there 422 `label_too_wide`, or names either among a reader's
+    refusals; when it names owner_inactive, since decision.review corrects no decision
+    stored there; or when the caller's grants are read on the shadow, which opens to no
+    token, so the namespace's writer is refused every action."""
     _shadow_reads(monkeypatch, writes=writes)
     row = _decision(tags=["decision:owner:k1"])
     reads.active = [_active(row, {"outcome": "Ship on Monday"})]

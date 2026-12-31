@@ -3418,9 +3418,13 @@ that no version before it states goes with the earliest later version that does.
 whose text no version holds is paired with none: a previous build wrote it beside a version
 it stored in the shadow, and it goes only when that version is redacted, which names its
 text. A record that states no text goes with the newest live version at or before its
-stamp, and so does a record an erasure scrubbed, whose texts are emptied: the erasure writes
-it again above every version then written (`records.restamp_records`), so it goes with the
-version live when the erasure ran.
+stamp, and so does a record an erasure scrubbed, whose texts are emptied. The erasure
+writes such a record again above every version then written and deletes its lower rows,
+but keeps a copy of the new row in the record-time history at the version the record was
+first written at (`record_rewrites.delete_below`), so the record keeps its first stamp and
+goes with the version it was written with, whichever version was live when the erasure
+ran. The copy holds only the rewrite's values, and the erasure's census counts it as
+settled.
 
 A record is deleted when the version it was written with is redacted, by this call (the
 named one or one of its later copies) or by an earlier one, and is not of the run of
@@ -3431,17 +3435,20 @@ head is not redacted, and its record stays: the head's run is the head and the v
 right before it with its text, and a redaction of an older version of the run keeps the
 records written with it. Once the head moves on or the key is deleted, a later redaction of
 a version of the key also takes the records of the versions earlier redactions scrubbed,
-which read as redacted. A version stored in the shadow is paired with no record and keeps
-none, and a shadow head's run spares none, so no shadow version but the one redacted,
-served to the caller or not, changes which records go or `records_deleted`. A redaction
-of a shadow version names its text: a record that states it and no text of a target
-version goes, and one whose text a target version holds, a declassified copy's for one,
-is paired with that version. The version stamps, each with whether it deletes the key and
-whether a redaction scrubbed it, come from `loom.memory_versions` by the key; under the
-Postgres authority the journal's versions of the redacted and the live memory ids are
-added, their tombstones and redactions read from each revision's payload, so a version
-not yet delivered to ClickHouse still bounds a record. A version of a memory that is
-neither typed nor tagged as a decision reads no record table.
+which read as redacted. A record an erasure scrubbed is the exception: it goes only with a
+call that redacts the version it was written with, one that names it or an earlier
+version whose text it copies, so a removal an earlier redaction left pending for it waits
+for such a call. A version stored in the shadow is paired with no record and keeps none,
+and a shadow head's run spares none, so no shadow version but the one redacted, served to
+the caller or not, changes which records go or `records_deleted`. A redaction of a shadow
+version names its text: a record that states it and no text of a target version goes, and
+one whose text a target version holds, a declassified copy's for one, is paired with that
+version. The version stamps, each with whether it deletes the key and whether a redaction
+scrubbed it, come from `loom.memory_versions` by the key; under the Postgres authority the
+journal's versions of the redacted and the live memory ids are added, their tombstones and
+redactions read from each revision's payload, so a version not yet delivered to ClickHouse
+still bounds a record. A version of a memory that is neither typed nor tagged as a
+decision reads no record table.
 
 The record is deleted, not blanked, because it is a derived copy and the redacted version
 row already is the marker of who redacted what, when and why. The alternatives cost more

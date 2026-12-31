@@ -84,8 +84,13 @@ search or a context pack with a conversation leg), the checks of a thread or a t
 `memory.evidence`, `memory.provenance` and a proposal's sources make, and a write that looks
 a turn up by its msg_id (`conversation.append`, `conversation.import`,
 `conversation.save_message`, `conversation.unsave_message`) ([conversation
-turns](../architecture/labels.md#a-conversation-turn-drawn-from-per-item-reads)). A missing
-run in a named namespace can still show counts.
+turns](../architecture/labels.md#a-conversation-turn-drawn-from-per-item-reads)). So are
+they for the writers of a session that `conversation.delete` and the `deletable` flags read,
+a page of session digests, a list of stewardship items and a write's conflict check, under a
+label scope that can leave a row out and, in an org that may hold a labelled row, under any
+scope. In an org that may hold a labelled row they are omitted for `memory.clear` too, and
+for a read keyed by what an earlier read found whatever the caller is served, such as a
+removal preview's decisions. A missing run in a named namespace can still show counts.
 
 `Server-Timing` often answers "why was it slow". A large `ch` duration or byte count points
 at the query. A large `pg` duration or statement count points at the Postgres statements: a
