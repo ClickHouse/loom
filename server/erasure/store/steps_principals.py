@@ -25,9 +25,8 @@ from typing import Any
 
 from server.core import pg, pg_registry
 from server.core.ch import decision_settings, query_step_tag, query_tag, sequential_reads
-from server.core.ch_params import chunks, chunks_multi, pair_widths
+from server.core.ch_params import chunks, chunks_multi, pair_widths, spelled
 from server.core.repo_base import _CHClient, _default_client
-from server.memory.domain.trust import spelled
 
 # Newer than the row it replaces whatever the server's clock says: the writers
 # version from the app's clock, which may run ahead.

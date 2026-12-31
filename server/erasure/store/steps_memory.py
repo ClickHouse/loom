@@ -36,6 +36,7 @@ from server.core.ch_params import (
     one_of_by_statement,
     pair_widths,
     rendered_width,
+    spelled,
 )
 from server.core.datetimes import naive_utc_now
 from server.core.hashing import hash_text
@@ -140,7 +141,7 @@ from server.memory.domain.entity_identity import PERSON_KINDS
 from server.memory.domain.link_suggestions import JOBS_TABLE, REJECTIONS_TABLE
 from server.memory.domain.link_suggestions import TABLE as SUGGESTIONS_TABLE
 from server.memory.domain.refusals import CAPTURE_SKEW_S
-from server.memory.domain.trust import names_user, spelled
+from server.memory.domain.trust import names_user
 from server.memory.domain.vector_index import MEMORY_CHUNK_INDEX
 from server.observability.event_args import (
     _MAX_IDENT_CHARS,

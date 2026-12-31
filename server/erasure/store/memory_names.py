@@ -32,7 +32,7 @@ from typing import Any
 
 from server.core import pg
 from server.core.ch import class_timeout_s, statement_timeout
-from server.core.ch_params import one_of
+from server.core.ch_params import one_of, spelled
 from server.core.datetimes import to_naive_utc
 from server.core.pg_registry import c_collated, folded
 from server.core.repo_base import _CHClient, _default_client
@@ -43,7 +43,7 @@ from server.erasure.store.predicates import (
     resolver_pattern,
 )
 from server.erasure.store.writes_left import tokens_made
-from server.memory.domain.trust import names_user, spelled
+from server.memory.domain.trust import names_user
 
 
 def _theirs(actor: str) -> str:

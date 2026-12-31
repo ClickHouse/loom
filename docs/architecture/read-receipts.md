@@ -517,10 +517,10 @@ namespace that holds the item, so one read over several namespaces writes under 
 Bloom filters on the lower-cased `person`, `actor`, `user_id` and `audience` entries
 (`*_lc_bloom_idx`) serve a search for one person's receipts and the erasure predicates.
 Those compare a lower-cased column with `has` (`hasAny` for the audience entries) of the
-bound spellings, each folded with `lowerUTF8` in the query too (`trust.spelled`), or of an
-array built from them, such as a person erasure's `has(SPEAKER_NAMES, lowerUTF8(actor))`:
-forms the indexes serve, where `IN` of an array built in the query, or a term on the raw
-column, reads every granule. Filters on `bot` and `source_id` serve those filters. Neither
+bound spellings, each folded with `lowerUTF8` in the query too (`ch_params.spelled`), or
+of an array built from them, such as a person erasure's `has(SPEAKER_NAMES,
+lowerUTF8(actor))`: forms the indexes serve, where `IN` of an array built in the query, or
+a term on the raw column, reads every granule. Filters on `bot` and `source_id` serve those filters. Neither
 table carries a projection: their erasure deletes are lightweight, which a projection would
 refuse. Parts written before the indexes existed are not indexed; they are read whole until
 retention drops them.
@@ -2154,11 +2154,15 @@ end-user token for them carries the subject `user:<id>`, which a row stores as i
   not), an account whose verified contact email it is, a grant written under it (revoked
   included), or a `request` row of the op ledger whose subject it is with no
   `impersonated_by`, the trace an operator-minted user token leaves
-  (`aliases.held_by_loom_principal`). Under the Postgres authority the grants, the accounts
-  and their links are read from their Postgres heads, which hold every grant written and
-  every link made or dropped since the copy, and a non-ASCII capital folds there as it does
-  in ClickHouse. Until the grants' and the links' copies have passed the check cannot be
-  read. The check runs once per address in a run of the saga, before any statement, and the
+  (`aliases.held_by_loom_principal`). In ClickHouse each column and the address are folded
+  with `lowerUTF8`, as the erasure predicates fold a stored name and the person's
+  spellings. Under the Postgres authority the grants, the accounts and their links are
+  read from their Postgres heads, which hold every grant written and every link made or
+  dropped since the copy, and fold both sides as Python lowers them: they agree with
+  `lowerUTF8` but on a capital Python keeps, such as U+A7DC, which they hold apart from
+  the letter `lowerUTF8` lowers it to (U+019B), so there an account stored with one does
+  not hold an address spelled with the other. Until the grants' and the links' copies have
+  passed the check cannot be read. The check runs once per address in a run of the saga, before any statement, and the
   run's census reuses the answers; a census in a run that did not run the step (a resume
   past it, the census after a failed step, or `loom erasure-re-verify`) checks each address
   again. When it cannot be read the step fails with nothing sent and the saga runs it again.

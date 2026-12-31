@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 
 from server.core import ch_params
+from server.core.ch_params import spelled
 from server.erasure.app import saga_steps
 from server.erasure.domain.held_scope import DocFilter
 from server.erasure.store import mutations as erasure_mutations
@@ -24,7 +25,6 @@ from server.knowledge.app import anchor_reconcile
 from server.knowledge.domain import marks
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store.documents import DocumentRow
-from server.memory.domain.trust import spelled
 from tests.unit import clickhouse_local
 from tests.unit.ch_fake import RecordingCH
 

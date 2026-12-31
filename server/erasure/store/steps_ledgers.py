@@ -17,7 +17,7 @@ from uuid import UUID
 
 from server.core import jobs, lease_writes, leases, pg, rmt_carry
 from server.core.ch import class_timeout_s, decision_reads, sequential_reads, statement_timeout
-from server.core.ch_params import chunks
+from server.core.ch_params import chunks, spelled
 from server.core.datetimes import naive_utc_now_ms
 from server.core.errors import BackendUnavailableError
 from server.core.lease_writes import fenced
@@ -112,7 +112,6 @@ from server.knowledge.domain.schema_checks import (
 from server.knowledge.domain.source_push import writer_lease_name as push_writer_lease_name
 from server.knowledge.domain.suites import PG_TABLES
 from server.memory.domain.definitions import writer_fence
-from server.memory.domain.trust import spelled
 from server.observability import events_stream
 from server.observability.budget_notifications import writer_lease_name
 from server.settings import settings

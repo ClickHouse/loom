@@ -9,10 +9,10 @@ from collections.abc import Collection, Sequence
 
 from server.code.domain.author_text import TEXT_COLUMNS
 from server.core.ch import decision_settings, sequential_reads
+from server.core.ch_params import spelled
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.store.mutations import delete_counted
 from server.erasure.store.steps_principals import NEW_VERSION, rewrite_live_rows
-from server.memory.domain.trust import spelled
 
 _SCOPE = "org = {org:String} AND namespace IN {ns:Array(String)}"
 _AUTHORED = f"{_SCOPE} AND {spelled('author', 'logins')}"

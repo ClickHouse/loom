@@ -31,6 +31,7 @@ from typing import Any, Final
 
 from server.core import pg
 from server.core.ch import decision_reads, sequential_reads
+from server.core.ch_params import folded_names
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.erasure.store import pg_spellings
 from server.erasure.store.mutations import count_deadline
@@ -39,7 +40,7 @@ from server.erasure.store.predicates import (
     pg_names_user,
     pg_proven_query_actor,
 )
-from server.memory.domain.trust import ACTOR_SUBJECT, folded_names
+from server.memory.domain.trust import ACTOR_SUBJECT
 
 PROVEN_TABLES: Final = ("loom.memory", "loom.memory_versions")
 # The census keys of the records left, one per table, and the step that purges them.

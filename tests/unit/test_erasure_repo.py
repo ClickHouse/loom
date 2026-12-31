@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 
 from server.core.ch import class_timeout_s
+from server.core.ch_params import folded_names, spelled
 from server.erasure.store import census as erasure_census
 from server.erasure.store import ledger as erasure_ledger
 from server.erasure.store import mutations as erasure_mutations
@@ -15,7 +16,6 @@ from server.erasure.store import steps_graph as graph_steps
 from server.erasure.store import steps_ledgers
 from server.erasure.store import steps_memory as memory_steps
 from server.erasure.store.predicates import EVENT_SUBJECT_USER, STEWARD_OR_ACTOR, label_actors
-from server.memory.domain.trust import folded_names, spelled
 from server.settings import settings
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 

@@ -12,10 +12,10 @@ import unicodedata
 from typing import Any, Final
 
 from server.core import label_scope
+from server.core.ch_params import spelled
 from server.core.label_scope import LabelScope, kept_entry
 from server.core.naming import shadow_of, target_of
 from server.core.per_item_scope import OwnKept
-from server.memory.domain.trust import spelled
 
 # The value memory.get serves. An object is the stored text parsed as the JSON column parses
 # it, with every string kept as written (`ch.JSON_STRINGS_AS_WRITTEN`): the column of a row
@@ -180,7 +180,7 @@ def unfenced_user_sql(param: str) -> str:
     an `Array(String)` of the users an erasure's fence holds, which the fence lowercases in
     Python (`app.past_time.Fence`). The term folds both the names and the stored id with
     `lowerUTF8`, so they fold alike even for a capital Python keeps and `lowerUTF8` lowers
-    (U+A7DC); a character Python lowers and `lowerUTF8` keeps stays apart (`trust.spelled`)."""
+    (U+A7DC); a character Python lowers and `lowerUTF8` keeps stays apart (`ch_params.spelled`)."""
     return f"NOT {spelled('user_id', param)}"
 
 

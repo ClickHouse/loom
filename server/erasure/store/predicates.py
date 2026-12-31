@@ -20,6 +20,7 @@ import sys
 from collections.abc import Iterable, Sequence
 from typing import Any
 
+from server.core.ch_params import folded_names, spelled
 from server.core.naming import SHADOW_SUFFIX, target_sql
 from server.core.pg_registry import folded
 from server.core.principals import (
@@ -48,14 +49,7 @@ from server.memory.domain.entity_kinds import PERSON_KEYS_SQL, USER_RECORD_SQL
 from server.memory.domain.memory_types import PROVEN_QUERY
 from server.memory.domain.run_reads import BEGIN, INCOMPLETE, ITEM, ITEM_INCOMPLETE, PARENT
 from server.memory.domain.set_chunk_session import CAPTURE_SOURCE
-from server.memory.domain.trust import (
-    ACTOR_SUBJECT,
-    PRINCIPAL_KINDS,
-    fold_principal,
-    folded_names,
-    names_user,
-    spelled,
-)
+from server.memory.domain.trust import ACTOR_SUBJECT, PRINCIPAL_KINDS, fold_principal, names_user
 from server.tasks.domain.questions import KEPT_FOR, PRIVATE_ANSWER, QUESTION_KIND
 from server.tasks.domain.reminders import REMINDER_KIND
 

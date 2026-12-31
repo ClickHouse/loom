@@ -1227,6 +1227,29 @@ async def test_an_alias_of_a_handle_in_capitals_names_the_handle_as_stored(
 
 
 @pytest.mark.asyncio
+async def test_an_alias_of_a_handle_holding_a_capital_python_keeps_is_tied_by_the_email(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The alias row keeps its person lowered by `str.lower()`, which keeps U+A7DC; the
+    tie read by the account's verified email reaches the alias through the handle, both
+    folded with `lowerUTF8`. Fails when the person is compared unfolded with the handle
+    folded with `lowerUTF8`, which lowers U+A7DC: the email ties no alias."""
+    handle = "\ua7dcvy"
+    client = _CH(
+        *SETUP,
+        "INSERT INTO loom.namespaces (org, namespace, owner_email, contact_email,"
+        " password_hash, active, created_at, updated_at) VALUES"
+        f" ('{ORG}', 'newer-ivy', '{handle}', 'newer-ivy@corp.example', '', 1, now(), now())",
+        "INSERT INTO loom.person_aliases (org, person, address, origin, state, entered_by,"
+        " proved_at, version) VALUES"
+        f" ('{ORG}', '{handle.lower()}', 'ni@acme.example', 'admin', 'verified', 'admin',"
+        " now(), 1)",
+    )
+    monkeypatch.setattr("server.core.ch.get_client", lambda: client)
+    assert "ni@acme.example" in await _named(client, "newer-ivy@corp.example")
+
+
+@pytest.mark.asyncio
 async def test_an_erasure_leaves_another_persons_alias_at_an_email_the_users_account_stores_unverified(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

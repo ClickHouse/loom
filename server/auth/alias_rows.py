@@ -352,8 +352,10 @@ async def _accounts_in_clickhouse(
     limit = len(names) * ACCOUNTS_PER_NAME
     verified = f"contact_email != '' AND {VERIFIED_EMAIL_SQL}"
     emails = "contact_email != ''" if any_email else verified
-    by_name, params = ch_params.one_of("lowerUTF8(owner_email)", names, "names")
-    by_address, more = ch_params.one_of("lowerUTF8(contact_email)", list(addresses), "addresses")
+    # Both sides folded with lowerUTF8: `names` are lowered in Python, which keeps a capital
+    # lowerUTF8 lowers (U+A7DC); `_holders` keeps the rows whose `str.lower()` form is wanted.
+    by_name, params = ch_params.spelled_one_of("owner_email", names, "names")
+    by_address, more = ch_params.spelled_one_of("contact_email", list(addresses), "addresses")
     rows: list[dict[str, Any]] = await ch.query_all(
         f"""
         SELECT DISTINCT owner_email, contact_email, ifNull(active, true) AS active,

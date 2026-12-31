@@ -25,13 +25,14 @@ from __future__ import annotations
 from typing import Any
 
 from server.core import pg
+from server.core.ch_params import spelled
 from server.core.pg_registry import folded, folded_or_wide
 from server.core.principals import HUMAN_PREFIX, PROCESS_PREFIX, USER
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.store.exports import Shown
 from server.erasure.store.pg_spellings import HEAD_WRITER, like_pattern, lowers_to
 from server.erasure.store.predicates import pg_names_user
-from server.memory.domain.trust import names_user, principal_subject, spelled
+from server.memory.domain.trust import names_user, principal_subject
 
 # The `process:` actor of every token in the org made by one of the spellings, directly or
 # below a token of theirs (`service_accounts._MADE_BY`, lower-cased).

@@ -7,7 +7,8 @@ account whose verified contact email it is, a grant under it (revoked too), and 
 request row of either ledger stream whose subject it is with no `impersonated_by` (a
 user token's own read). False for an unverified contact email, a trusted caller's
 acting-for row, a row of another kind, and an address nothing names. Every branch folds
-with `lowerUTF8`, so a non-ASCII capital matches as the erasure predicates match it.
+the column and the address with `lowerUTF8`, so a non-ASCII capital matches as the erasure
+predicates match it, one Python's `str.lower()` keeps (`NEWER_CAPITAL`) included.
 
 A defect these fail on: a Loom user's receipts deleted by a person erasure because the
 check missed one kind of principal, or a non-user kept because a trusted caller's
@@ -21,7 +22,13 @@ from typing import Any
 import pytest
 
 from server.auth import aliases
-from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+from tests.unit.clickhouse_local import (
+    CLICKHOUSE,
+    NEWER_CAPITAL,
+    LocalCH,
+    assert_folds_apart,
+    ddl,
+)
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
 
@@ -89,6 +96,11 @@ SETUP = (
     _account("upper", "ÄBC@example.com", "", "argon2-hash"),
     _grant("team", "ÖG@example.com"),
     _event("agent_events", "ÜR@example.com"),
+    # A capital Python keeps and lowerUTF8 lowers, in every branch.
+    _account("newer", f"{NEWER_CAPITAL}mile@example.com", "", "argon2-hash"),
+    _account("u-newer", "u-newer", f"{NEWER_CAPITAL}sso@example.com", ""),
+    _grant("team", f"{NEWER_CAPITAL}g@example.com"),
+    _event("agent_events", f"{NEWER_CAPITAL}r@example.com"),
     # Several rows naming one address.
     _account("many-1", "many@example.com", "", ""),
     _account("many-2", "many@example.com", "", ""),
@@ -122,6 +134,61 @@ def ch() -> LocalCH:
 )
 async def test_a_loom_principal_is_held(ch: LocalCH, email: str) -> None:
     assert await aliases.held_by_loom_principal(ORG, email, ch=ch) is True
+
+
+@pytest.mark.parametrize(
+    "email",
+    [
+        f"{NEWER_CAPITAL}MILE@Example.com",
+        f"{NEWER_CAPITAL}sso@example.com",
+        f"{NEWER_CAPITAL}g@example.com",
+        f"{NEWER_CAPITAL}r@example.com",
+    ],
+    ids=["handle", "verified email", "grant", "ledger"],
+)
+async def test_a_loom_principal_whose_address_holds_a_capital_python_keeps_is_held(
+    ch: LocalCH, email: str
+) -> None:
+    """Fails when a branch compares the column folded with `lowerUTF8` with the address
+    as Python lowered it: `lowerUTF8` lowers `NEWER_CAPITAL`, which `str.lower()` keeps,
+    so the check answers false, and a person erasure takes the address as a spelling
+    whose terms, folded on both sides, delete that Loom user's receipts and ledger rows."""
+    assert_folds_apart()
+    assert await aliases.held_by_loom_principal(ORG, email, ch=ch) is True
+
+
+async def test_a_person_erasure_leaves_out_an_address_a_loom_account_holds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`speaker_saga._receipt_scope` binds as the person's spellings the addresses no Loom
+    principal holds: the account's handle that starts with `NEWER_CAPITAL` stays out, and
+    an address no principal holds goes in. Fails when the check misses the account."""
+    from types import SimpleNamespace
+
+    from server.core import ch as ch_mod
+    from server.erasure.app import saga_steps, speaker_saga
+    from server.erasure.domain.person_hash import person_hash
+    from server.erasure.domain.speaker_match import HashedPerson
+    from server.erasure.store import steps_ledgers
+
+    assert_folds_apart()
+    account, other = f"{NEWER_CAPITAL}mile@example.com", "nobody@example.com"
+
+    async def no_mirrors(org: str, namespaces: list[str]) -> list[str]:
+        return []
+
+    async def values(org: str, namespaces: Any, **_: Any) -> list[str]:
+        return [account, f"user:{account}", other]
+
+    monkeypatch.setattr(ch_mod, "get_client", lambda: LocalCH(*SETUP))
+    monkeypatch.setattr(saga_steps, "mirrors_of", no_mirrors)
+    monkeypatch.setattr(steps_ledgers, "speaker_values", values)
+    emails = frozenset(person_hash(ORG, "email", a) for a in (account, other))
+    person = HashedPerson(ORG, emails, frozenset(), frozenset())
+    scope = SimpleNamespace(namespaces=("n",))
+    namespaces, spellings = await speaker_saga._receipt_scope(ORG, scope, person, {})  # type: ignore[arg-type]
+    assert namespaces == ["n"]
+    assert spellings == [other]
 
 
 @pytest.mark.parametrize(

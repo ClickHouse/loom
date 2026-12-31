@@ -22,7 +22,7 @@ from clickhouse_connect.driver.binding import format_bind_value
 
 import server.erasure.app.saga as h
 import server.memory.store as memory_repo
-from server.core.ch_params import FIELD_BYTES
+from server.core.ch_params import FIELD_BYTES, folded_names, spelled
 from server.core.naming import shadow_of
 from server.erasure.app import owner_notices
 from server.erasure.app.saga_steps import (
@@ -38,7 +38,6 @@ from server.erasure.store import steps_graph as graph_steps
 from server.erasure.store import steps_memory as memory_steps
 from server.llm import cache as lc
 from server.llm.cache import CachedLLMClient, cache_key
-from server.memory.domain.trust import folded_names, spelled
 from server.memory.store.history import HistoryTarget
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, ddl_less_vector_codec
 from tests.unit.test_llm_response_cache import _CH, _Inner, _mem, _settle

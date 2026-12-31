@@ -25,7 +25,7 @@ from typing import Any, NamedTuple
 
 from server.core import pg
 from server.core.ch import decision_reads, sequential_reads
-from server.core.ch_params import chunks, one_of
+from server.core.ch_params import chunks, one_of, spelled
 from server.core.naming import is_mirror_name, shadow_of, shadow_targets, target_of
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.vectors.index.classes import graph_tables
@@ -55,7 +55,6 @@ from server.knowledge.domain.legal_holds import (
     source_names_of,
 )
 from server.knowledge.domain.owed_originals import INGESTION_SHAS
-from server.memory.domain.trust import spelled
 
 # Every table of kind `doc` whose rows a document step deletes by row (DOC_FILTER_KINDS
 # less the document graph tables and their staging table, whose rows go by partition

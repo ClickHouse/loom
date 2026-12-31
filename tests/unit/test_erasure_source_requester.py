@@ -9,10 +9,10 @@ from typing import Any
 
 import pytest
 
+from server.core.ch_params import spelled
 from server.erasure.store import census
 from server.erasure.store import steps_ledgers as ledger_steps
 from server.knowledge.domain.removal_request import requester_of
-from server.memory.domain.trust import spelled
 
 _TABLES = ("loom.knowledge_source_rules", "loom.knowledge_source_changes")
 

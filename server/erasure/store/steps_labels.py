@@ -51,7 +51,7 @@ from typing import Any, Final, NamedTuple
 
 from server.core import label_scope, pg
 from server.core.ch import sequential_reads
-from server.core.ch_params import chunks, chunks_multi, rendered_width
+from server.core.ch_params import chunks, chunks_multi, folded_names, rendered_width
 from server.core.ch_writes import committed_insert_settings
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.repo_base import _CHClient, _default_client
@@ -62,7 +62,6 @@ from server.knowledge.domain.chunk_terms import CHUNK_ROWS, TERM_ROWS
 from server.knowledge.domain.item_links import ENDS_TABLE
 from server.knowledge.domain.marks import EpisodeKey
 from server.knowledge.domain.vector_copy import CopyRows
-from server.memory.domain.trust import folded_names
 
 LABEL_SETS: Final = "loom.label_sets"
 LABEL_REMOVALS: Final = "loom.label_removals"

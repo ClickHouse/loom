@@ -9,10 +9,10 @@ from typing import Any
 
 import pytest
 
+from server.core.ch_params import spelled
 from server.erasure.store import mutations as erasure_mutations
 from server.erasure.store import steps_discussion_turns as steps
 from server.erasure.store.predicates import NS_EQ
-from server.memory.domain.trust import spelled
 from tests.unit.ch_fake import RecordingCH
 
 CUT = datetime(2026, 11, 3, 14, 0)

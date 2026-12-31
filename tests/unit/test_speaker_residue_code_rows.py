@@ -5,8 +5,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from server.core.ch_params import spelled
 from server.erasure.store.speaker_code_rows import CODE_ROWS, count_code_rows
-from server.memory.domain.trust import spelled
 
 
 class _Counts:

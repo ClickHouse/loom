@@ -148,6 +148,32 @@ def fits[T](values: Sequence[T], *, limit: int = FIELD_BYTES) -> bool:
     return _utf8_len(format_bind_value(list(values))) <= limit
 
 
+def folded_names(param: str) -> str:
+    """The names bound as `param` (`Array(String)`, lowered in Python) each folded with
+    `lowerUTF8`: what a term compares a value folded with `lowerUTF8` with. `str.lower()`
+    keeps some capitals `lowerUTF8` lowers (U+A7DC), so a stored name holding one would
+    fold away from the name Python bound; folded on both sides, the two agree wherever
+    `lowerUTF8` lowers what Python lowers."""
+    return f"arrayMap(u -> lowerUTF8(u), {{{param}:Array(String)}})"
+
+
+def spelled(value: str, param: str = "spellings") -> str:
+    """A condition that `value` (SQL text) is one of the names bound as `param`, both
+    folded with `lowerUTF8` (`folded_names`). `has` with the folded list on the left, which
+    a bloom index on `lowerUTF8(value)` serves."""
+    return f"has({folded_names(param)}, lowerUTF8({value}))"
+
+
+def spelled_one_of(
+    value: str, names: Sequence[str], param: str
+) -> tuple[str, dict[str, list[str]]]:
+    """`spelled` over a list of `names` that may pass one form field: one term a
+    parameter (`param`, `param_1`, ...) joined with `OR`, and the parameters, as `one_of`
+    binds them."""
+    _, params = _terms(names, param, "String", "")
+    return _joined([spelled(value, n) for n in params], "OR"), params
+
+
 def _terms[T](
     values: Sequence[T], name: str, of: str, before: str, after: str = ""
 ) -> tuple[list[str], dict[str, list[T]]]:

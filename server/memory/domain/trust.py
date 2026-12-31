@@ -24,6 +24,7 @@ import re
 from collections.abc import Mapping
 from typing import Any, Literal
 
+from server.core.ch_params import spelled
 from server.core.hashing import hash_text, sha256_value_json
 from server.core.principals import HUMAN_PREFIX, PLATFORM, PROCESS_PREFIX, USER
 from server.memory.domain.provenance import is_pipeline_actor
@@ -47,22 +48,6 @@ _ACTOR_RE = re.compile(r"^(human|process|platform):\S+$")
 
 # A row with no content hash carries the column DEFAULT.
 _UNSET_HASHES = frozenset({"", "0"})
-
-
-def folded_names(param: str) -> str:
-    """The names bound as `param` (`Array(String)`, lowered in Python) as ClickHouse SQL,
-    each folded with `lowerUTF8`: what a term compares a value folded with `lowerUTF8` with.
-    `str.lower()` keeps some capitals `lowerUTF8` lowers (U+A7DC), so a stored name holding
-    one would fold away from the name Python bound; folded on both sides, the two agree
-    wherever `lowerUTF8` lowers what Python lowers."""
-    return f"arrayMap(u -> lowerUTF8(u), {{{param}:Array(String)}})"
-
-
-def spelled(value: str, param: str = "spellings") -> str:
-    """A ClickHouse condition that `value` (SQL text) is one of the names bound as `param`,
-    both folded with `lowerUTF8` (`folded_names`). `has` with the folded list on the left, which
-    a bloom index on `lowerUTF8(value)` serves."""
-    return f"has({folded_names(param)}, lowerUTF8({value}))"
 
 
 def names_user(column: str) -> str:

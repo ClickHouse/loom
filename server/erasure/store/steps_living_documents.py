@@ -49,7 +49,7 @@ from typing import Any
 
 from server.code.domain.index import repo_documents
 from server.core.ch import decision_reads, sequential_reads
-from server.core.ch_params import chunks, chunks_multi, rendered_width
+from server.core.ch_params import chunks, chunks_multi, rendered_width, spelled
 from server.core.datetimes import naive_utc_now
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.state_keys import org_parts
@@ -77,7 +77,7 @@ from server.knowledge.domain.anchor_check import CURSOR_NS, FOCUS_PREFIX, LINKS_
 from server.knowledge.domain.decision_links import split_address
 from server.knowledge.domain.decision_marks import addresses_in, namespace_needles
 from server.knowledge.domain.marks import Part
-from server.memory.domain.trust import names_user, spelled
+from server.memory.domain.trust import names_user
 
 PARSES, ANCHORS = "loom.document_parses", "loom.document_anchors"
 OPEN_MARKS, MARKS, MARK_EVENTS = (
@@ -137,7 +137,7 @@ _SCRUBBED = (
 _COUNTED = (*LIVING_TABLES, *LINK_TABLES)  # what a repair after a completed erasure counts
 _PURGED = (PARSES, ANCHORS, OPEN_MARKS, *LINK_TABLES)  # the tables the tombstone purge pages
 # `uids`: the user's spellings, lower-cased (`folded_spellings`); `user_id` keeps the case
-# the token gave it, so both are folded with lowerUTF8 (`trust.spelled`)
+# the token gave it, so both are folded with lowerUTF8 (`ch_params.spelled`)
 _USER_IN = spelled("user_id", "uids")
 _BEFORE = "version < toUnixTimestamp64Nano({cut:DateTime64(3)})"
 _EVENT_BEFORE = "at < {cut:DateTime64(3)}"  # an event is a row of its own, with no version

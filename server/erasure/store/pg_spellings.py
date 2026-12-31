@@ -1,7 +1,7 @@
 """A user's spellings as a user erasure's Postgres statements bind them, so that each
 matches a stored name that `str.lower()` lowers to it, whatever the database's locale. A
 ClickHouse-only statement folds the stored name and the spelling with lowerUTF8 instead
-(`trust.spelled`); the two agree but on a capital Python keeps and lowerUTF8 lowers (such
+(`ch_params.spelled`); the two agree but on a capital Python keeps and lowerUTF8 lowers (such
 as U+A7DC), which the Postgres tables keep apart from its lower case.
 
 Postgres's lower() follows the database's locale, and under C it keeps `É` as it is. So a

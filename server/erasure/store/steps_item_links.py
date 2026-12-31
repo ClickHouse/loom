@@ -31,7 +31,7 @@ from collections.abc import Sequence
 from typing import Any, Final
 
 from server.core.ch import sequential_reads
-from server.core.ch_params import chunks
+from server.core.ch_params import chunks, spelled
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.store.mutations import delete_counted, delete_scoped, doc_filter_sql
 from server.erasure.store.predicates import NS_EQ, person_ends
@@ -56,10 +56,9 @@ from server.knowledge.domain.item_links import (
 )
 from server.knowledge.domain.link_checks import CURSOR_NS, cursor_key, fence_key, org_prefix
 from server.knowledge.domain.link_checks import TABLE as CHECKS_TABLE
-from server.memory.domain.trust import spelled
 
 # `spellings`: the user's spellings, lower-cased (`folded_spellings`); `user_id` keeps the
-# case the token gave it, so both are folded with lowerUTF8 (`trust.spelled`), the form the
+# case the token gave it, so both are folded with lowerUTF8 (`ch_params.spelled`), the form the
 # `user_bloom` indexes serve.
 SPELLED: Final = spelled("user_id")
 # A `person:` assertion the user made, under any of their principals (`person_ends`).

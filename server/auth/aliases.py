@@ -400,7 +400,8 @@ async def _rows_in_clickhouse(
     elif not with_aliases:
         sql = f"SELECT owner_email, contact_email {tie} LIMIT {TIE_ROWS}"
     else:
-        # The alias rows keep person and address lower-cased. After a bare UNION ALL the
+        # The alias rows keep person and address lower-cased in Python, so a person is
+        # folded with lowerUTF8 to meet a handle folded so. After a bare UNION ALL the
         # LIMIT binds the alias branch: each person read holds at most the setting's bound.
         sql = f"""
         SELECT owner_email, contact_email, 0 AS alias {tie} LIMIT {TIE_ROWS}
@@ -408,7 +409,7 @@ async def _rows_in_clickhouse(
         SELECT person, address, 1 FROM loom.person_aliases FINAL
         WHERE org = {{org:String}} AND state = 'verified'
           AND (address = {{low:String}} OR person = {{low:String}}
-               OR person IN (SELECT lowerUTF8(owner_email) {tie}))
+               OR lowerUTF8(person) IN (SELECT lowerUTF8(owner_email) {tie}))
         LIMIT {{limit:UInt32}}
         """
         params |= {"low": subject.lower(), "limit": _alias_limit()}
@@ -1083,12 +1084,12 @@ async def _ties_in_postgres(
 _CH_HEADS_HELD = f"""
             SELECT 1 FROM loom.namespaces FINAL
             WHERE org = {{org:String}}
-              AND (lowerUTF8(owner_email) = {{e:String}}
-                   OR (contact_email != '' AND lowerUTF8(contact_email) = {{e:String}}
+              AND (lowerUTF8(owner_email) = lowerUTF8({{e:String}})
+                   OR (contact_email != '' AND lowerUTF8(contact_email) = lowerUTF8({{e:String}})
                        AND {VERIFIED_EMAIL_SQL}))
             UNION ALL
             SELECT 1 FROM loom.namespace_grants FINAL
-            WHERE org = {{org:String}} AND lowerUTF8(subject) = {{e:String}}
+            WHERE org = {{org:String}} AND lowerUTF8(subject) = lowerUTF8({{e:String}})
             UNION ALL"""
 
 
@@ -1105,11 +1106,13 @@ async def held_by_loom_principal(org: str, email: str, *, ch: object | None = No
 
     A person erasure keeps every receipt and ledger row that names a Loom principal for a
     user erasure, so a doubt answers true: a departed user keeps a Loom user id. Each
-    column is folded with `lowerUTF8` and compared with `email.lower()`, the fold the
-    erasure predicates give the person's spellings. One statement, read uncached past
-    other replicas' writes; under the Postgres authority the grants and the accounts with
-    their links are read from their heads first (`pg_grants.subject_held`,
-    `_account_held`), and the statement reads the ledger alone. Raises when any of it
+    column and `email.lower()` are both folded with `lowerUTF8`, as the erasure
+    predicates fold a stored name and the person's spellings (`ch_params.spelled`), so a
+    capital Python keeps and `lowerUTF8` lowers (U+A7DC) matches as they match it. One
+    statement, read uncached past other replicas' writes; under the Postgres authority
+    the grants and the accounts with their links are read from their heads first
+    (`pg_grants.subject_held`, `_account_held`, which compare both sides lowered by
+    `str.lower()`), and the statement reads the ledger alone. Raises when any of it
     cannot be read, or before the grants' or the links' copy has passed."""
     from server.core import pg, pg_grants
     from server.core.ch import class_timeout_s, get_client, own_write_reads, statement_timeout
@@ -1128,7 +1131,7 @@ async def held_by_loom_principal(org: str, email: str, *, ch: object | None = No
         SELECT 1 AS held FROM ({heads}
             SELECT 1 FROM {ALL_EVENTS}
             WHERE org = {{org:String}} AND kind = 'request'
-              AND lowerUTF8(subject) = {{e:String}} AND impersonated_by = ''
+              AND lowerUTF8(subject) = lowerUTF8({{e:String}}) AND impersonated_by = ''
         )
         LIMIT 1
         """

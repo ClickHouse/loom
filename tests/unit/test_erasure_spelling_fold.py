@@ -23,6 +23,7 @@ from typing import Any
 import pytest
 
 import server.erasure.store as erasure_store
+from server.core import ch_params
 from server.erasure.domain.scopes import MEMORY_ACTS
 from server.erasure.store import census as erasure_census
 from server.erasure.store import (
@@ -38,7 +39,6 @@ from server.erasure.store import (
 )
 from server.erasure.store.exports import Shown
 from server.erasure.store.predicates import UID, user_params
-from server.memory.domain import trust
 from server.memory.domain.run_reads import subjects_of
 from server.memory.domain.trust import names_user
 from tests.unit.ch_fake import RecordingCH
@@ -46,6 +46,7 @@ from tests.unit.clickhouse_local import (
     CLICKHOUSE,
     NEWER_CAPITAL,
     KeptCH,
+    LocalCH,
     assert_folds_apart,
     ddl,
     ddl_less_vector_codec,
@@ -320,8 +321,18 @@ def test_a_person_census_counts_an_address_whose_capital_python_keeps(address: s
 
 # The tables of a user census that compare a name the server stored lowered by
 # `str.lower()` with the spellings as bound: a miss's `asker`, a kept line's
-# `kept_person`, a question's `readers` and a run's read's `subjects`.
-LOWERED_TABLES = ("search_misses", "tasks", "task_events", "run_reads")
+# `kept_person`, a question's `readers`, a reminder's `accounts`, a run's read's
+# `subjects`, a steward, a publication request's `holders` and `requester`, and the org
+# identity's group `members`.
+LOWERED_TABLES = (
+    "search_misses",
+    "tasks",
+    "task_events",
+    "run_reads",
+    "stewardship_events",
+    "publication_requests",
+    "knowledge_group_members",
+)
 
 
 def _lowered_rows(uid: str) -> list[str]:
@@ -334,18 +345,34 @@ def _lowered_rows(uid: str) -> list[str]:
     return [
         f"INSERT INTO loom.search_misses (org, namespace, user_id, asker) VALUES"
         f" ('o', 'ns', 'bob', {name})",
-        "INSERT INTO loom.tasks (org, inbox, task_id, kind, from_subject, kept_person, readers)"
-        f" VALUES ('o', 'i', generateUUIDv4(), 'todo', 'bob', {name}, []),"
-        f" ('o', 'i', generateUUIDv4(), 'question', 'bob', '', [{name}])",
+        "INSERT INTO loom.tasks (org, inbox, task_id, kind, from_subject, kept_person, readers,"
+        f" brief) VALUES ('o', 'i', generateUUIDv4(), 'todo', 'bob', {name}, [], '{{}}'),"
+        f" ('o', 'i', generateUUIDv4(), 'question', 'bob', '', [{name}], '{{}}'),"
+        f" ('o', 'i', generateUUIDv4(), 'namespace_reminder', 'bob', '', [],"
+        f" concat('{{\"accounts\": [\"', {name}, '\"]}}'))",
         "INSERT INTO loom.task_events (org, inbox, seq, user_id, kept_person, readers) VALUES"
         f" ('o', 'i', 1, 'bob', {name}, []), ('o', 'i', 2, 'bob', '', [{name}])",
         "INSERT INTO loom.run_reads (org, run_key, kind, namespace, user_id, principal_set,"
         f" subjects, expires_at) VALUES ('o', 'r', 'read', 'ns', 'bob', {_quoted(uid)},"
         f" {listed}, '2100-01-01 00:00:00')",
+        "INSERT INTO loom.stewardship_events (org, namespace, steward, actor) VALUES"
+        f" ('o', 'ns', {name}, 'human:bob')",
+        "INSERT INTO loom.publication_requests (org, request_id, namespace, requester, holders)"
+        f" VALUES ('o', 'r1', 'ns', 'bob', [{name}]), ('o', 'r2', 'ns', {name}, ['bob'])",
+        "INSERT INTO loom.knowledge_group_members (org, namespace, source_id, group, members)"
+        f" VALUES ('o', '', 'org-identity', 'everyone', [{name}])",
     ]
 
 
-LOWERED_COUNTS = {"search_misses": 1, "tasks": 2, "task_events": 2, "run_reads": 1}
+LOWERED_COUNTS = {
+    "search_misses": 1,
+    "tasks": 3,
+    "task_events": 2,
+    "run_reads": 1,
+    "stewardship_events": 1,
+    "publication_requests": 2,
+    "knowledge_group_members": 1,
+}
 
 
 @needs_clickhouse
@@ -356,9 +383,9 @@ def test_a_name_stored_lowered_in_python_is_compared_with_the_spellings_as_bound
     """A user census counts a row that names the user only as the server stored the name,
     lowered by `str.lower()`, whatever capital their id starts with. Fails when a term
     folds the spellings with `lowerUTF8` to compare them with such a column (`asker`,
-    `kept_person`, `readers`, `subjects`): `lowerUTF8` lowers `NEWER_CAPITAL`, which the
-    stored name keeps, so the census counts none and the step that deletes by the same
-    term leaves the row."""
+    `kept_person`, `readers`, `accounts`, `subjects`, `steward`, `holders`, `requester`,
+    `members`): `lowerUTF8` lowers `NEWER_CAPITAL`, which the stored name keeps, so the
+    census counts none and the step that deletes by the same term leaves the row."""
     assert_folds_apart()
     where = {
         s.table.removeprefix("loom."): " OR ".join(s.counted("user_id"))
@@ -379,11 +406,45 @@ def test_a_name_stored_lowered_in_python_is_compared_with_the_spellings_as_bound
     assert {r["t"]: int(r["n"]) for r in found} == LOWERED_COUNTS
 
 
+# An SSO account (no password: its contact email is verified) whose login handle is the
+# user id `{handle}` and whose email is `{email}`.
+_ACCOUNT = (
+    "INSERT INTO loom.namespaces (org, namespace, owner_email, contact_email, password_hash,"
+    " active, created_at, updated_at) VALUES ('o', 'u-emile', {handle}, {email}, '', 1,"
+    " now(), now())"
+)
+
+
+@needs_clickhouse
+@pytest.mark.asyncio
+@pytest.mark.parametrize("uid", [ASCII_ID.capitalize(), NEWER_ID], ids=["ascii", "newer capital"])
+async def test_a_users_spellings_hold_the_verified_email_of_their_account(
+    monkeypatch: pytest.MonkeyPatch, uid: str
+) -> None:
+    """The spellings a user erasure selects by (`saga_steps.folded_spellings`) hold the
+    user id and the verified email of the account whose login handle it is, whatever
+    capital the handle and the email start with. Fails when the directory read of the
+    accounts holding each spelling compares a handle or an email folded with `lowerUTF8`
+    with the spellings as Python lowered them: where both start with `NEWER_CAPITAL` it
+    finds no account, the spellings are the id alone, and every step leaves the rows
+    filed under the email."""
+    from server.core import ch as ch_mod
+    from server.erasure.app import saga_steps
+
+    assert_folds_apart()
+    email = f"{uid}@Example.com"
+    account = _ACCOUNT.format(handle=_quoted(uid), email=_quoted(email))
+    ch = LocalCH(ddl("namespaces"), ddl("sso_links"), account)
+    monkeypatch.setattr(ch_mod, "get_client", lambda: ch)
+    monkeypatch.setattr(saga_steps, "_default_client", lambda: ch)
+    assert await saga_steps.folded_spellings(ORG, uid) == sorted([uid.lower(), email.lower()])
+
+
 # --------------------------------------------------------------- every term
 
 
 _LIST = re.compile(r"\{\w+:Array\(String\)\}")
-# A bound list each of whose names a term folds with `lowerUTF8` (`trust.folded_names`).
+# A bound list each of whose names a term folds with `lowerUTF8` (`ch_params.folded_names`).
 _FOLDED_LIST = re.compile(r"arrayMap\(u -> lowerUTF8\(u\), \{\w+:Array\(String\)\}\)")
 
 
@@ -434,7 +495,7 @@ def _args(sql: str, start: int) -> list[str]:
 
 def _unfolded_terms(sql: str) -> list[str]:
     """The terms of `sql` that compare a value folded with `lowerUTF8` with a bound list
-    of names the term does not fold as `trust.folded_names` does: `lowerUTF8(x) IN {list}` or
+    of names the term does not fold as `ch_params.folded_names` does: `lowerUTF8(x) IN {list}` or
     `NOT IN`, or a `has`/`hasAny` one of whose arguments folds a value and the other holds
     such a list."""
     sql = _FOLDED_LIST.sub("folded", sql)
@@ -470,30 +531,37 @@ def _store_modules() -> list[ModuleType]:
     ]
 
 
-# The `trust` helpers that build a term folding with `lowerUTF8`.
-_FOLDING_HELPERS = ("spelled", "folded_names", "names_user")
+# The helpers that build a term folding with `lowerUTF8`.
+_FOLDING_HELPERS = (ch_params.spelled, ch_params.folded_names, names_user)
 
 
 def _folds_in_body(module: ModuleType, fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
-    """Whether the body of `fn` builds a term that folds with `lowerUTF8` itself: holds a
-    literal naming it, or calls a `trust` helper that folds (`_FOLDING_HELPERS`)."""
+    """Whether the body of `fn` builds a term that folds with `lowerUTF8`, which the scan of
+    the module's values cannot read: it holds a literal naming `lowerUTF8`, or calls a
+    helper that folds (`_FOLDING_HELPERS`); or it holds a bound list (`{name:Array(String)}`)
+    and names a module global, imported or not, whose value holds a fold, so it may join
+    the two (as `PROVEN_QUERY_ACTOR` joins a list with `ACTOR_SUBJECT`)."""
     body = fn.body[1:] if ast.get_docstring(fn) is not None else fn.body
-    for node in (n for statement in body for n in ast.walk(statement)):
-        if isinstance(node, ast.Constant) and "lowerUTF8" in str(node.value):
-            return True
-        if (
-            isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Name)
-            and node.func.id in _FOLDING_HELPERS
-            and getattr(module, node.func.id, None) is getattr(trust, node.func.id, False)
-        ):
-            return True
-    return False
+    nodes = [n for statement in body for n in ast.walk(statement)]
+    texts = [n.value for n in nodes if isinstance(n, ast.Constant) and isinstance(n.value, str)]
+    if any("lowerUTF8" in t for t in texts):
+        return True
+    named = [
+        getattr(module, n.id, None)
+        for n in nodes
+        if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)
+    ]
+    if any(any(v is h for h in _FOLDING_HELPERS) for v in named):
+        return True
+    return any(_LIST.search(t) for t in texts) and any(
+        "lowerUTF8" in text for v in named for text in _strings(v)
+    )
 
 
 def _functions_that_fold() -> set[str]:
     """`<module>.<function>` of each module-level function of the store whose body builds
-    a term that folds with `lowerUTF8` (`_folds_in_body`)."""
+    a term that folds with `lowerUTF8`, or may join one with a bound list
+    (`_folds_in_body`)."""
     return {
         f"{module.__name__.rsplit('.', 1)[1]}.{node.name}"
         for module in _store_modules()
@@ -530,6 +598,10 @@ async def _built_in_functions() -> dict[str, list[str]]:
             *steps_living_documents._people(None).values(),
             *steps_living_documents._people(before).values(),
         ],
+        "steps_living_documents.scrub_rules": await sent(
+            steps_living_documents.scrub_rules(ORG, ["ada"], ch=ch),
+            steps_living_documents.scrub_rules(ORG, ["ada"], before=before, ch=ch),
+        ),
         "speaker_code_rows.logins_of": await sent(
             speaker_code_rows.logins_of(ORG, ["ns"], ["h"], prefix="p", ch=ch)
         ),
@@ -549,14 +621,15 @@ async def _built_in_functions() -> dict[str, list[str]]:
 @pytest.mark.asyncio
 async def test_no_erasure_term_folds_a_column_and_not_the_names_it_compares_it_with() -> None:
     """Every term the erasure's store modules build that folds a column with `lowerUTF8`
-    folds the bound names it compares that column with too (`trust.folded_names`). Read:
-    every string a store module holds, in a tuple, list, set or dict too; the principal
-    term they share (`trust.names_user`); and what each module-level function whose own
-    body builds such a term (`_functions_that_fold`) returns or sends. Not read: a
-    function that only joins the terms of those, a class's methods, and a branch the
-    recorded run does not take. Fails when a term compares
-    `lowerUTF8(column)` with the spellings as Python lowered them, or when a function
-    whose body builds a fold is not run here."""
+    folds the bound names it compares that column with too (`ch_params.folded_names`).
+    Read: every string a store module holds, in a tuple, list, set or dict too; the
+    principal term they share (`trust.names_user`); and what each module-level function
+    returns or sends whose body builds such a term, or holds a bound list and names a
+    global whose value folds (`_functions_that_fold`). Not read: a function that only
+    passes on a term the module's values hold, a list bound outside the function's own
+    text, a class's methods, and a branch the recorded run does not take. Fails when a
+    term compares `lowerUTF8(column)` with the spellings as Python lowered them, or when
+    such a function is not run here."""
     built = await _built_in_functions()
     assert sorted(built) == sorted(_functions_that_fold())
     found: set[str] = set()
