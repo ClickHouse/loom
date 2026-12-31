@@ -1059,7 +1059,7 @@ def test_a_row_whose_postgres_head_the_history_lacks_keeps_the_edges(
     async def _heads(_org: str, _ns: str, keys: list[str], *, label: Any, **_: Any) -> Any:
         # bob's head under the target, committed and not in the history yet.
         held = "ops-alerts" in label_scope.read_names(label) and _FROM in keys
-        return ({("bob", "-", "-", _FROM): ("id-bob", 3)} if held else {}), set()
+        return ({("ops-alerts", ("bob", "-", "-", _FROM)): ("id-bob", 3)} if held else {}), set()
 
     monkeypatch.setattr(mv.upstream_reads, "pg_head_versions", _heads)
     assert _move(_inp()).old_edges_kept is True

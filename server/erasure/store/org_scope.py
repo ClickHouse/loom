@@ -38,6 +38,7 @@ from server.core import (
     pg,
     pg_code_repos,
     pg_mirrors,
+    shard_replaced_tables,
 )
 from server.core.cell_ch import databases
 from server.core.ch import decision_reads, sequential_reads
@@ -471,6 +472,7 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
         (("namespace", "text"), ("record_id", "uuid"), ("field_name", "text")),
     ),
     Batch("loom.org_model_calls", ()),
+    Batch("loom.org_embedding_endpoints", (("role", "text"),)),
     Batch("loom.namespace_types", (("namespace", "text"), ("memory_type", "text"))),
     Batch("loom.org_retention", ()),
     Batch("loom.sql_access", (("namespace", "text"), ("user_name", "text"))),
@@ -556,6 +558,10 @@ PG_ORG_CONTENT: dict[str, str] = {
         "the content shard step, once no shard holds a row of the org: each row names where "
         "the org's rows are (`content_directory.forget_org`)."
     ),
+    "loom.content_moves": (
+        "the content shard step, before the namespaces' rows: a flipped move's row names the "
+        "source copy the step waits for (`content_directory.forget_org`)."
+    ),
     "loom.content_shards": (
         "the content shard step, once each dedicated database is dropped "
         "(`content_directory.forget_org`)."
@@ -622,7 +628,10 @@ async def org_tables(*, ch: _CHClient | None = None) -> dict[str, str]:
         _ORG_TABLES_SQL, {"dbs": databases(), "copy": ch_names.PROVIDER_COPY_PREFIX}
     )
     found = {f"{ch_names.logical(r['database'])}.{r['name']}": str(r["engine"]) for r in rows}
-    skipped = ORG_KEPT.keys() | ORG_STEP.keys() | ORG_DERIVED.keys()
+    # A table content shards replace is left out under the Postgres authority: the guard
+    # refuses its delete, and the org's documents go with its content shard rows.
+    guarded = shard_replaced_tables.guarded()
+    skipped = ORG_KEPT.keys() | ORG_STEP.keys() | ORG_DERIVED.keys() | guarded
     tables = {t: e for t, e in found.items() if t not in skipped}
     if pg.enabled():
         tables[BATCH_LOGS] = "MergeTree"

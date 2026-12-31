@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from server.code.app.search import entries, search
-from server.code.app.search.entries import _repo_name, lead_manifest_paths, lead_units
+from server.code.app.search.entries import lead_manifest_paths, lead_units, repository_name
 from server.code.app.search.priors import (
     _apply_fusion_signals,
     _noise_path,
@@ -191,8 +191,8 @@ def test_the_lead_uses_the_repository_of_the_searched_namespace(
         ]
 
     monkeypatch.setattr(repos, "configured_repos", entries)
-    assert _repo_name("acme", "code-zod") == "zod"
-    assert _repo_name("acme", "missing") == ""
+    assert repository_name("acme", "code-zod") == "zod"
+    assert repository_name("acme", "missing") == ""
 
 
 def test_an_orientation_lead_puts_the_entry_ahead_of_a_higher_score() -> None:
@@ -305,6 +305,17 @@ async def test_a_tour_does_not_turn_an_empty_search_into_a_match(packages: _Pack
     packages.rows = ()
     assert await _tour(packages) == []
     assert packages.manifest_reads == 0
+
+
+async def test_a_ci_observation_does_not_fetch_package_entries(packages: _Packages) -> None:
+    packages.rows = (chunk_row("a", "src/parse.ts", "main::parse", 1, lex_score=9.0, distance=0.1),)
+    query = "Parsing works locally but fails in CI. Which formats can I use?"
+    assert await _tour(packages, query=query, bodies="preview") == ["src/parse.ts"]
+    assert packages.manifest_reads == 0
+    assert await _tour(packages, query="Which formats can I use?", bodies="preview") == [
+        "src/parse.ts"
+    ]
+    assert packages.manifest_reads == 1
 
 
 async def test_preview_can_keep_a_matching_test_for_the_second_behavior(

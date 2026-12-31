@@ -237,8 +237,8 @@ _EMBEDDING_ALLOW: dict[tuple[str, str], str] = {
         "_insert_row_and_vector inserts the row its caller built with search_document_row"
     ),
     ("server/memory/app/set_commit.py", "_insert_stub"): (
-        "set_after_answer._document_stub builds the stub with search_document_row and "
-        "_land_plain_clickhouse hands it over"
+        "set_after_answer._document_stub builds the stub with search_document_row, and "
+        "_land_plain_clickhouse and set_after_answer._cover_hidden_head hand it over"
     ),
     ("server/memory/app/bulk_set.py", "_insert_batch"): (
         "bulk_set's embed phase builds each row with build_embedding_row into "

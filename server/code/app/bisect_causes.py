@@ -160,7 +160,8 @@ async def _cause_ends(
 ) -> list[tuple[str, str, tuple[item_links_read.ServedRow, ...]]]:
     """The `(other end as stored, authority, its asserting items' rows)` of each
     `caused_by` link at the issue's keys: its address, the address's lookup forms and the
-    aliases of the item stored at it in the tracker's namespace, the rows as
+    aliases of the item stored at it in the tracker's namespace where the caller may read
+    that item (`item_links_read.address_keys`), the rows as
     `item_links_read.asserting_rows` gives them. One read takes every authority (a
     downgraded row as a lead, as a fetch with `authority: all` shows it). A read cut short
     keeps its first links in key order, so leads at the issue could cut a strong link out
@@ -170,7 +171,7 @@ async def _cause_ends(
     scope = await item_links_read.scope_for(org, tracker_ns)
     skip = (await load_relations(org, tracker_ns)).derived_names
     at = item_links_read.SeedRef(tracker_ns, address, address, tracker_ns, ())
-    [keyed] = await item_links_read.with_keys(org, [at])
+    [keyed] = await item_links_read.address_keys(scope, [at])
     if not keyed.keys:
         return []
     # The issue is the tracker's row, not a document the caller was served: the seed

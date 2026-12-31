@@ -81,7 +81,7 @@ Usage report for one namespace: is it being used as a memory, or as an object st
 | `findings` | `list[NamespaceAuditFinding]` | One entry per check that ran; a clean check is an `info` finding with count 0. |
 | `skipped` | `list[str]` | Rules that could not run (checks, summary reads, the evidence read), as "name: reason". |
 | `coverage` | `ReportCoverage` | Which rules ran and which were skipped: checks, summary reads, the evidence read. |
-| `healthy` | `bool` | No critical finding. |
+| `healthy` | `bool` | No critical finding, and every rule that could find one ran (`coverage`). |
 | `criticals` | `int` | Findings graded `critical`. |
 | `warnings` | `int` | Findings graded `warning`. |
 | `infos` | `int` | Findings graded `info`, clean checks included. |
@@ -952,7 +952,7 @@ Return every memory head in a namespace to the version it had at `as_of`.
 | `reinstate` | `int` | Keys whose head was (or would be) replaced by an older version. |
 | `remove` | `int` | Keys created after as_of that were (or would be) tombstoned. |
 | `skipped_no_head` | `int` | Keys with history at as_of but no live row (hard-deleted): left alone. |
-| `skipped_already_gone` | `int` | Keys created after as_of that are already tombstoned. |
+| `skipped_already_gone` | `int` | Keys created after as_of that are already tombstoned; of the derived shadow, also a key whose head the caller reads is a delete over a version then it does not read, or whose head was written since the call read it. |
 | `skipped_protected` | `int` | Keys left as they are: a person pinned or verified the memory, and the namespace's `memory_protection` lets only a person's own call change one. |
 | `truncated` | `bool` | More keys that can change differ than max_keys; call again (or narrow memory_keys). |
 | `sample` | `list[dict[str, Any]]` | Up to 20 planned moves (`memory_key`, `agent`, `action`, `version_from`, `version_to`). |
@@ -1238,7 +1238,7 @@ Integrity report for one namespace, in one call, shaped for the agent that just 
 | `conflict_age_seconds` | `int` | `604800` | A conflicted row older than this is a review that never happened. |
 | `confidence_floor` | `float` | `0.5` | Rows below this confidence with no source pointer are the agent's own unqualified inferences — reported as info, not error. |
 | `embed_grace_seconds` | `int` | `600` | A memory whose `updated_at` is younger than this and that has no vector yet is the embedding worker's normal lag, not a finding. |
-| `strict` | `bool` | `False` | True makes `healthy` require zero warnings as well as zero errors. |
+| `strict` | `bool` | `False` | True makes `healthy` require zero warnings as well as zero errors, with every `warning` check run. |
 | `keys` | `list[str]` | *(computed)* | Scope every check to these memory keys — the keys one session wrote — so a Stop hook can run the report per task at O(session) cost; a list that renders past 64 KiB as one bound parameter is refused with 422. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
@@ -1248,7 +1248,7 @@ Integrity report for one namespace, in one call, shaped for the agent that just 
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `org` | `str` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | The namespace the op reads or writes. |
-| `healthy` | `bool` | errors == 0 (and warnings == 0 when strict). |
+| `healthy` | `bool` | errors == 0 with every `error` check run (under `strict` also warnings == 0 with every `warning` check run), and the projection awaited. |
 | `errors` | `int` | Rows flagged by error-severity checks, summed across findings. |
 | `warnings` | `int` | Rows flagged by warning-severity checks, summed across findings. |
 | `infos` | `int` | Rows flagged by info-severity checks, summed across findings. |

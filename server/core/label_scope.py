@@ -125,6 +125,15 @@ TURN_PER_ITEM_MIGRATION: Final = 499
 # deletes those a fact it erases links. A capture drawn from per-item reads stores its
 # turns there only once every live build runs it, and none of them before.
 CAPTURE_TURNS_MIGRATION: Final = 507
+# The first build that erases the chunks an evidence import stores with no user in its
+# target's derived shadow (schemas/migrations/533_import_chunks_apart_gate.sql, no
+# statement): its user erasure deletes and counts such a chunk, and its links there, when
+# the user's row of the chunk's parent key lies in the target. It also names a chunk with
+# no user in the target by the links of the chunks there its caller admits, where an older
+# build takes every link at its session and index. An import that would store a chunk with
+# no user in the shadow, or in the target under a label that carries a removal, is refused
+# until every live build runs it.
+IMPORT_CHUNKS_MIGRATION: Final = 533
 # What every reader but its holder reads in place of a kept task or run line's text.
 KEPT_PRIVATE_TEXT: Final = "kept private by its author"
 # The tables whose rows carry a task or run line (`item_set_id`, `kept_person`): what the
@@ -261,10 +270,13 @@ DEPENDENT_COLUMNS: Final[Mapping[str, Any]] = MappingProxyType(
 DEPENDENT_COLUMNS_DDL: Final = (
     "`label_set_id` UInt64 DEFAULT 0, `reach_removed` Array(String) DEFAULT []"
 )
-# The tables whose rows carry their writer, by the column that names it. A write that
+# The tables whose rows carry their writer, by the column that names it: the memory rows,
+# and their history, whose every version names the writer of that version. A write that
 # revises or deletes a row (never a read) passes its writer as `own_actor`, so the writer
 # of a shadow row it can no longer read may still revise or delete it.
-OWN_ACTOR_COLUMNS: Final[Mapping[str, str]] = MappingProxyType({"loom.memory": "actor"})
+OWN_ACTOR_COLUMNS: Final[Mapping[str, str]] = MappingProxyType(
+    {"loom.memory": "actor", "loom.memory_versions": "actor"}
+)
 
 
 class DocumentKey(NamedTuple):
@@ -402,10 +414,11 @@ def newest_label(order: str = "version") -> str:
     return ", ".join(f"argMax({c}, {order}) AS {c}" for c in ("reach_removed", "label_set_id"))
 
 
-# The writer of a group's newest version of `loom.memory`, the one table that names it
-# (`OWN_ACTOR_COLUMNS`), under its column's name: an argMax read whose HAVING tests the
-# condition rendered on `loom.memory` selects it beside `newest_label`, where an own-row
-# term tests it, as `fill` renders it at `/*newest_writer*/`.
+# The writer of a group's newest version of `loom.memory` or its history, the tables that
+# name it (`OWN_ACTOR_COLUMNS`), under its column's name: an argMax read whose HAVING tests
+# the condition rendered on one of them selects it beside `newest_label`, where an own-row
+# term tests it, as `fill` renders it at `/*newest_writer*/` while the condition holds one
+# (`_tests_writer`).
 NEWEST_WRITER: Final = (
     f"argMax({OWN_ACTOR_COLUMNS['loom.memory']}, version) AS {OWN_ACTOR_COLUMNS['loom.memory']}"
 )
@@ -1560,16 +1573,19 @@ def namespaces_sql(
     for an org-wide read every name but the reserved ones. It holds a label column only
     where a removal lapsed for the request, a shadow is readable, or the removals were not
     read. Applied where version resolution has already happened (a `FINAL` WHERE, the
-    outer level of an `argMax` read), never before it. `shadows_only`: the targets'
-    readable shadows alone, for a read beside one of the targets themselves (`0` when
-    none is readable, `reads_shadows`). A write that revises or deletes rows of `table`
-    passes its writer as `own_actor`: each target's shadow rows that writer wrote are let
-    in too (`OWN_ACTOR_COLUMNS`). `per_item` says which rows whose label carries items are
-    let in (`per_item_scope.Rows`). On such a table, and on a table of a memory row's search
-    documents (`OWN_ACTOR_KEYS`), a row of a set the scope reads on the reader's own rows
-    alone (`LabelScope.own_only`), or under `own` of a set that carries items, is let in
-    when the request wrote it, or wrote that memory row (`_own_sql`). A scope that reads
-    the shadows alone (`LabelScope.shadows_only`) renders as `shadows_only` does."""
+    outer level of an `argMax` read), never before it to decide what is served. A find of
+    keys ahead of a heads read may take it as a pre-filter (`reads._rows_by_ids`): it
+    keeps every key with a version the condition admits, and the heads read judges each
+    head again. `shadows_only`: the targets' readable shadows alone, for a read beside one
+    of the targets themselves (`0` when none is readable, `reads_shadows`). A write that
+    revises or deletes rows of `table` passes its writer as `own_actor`: each target's
+    shadow rows that writer wrote are let in too (`OWN_ACTOR_COLUMNS`). `per_item` says
+    which rows whose label carries items are let in (`per_item_scope.Rows`). On such a
+    table, and on a table of a memory row's search documents (`OWN_ACTOR_KEYS`), a row of
+    a set the scope reads on the reader's own rows alone (`LabelScope.own_only`), or under
+    `own` of a set that carries items, is let in when the request wrote it, or wrote that
+    memory row (`_own_sql`). A scope that reads the shadows alone
+    (`LabelScope.shadows_only`) renders as `shadows_only` does."""
     col, a = _column(column, alias)
     render = _render(scope, per_item, own_actor, table)
     shadows_only = shadows_only or scope.shadows_only
@@ -1866,12 +1882,20 @@ def reads_shadows(
 def kept_read(scope: LabelScope, target: str) -> frozenset[int] | None:
     """The kept sets of `target`'s shadow the request reads: a key with a version of one
     may hold two versions the request reads under one identity, its person's kept version
-    and the shared one. None when the shadow's sets were read short (`capped`), so its
-    term may admit a kept set the loader did not reach."""
+    and the shared one. Those of its readable sets, those it reads on the reader's own
+    rows alone (`LabelScope.own_only`) and those of the versions open publication requests
+    let in (`requested`) among them, whichever a read's table and mode render. None when
+    the shadow's sets were read short (`capped`), so its term may admit a kept set the
+    loader did not reach."""
     shadow = naming.shadow_of(target)
     if shadow in scope.capped:
         return None
-    return scope.kept.get(shadow, frozenset()).intersection(scope.shadows.get(shadow, ()))
+    read = {
+        *scope.shadows.get(shadow, ()),
+        *scope.own_only.get(shadow, ()),
+        *(r.label_set_id for r in scope.requested.get(shadow, ())),
+    }
+    return scope.kept.get(shadow, frozenset()).intersection(read)
 
 
 def unkept_and(scope: LabelScope, target: str, params: dict[str, Any], *, of: str = "") -> str:
@@ -1947,6 +1971,42 @@ def unkept_and(scope: LabelScope, target: str, params: dict[str, Any], *, of: st
 # would fail to parse or read past the condition.
 _PLACE: Final = re.compile(r"/\*(label_columns|newest_\w+|\w+_label|label|key)(?::(\w+))?\*/")
 _FILLED: Final = frozenset({"label_columns", "newest_label", "newest_writer", "label", "key"})
+# What ends or nests a `HAVING` clause, and the place of the whole condition
+# (`_havings_testing_label`).
+_HAVING_TOKENS: Final = re.compile(r"[()]|/\*label(?::\w+)?\*/|\b(?:SELECT|WHERE|UNION)\b")
+
+
+def _havings_testing_label(sql: str) -> int:
+    """The `HAVING` clauses of `sql` that test the whole condition (`/*label*/`) in their
+    own clause, which a closing parenthesis, or a `SELECT`, `WHERE` or `UNION` of its own
+    level, ends: each an argMax read that resolves each group's newest version first."""
+    count = 0
+    for having in re.finditer(r"\bHAVING\b", sql):
+        depth = 0
+        for token in _HAVING_TOKENS.finditer(sql, having.end()):
+            if token[0] == "(":
+                depth += 1
+            elif token[0] == ")":
+                depth -= 1
+                if depth < 0:
+                    break
+            elif token[0].startswith("/*label"):
+                count += 1
+                break
+            elif depth == 0:
+                break
+    return count
+
+
+def _tests_writer(scope: LabelScope, per_item: Rows, table: str) -> bool:
+    """Whether `scope`'s condition on `table`, under `per_item`, tests the writer column:
+    a target's readable shadow holds sets read on the reader's own rows (`_Shadow.own`). A
+    read passes no writer of its own, so no write's own-writer clause applies."""
+    render = _render(scope, per_item, "", table)
+    if not render.writer or scope.targets is None:
+        return False
+    shadows = _readable_shadows(scope, scope.targets, render.mode, render.owns, table)
+    return any(shadow.own for shadow in shadows)
 
 
 def fill(
@@ -1967,12 +2027,16 @@ def fill(
     nothing to leave out selects none: `/*newest_label*/` adds each group's newest version
     of them (`newest_label`; `/*newest_label:newest*/` orders by `newest`),
     `/*newest_writer*/` the writer of the newest version (`NEWEST_WRITER`) on a `table`
-    that names its writer (`OWN_ACTOR_COLUMNS`), which an own-row term of the condition
-    tests in the `HAVING`, and `/*label_columns*/` the columns of the row itself. The last
-    two take no column or alias: a place that names one raises ValueError, as do
-    `/*newest_writer*/` on a table that names no writer and a place named like these that
-    `fill` does not render (`_PLACE`). `table` renders both places as `namespaces_sql`
-    does."""
+    that names its writer (`OWN_ACTOR_COLUMNS`), only while an own-row term of the
+    condition tests it in the `HAVING` (`_tests_writer`), and `/*label_columns*/` the
+    columns of the row itself. The last two take no column or alias: a place that names
+    one raises ValueError, as do `/*newest_writer*/` on a table that names no writer, a
+    place named like these that `fill` does not render (`_PLACE`), and a statement on a
+    table that names its writer with fewer `/*newest_writer*/` places than `HAVING` clauses
+    that test `/*label*/` (`_havings_testing_label`), where an own-row term would test a
+    column a group does not hold. `table` renders both places as `namespaces_sql` does."""
+    if table in OWN_ACTOR_COLUMNS and sql.count("/*newest_writer*/") < _havings_testing_label(sql):
+        raise ValueError("each HAVING that tests /*label*/ selects /*newest_writer*/ beside it")
     rendered: dict[str, str] = {}
 
     def term(place: re.Match[str]) -> str:
@@ -1994,7 +2058,8 @@ def fill(
             elif kind == "newest_label":
                 rendered[place[0]] = f", {newest_label(arg or 'version')}"
             elif kind == "newest_writer":
-                rendered[place[0]] = f", {NEWEST_WRITER}"
+                writer = _tests_writer(scope, per_item, table)
+                rendered[place[0]] = f", {NEWEST_WRITER}" if writer else ""
             else:
                 rendered[place[0]] = f", {', '.join(DEPENDENT_COLUMNS)}"
         return rendered[place[0]]
@@ -2363,19 +2428,38 @@ def _merged(target: Any, shadow: Any) -> Any:
     return shadow if target is None else target
 
 
-# The request binding: the platform installs the loader at boot.
+# The request binding: the platform installs the loader at boot, with the check of
+# whether an org may hold a row not every reader of its namespace reads.
 Loader = Callable[[str, tuple[str, ...] | None], Awaitable[LabelScope]]
+LabelsPossible = Callable[[str], Awaitable[bool]]
 _loader: Loader | None = None
+_labels_possible: LabelsPossible | None = None
 
 
-def install(loader: Loader) -> None:
-    """Set the loader every `scope` call of this process asks."""
-    global _loader
-    _loader = loader
+async def _every_org(org: str) -> bool:
+    """The check that comes with a loader installed without one: every org may hold a
+    labelled row, so every read that would ask holds its figures back."""
+    return True
+
+
+def install(loader: Loader, labels_possible: LabelsPossible = _every_org) -> None:
+    """Set the loader every `scope` call of this process asks, and the check
+    `may_hold_labelled_rows` asks, which the platform passes
+    (`namespace_labels.install`)."""
+    global _loader, _labels_possible
+    _loader, _labels_possible = loader, labels_possible
 
 
 def installed() -> bool:
     return _loader is not None
+
+
+async def may_hold_labelled_rows(org: str) -> bool:
+    """Whether a row of `org` may be one that not every reader of its namespace reads, as
+    the installed check answers it (True when it cannot read the org's label state).
+    False in a process with none installed, which has no loader either: every read there
+    takes the plain filter, so no row is hidden from any reader."""
+    return False if _labels_possible is None else await _labels_possible(org)
 
 
 def readiness_check() -> readiness.CheckResult:

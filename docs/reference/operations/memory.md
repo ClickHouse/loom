@@ -2591,7 +2591,7 @@ Ask the people who could publish your kept memory to publish it to a namespace y
 | `org` | `str` | required | The org. |
 | `memory_id` | `str` | required | The kept row. |
 | `target` | `str \| None` | `None` | The namespace to publish it to; only a dry run may leave it out, to read the row's last request. |
-| `dry_run` | `bool` | `False` | Store nothing: answer who could publish the row to `target` and the row's request, refusing as the call would. |
+| `dry_run` | `bool` | `False` | Set true to read the request and eligible publishers without writing, even if an existing request has no eligible publisher left (default false). |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -2788,12 +2788,12 @@ Scrub the value of a historical memory row, preserving its audit entry.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `redacted` | `bool` | False when memory_id or that version is not found, or the caller is not admin of its namespace. |
+| `redacted` | `bool` | False when memory_id or that version is not found, or the caller is not admin of its namespace; also for a version whose label the caller does not read, which is scrubbed all the same and answered as one that is not found. |
 | `refused_head` | `bool` | True when the target was the live head |
 | `redacted_at` | `datetime \| None` | UTC time of the scrub; None when nothing was redacted. |
 | `cache_rows_deleted` | `int` | The cached answers of the memory's own namespace (the model response cache's and code.ask's) that listed the redacted key, a profile key the redact reached or a shared copy's key, deleted with it. |
 | `precedent_rows_deleted` | `int` | The stored `memory.ask` precedents of the memory's own namespace that listed the redacted key, a profile key the redact reached or a shared copy's key, deleted with it. |
-| `records_deleted` | `int` | The typed records of a decision, requirement, hypothesis or experiment deleted with the redacted versions they were written with: records, not rows. 0 for any other memory and on a repeat. |
+| `records_deleted` | `int` | The typed records of a decision, requirement, hypothesis or experiment deleted with the redacted versions they were written with, counting those the caller's labels admit: records, not rows. |
 
 ## `memory.reindex`
 

@@ -364,6 +364,7 @@ APPLIES = frozenset(
         "knowledge.app.inspect._Inspect.one",
         "knowledge.app.inspect._Inspect.withheld",
         "knowledge.app.item_links_read.OwnerCheck.__call__",
+        "knowledge.app.item_links_read._named_heads",
         "knowledge.app.item_links_read._readable_heads",
         "knowledge.app.item_links_read._resolve",
         "knowledge.app.item_links_read.seed_refs",
@@ -377,7 +378,9 @@ APPLIES = frozenset(
         "knowledge.app.link_targets._usable_targets",
         "knowledge.app.link_targets.newly_replaced",
         "knowledge.app.link_targets.readable",
+        "knowledge.app.link_targets.readable_rows",
         "knowledge.app.links_read._dependants",
+        "knowledge.app.links_read._readable_rows",
         "knowledge.app.links_read.named_sources",
         "knowledge.app.links_read.serve",
         "knowledge.app.list_directory.list_directory",
@@ -569,20 +572,21 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     # a move reads the old address's identity columns, of a retired head too, for the
     # aliases it writes under the new one
     "knowledge.app.item_links_write.record_move": "writer",
-    # the heads a links read finds the items it starts from at, or resolves an end or an
-    # owner to, those a search's expansion places each hit's item by, those of the
-    # documents a later page of a link-filtered search serves again, those of the sample
-    # a source profile preview draws, those of a link audit's sampled owners, and those
-    # of the items an entity suggestion's example or an address decision's dry run
+    # the heads of the items a caller names by address (`_named_heads`), those a links
+    # read starts from and the one an issue's address holds; those a links read resolves
+    # an end or an owner to, those a search's expansion places each hit's item by, those
+    # of the documents a later page of a link-filtered search serves again, those of the
+    # sample a source profile preview draws, those of a link audit's sampled owners, and
+    # those of the items an entity suggestion's example or an address decision's dry run
     # names a mention by (`OwnerCheck`), each then checked by `visible`; and those a
     # source profile preview reads once a chunk is planned, of items it checked before it
     # read their text, to leave out one whose head moved since
     "knowledge.app.item_links_read.head_rows": (
         "inner",
         "knowledge.app.item_links_read.OwnerCheck.__call__",
+        "knowledge.app.item_links_read._named_heads",
         "knowledge.app.item_links_read._readable_heads",
         "knowledge.app.item_links_read._resolve",
-        "knowledge.app.item_links_read.seed_refs",
         "knowledge.app.link_audits._readable",
         "knowledge.app.link_filters._holding_among",
         "knowledge.app.source_profile._readable",
@@ -707,16 +711,18 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.media_sources._write_original": "worker",
     "knowledge.app.tune.document_drafts": "count",
     "knowledge.app.writes._bulk_delete": "writer",
-    "knowledge.app.writes._bulk_delete_judged": "writer",
+    "knowledge.app.writes._bulk_delete_served": "writer",
     "knowledge.app.writes._bulk_priors": "writer",
     "knowledge.app.writes._bulk_write": "writer",
     "knowledge.app.writes._claim_rows": "writer",
     "knowledge.app.writes._delete": "writer",
     "knowledge.app.writes._delete_found": "writer",
+    "knowledge.app.writes._delete_stored": "writer",
     "knowledge.app.writes._duplicate_chunks": "writer",
     "knowledge.app.writes._duplicate_of": "writer",
     "knowledge.app.writes._head_after_removing_unserved": "writer",
     "knowledge.app.writes._heads_left_out": "writer",
+    "knowledge.app.writes._over_unserved": "writer",
     "knowledge.app.writes._prior_counts": "writer",
     "knowledge.app.writes._rebuild": "writer",
     "knowledge.app.writes._remove_document": "writer",

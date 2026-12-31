@@ -177,6 +177,7 @@ def repo(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     monkeypatch.setattr(memory_repo, "get_many_by_keys", _many)
     monkeypatch.setattr(memory_repo, "heads_by_ids", _readable)
+    monkeypatch.setattr(memory_repo, "own_heads_by_ids", _readable)
     monkeypatch.setattr(memory_repo, "heads_by_ids_for_write", _by_ids)
     monkeypatch.setattr(memory_repo, "pending_heads_by_keys", _pending)
     monkeypatch.setattr(memory_repo, "whole_rows", _whole)
@@ -574,7 +575,7 @@ def test_mark_peers_keeps_a_proposal_on_trial(monkeypatch: pytest.MonkeyPatch) -
         return _proposal_row(mid, "active")
 
     monkeypatch.setattr(memory_repo, "write_versions_by_ids", _write)
-    monkeypatch.setattr(memory_repo, "heads_by_ids", heads_from(_get))
+    monkeypatch.setattr(memory_repo, "own_heads_by_ids", heads_from(_get))
     asyncio.run(
         conflicts.mark_peers_conflicted(
             org="o", namespace="ns", new_memory_id="new", peer_ids=["peer"]
@@ -705,6 +706,7 @@ async def test_listing_decodes_the_native_fixed_string_hash(monkeypatch):
                         "session_id": "-",
                         "memory_key": "p",
                         "mid": "m",
+                        "namespace": "n",
                         "version": 1,
                         "content_sha256": _HASH.encode(),
                     }
@@ -974,21 +976,22 @@ async def test_usage_counts_fall_back_when_the_totals_read_fails(monkeypatch):
     class Up:
         async def query_all(self, sql, params=None, **_):
             assert "FROM loom.memory_usage_totals" in sql
-            assert (params["org"], params["ns"], params["ids"]) == ("o", "n", ["m1"])
-            return [{"mid": "m1", "used": 3, "harm": 1, "evidence": 2}]
+            assert (params["org"], params["nss"], params["ids"]) == ("o", ["n"], ["m1"])
+            return [{"namespace": "n", "mid": "m1", "used": 3, "harm": 1, "evidence": 2}]
 
     noted: list[tuple[str, str]] = []
     monkeypatch.setattr(
         proposals_ops.degradations, "partial", lambda op, effect, e: noted.append((op, effect))
     )
     with pytest.raises(RuntimeError, match="unreadable"):
-        await usage.usage_totals("o", "n", ["m1"], ch=Down())
+        await usage.usage_totals_of("o", [("n", "m1")], ch=Down())
     # Unread, which is not the same answer as no counter.
-    assert await proposals_ops._usage_counts(Down(), "o", "n", ["m1"]) is None
+    page = [{"mid": "m1", "namespace": "n"}]
+    assert await proposals_ops._usage_counts(Down(), "o", "n", page) is None
     assert noted == [("memory.proposals", "usage_unread")]
-    assert await proposals_ops._usage_counts(Up(), "o", "n", ["m1"]) == {"m1": (3, 1, 2)}
+    assert await proposals_ops._usage_counts(Up(), "o", "n", page) == {("n", "m1"): (3, 1, 2)}
     # No id, no statement: a client that fails every read is never asked.
-    assert await usage.usage_totals("o", "n", [], ch=Down()) == {}
+    assert await usage.usage_totals_of("o", [], ch=Down()) == {}
 
 
 @pytest.mark.parametrize(
@@ -1119,8 +1122,8 @@ async def test_publish_identical_contributions_only_under_both_rules(
     monkeypatch.setattr(team.stored_rules, "list_live", AsyncMock(return_value=rules))
     monkeypatch.setattr(
         team.usage,
-        "usage_totals",
-        AsyncMock(return_value={first.memory_id: (0, int(case == "harm"), 0)}),
+        "usage_totals_of",
+        AsyncMock(return_value={(first.namespace, first.memory_id): (0, int(case == "harm"), 0)}),
     )
     ch = _CH()
     if case == "support rejected":

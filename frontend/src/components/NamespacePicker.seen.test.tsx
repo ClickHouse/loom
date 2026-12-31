@@ -34,7 +34,7 @@ vi.mock("../api", async (importOriginal) => ({
   markNamespaceSeen: vi.fn(async () => undefined),
   setSavedNamespace: vi.fn(async () => undefined),
 }));
-import { markNamespaceSeen } from "../api";
+import { listMine, markNamespaceSeen } from "../api";
 
 const whoami: WhoAmI = {
   authenticated: true,
@@ -114,10 +114,12 @@ describe("NamespacePicker: picking a namespace takes it up", () => {
   });
 
   it("keeps what list_mine said beside its rows through a pick and a failed mark", async () => {
-    useStore.setState({ myNamespaces: Object.assign([...rows], { token_roles_read: false }) });
+    // The picker refreshes the store. Its answer carries the flag the pick must keep.
+    vi.mocked(listMine).mockResolvedValueOnce(Object.assign([...rows], { token_roles_read: false }));
     vi.mocked(markNamespaceSeen).mockRejectedValueOnce(new Error("503"));
     const flag = () => (useStore.getState().myNamespaces as MineRows | null)?.token_roles_read;
     open();
+    await waitFor(() => expect(flag()).toBe(false));
     fireEvent.click(await rowButton("billing"));
     expect([stored("billing")?.is_new, flag()]).toEqual([false, false]);
     await waitFor(() => expect(stored("billing")?.is_new).toBe(true));

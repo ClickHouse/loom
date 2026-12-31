@@ -1343,7 +1343,7 @@ change_request: 2 waiting, settled by writer (memory.change_request_decide)
   read one with `loom call memory.change_requests limit:=100 --namespace support` (it lists each memory with its current text, what is asked and the fingerprint `memory.change_request_decide` takes)
 duplicate: 1 waiting, settled by admin (memory.dedup_resolve)
   The row was stored as a duplicate of another live row of the namespace, the same fact in other words, and readers are served the other row in its place. An admin keeps one of the two, which deletes the other (it can be restored for 14 days), or keeps both. A duplicate whose other row was deleted is made active again by memory.resolve_orphan_duplicates.
-  read one with `loom call memory.dedup_list --namespace support` (it lists each duplicate under its canonical, with the ids and the canonical key `memory.dedup_resolve` takes)
+  read one with `loom call memory.dedup_list --namespace support` (it lists the original and its copies. Skip groups with ambiguous_ids. For `memory.dedup_resolve`, use the two ids, the original's key and the copy's pair_revision as if_match_pair)
 learning: 3 waiting, settled by admin (learnings.review)
   A seeder proposed a candidate for promotion: a fact several memories support, a rule people told an assistant, or a definition drafted from the query history or a knowledge gap, which only an admin is shown. It is not a fact, and no reader is served it until an admin promotes or rejects it.
   read one with `loom learnings show REF --source-kind SEEDER --namespace support` (REF: a row's first cell, listed with `--kind learning`; SEEDER: its producer, the cell after REF)
