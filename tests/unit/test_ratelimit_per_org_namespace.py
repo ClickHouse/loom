@@ -8,6 +8,9 @@ bucket, never the target's.
 
 A draw that names no namespace draws a slot keyed on its kind and its caller, in a tier
 of its own: no namespace's name reaches a slot and no slot spends a namespace's bucket.
+
+Every draw names its actor by `ratelimit.actor_of`, so a delegation token draws its bot's
+actor bucket at an op and at a route alike.
 """
 
 from __future__ import annotations
@@ -278,12 +281,19 @@ def _named(call: ast.Call, name: str) -> bool:
     )
 
 
-def _namespace_arguments_in(source: str) -> list[tuple[int, ast.expr]]:
-    """(line, expression) of the namespace argument of every limiter draw in `source`:
-    the first argument of `get_limiter().check(...)` and the second of
-    `admit_route(...)`, by position or as `namespace=`."""
-    found: list[tuple[int, ast.expr]] = []
-    for node in ast.walk(ast.parse(source)):
+def _draws_in(source: str) -> list[tuple[str, ast.Call, int]]:
+    """(enclosing function, call, position of the namespace argument) of every limiter draw
+    in `source`: a call of `admit_route(...)`, whose namespace is its second argument, or of
+    `get_limiter().check(...)`, whose namespace is its first. The function is '' at module
+    level."""
+    tree = ast.parse(source)
+    # ast.walk yields an outer function before the ones it nests, so the innermost wins.
+    owner: dict[int, str] = {}
+    for fn in ast.walk(tree):
+        if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            owner.update((id(node), fn.name) for node in ast.walk(fn))
+    found: list[tuple[str, ast.Call, int]] = []
+    for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
             continue
         if _named(node, "admit_route"):
@@ -297,6 +307,15 @@ def _namespace_arguments_in(source: str) -> list[tuple[int, ast.expr]]:
             at = 0
         else:
             continue
+        found.append((owner.get(id(node), ""), node, at))
+    return found
+
+
+def _namespace_arguments_in(source: str) -> list[tuple[int, ast.expr]]:
+    """(line, expression) of the namespace argument of every limiter draw in `source`, by
+    position or as `namespace=`."""
+    found: list[tuple[int, ast.expr]] = []
+    for _fn, node, at in _draws_in(source):
         named = [kw.value for kw in node.keywords if kw.arg == "namespace"]
         found.append((node.lineno, node.args[at] if len(node.args) > at else named[0]))
     return found
@@ -385,3 +404,101 @@ def test_no_draw_under_server_passes_a_text_as_its_namespace() -> None:
     assert len(arguments) == 11
     texts = [f"{file}:{line}" for file, line, argument in arguments if _writes_a_text(argument)]
     assert texts == []
+
+
+# The draws whose actor is not `ratelimit.actor_of`'s, by `file::function`, with why.
+_ACTOR_SPELLED_OTHERWISE = {
+    "server/core/ratelimit.py::admit_route": (
+        "the routes' one draw: it passes on the actor each caller names, which this guard "
+        "reads at the caller"
+    ),
+    "server/knowledge/app/source_worker_turns.py::_claim": (
+        "a service account's own poll: `_worker_subject` admits no delegation token and no "
+        "token of another org, so its subject is what `actor_of` gives"
+    ),
+}
+
+
+def _actor_arguments_in(source: str) -> list[tuple[str, int, ast.expr | None]]:
+    """(enclosing function, line, `actor=` expression) of every limiter draw in `source`;
+    None for a draw that passes no actor."""
+    return [
+        (fn, node.lineno, next((kw.value for kw in node.keywords if kw.arg == "actor"), None))
+        for fn, node, _at in _draws_in(source)
+    ]
+
+
+def _actor_of_or_none(argument: ast.expr | None) -> bool:
+    """Whether a draw's actor is none (no `actor=`, or the constant None), an `actor_of(...)`
+    call, or a conditional expression whose two branches are such."""
+    if argument is None or (isinstance(argument, ast.Constant) and argument.value is None):
+        return True
+    if isinstance(argument, ast.IfExp):
+        return _actor_of_or_none(argument.body) and _actor_of_or_none(argument.orelse)
+    return isinstance(argument, ast.Call) and _named(argument, "actor_of")
+
+
+@pytest.mark.parametrize(
+    ("actor", "passes"),
+    [
+        ("subject_in(auth, org)", False),
+        ("auth.subject", False),
+        ("subject_in(auth, org) if auth is not None else None", False),
+        ("ratelimit.actor_of(auth, org)", True),
+        ("actor_of(auth, org) if org else None", True),
+        ("None", True),
+        (None, True),
+    ],
+)
+def test_the_actor_guard_passes_actor_of_and_reports_any_other_spelling(
+    actor: str | None, passes: bool
+) -> None:
+    """The actor guard's matcher on made-up sources, for both spellings of a draw."""
+    keyword = "" if actor is None else f", actor={actor}"
+    sources = (
+        f"def f():\n    admit_route('an.op', namespace, org=org{keyword})\n",
+        f"def f():\n    ratelimit.get_limiter().check(namespace, 'an.op', org=org{keyword})\n",
+    )
+    for source in sources:
+        [(fn, line, found)] = _actor_arguments_in(source)
+        assert (fn, line) == ("f", 2) and _actor_of_or_none(found) is passes, source
+
+
+def test_every_draw_names_its_actor_by_actor_of() -> None:
+    """Fails when a draw under `server/` names its actor otherwise than by
+    `ratelimit.actor_of` and is not listed with why. A delegation token's op draws its
+    bot's actor bucket, so a route that drew the person's would give the bot a second
+    budget in the namespace and spend the person's. Reads the argument as written at a
+    call of `admit_route(...)` or `get_limiter().check(...)`, as the namespace guard does."""
+    spelled: set[str] = set()
+    for path in sorted((REPO_ROOT / "server").rglob("*.py")):
+        file = path.relative_to(REPO_ROOT).as_posix()
+        for fn, _line, actor in _actor_arguments_in(path.read_text(encoding="utf-8")):
+            if not _actor_of_or_none(actor):
+                spelled.add(f"{file}::{fn}")
+    assert spelled == set(_ACTOR_SPELLED_OTHERWISE)
+
+
+def _caller(org: str, *roles: Role, **fields: Any) -> AuthInfo:
+    return AuthInfo(
+        subject="kim@example.com",
+        org=org,
+        namespaces=("*",),
+        roles=roles or (Role.WRITER,),
+        is_service_account=False,
+        **fields,
+    )
+
+
+def test_actor_of_names_the_bot_of_a_delegation_token() -> None:
+    """Fails when a delegation token's actor is the person it reads as, an operator in
+    another org is not `platform:<subject>` there, or a member or an operator at home is
+    not its subject."""
+    from server.core.ratelimit import actor_of
+
+    operator = _caller("ops", Role.PLATFORM_ADMIN)
+    assert actor_of(_caller("acme", act="sa:bot"), "acme") == "sa:bot"
+    assert actor_of(operator, "acme") == "platform:kim@example.com"
+    assert actor_of(operator, "ops") == "kim@example.com"
+    assert actor_of(_caller("acme"), "acme") == "kim@example.com"
+    assert actor_of(None, "acme") is None

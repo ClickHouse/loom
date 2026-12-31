@@ -37,6 +37,7 @@ from server.core import bot_quota, limiter_errors
 from server.core.bot_quota import BOT_TIERS, DAY_S, BotQuota, BotTier
 from server.core.errors import RateLimitedError, error_kind
 from server.core.limiter_errors import PersonRead
+from server.core.principals import subject_in
 from server.settings import settings
 
 if TYPE_CHECKING:
@@ -320,6 +321,16 @@ def caller_credential(auth: Any) -> str | None:
     if not credential or credential in settings.trusted_callers_set:
         return None
     return credential
+
+
+def actor_of(auth: Any, org: str) -> str | None:
+    """The actor whose bucket a call draws in the namespace tier: a delegation token's bot
+    (`act`), whoever it reads as, else the token's subject as it is in `org`
+    (`subject_in`), so an operator in another org never draws a member's. None with no
+    token."""
+    if auth is None:
+        return None
+    return str(auth.act) if auth.act else subject_in(auth, org)
 
 
 @dataclass(frozen=True, slots=True)
@@ -904,8 +915,10 @@ class Limiter:
     def _ns_bucket(
         self, org: str, namespace: str, op_class: str, traffic_class: str = ""
     ) -> TokenBucket:
-        # Keyed on (org, namespace): two orgs' same-named namespaces are two
-        # tenants and never share a budget. Overrides stay keyed on the name.
+        # Keyed on the drawing token's org (`gates._rate_limit_org`) and the namespace. A
+        # tenant draws only its own org's buckets, so two orgs' same-named namespaces never
+        # share one; an operator acting in other orgs draws its own org's bucket of that
+        # name. Overrides stay keyed on the name.
         return self._bucket(
             self._ns_buckets,
             self._key(org, namespace, op_class, traffic_class=traffic_class),
@@ -1066,8 +1079,8 @@ class Limiter:
         consumed (success), they reflect whichever has the smallest remaining
         fraction (the next request will likely hit that one first).
 
-        `actor` is the verified token subject: a third tier,
-        per (namespace, actor), so one credential cannot consume a namespace's
+        `actor` is the caller's actor (`actor_of`): a third tier, per (org,
+        namespace, actor), so one credential cannot consume a namespace's
         whole budget. Sized by LOOM_RATELIMIT_ACTOR_FRACTION of the namespace
         limit; at the default 1.0 no actor bucket exists and behaviour is
         identical to the two-tier limiter. Anonymous requests (auth off) carry

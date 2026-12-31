@@ -487,7 +487,7 @@ async def _opened(
             runtime.ASSISTANT_OP,
             namespace,
             org=org,
-            actor=auth.subject,
+            actor=ratelimit.actor_of(auth, org),
             traffic_class=current_traffic_class(),
             org_tier=not charge.drew_org,
         )
