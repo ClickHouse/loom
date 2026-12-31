@@ -35039,6 +35039,50 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_namespace_summary_served.py` check N's side; the mixed-version gate
       does not check this rule.
 
+1330. **`knowledge.source.inspect` and a source worker registration's owner check count a
+      grant they could not verify as the server's failure** (no migration, no setting, no
+      stored form, no wire field; `sources._WorkerViewer`, whose `list_admin` is now
+      `_WorkerViewer.admin_in`). On a request not narrowed to an audience, N checks the
+      caller's admin grant on the namespace once inspect finds the source, before any of
+      its fields asks for it, whatever the source holds; a narrowed request reads no admin
+      grant on either build. List and inspect read the caller's writer grant only for a
+      registration the caller owns, on both builds. Where a read either check needed
+      failed, N answers as to a caller who does not hold the role that check asks for and
+      counts the request as the server's failure in its ledger row's `status_class` (the
+      deployment's event views), as `knowledge.source.list` counts its own admin check.
+      N-1 reads both grants inside private work, which drops the mark, and counts such a
+      request as answered, except a list whose own admin check failed. Neither build shows
+      a field the grant gates on a grant it could not verify, so both answer the same body
+      and write the same data rows, and only the ledger row's `status_class` differs by
+      the replica while both serve. A rollback needs no step.
+      `tests/unit/test_knowledge_sources.py`, `tests/unit/test_worker_source_listing.py`
+      and `tests/unit/test_mirror_checked_source_inspect.py` check N's side; the
+      mixed-version gate does not check this rule.
+
+1331. **`conflicts.list`, `memory.proposals` and `memory.history` judge a conflict peer
+      held under two keys of one namespace by each key** (no migration, setting or wire
+      field; the answer differs by build). One id has a row under two keys of a namespace
+      after `namespace.restore` writes a snapshot of that namespace into it with
+      `rebind_agent`, which keeps each memory's id under the other agent (rule 1307). The
+      three ops name a peer of a row's `conflict_with` only where the request may read it
+      (`conflicts.ids_in_scope`), which they read from `loom.memory` under either memory
+      authority, with a statement only while the request's read scope is narrowed to a
+      user or a session or its label scope leaves out rows of the namespace. N reads one
+      entry for each key that holds a peer's id, judged by the request's label condition
+      on that key's newest version of it, and names the peer where the condition admits
+      one of them. N-1 reads one entry for each name, judged on the id's newest version
+      under any key of that name. The two differ where the label condition leaves that
+      newest version out and another key's newest version is one the request reads; a
+      tombstone carries the label columns of the row it deletes, so that newest version
+      can be a deleted key's tombstone. There N names the peer, as `memory.get_by_id`
+      serves it, where N-1 leaves it out of `conflict_with`, and `conflicts.list` on N-1
+      sets `conflict_with_hidden` on the row that names it. N names every peer N-1 names.
+      In every other state both builds answer alike, an id held under one key among them.
+      Nothing is stored: no fleet gate, and a rollback leaves nothing behind.
+      `tests/unit/test_reads_by_id_version_tie_local_ch.py` and
+      `tests/unit/test_memory_keyed_label_reads.py` check N's side; the mixed-version gate
+      does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
