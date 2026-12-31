@@ -3980,6 +3980,13 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     ("ops.capabilities", &[("cursor", "")]),
+    (
+        "org.set_embedding_endpoint",
+        &[
+            ("expected_generation", "generation"),
+            ("audience", "audience"),
+        ],
+    ),
     ("procedure.match", &[("page", ""), ("audience", "audience")]),
     (
         "question.ask",
@@ -4795,7 +4802,6 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     ("org.plan_ontology", &[("audience", "audience")]),
     ("org.public_grants", &[("audience", "audience")]),
     ("org.register_ontology", &[("audience", "audience")]),
-    ("org.set_embedding_endpoint", &[("audience", "audience")]),
     ("org.set_inherited_ontology", &[("audience", "audience")]),
     ("org.set_model_calls", &[("audience", "audience")]),
     ("org.set_public_grants", &[("audience", "audience")]),
@@ -147446,6 +147452,8 @@ pub struct OrgEmbeddingEndpointOutput {
     pub admitted_private: bool,
     #[serde(default = "default_org_embedding_endpoint_output_note")]
     pub note: String,
+    #[serde(default = "default_org_embedding_endpoint_output_generation")]
+    pub generation: Integer,
     #[serde(default = "default_org_embedding_endpoint_output_updated_by")]
     pub updated_by: String,
     #[serde(default = "default_org_embedding_endpoint_output_updated_at")]
@@ -150015,6 +150023,12 @@ pub struct OrgSetEmbeddingEndpointInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub expected_generation: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for OrgSetEmbeddingEndpointInput {
@@ -150032,6 +150046,7 @@ impl OrgSetEmbeddingEndpointInput {
             api_key: None,
             fallback_to_deployment: None,
             concurrency: None,
+            expected_generation: None,
             include_per_item: None,
         }
     }
@@ -150069,6 +150084,14 @@ impl OrgSetEmbeddingEndpointInput {
     }
     pub fn concurrency(mut self, concurrency: impl Into<Integer>) -> Self {
         self.concurrency = Some(concurrency.into());
+        self
+    }
+    pub fn expected_generation(mut self, expected_generation: impl Into<Integer>) -> Self {
+        self.expected_generation = Some(Some(expected_generation.into()));
+        self
+    }
+    pub fn expected_generation_null(mut self) -> Self {
+        self.expected_generation = Some(None);
         self
     }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {

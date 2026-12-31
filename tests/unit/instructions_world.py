@@ -77,6 +77,8 @@ class World:
     refs_over: frozenset[str] = frozenset()
     fake_embedder: bool = True
     embed_error: Exception | None = None
+    # The embedder's width: 0 pins none, as each call's vectors hold an axis per text.
+    dim: int = 0
     # Texts embedded to one shared vector: the close-match tier reads them as equal.
     same: set[str] = field(default_factory=set)
     # text -> its cosine with the shared vector of `same`

@@ -176,12 +176,19 @@ the row and its prior versions in `loom.memory_versions` stay on disk:
 - `memory.clear` (admin) tombstones every memory for an agent or user in a namespace;
   `confirm_subject` must repeat the concrete `user_id` or `agent` (neither `'*'` nor `'-'`
   confirms). `agent="*"` with a `user_id` clears that user's rows under every agent, and
-  `user_id="*"` with an `agent` that agent's rows for every user. A scope that names nobody
-  but `'-'` is refused, as a namespace-wide clear is. Locked rows stay and are counted in
-  `locked_skipped`, and so do
-  [protected memories](./conflicts-and-refusal.md#protected-memories), in
-  `skipped_protected`, unless a person clears them on their own call. Cleared values
-  receive the same permanent refusal as a point deletion.
+  `user_id="*"` with an `agent` that agent's rows for every user. A scope that names
+  nobody but `'-'` is refused, as a namespace-wide clear is. Locked rows stay and are
+  counted in `locked_skipped`, and so do [protected
+  memories](./conflicts-and-refusal.md#protected-memories), in `skipped_protected`, unless
+  a person clears them on their own call. Where the caller's [label
+  scope](../../architecture/labels.md#reading-labelled-rows) leaves out a row of the
+  namespace (a removal they do not hold, or removals that could not be read), the answer
+  leaves its counts out (`rows_affected` `{}`, and `total`, `locked_skipped` and
+  `skipped_protected` 0): a count would include rows the caller cannot read, and the
+  dashboard then says the memories were forgotten without a count. In an org with more
+  than `label_removals_max` removal entries, every caller's scope treats the removals as
+  unread, so a clear there answers no counts. Cleared values receive the same permanent
+  refusal as a point deletion.
 - A decision the extractor mined only from documents that have all been deleted, moved
   or retired is tombstoned by the decision cascade with no refusal. Restoring its
   document within 14 days brings it back; `memory.restore` brings it back alone, and it
