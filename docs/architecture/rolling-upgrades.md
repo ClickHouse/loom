@@ -33572,7 +33572,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_record_reads_for_audience.py` check N's side; the mixed-version
       gate does not check this rule.
 
-1273. **A draft records what its author's write decided about its address, and its publish
+1277. **A draft records what its author's write decided about its address, and its publish
       decides over the address from that record** (`548_document_draft_address.sql`;
       `DraftRow.unserved_version`, `DraftRow.beside_version`; `drafts.DraftBatch.store`,
       `writes._publish_under_claim`; no setting, no wire field). The migration adds
