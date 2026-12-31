@@ -551,7 +551,7 @@ async def test_a_request_names_its_document_as_its_newest_version_says(
     from server.knowledge.app import report_refs
 
     monkeypatch.setattr(report_refs, "readable", AsyncMock(return_value=[]))
-    monkeypatch.setattr(reports_app, "_readable_reports", AsyncMock(return_value=set()))
+    monkeypatch.setattr(report_refs, "readable_reports", AsyncMock(return_value={}))
     monkeypatch.setattr(reports_app, "_served_search", AsyncMock(return_value=None))
     monkeypatch.setattr(app, "admin_fields", AsyncMock(return_value=(ANA, issue)))
     for row, admin, item in [

@@ -283,6 +283,62 @@ def test_a_failed_read_keeps_the_copy_until_it_is_too_old(directory, settings_ov
     assert asyncio.run(embedding_route.in_scope("acme", REPO)) is None
 
 
+def test_a_read_begun_before_a_registration_keeps_the_new_repository_off_the_route(
+    directory,
+) -> None:
+    """Fails when a registry read already running when a repository is registered in this
+    process replaces the copy, so the new repository's text goes to the route until the
+    next refresh."""
+    new = "new-repo"
+    registered = False
+    began, release = asyncio.Event(), asyncio.Event()
+
+    async def repositories_of(orgs: list[str]) -> dict[str, frozenset[str]]:
+        names = frozenset({REPO, new} if registered else {REPO})
+        began.set()
+        await release.wait()
+        return dict.fromkeys(orgs, names)
+
+    directory.repositories_of = repositories_of  # type: ignore[method-assign]
+
+    async def run() -> None:
+        nonlocal registered
+        call = asyncio.ensure_future(embedding_route.in_scope("acme", new))
+        await began.wait()
+        registered = True
+        embedding_route.drop_scope("acme")
+        release.set()
+        assert await call is False
+        assert await embedding_route.in_scope("acme", new) is False
+
+    asyncio.run(run())
+
+
+def test_an_org_missing_from_the_copy_is_read_once_a_refresh_while_the_registry_is_down(
+    directory, settings_override
+) -> None:
+    """Fails when each call for an org the copy lacks waits on registry reads of its own
+    while the registry cannot be read."""
+    settings_override(embedding_route_scope_refresh_s=60)
+    reads = 0
+
+    async def down(orgs: list[str]) -> dict[str, frozenset[str]]:
+        nonlocal reads
+        reads += 1
+        raise RuntimeError("registry down")
+
+    directory.repositories_of = down  # type: ignore[method-assign]
+    for _ in range(3):
+        assert asyncio.run(embedding_route.in_scope("acme", "docs")) is None
+    assert reads == 1
+    embedding_route._registry.next_read -= 61  # a refresh later
+    assert asyncio.run(embedding_route.in_scope("acme", "docs")) is None
+    assert reads == 2
+    embedding_route.drop_scope("acme")  # an opt-in written here: read at the next call
+    assert asyncio.run(embedding_route.in_scope("acme", "docs")) is None
+    assert reads == 3
+
+
 def test_the_breaker_opens_after_failures_in_a_row_and_lets_one_call_through_after(
     directory, settings_override
 ) -> None:

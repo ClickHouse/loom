@@ -759,24 +759,17 @@ class _Planner:
         """Each memory's score as last folded, by the rule of `usage_score.helped_sql`: a
         row folded for another memory of the key, in another session, is not its own."""
         helped = {m.key: m.reinforcement for m in memories}
-        by_ns: dict[str, list[_Memory]] = defaultdict(list)
-        for m in memories:
-            if not m.pinned:
-                by_ns[m.namespace].append(m)
-        ch = get_client()
-        found = await asyncio.gather(
-            *(
-                fetch_reinforcement(
-                    ch, org=self.org, namespace=ns, memory_keys=[m.memory_key for m in of]
-                )
-                for ns, of in by_ns.items()
-            )
+        unpinned = [m for m in memories if not m.pinned]
+        folded = await fetch_reinforcement(
+            get_client(),
+            org=self.org,
+            namespaces=[m.namespace for m in unpinned],
+            memory_keys=[m.memory_key for m in unpinned],
         )
-        for folded, of in zip(found, by_ns.values(), strict=True):
-            for m in of:
-                hit = folded.get((m.agent, m.user_id, m.memory_key))
-                if hit is not None and hit.memory_id == m.memory_id:
-                    helped[m.key] = max(m.reinforcement, hit.score)
+        for m in unpinned:
+            hit = folded.get((m.namespace, m.agent, m.user_id, m.memory_key))
+            if hit is not None and hit.memory_id == m.memory_id:
+                helped[m.key] = max(m.reinforcement, hit.score)
         return helped
 
     # -- 3. the lines Loom wrote earlier
