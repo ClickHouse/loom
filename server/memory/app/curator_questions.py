@@ -33,7 +33,8 @@ only with its other misses is `older_misses`, and a later pass decides it once e
 marked askers exist. The registration is read once, before the first question; one
 that cannot be read counts as mirrored, since a marked miss is safe to count in any
 namespace. The passages of step 4 are the namespace's own documents written for no one
-user, never a mirrored copy.
+user, never a mirrored copy, and of those the ones that carry no label set and no
+removal entry (`_derivable`).
 
 The walk writes no fact and asks no chat model. Its search embeds the question, as the
 gap build did: a call made for the org and recorded as the namespace's spend, one cost
@@ -50,7 +51,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import time
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from typing import Any
@@ -64,6 +65,7 @@ from server.knowledge.domain.gaps import gap_id as gap_id_of
 from server.llm import customer
 from server.memory.app import curator_gates as gates
 from server.memory.app import definition_drafts
+from server.memory.app import labels as derivations
 from server.memory.domain import curator as codes
 from server.memory.domain.definitions import CURATOR_DRAFT_KIND
 from server.memory.domain.sensitivity import reads_high, without_high
@@ -283,11 +285,32 @@ async def _claimed(org: str, namespace: str, gap: BuiltGap) -> str:
     return ""
 
 
+def _derivable(passages: Sequence[Any]) -> list[Any]:
+    """The passages a draft or a correction plan may rest on, held as every worker's inputs
+    are (`labels.derive_from`): one of a document that carries a label set or a removal
+    entry is left out and counted under the worker `curator`
+    (`loom.labels.derivation_skipped`). What is drafted from a passage stores no label
+    column and is read by the namespace's administrators, so it rests only on a document
+    every reader of the namespace reads. A passage read without its label columns raises
+    KeyError: no text of unknown label is sent to a model."""
+    rows = [
+        {"hit": hit, "namespace": hit.namespace}
+        | {
+            column: getattr(hit, column)
+            for column in ("label_set_id", "reach_removed")
+            if getattr(hit, column) is not None
+        }
+        for hit in passages
+    ]
+    return [row["hit"] for row in derivations.derive_from("curator", rows, gated=False)]
+
+
 async def evidence(org: str, namespace: str, text: str) -> tuple[str, list[Any]]:
     """Step 4: the code of a question the namespace's shared documents do not answer,
-    or '' and the passages that answer it and do not read as `high`. The search is a
-    call made for the org: its model-call switch applies to the embedding, and the
-    spend lands in the namespace's cost events under the curator's operation."""
+    or '' and the passages that answer it, of documents a derivation may read
+    (`_derivable`), that do not read as `high`. The search is a call made for the org:
+    its model-call switch applies to the embedding, and the spend lands in the
+    namespace's cost events under the curator's operation."""
     started = time.monotonic()
     cost_accumulator.begin_op()
     try:
@@ -303,6 +326,7 @@ async def evidence(org: str, namespace: str, text: str) -> tuple[str, list[Any]]
             started=started,
             agent=PASS_AGENT,
         )
+    passages = _derivable(passages)
     if not passages:
         return codes.QUESTION_NO_EVIDENCE, []
     screened = without_high(passages, lambda hit: f"{hit.context}\n{hit.content}")

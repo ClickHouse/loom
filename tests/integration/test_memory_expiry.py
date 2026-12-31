@@ -4,6 +4,7 @@ post-action, let it expire, run memory.sweep_expired, and read back."""
 from __future__ import annotations
 
 import uuid
+from typing import Any
 
 import httpx
 import pytest
@@ -86,7 +87,7 @@ def test_capture_keeps_the_table_window_in_both_orders(
 def test_a_repeated_capture_and_a_recreated_key_can_share_a_batch(
     admin: httpx.Client, ns: str
 ) -> None:
-    _set(admin, ns, "old", "Old note.")
+    _set(admin, ns, "old", "Old note.", labels=[])
     removed = _post(admin, "memory.delete", _ident(ns, memory_key="old"))
     assert removed.status_code == 200, removed.text
     assert not _post(admin, "memory.get", _ident(ns, memory_key="old")).json()["found"]
@@ -99,9 +100,10 @@ def test_a_repeated_capture_and_a_recreated_key_can_share_a_batch(
             "memory_key": key,
             "memory_type": "episodic",
             "value": prior["value"],
+            "derived_from": [f"memory:{ns}/{key}"],
             "sensitivity": "low",
         },
-        {"memory_key": "old", "memory_type": "episodic", "value": "Fresh note."},
+        {"memory_key": "old", "memory_type": "episodic", "value": "Fresh note.", "labels": []},
     ]
     reply = _post(admin, "memory.bulk_set", _ident(ns, entries=entries))
     assert reply.status_code == 200, reply.text
@@ -112,7 +114,7 @@ def test_a_repeated_capture_and_a_recreated_key_can_share_a_batch(
 
 @pytest.mark.slow
 def test_a_far_future_timer_leaves_the_only_slot_for_a_due_row(
-    admin: httpx.Client, ns: str
+    admin: httpx.Client, ns: str, ch_client: Any
 ) -> None:
     from tests.integration._spawn import loom_server
 
@@ -128,11 +130,25 @@ def test_a_far_future_timer_leaves_the_only_slot_for_a_due_row(
         assert saved.status_code == 200 and saved.json()["capture_demote_days"] == 36500, saved.text
         _set(client, ns, "temporary", "Short note", ttl_seconds=1)
         _wait_hidden(client, ns, "temporary")
+        # A Postgres read can hide the note before the sweep's ClickHouse scan
+        # sees it. Both timers must be present for the one-slot check.
+        key = saved.json()["memory_key"]
+
+        def timers_visible() -> bool:
+            rows = ch_client.query(
+                "SELECT countIf(memory_key = 'temporary' AND expires_at <= now()), "
+                "countIf(memory_key = {key:String} AND capture_demote_days = 36500) "
+                "FROM loom.memory FINAL WHERE org = {org:String} AND namespace = {ns:String} "
+                "AND tombstoned_at IS NULL",
+                parameters={"org": ORG, "ns": ns, "key": key},
+            ).result_rows
+            return rows == [(1, 1)]
+
+        wait_until(timers_visible, description="both timers visible to the expiry scan")
         body = {"org": ORG, "namespace": ns, "limit": 1}
         result = _post(client, "memory.sweep_expired", body)
         assert result.status_code == 200 and result.json()["tombstoned"] == 1, result.text
         assert _post(client, "memory.sweep_expired", body).json()["scanned"] == 0
-        key = saved.json()["memory_key"]
         assert _post(client, "memory.get", _ident(ns, memory_key=key)).json()["confidence"] == 1.0
 
 

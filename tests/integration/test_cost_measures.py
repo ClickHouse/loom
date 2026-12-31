@@ -340,8 +340,8 @@ def _ledger_row(org: str, namespace: str) -> dict[str, Any]:
 
 
 async def _ledger_cpu(ch: CHClient, org: str, namespace: str) -> float:
-    """The query-log CPU seconds of the statements tagged with the operation and request
-    id of one of the namespace's ledger rows, after a flush of the log."""
+    """The query-log CPU seconds of the statements tagged with the operation and call tag
+    of one of the namespace's ledger rows, after a flush of the log."""
     await ch.execute("SYSTEM FLUSH LOGS query_log")
     row = await ch.query_one(
         """
@@ -350,9 +350,12 @@ async def _ledger_cpu(ch: CHClient, org: str, namespace: str) -> float:
         FROM system.query_log
         WHERE event_date = {d:Date} AND type != 'QueryStart'
           AND (quota_key = '' OR startsWith(quota_key, {org_key:String}))
-          AND (splitByChar(' ', log_comment)[1], splitByChar(' ', log_comment)[2]) IN (
-              SELECT toString(operation), request_id FROM loom.agent_events
-              WHERE org = {org:String} AND namespace = {ns:String} AND request_id != ''
+          AND length(splitByChar(' ', log_comment)[3]) = 32
+          AND (
+              splitByChar(' ', log_comment)[1], toUUIDOrZero(splitByChar(' ', log_comment)[3])
+          ) IN (
+              SELECT toString(operation), call_tag FROM loom.agent_events
+              WHERE org = {org:String} AND namespace = {ns:String} AND notEmpty(call_tag)
           )
         """,
         params={"d": _today(), "org": org, "ns": namespace, "org_key": f"{org}:"},

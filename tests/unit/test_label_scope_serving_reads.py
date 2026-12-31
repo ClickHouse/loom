@@ -283,8 +283,8 @@ async def test_the_last_acts_leave_out_a_skill_an_older_act_of_which_is_hidden(
 
 async def _selecting(ch: RecordingCH) -> list[str]:
     """The statements of the reads that select the label columns they test: each tests the
-    condition on the versions it resolves, or in Python on every act of a skill and every
-    version of the upstream ladder."""
+    condition on the versions it resolves, or in Python on every act of a skill; and the
+    upstream ladder's, whose versions carry them."""
     closed = session_briefs.ListFilters(owner_prefix="", branch="main", state="closed")
     await session_briefs.listing(ch, ORG, NS, filters=closed, limit=5, scope=WHOLE_NAMESPACE)
     await skills.namespace_acts(ORG, [NS], ch=ch)
@@ -397,7 +397,7 @@ async def test_the_postgres_heads_the_upstream_ladder_is_checked_against_judge_e
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg, "fetch", fetch)
     heads, hidden = await upstream_reads.pg_head_versions(ORG, NS, ["k"], scope=WHOLE_NAMESPACE)
-    assert heads == {("shown", "-", "-", "k"): ("shown", 2)}
+    assert heads == {(NS, ("shown", "-", "-", "k")): ("shown", 2)}
     assert hidden == {(NS, ("hidden", "-", "-", "k"))}
     ((sql, args),) = sent
     assert "namespace = ANY($3::text[])" in sql and args[2] == [NS]
@@ -496,11 +496,17 @@ async def test_a_snapshot_reads_the_heads_of_each_shadow_the_scope_reads(
     }
     read: list[str] = []
 
-    async def page(org: str, namespace: str, *, after: Any = None) -> list[dict[str, Any]]:
+    async def page(
+        org: str, namespace: str, label: LabelScope, *, after: Any = None
+    ) -> tuple[list[dict[str, Any]], Any]:
+        """One page of the name's heads, those the condition admits (`label_scope.admits`),
+        and the key it ends at; the page after it is empty."""
         if after is not None:
-            return []
+            return [], None
         read.append(namespace)
-        return heads.get(namespace, [])
+        found = heads.get(namespace, [])
+        served = [h for h in found if label_scope.admits(h, label, table="loom.memory")]
+        return served, (found[-1]["k"] if found else None)
 
     async def reads_set_7(org: str, targets: tuple[str, ...] | None) -> LabelScope:
         return LabelScope(targets=targets, shadows={shadow: (7,)})
@@ -509,8 +515,7 @@ async def test_a_snapshot_reads_the_heads_of_each_shadow_the_scope_reads(
         return LabelScope(targets=targets)
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
-    monkeypatch.setattr(pg_memory, "live_heads_in", page)
-    monkeypatch.setattr(snapshot_rows, "identity_key", lambda row: row["k"])
+    monkeypatch.setattr(pg_memory, "served_heads_page", page)
     monkeypatch.setattr(label_scope, "_loader", reads_set_7)
     gate = {"at": False}
 
@@ -545,24 +550,24 @@ async def test_a_snapshot_reads_the_heads_of_each_shadow_the_scope_reads(
 async def test_a_snapshot_exports_only_the_heads_the_scope_admits(
     hiding: list[tuple[str, tuple[str, ...]]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    pages = [
-        [
-            {"namespace": NS, "created_at": datetime(2026, 1, 1), "k": 1, "reach_removed": []},
-            {"namespace": NS, "created_at": datetime(2026, 1, 2), "k": 2, "reach_removed": [ENTRY]},
-        ],
-        [],
-    ]
+    """Fails when a Postgres snapshot's page statement leaves the removals untested, or
+    tests them in its scan by key: each page takes the next heads by key and tests the
+    request's condition, which leaves the heads carrying ENTRY out, on them alone, so no
+    such head leaves Postgres and no page reads past its limit."""
+    sent: list[tuple[str, tuple[Any, ...]]] = []
 
-    async def page(org: str, namespace: str, *, after: Any = None) -> list[dict[str, Any]]:
-        # The namespace's heads; its derived shadow holds none.
-        return pages[0 if after is None and namespace == NS else 1]
+    async def fetch(sql: str, *args: Any) -> list[Any]:
+        sent.append((sql, args))
+        return []
 
     async def no_kept_head(org: str, shadow: str) -> int:
         return 0  # the shadow, whose rows the scope reads none of, holds no kept row
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
-    monkeypatch.setattr(pg_memory, "live_heads_in", page)
+    monkeypatch.setattr(pg, "fetch", fetch)
     monkeypatch.setattr(pg_memory, "kept_head_count", no_kept_head)
-    monkeypatch.setattr(snapshot_rows, "identity_key", lambda row: row["k"])
-    rows = (await snapshot_rows.read_namespace(None, org=ORG, namespace=NS)).rows
-    assert [r["k"] for r in rows] == [1]
+    assert (await snapshot_rows.read_namespace(None, org=ORG, namespace=NS)).rows == []
+    ((sql, args),) = sent
+    assert "FROM loom.memory_current" in sql and args[1] == NS
+    removal = sql.index("NOT coalesce((c.row->'reach_removed') ?| $")
+    assert removal > sql.index("LIMIT $3") and [ENTRY] in args, sql

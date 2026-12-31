@@ -5,8 +5,8 @@ past the address's last row; the read statement answers keys by number and makes
 deleted key leaves its rows unopenable, never opened by a newer key; the org's wrap
 retirement re-wraps the source keys, the speaker key and every table of
 `RETIRED_KEY_TABLES` before it deletes the wrap; the org's deletion takes the key rows
-before the wraps; and a shard's speaker keys are HMACs that match only under their own
-org's key."""
+before the wraps; a name is in use while its namespace holds a key; and a shard's speaker
+keys are HMACs that match only under their own org's key."""
 
 from __future__ import annotations
 
@@ -22,9 +22,16 @@ from typing import Any
 import asyncpg
 import pytest
 
-from server.core import content_directory, content_keys, content_placement, pg
+from server.core import (
+    content_directory,
+    content_keys,
+    content_placement,
+    mode_steps,
+    pg,
+    pg_code_repos,
+)
 from server.core.content_keys import RetiredKeyTable
-from server.erasure.store import key_retirement, org_scope
+from server.erasure.store import key_retirement, org_scope, steps_pg
 from server.erasure.workers import content_key_retire
 from server.knowledge.domain import content_seal as cs
 from server.knowledge.domain.content_seal import DIRECT, SealBroken, SourceKey, SpeakerKey
@@ -206,6 +213,30 @@ async def test_a_deleted_source_key_opens_nothing_and_the_next_key_takes_the_nex
     team = [r for r in await _rows(org) if r[0] == "team"]
     assert team == sorted([("team", DIRECT, 1, None), ("team", source, 2, None)])
     assert (await _writer(org, ("team", DIRECT)))[("team", DIRECT)][0] == 2
+
+
+async def test_a_name_is_in_use_while_its_namespace_holds_a_source_key(
+    cell: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The in-use check reads the keys a content namespace's documents are sealed under, in
+    place of the cell's document tables: a name with a key is held, and its org, and the
+    name is free again once the namespace's erasure deleted its keys, though its directory
+    row and the address's keyless row stay. That keyless row still holds the org: the org
+    check counts any row."""
+    monkeypatch.setattr(mode_steps, "_passed", {pg_code_repos.STEP})
+    org = unique_org("keys-in-use")
+    await _namespace(org, "team")
+    assert not await steps_pg.pg_holds_namespace(org, "team")
+    assert not await steps_pg.pg_holds_org(org)
+    await _writer(org, ("team", DIRECT))
+    assert await steps_pg.pg_holds_namespace(org, "team")
+    assert not await steps_pg.pg_holds_namespace(org, "other")
+    assert await steps_pg.pg_holds_org(org)
+    async with pg.transaction() as conn:
+        assert await source_keys.delete_namespace_keys(conn, org, ["team"]) == 1
+    assert [r[0] for r in await _rows(org)] == ["team"]
+    assert not await steps_pg.pg_holds_namespace(org, "team")
+    assert await steps_pg.pg_holds_org(org)
 
 
 async def test_a_key_row_whose_wrap_is_gone_is_an_error_not_an_erased_key(cell: str) -> None:

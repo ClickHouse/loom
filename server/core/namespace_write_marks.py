@@ -202,13 +202,14 @@ def _land_key_before_answer(org: str, namespace: str) -> None:
     """Set the key now, beside the rest of the request, and have the answer wait for
     it (at most `KEY_WAIT_S`): the caller's next read, on any replica, sees it
     (`written_within`) and reads with sequential consistency. Once per namespace per
-    request."""
+    request. A slow key lands after the answer, so it lands in a task with only the
+    request's tenant and quota keys."""
     from server.core import request_tail
 
     step = f"{KEY_QUERY_TAG}:{_key(org, namespace)}"
     if not request_tail.active() or request_tail.deferred(step):
         return
-    task = _inflight.spawn(land_key(org, namespace), name="loom-write-key", detached=True)
+    task = _inflight.spawn(land_key(org, namespace), name="loom-write-key", keep_keys=True)
     request_tail.defer_once(step, partial(asyncio.wait, [task], timeout=KEY_WAIT_S))
 
 

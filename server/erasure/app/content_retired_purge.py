@@ -84,7 +84,7 @@ async def purge_shard(shard_id: int, result: Result) -> None:
     """One run of shard `shard_id` (steps 1 to 4)."""
     ch.set_query_tag("content_retired_purge")
     c = await content_directory.writer_client(shard_id)
-    entries = [e for e in (await placements(c)).active if not await _held(e, result)]
+    entries = [e for e in (await placements(c, shard_id)).active if not await _held(e, result)]
     if not entries:
         return
     result.namespaces += len(entries)
