@@ -1,4 +1,4 @@
-"""Which store a coding session saved to, as its run carries it.
+"""What a read of the run ledger shows of a row to its caller.
 
 A coding plugin's close sends `metadata.store_writes`: how many times the agent saved
 to Loom (`loom`), how many native memory files it edited (`native`), and how many
@@ -6,20 +6,31 @@ native files the client wrote itself (`harness`), each a count or null when the
 plugin could not know it. The close keeps them in that shape and stamps the caller
 as their `owner`; a read shows them to that person and to the namespace's admins
 only, as one person's habits are theirs and their admins' to see.
+
+A curator pass's row records what the worker did over every row of the namespace, so
+`run.get` and `run.list` show its figures only to a caller whose label scope keeps
+every row there (`curator.pass_figures_served`), as `curator.status` does.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import logging
+from collections.abc import Mapping, Sequence
 from typing import Any, Final
 
 from server.auth.authz import check_authorized
 from server.auth.context import current_auth
+from server.auth.fail_closed import note_answered_unverified
 from server.code.domain.clients import PLUGIN_HOOK_CLIENTS
+from server.core import label_scope
 from server.memory.app.provenance import session_owner
+from server.memory.domain import curator as codes
 from server.memory.domain.fact_scope import person_tag
 from server.operations.base import Role
 from server.tasks.api.models_run import RunRow
+from server.tasks.domain.session_runs import is_pass_run_id
+
+log = logging.getLogger(__name__)
 
 STORE_WRITES: Final = "store_writes"
 _COUNTS: Final = ("loom", "native", "harness")
@@ -74,3 +85,32 @@ async def hide_store_writes(runs: list[RunRow], org: str, namespace: str) -> Non
         return
     for run in foreign:
         run.metadata.pop(STORE_WRITES, None)
+
+
+async def serves_pass_figures(org: str, namespace: str) -> bool:
+    """Whether the caller is served the figures of a curator pass's row of `(org,
+    namespace)` (`curator.pass_figures_served`), decided by its label state alone, before
+    the ledger is read. A label scope that cannot be loaded serves none, and marks the
+    answer the server's."""
+    try:
+        scope = await label_scope.scope(org, [namespace])
+    except Exception as e:  # noqa: BLE001 — an unread label state withholds the figures
+        log.warning("run ledger: label scope of %s unread: %s", namespace, e)
+        note_answered_unverified()
+        return False
+    return codes.pass_figures_served(scope, namespace)
+
+
+def withhold_pass_figures(runs: Sequence[RunRow]) -> None:
+    """Withhold the figures of each curator pass among `runs`, by its id's shape, for a
+    caller `serves_pass_figures` answers False for: when the pass closed and how long it
+    ran, and every key of its metadata but those `curator.PASS_KEPT_METADATA` names, the
+    row then marked `counts_withheld`. Its id, agent, goal, status and start stay: its
+    schedule decided them, as it did the mode."""
+    for run in runs:
+        if not is_pass_run_id(run.run_id):
+            continue
+        run.completed_at, run.duration_ms = "", 0
+        kept = codes.PASS_KEPT_METADATA
+        run.metadata = {k: v for k, v in run.metadata.items() if k in kept}
+        run.counts_withheld = True

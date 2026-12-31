@@ -34122,12 +34122,37 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       request's line reads "The model is reading 0 proposals." or "0 of 0 proposals got
       an opinion.", which `loom curator status` prints as
       `0 of 0 answered, cost unknown`. Both builds write the same pass and request rows,
-      so a rollback leaves nothing behind and no operator step is needed. `run.get` and
-      `run.list` serve a pass row as before on both builds.
+      so a rollback leaves nothing behind and no operator step is needed. Rule 1297 says
+      what `run.get` and `run.list` serve of a pass row.
       `tests/unit/test_curator_status.py`,
       `tests/unit/test_cli_curator.py`, `frontend/src/views/admin/Curator.test.tsx` and
       `frontend/src/views/admin/ProposalOpinionsState.test.tsx` check N's side; the
       mixed-version gate does not check this rule.
+
+1297. **`run.get` and `run.list` serve a curator pass row's figures only to a caller
+      whose labels hide no row of the namespace** (no migration, no setting, no stored
+      form; one wire field added, `counts_withheld` on a run row, absent unless true;
+      `run_privacy.serves_pass_figures`, `run_privacy.withhold_pass_figures`,
+      `curator.pass_figures_served`, `runs.list_runs`). N decides from the request's label
+      scope, before it reads the ledger, whether it keeps every row of the namespace and
+      of its derived shadow, the rule `curator.status` applies to the newest pass (rule
+      1296): `run.list` on every call, `run.get` when the id has a pass's shape. A
+      request with no caller is served the figures. To any other caller, one whose label
+      state cannot be read included, N serves a pass row with `completed_at` "",
+      `duration_ms` 0, `metadata` holding only `mode` and `counts_withheld: true`,
+      answers `run.get`'s `elapsed_seconds` 0, and sorts the pass as 0 ms in
+      `duration_desc` and `duration_asc`. N-1 serves every pass row whole to every viewer
+      of the namespace and sorts it by its stored duration. While both builds serve, such
+      a caller reads a pass's figures, and the order they put it in, from an N-1 replica
+      and not from an N one, so the window serves nothing N-1 did not serve before the
+      upgrade. A client that ignores the field, N-1's dashboard and `loom runs show`
+      among them, shows such a pass with a duration of 0 and its mode as its only
+      metadata; N's clients read a missing `counts_withheld` as false. `fields` keeps the
+      mark on N; N-1 refuses `counts_withheld` as a name in `fields`, so no client of N
+      names it there. Both builds read and write the same rows, so a rollback needs no
+      step and the upgrade needs no operator step. `tests/unit/test_run_pass_figures.py`,
+      `tests/unit/test_cli_runs.py` and `frontend/src/views/Runs.url.test.tsx` check N's
+      side; the mixed-version gate does not check this rule.
 
 ## What checks them
 
