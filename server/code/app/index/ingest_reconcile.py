@@ -27,7 +27,7 @@ from server.code.domain.extract.registrations import (
 from server.code.domain.extract.treesitter import ParsedFile
 from server.code.domain.git_blob import blob_sha
 from server.code.domain.index.blame_range import sha_text
-from server.code.store.index import CodeRepo, ScipSite, build_row, scip_site
+from server.code.store.index import CodeRepo, ScipSite, build_row, scip_site, version_above
 from server.core.numbers import float32
 
 logger = logging.getLogger("loom.code_index.ingest")
@@ -465,6 +465,7 @@ async def write_edge_diff(
                 confidence=e.confidence,
                 site_ranges=ranges,
                 indexed_commit=_commit(e, commit_sha, snapshot),
+                version=version_above(held) if held is not None else None,
             )
         )
     edge_tombstones = [

@@ -15,7 +15,7 @@ from server.code.app.index.ingest_chunks import ChunkDiff, chunk_row, diff_chunk
 from server.code.app.index.ingest_stats import FileIngestStats
 from server.code.app.unit_risk import CallerMove
 from server.code.domain.extract.lang_reference import UNEMBEDDED_BY_DESIGN
-from server.code.store.index import ScipSite, build_row
+from server.code.store.index import ScipSite, build_row, version_now, versions_after
 from server.core.numbers import float32
 from tests.unit.test_code_ingest_stage_scope import _Repo
 
@@ -276,6 +276,43 @@ async def test_write_guard_diff_re_emits_a_changed_record_under_its_key() -> Non
     settled, stats = _Repo({table: [emitted]}), _stats()
     await reconcile.write_guard_diff(settled, *FILE, [_guards(5)], _NEW, stats)
     assert settled.written() == {} and (stats.guards_new, stats.guards_tombstoned) == (0, 0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["edges", "misses", "guards"])
+@pytest.mark.parametrize("gone", [False, True])
+async def test_a_replaced_or_retired_row_beats_one_a_faster_clock_wrote(
+    stage: str, gone: bool
+) -> None:
+    """The reads return a key's newest version as `max_version`: the write goes above it."""
+    table, write, old, new = {
+        "edges": ("code_edges", reconcile.write_edge_diff, _edge("a", 2), _edge("a", 2)),
+        "misses": (
+            "code_call_sites_unresolved",
+            reconcile.write_miss_diff,
+            _miss("unresolved", 0),
+            _miss("ambiguous", 2),
+        ),
+        "guards": ("code_caller_guards", reconcile.write_guard_diff, _guards(2), _guards(3)),
+    }[stage]
+    new.confidence = 0.6
+    first = _Repo()
+    await write(first, ORG, NS, PATH, [old], _OLD, _stats())
+    (live,) = _rows(first, table)
+    ahead = live.pop("version") + 3600 * 10**9
+    repo = _Repo({table: [live | {"max_version": ahead}]})
+    await write(repo, ORG, NS, PATH, [] if gone else [new], _NEW, _stats())
+    (row,) = _rows(repo, table)
+    assert (row["tombstoned_at"] is not None) is gone
+    assert row["version"] > ahead
+
+
+def test_versions_after_a_stored_one_rise_with_a_clock_that_is_behind() -> None:
+    ahead = version_now() + 3600 * 10**9
+    with versions_after(ahead):
+        given = [version_now() for _ in range(3)]
+        assert given == [ahead + 1, ahead + 2, ahead + 3]
+    assert version_now() < ahead
 
 
 def _span(start: int, end: int, doc: tuple[int, ...] = ()) -> dict[str, Any]:

@@ -1000,7 +1000,8 @@ only the dropped tree had stay live through that index's edge pass, which can bi
 symbols, until content reconciliation retires them and resolves their dependents again. The
 Python files below a class whose bases the pass rewrote are found again in every slice, by
 the version of the rows it wrote. Slices can run on workers whose clocks differ, so a slice
-writes no row below the version the position records. A slice past its budget starts no
+reads the newest version stored for the namespace's edges, declined calls and caller guards
+and writes above it: its rows replace those of a worker whose clock is ahead. A slice past its budget starts no
 search; one whose search used the budget up still resolves one round of them, so the pass
 ends.
 

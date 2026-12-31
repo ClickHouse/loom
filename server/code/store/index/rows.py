@@ -468,23 +468,35 @@ VERSION_INVARIANT_COLS: dict[str, frozenset[str]] = {
 }
 
 
-_version_floor: ContextVar[int] = ContextVar("loom_code_version_floor", default=0)
+# The last version given in a `versions_after` block, in a list the block's tasks share.
+_last_version: ContextVar[list[int] | None] = ContextVar("loom_code_last_version", default=None)
 
 
 @contextmanager
-def versions_from(floor: int) -> Iterator[None]:
-    """No row built in this block gets a version below `floor`, one another process
-    recorded: a reader that asks for the rows from `floor` on finds them although this
-    process's clock is behind."""
-    token = _version_floor.set(floor)
+def versions_after(stored: int) -> Iterator[None]:
+    """Every version given in this block is above `stored` and above the one given before
+    it, also when this process's clock is behind the one that wrote `stored`: a row built
+    here replaces the row of its key, stored or built earlier in the block."""
+    token = _last_version.set([stored])
     try:
         yield
     finally:
-        _version_floor.reset(token)
+        _last_version.reset(token)
 
 
 def version_now() -> int:
-    return max(time.time_ns(), _version_floor.get())
+    last = _last_version.get()
+    if last is None:
+        return time.time_ns()
+    last[0] = max(time.time_ns(), last[0] + 1)
+    return last[0]
+
+
+def version_above(row: dict[str, Any]) -> int:
+    """A version that replaces `row`, read back with its `version` or, from an aggregate
+    over its key, its `max_version`: another writer may have a faster clock."""
+    stored = max(int(row.get("version") or 0), int(row.get("max_version") or 0))
+    return max(version_now(), stored + 1)
 
 
 def build_row(table: str, **overrides: Any) -> dict[str, Any]:
@@ -523,8 +535,7 @@ def _mirror_row(table: str, live_row: dict[str, Any]) -> dict[str, Any]:
 
     cols = _TABLE_COLS[table]
     row = {k: _coerce(live_row.get(k, d)) for k, d in cols.items()}
-    # A second writer may have a slower clock than the one that wrote this row.
-    row["version"] = max(version_now(), int(row.get("version") or 0) + 1)
+    row["version"] = version_above(live_row)
     if "created_at" in cols and row.get("created_at") is None:
         row["created_at"] = _now()
     return row

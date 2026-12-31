@@ -8,6 +8,7 @@ Skips without LOOM_CH_HOST (house rule).
 from __future__ import annotations
 
 import os
+import time
 from pathlib import Path
 from typing import Any
 
@@ -89,10 +90,12 @@ def _entry(root: Path, builder: str) -> Any:
     )
 
 
-@pytest.mark.parametrize("files_per_pass", [2, 400])
+@pytest.mark.parametrize(("files_per_pass", "behind_s"), [(2, 0), (400, 0), (1, 3600), (2, 3600)])
 async def test_the_worker_and_the_backfill_store_the_same_edges(
-    ch_client, tmp_path, monkeypatch, files_per_pass
+    ch_client, tmp_path, monkeypatch, files_per_pass, behind_s
 ) -> None:
+    """Also when each slice runs on a worker whose clock is `behind_s` behind the last
+    one's: a call that a slice resolves replaces its unresolved row."""
     from server.code.app.index import bootstrap
     from server.code.app.index.pass_budget import git_text_source
     from server.code.store.index import CodeRepo
@@ -108,11 +111,15 @@ async def test_the_worker_and_the_backfill_store_the_same_edges(
 
     repo = CodeRepo()
     worker, cli = _entry(root, "worker"), _entry(root, "cli")
+    clock, behind = time.time_ns, 0
+    monkeypatch.setattr(time, "time_ns", lambda: clock() - behind)
     for _ in range(4 * len(_FILES)):
         with git_text_source(worker.git_dir, head):  # as the pass's bootstrap leg runs it
             await bootstrap.index_slice(worker, repo, head, max_files=files_per_pass)
+        behind += behind_s * 10**9
         if await repo.get_state(ORG, worker.namespace, "git_head"):
             break
+    behind = 0
     assert await repo.get_state(ORG, worker.namespace, "git_head") == head
     assert await _backfill(monkeypatch, cli, head) == 0
 

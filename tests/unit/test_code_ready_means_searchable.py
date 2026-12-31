@@ -144,6 +144,9 @@ class _Repo:
     async def live_paths_for_lang(self, org: str, ns: str, lang: str) -> list[str]:
         return []
 
+    async def newest_edge_version(self, org: str, ns: str) -> int:
+        return 0
+
 
 def _cfg() -> Any:
     return repo_config(
@@ -790,7 +793,7 @@ def test_rows_a_failed_write_left_out_keep_the_edge_pass_where_it_was(
     _wire(monkeypatch, ["a.cpp"], _Real())
 
     async def leave(reads: Any, *_exc: Any) -> None:
-        reads._dropped = RuntimeError("the insert left rows out")
+        reads.dropped = RuntimeError("the insert left rows out")
 
     monkeypatch.setattr(round_reads.RoundReads, "__aexit__", leave)
     repo = _Repo()

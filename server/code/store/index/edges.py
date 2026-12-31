@@ -303,6 +303,7 @@ class EdgesMixin(CodeRepoBase):
                     argMax(site_guards, version) AS site_guards,
                     argMax(indexed_commit, version) AS indexed_commit,
                     argMax(created_at, version) AS created_at,
+                    max(version) AS max_version,
                     argMax(tombstoned_at IS NULL, version) AS is_live
                 FROM loom.code_caller_guards
                 WHERE org = {org:String} AND namespace = {ns:String}
@@ -383,6 +384,7 @@ class EdgesMixin(CodeRepoBase):
                 argMax(site_guards, version) AS site_guards,
                 argMax(indexed_commit, version) AS indexed_commit,
                 argMax(created_at, version) AS created_at,
+                max(version) AS max_version,
                 argMax(tombstoned_at IS NULL, version) AS is_live
             FROM loom.code_caller_guards
             WHERE org = {org:String} AND namespace = {ns:String}
@@ -1062,6 +1064,26 @@ class EdgesMixin(CodeRepoBase):
             },
         )
         return [(str(r["from_symbol_id"]), str(r["class_path"])) for r in rows]
+
+    async def newest_edge_version(self, org: str, ns: str) -> int:
+        """The highest version, tombstones included, of the rows an edges-only resolution
+        writes: edges, declined call sites and caller guards. 0 when there is none."""
+        row = await self._ch.query_one(
+            """
+            SELECT max(newest) AS newest FROM (
+                SELECT max(version) AS newest FROM loom.code_edges
+                WHERE org = {org:String} AND namespace = {ns:String}
+                UNION ALL
+                SELECT max(version) AS newest FROM loom.code_call_sites_unresolved
+                WHERE org = {org:String} AND namespace = {ns:String}
+                UNION ALL
+                SELECT max(version) AS newest FROM loom.code_caller_guards
+                WHERE org = {org:String} AND namespace = {ns:String}
+            )
+            """,
+            {"org": org, "ns": ns},
+        )
+        return int(row["newest"] or 0) if row else 0
 
     async def include_edges(self, org: str, ns: str) -> list[tuple[str, str]]:
         """(from_path, include_target) pairs, live, both tiers."""

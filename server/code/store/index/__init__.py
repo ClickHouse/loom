@@ -47,8 +47,9 @@ from server.code.store.index.rows import (
     CODE_SYMBOL_STATS_COLS,
     VERSION_INVARIANT_COLS,
     build_row,
+    version_above,
     version_now,
-    versions_from,
+    versions_after,
 )
 from server.code.store.index.sql import (
     is_test_path,
@@ -104,6 +105,7 @@ __all__ = [
     "scip_site",
     "skip_tests_sql",
     "summary_stamp",
+    "version_above",
     "version_now",
-    "versions_from",
+    "versions_after",
 ]

@@ -111,8 +111,8 @@ def owed_reason(owed: str) -> str:
 class _Position:
     """Where the worker's pass stands. `since` is the version from which the pass wrote
     `inherits` rows, 0 before its first file; the slices may run on workers whose clocks
-    differ, so each writes from the recorded version on (`versions_from`). Once every file
-    is resolved, the files below the classes those rows belong to are resolved again in
+    differ, so each writes above it and above every stored row (`versions_after`). Once every
+    file is resolved, the files below the classes those rows belong to are resolved again in
     rounds: `stamp` is the version the current round began at, 0 before it begins, and
     `after` the last path it did."""
 
@@ -191,16 +191,14 @@ class _Resolver:
     def expired(self) -> bool:
         return self.stop_after is not None and time.monotonic() >= self.stop_after
 
-    async def run(self, paths: list[str], since: int, *, budget: bool = True) -> int:
+    async def run(self, paths: list[str], *, budget: bool = True) -> int:
         """How many of `paths`, in order, were taken on before the budget (none with
         `budget` off). The files that failed, a source read among them, are tried once more
         whatever the budget, as `loom code backfill` does: the pass moves past them for
         good. Every read is sequential: the name table's last rows came from other
         connections, this slice's index phase among them, and a replica that has yet to
-        receive them binds nothing. No row is written below the version `since`."""
-        from server.code.store.index import versions_from
-
-        with sequential_reads(), versions_from(since):
+        receive them binds nothing."""
+        with sequential_reads():
             attempted = await self._rounds(paths, budget)
             if again := self.failed:
                 self.failed = []
@@ -272,7 +270,7 @@ async def edges_slice(
     of `paths`, all indexed at `head`, then those below the classes whose bases the pass
     wrote (`_rebind_slice`). The caller clears the record once the slice is `finished`."""
     from server.code.app.index.ingest_resolve import forget_index_reads
-    from server.code.store.index import version_now
+    from server.code.store.index import version_now, versions_after
 
     org, ns = cfg.org, cfg.namespace
     with sequential_reads():
@@ -287,18 +285,22 @@ async def edges_slice(
         denylist=denylist,
         stop_after=stop_after,
     )
-    if at.done < len(paths):
-        if limit <= 0 or files.expired():
-            return EdgeSlice(at.done, partial=files.expired())
-        if not at.since:
-            # Before the first write: a slice that dies halfway leaves rows its rerun keeps
-            # as they are, and their subclasses are found from this version.
-            at = replace(at, since=version_now())
+    if limit <= 0 or files.expired():
+        return EdgeSlice(at.done, partial=files.expired())
+    # Another worker, its clock ahead of this one's, may have written the rows this slice
+    # replaces, and the versions the position records.
+    with sequential_reads():
+        newest = await repo.newest_edge_version(org, ns)
+    with versions_after(max(newest, at.since, at.stamp)):
+        if at.done < len(paths):
+            if not at.since:
+                # Before the first write: a slice that dies halfway leaves rows its rerun
+                # keeps as they are, and their subclasses are found from this version.
+                at = replace(at, since=version_now())
+                await repo.set_state(org, ns, EDGES_OWED_KEY, str(at))
+            at = replace(at, done=at.done + await files.run(paths[at.done : at.done + limit]))
             await repo.set_state(org, ns, EDGES_OWED_KEY, str(at))
-        taken = await files.run(paths[at.done : at.done + limit], at.since)
-        at = replace(at, done=at.done + taken)
-        await repo.set_state(org, ns, EDGES_OWED_KEY, str(at))
-    finished = at.done >= len(paths) and await _rebind_slice(files, at, paths, limit)
+        finished = at.done >= len(paths) and await _rebind_slice(files, at, paths, limit)
     return EdgeSlice(
         at.done,
         files.resolved,
@@ -320,14 +322,13 @@ async def _rebind_slice(files: _Resolver, at: _Position, paths: list[str], limit
 
     if at.round >= REBIND_ROUNDS:
         return True
-    if files.expired():
+    if files.expired():  # the first step used the budget up
         return False
     repo, org, ns = files.repo, files.cfg.org, files.cfg.namespace
     with sequential_reads():  # a lagging replica's empty list would end the pass here
         python = set(paths) & set(await repo.live_paths_for_lang(org, ns, "python"))
     while python:
-        # Not below `since`, which another worker's clock may have set.
-        stamp = at.stamp or max(version_now(), at.since)
+        stamp = at.stamp or version_now()
         found = await below_rewritten_classes(repo, org, ns, python, at.since)
         below = [p for p in found if p > at.after]
         if not below and not at.stamp:
@@ -337,7 +338,7 @@ async def _rebind_slice(files: _Resolver, at: _Position, paths: list[str], limit
             return False
         past = files.expired()
         take = below[: min(left, round_size() or 1) if past else left]
-        took = await files.run(take, stamp, budget=not past)
+        took = await files.run(take, budget=not past)
         if took < len(below):
             # cut by the budget or the limit: the next slice walks again
             at = replace(at, stamp=stamp, after=below[took - 1] if took else at.after)

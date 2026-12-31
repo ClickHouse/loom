@@ -1342,6 +1342,9 @@ OUTSIDE_RESERVE = {
     "audience count (`_AtOnce` in `_cut_nearest`): one request's own gate",
     ("server/memory/app/handlers.py", "width="): "the width of one request's best-effort "
     "claim: one request's own gate",
+    ("server/code/app/index/edge_pass.py", "self.sem"): "the source reads and files one edge "
+    "slice of an entry's first index resolves at once (`_Resolver`), its rounds and retry "
+    "included: one pass's own gate",
     ("server/code/app/index/egress.py", "self._slots"): "the tunnels of one repository job's "
     "proxy (`EgressProxy`): one job's own gate",
     ("server/code/app/index/egress_relay.py", "MAX_BRIDGES"): "the bridges of the relay "
