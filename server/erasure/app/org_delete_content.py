@@ -169,7 +169,8 @@ async def shard_step(record: Deletion, left_s: Callable[[], float]) -> bool:
 
     - the masking pass to drop its namespaces, and the copies their moves left, on the
       pooled shards;
-    - a pooled shard it reads, or a dedicated warehouse's service, to answer;
+    - a pooled shard it reads, or a dedicated warehouse's service at its cache drop, to
+      answer;
     - a ClickHouse Cloud service's backup configuration to be read, before any database
       drops;
     - a dedicated warehouse's caches to be dropped and read, before any database drops, and
