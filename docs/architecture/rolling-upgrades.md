@@ -32858,7 +32858,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `source_worker/tests/test_sync_batches.py` check N's side; the mixed-version gate does
       not check this rule.
 
-1247. **The commit judges a version of the key its caller is not served as one of another
+1249. **The commit judges a version of the key its caller is not served as one of another
       text** (no migration, setting, stored form or wire field; `admission.unserved`,
       `copy_ops._committed_copy`). On both builds a write that repeats the text of such a
       version is refused where any other text over it is, with the same refusal. N-1
