@@ -6445,8 +6445,8 @@ class MemorySettings(BaseModel):
     # Seconds the BM25 corpus statistics (document count, mean length) of a namespace
     # are cached.
     memory_bm25_cache_ttl_s: Annotated[float, LIVE] = Field(default=300.0, gt=0)
-    # Most memories one blacklist sweep takes from ClickHouse's match (under the Postgres
-    # authority it also reads the heads ClickHouse keeps refusing, this many at a time).
+    # Most memories one blacklist sweep takes of the matches its caller reads, and of the
+    # rest: ClickHouse's rows, or under the Postgres authority the authority's live heads.
     memory_blacklist_sweep_limit: Annotated[int, LIVE] = Field(default=5000, ge=1)
     # Most memories one usage-fold pass folds.
     memory_usage_fold_max_memories_per_pass: int = Field(default=1000, ge=1)

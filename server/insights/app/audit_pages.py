@@ -127,7 +127,8 @@ async def decided[T](work: Coroutine[Any, Any, T]) -> T:
     it could not verify marks the answer the server's (`note_answered_unverified`), since
     the row left out for it may be one the caller is served, a count that failed marks the
     per-item entry, and the records it logged are logged. A links read holds some of the
-    same notes apart while it resolves the ends of rows its owner check may drop
+    same notes apart while it resolves the owners of rows its owner check may drop and the
+    version of a decision owner its row names, and the ends of the rows it keeps
     (`item_links_read._unnoted`); a note a read comes to leave on the request is held apart
     in both. `work` is an unstarted coroutine, as for `unseen`."""
     with (
