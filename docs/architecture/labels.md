@@ -5583,12 +5583,17 @@ tombstoned one included.
   Under the claim, a head it read that names a person is read whole again as private work
   (`source_claims.heads_under_claim`), and the head is removed unserved before the row is
   stored, as private work with the read of the address after it
-  (`writes._head_after_removing_unserved`). Its revision still
-  numbers the write's, as the side tables of a document are keyed by revision. A live
-  document under the other name that the caller is not served, and that is no kept
-  version, goes so too, before the row, unless the write is kept: under the claim, which
-  covers both names, a write that is not kept reads the other name's address whatever
-  either name holds (`writes._claim_rows`). A write that cannot remove such a document
+  (`writes._head_after_removing_unserved`). The write's secret screen reads no person's
+  decision on a held value of that head either, and the write carries none of its held
+  rows through a placeholder its text keeps: each held row carries the label set and
+  removals of the document version it describes, and the write reads only the rows the
+  label scope it decides over the head with admits
+  ([held values](../features/knowledge.md#held-values)). Its revision still numbers the
+  write's, as the side tables of a document are keyed by revision. A live document under
+  the other name that the caller is not served, and that is no kept version, goes so too,
+  before the row, unless the write is kept: under the claim, which covers both names, a
+  write that is not kept reads the other name's address whatever either name holds
+  (`writes._claim_rows`). A write that cannot remove such a document
   stores no row: a row stored above a hidden document that stays would leave its open
   marks and live edges at the address, served to the new document's readers, and a row
   beside the other name's would leave the address two current documents. A removal is
@@ -5604,13 +5609,14 @@ tombstoned one included.
   write that would remove it 423, worded as a delete of it is refused
   (`legal_holds.assert_not_held`), so to a namespace admin it names the holds
   (`hold_ids`); its own reads of the holds and the document's head run only over such a
-  document. Every `knowledge.upsert` over the wire, and each `knowledge.bulk_add` entry
-  written alone, reads the target's holds before it claims the address, once per request
-  and whatever the address holds (`writes._target_holds`, beside the address's documents;
-  a bulk call reads them before any write). A write that reaches its commit reads them
-  again under the claim (`writes._holds_under_claim`), whatever the address holds; one
-  that settles before its claim (`unchanged`, a guarded `conflict`) and a rebuild read
-  them once. Before the claim the write checks a live head under the name it lands in that
+  document. Every `knowledge.add`, every `knowledge.upsert` over the wire, and each
+  `knowledge.bulk_add` entry written alone, reads the target's holds before it claims the
+  address, once per request and whatever the address holds (`writes._target_holds`; an
+  upsert reads them beside the address's documents, a bulk call before any write). A
+  write that reaches its commit reads them again under the claim
+  (`writes._holds_under_claim`), whatever the address holds; one that settles before its
+  claim (`unchanged`, a guarded `conflict`) and a rebuild read them once. Before the claim
+  the write checks a live head under the name it lands in that
   the caller is not served against them, before it is judged against a kept version
   (`labels.refuse_over_other_side`), and, for a write that lands in the shadow where the
   caller is served no live document, a live target document that it is not served there
@@ -5718,13 +5724,13 @@ tombstoned one included.
   its row, the statements the request counts are those of a write at an address that
   holds nothing, but for the confirm reads the Postgres authority sends for a head in its
   state. In an org that may hold a labelled row, the `Server-Timing` of every
-  `knowledge.upsert` and `knowledge.bulk_add` carries no store part, decided by the org
-  alone (`request_work.withhold_store_parts_in`): the bytes their reads read follow the
-  documents at the address, read before any refusal. Their ledger rows carry none of the
-  statement figures either; an operator finds those statements in `system.query_log` by
-  the request id. `cost.summary` still counts the compute of their counted statements,
-  which it joins by request id (`insights.store.usage_measures`), so that compute still
-  follows those documents.
+  `knowledge.add`, `knowledge.upsert` and `knowledge.bulk_add` carries no store part,
+  decided by the org alone (`request_work.withhold_store_parts_in`): the bytes their
+  reads read follow the documents at the address, read before any refusal. Their ledger
+  rows carry none of the statement figures either; an operator finds those statements in
+  `system.query_log` by the request id. `cost.summary` still counts the compute of their
+  counted statements, which it joins by request id (`insights.store.usage_measures`), so
+  that compute still follows those documents.
   A `knowledge.bulk_add` entry written by the batch path is written over a head under the
   target it is not served as a single write is, from one split of every entry's head, and
   its conflict, `unchanged` under `replace`, refusal and inherited columns name no such
@@ -5764,7 +5770,9 @@ tombstoned one included.
   later parse carries on from, as under a single write, and rows known not to have landed
   write those `derived_from` edges and parse records back, except at an address
   whose head moved, whose version holds it. A source worker's batch decides over each head
-  as read, its conflicts too.
+  as read, its conflicts too. The batch's secret screen and its carry read the held rows
+  under the call's label scope, as a single write's do, and a source worker's batch reads
+  every one ([held values](../features/knowledge.md#held-values)).
 - **Revise.** `memory.update_by_id` of a shadow row reads its write configuration on the
   target and judges it against the peers the request reads under the target, never a
   shadow row it may not read. A text that the target's version holds is answered as any

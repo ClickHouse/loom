@@ -4672,7 +4672,10 @@ CREATE TABLE IF NOT EXISTS loom.knowledge_held_items
     `actor` String DEFAULT '',
     `source_class` LowCardinality(String) DEFAULT '',
     `removed` UInt8 DEFAULT 0,
-    `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9)))
+    `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9))),
+    `label_set_id` UInt64 DEFAULT 0,
+    `reach_removed` Array(String) DEFAULT [],
+    `label_carried` UInt8 DEFAULT 0
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, source_uri, match_hmac)

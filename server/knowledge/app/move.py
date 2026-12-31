@@ -762,7 +762,7 @@ async def _copy(
         )
         if not landed:
             raise _TakenBack
-        copy = replace(copy, held=await _copy_held(doc, dst, revision))
+        copy = replace(copy, held=await _copy_held(doc, row))
         await copy.held.insert()
         for catalog, table in zip(catalogs, copy.tables, strict=True):
             if not await datasets_repo.copy_snapshot(
@@ -803,13 +803,19 @@ async def _copy(
     return copy
 
 
-async def _copy_held(doc: DocumentRow, dst: str, revision: int) -> screening.HeldWrite:
-    """The document's held values and the decisions on them, as rows of its copy in `dst`
-    at `revision`: the copy's text keeps every placeholder where it stood, so each row
-    keeps its places, preview and sealed value. The source's rows go with its purge, as a
-    deleted document's do."""
-    rows = await held_items.rows_of(doc.org, doc.namespace, doc.source_uri)
-    return await screening.held_write([{**r, "namespace": dst, "revision": revision} for r in rows])
+async def _copy_held(doc: DocumentRow, row: Mapping[str, Any]) -> screening.HeldWrite:
+    """The document's held values and the decisions on them (`held_items.rows_of`: the
+    rows at its address that carry its label set and no removal it lacks, and in a
+    namespace the held rows an older build wrote that its live revision placed), as rows
+    of its copy `row`, at its namespace and revision and with its label
+    (`held_items.label_of`), so a relabel's copy is decided by its new readers: the
+    copy's text keeps every placeholder where it stood, so each row keeps its places,
+    preview and sealed value. The source's rows go with its purge, as a deleted
+    document's do: any other row an older build wrote there is never copied, and a
+    placeholder of it in the copy is text."""
+    rows = await held_items.rows_of(doc.org, doc.namespace, doc.source_uri, document=doc)
+    at = {"namespace": row["namespace"], "revision": row["revision"], **held_items.label_of(row)}
+    return await screening.held_write([{**r, **at} for r in rows])
 
 
 def _arrival(copy: _Copy | None, there: DocumentRow | None) -> WriteContext | None:

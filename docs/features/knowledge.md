@@ -10888,6 +10888,61 @@ A decision outlives every purge of the document's older versions, a purge's own,
 erasure's or an attribution opt-out's included: its row moves up to the oldest revision
 the purge keeps, without the sealed value or the preview.
 
+A release, a purge, or a value held at the address, applies to a later write of the same
+value only when the writer reads the document version it was made on. Each held row
+carries that version's [label](../architecture/labels.md) set and removals, and a write
+reads only the rows the label scope it decides over the address with admits: the
+caller's, for `knowledge.add`, `knowledge.upsert` and each `knowledge.bulk_add` entry. A
+decision on another label's document at the address, in the namespace's derived shadow,
+or on a document that carries a removal the writer lacks, leaves the value to the policy,
+as if none was made: the answer, the stored text, and the statements the screen and the
+carry send are those of an address that holds no such row. A placeholder of such a row in
+the writer's text stays text: the row is not carried to the new version, so a later
+release never writes its value there. A write that decides over the document at the
+address as read reads every row: a sync, an upload's job, a source worker's put or batch,
+a draft's publish and an internal rewrite. A relabel in place or a move gives its new
+label to the held rows at the address that carry the document's label set and no removal
+it lacks, which every reader of the document reads. A row of another label set, or one
+that carries a removal the document lacks, describes another document at the address, and
+a row stored before held rows carried a label carries none to tell: none of them is
+moved. A move of a namespace's document still copies such a row when it is held at the
+document's live revision under a placeholder the document's text holds, since the write
+of that revision placed it. A move leaves every other such row at the source, where the
+source's purge deletes it with its value, and a placeholder of it in the copy stays text.
+That includes a release or a purge of a row stored before held rows carried a label,
+whichever build stored the decision, since a decision stores the row with the label it
+carries. A purge of older versions stores every decided row at the address again at its
+floor, the live revision, with its placeholder's reference, whatever document it was
+decided on, so only a row's state tells a held value the live revision placed from such a
+decision, and copying the decision could bring another document's. It fails closed: the
+copy's next write screens a value a person had released by the namespace's policy, so
+holds, masks or refuses it, and a value a purge had masked is held or refused instead. A
+release of the document's own value interrupted between its decision and its rewrite of
+the text leaves the placeholder in place; moved then, the value is lost to the source's
+purge, and the copy's placeholder of it is text. A release or a purge stores its decision
+over a relabel in place that lands between the op's read of the row and its decision: the
+row keeps the decision on its old label, so the document's new readers follow no decision
+on that value and their writes screen it by the policy.
+
+A row stored before held rows carried a label is a decision in no derived shadow, and in
+a namespace only for a writer whose label scope leaves out none of its rows, so for none
+while the org's removals cannot be read.
+
+An address holds one row per value, whatever the label of the version it describes. A
+write that holds the same value at the address, by a writer who cannot read the version
+a decision was made on, stores its own row over that decision, which then applies to no
+later write: a person decides again on the value the new row holds.
+
+A held row a writer cannot read stays at the revision it describes when that writer's
+text keeps its placeholder. The held list shows only rows at the document's live
+revision, so the value leaves the list, and a person cannot release it, until a write
+that reads every row at the address carries it to the live revision again. It happens to
+a row stored before held rows carried a label, for a writer whose scope lacks one of the
+namespace's removals, for any writer with a scope in the derived shadow, and for every
+writer while the org's removals cannot be read, and to the rows a relabel in place failed
+to move, for a writer of the new label who does not read the old one; that failure is
+logged, and the relabelled document stands.
+
 A release or a purge without `confirm` equal to `item_id` changes nothing and answers 422
 `CONFIRM_REQUIRED` with the source, the document, the kind, when the value was held and
 the action; `loom sources held --release <id>` prints that, asks on a terminal, and
