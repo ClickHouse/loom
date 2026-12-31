@@ -1310,6 +1310,18 @@ name, so a granule at the edge of the target's rows can hold rows of a derived s
 sorted beside it, which the target's read takes too. The shadow's own read runs uncounted
 ([one current version per key](#one-current-version-per-key)).
 
+The reads of a document's marks at a derived shadow's address under the request's label
+condition decide by the same rule, before their statement, whatever it finds: a page's open
+marks (`document_marks.open_reads`, which `knowledge.get`, `knowledge.outline`, a
+`knowledge.search` or `knowledge.list` page, `knowledge.synthesize`, `memory.for_file`, a
+report's sources and a confirm read) and a history's episodes
+(`document_marks.history_reads`, which `knowledge.inspect` reads). One shadow address
+holds in turn the documents of label sets a caller may not read, and each statement prunes
+by the address alone and judges an episode after the merge, so the rows and bytes it reads
+grow with the episodes and open rows a hidden document left there
+([reading a shadow](#reading-a-shadow)). A read of target addresses alone reads no label
+column and holds nothing back.
+
 An evidence export (`memory.export_evidence`) reads the whole namespace, and refuses a
 request bound below it, as `memory.backlinks` does. It serves a typed link or a chunk only
 beside the rows it names, with nothing that says it left one out, and `memory.backlinks`
@@ -3330,7 +3342,9 @@ read only where the row's episode is one the caller's condition admits on its ne
 version and not withheld, in each statement that reads them
 (`document_marks.served_open_rows`): a page's, the report's sources' and a confirm's
 (`open_reads`), and a stale list's page, with each document's `since` and count, and its
-`stale` filter (`stale_page`, `open_documents_term`). A write plans over every open mark
+`stale` filter (`stale_page`, `open_documents_term`). A page's read and a history's at a
+shadow's address hold the request's store figures back
+([reading labelled rows](#reading-labelled-rows)). A write plans over every open mark
 at its document's address, and its answer names only those the condition admits: the read
 its plans take selects the same condition as a column, in its one statement
 (`document_marks.held_marks`), and the answer's `marks_cleared` and `marks_open`, and the
