@@ -2124,7 +2124,7 @@ List memory keys under this identity, optionally filtered.
 | `next_mirror_cursor` | `str \| None` | With `mirror_cursor`, the `mirror_cursor` of the next page: where it folds the namespace's per-item decisions in from, beside its `offset`. |
 | `total` | `int` | Total rows matching this scope (ignores `limit`), so callers can show "N of TOTAL". 0 on an `unchanged` poll, which carries no counts. |
 | `today` | `int` | Of `total`, how many were created since UTC midnight today — the true "today" count (not the truncated page count the day-group headers show). |
-| `namespace_version` | `str` | The later of the namespace's newest memory version (any agent, any status) and the newest among the rows of its derived shadow the request may read: a write stored in the derived shadow for other readers alone does not move it. |
+| `namespace_version` | `str` | The newest memory version (any agent, any status) among the rows of the namespace and of its derived shadow the request may read: a write to a row hidden from the request does not move it. |
 | `unchanged` | `bool` | True when `known_version` matched: entries, total and today were not read and are their defaults, but a first page still carries the private notes below. |
 | `hidden` | `int` | When a `prefix` listing is empty, how many rows under the prefix it left out as `duplicate`/`superseded`, and the flag that serves them. 0 / "" otherwise. |
 | `hidden_hint` | `str` | A sentence naming those hidden rows and the flag that lists them; '' otherwise. |

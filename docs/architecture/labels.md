@@ -1078,34 +1078,55 @@ namespace past the same ceiling is left unread and named with no count, and a wr
 namespace.
 
 The change watermark of a `memory.list` answer (`namespace_version`) is the later of the
-namespace's newest version and the newest among the rows of its shadow the request's scope
-reads (`reads.readable_shadow_version`); a `kept_only` list's is the newest among the rows
-of the person's kept sets alone. A write stored in the shadow alone moves it for the readers
-of that write and for no one else, so a `known_version` poll lists the write for a caller
-who may read it and answers `unchanged` to one who may not. The statement takes no `FINAL`:
-it serves no row, and each version is tested on its own label columns. The list's remembered
-counts key on the two versions the watermark is the later of, since it names the later one
-alone, and on the newest version of the whole shadow, since a revision that adds an entry
-the caller does not hold takes the row out of its list.
+newest version among the namespace's rows the request reads (`reads.namespace_version`,
+which leaves out the rows that carry a removal entry the request does not hold,
+`removals_and`, and tests no label column when none is left out) and the newest among the
+rows of its shadow the request's scope reads (`reads.readable_shadow_version`); a
+`kept_only` list's is the newest among the rows of the person's kept sets alone. Both
+statements also keep to the request's read scope (`scope_where`), as the list's rows do: a
+request whose read scope is narrowed to a user or a session takes no other user's or
+session's version. A write stored in the shadow alone moves the watermark for the readers
+of that write and for no one else, and a write to a row of the namespace that the
+request's removals or read scope hide moves it for no reader the row is hidden from. So a
+`known_version` poll lists the write for a caller who may read it and answers `unchanged`
+to one who may not, and the check after a list's rows serves the version a list would name
+without such a write. The statements take no `FINAL`: they serve no row, and each version
+is tested on its own columns. The list's remembered counts key on the two versions the
+watermark is the later of, since it names the later one alone, and on no version of a row
+the caller is not served, so no such write moves their key: whether a list counts again,
+and the statements and timings its answer reports, follow no write to a row the caller is
+not served, beyond the order in which the bounded cache of counts drops its entries, which
+other callers' keys move.
 
 The watermark names a newest version, so a `known_version` poll can be answered `unchanged`
 after a change that leaves that version where it was; a list sent without `known_version` is
 always whole. A revision that adds an entry the caller does not hold moves that caller's
 watermark only when the version of the row the caller read was the watermark, and then only
-once ClickHouse has merged that version into the row's newest. A write draws its version
-from its writer's clock before it is stored (`rows.next_version`), so one can be stored
-under a version below one the watermark already names, and leaves the watermark as it was. A
-grant change, a removal entry that lapses, a change to an item's list, and a hard delete by
-an erasure or the retention window write no version: each can change what a caller lists and
-leave its watermark where it was. A `total` or `today` the list remembers can be served
-after a write stored under a version below the newest its key holds for it (the namespace's
-for a row of the namespace, the newest the request reads of the shadow for a shadow row it
-reads, the whole shadow's for any other shadow row), or after such a hard delete, for the
-rest of its UTC day at most. The total a list counts again under a scope serving every
-per-item row its caller's check admits ([access lists](access-lists.md)), from which it
-takes its `left_out`, is remembered under the request's own two versions: a per-item row the
-request leaves out is a shadow row it does not read, so one stored under a version below the
-whole shadow's newest leaves `left_out` short for the rest of the UTC day at most.
+once ClickHouse has merged that version into the row's newest. Until then the row leaves the
+caller's list while the watermark stands: a poll answers `unchanged` and keeps the row, and
+a client that pages the list (the dashboard's `listPages`) reads two pages under the same
+version while their offsets shift by the row, so it can report the list read to its end
+with a row skipped. A write draws its version from its writer's clock before it is stored
+(`rows.next_version`), so one can be stored under a version below one the watermark already
+names, and leaves the watermark as it was. A grant change, a removal entry that lapses, a
+change to an item's list, and a hard delete by an erasure or the retention window write no
+version: each can change what a caller lists and leave its watermark where it was. A
+`total` or `today` the list remembers can be served after:
+
+- a write stored under a version below the newest its key holds for it (the newest the
+  request reads of the namespace for a row of it, the newest the request reads of the
+  shadow for a shadow row), or after such a hard delete, for the rest of its UTC day at
+  most;
+- a revision that adds an entry the caller does not hold to a row it counted: the total
+  and, for a row created that UTC day, `today` stay one high for each such row until a
+  write the caller reads moves a version, the merge above moves the watermark, the
+  caller's label scope changes, or the UTC day ends.
+
+The total a list counts again under a scope serving every per-item row its caller's check
+admits ([access lists](access-lists.md)), from which it takes its `left_out`, is remembered
+under the request's own two versions: a per-item row the request leaves out is a shadow row
+it does not read, so a write to one leaves `left_out` off until a write the request reads,
+for the rest of the UTC day at most.
 
 The agent list skips `FINAL` while the condition names the namespaces alone, which every
 version of a row matches alike; once it reads a label column (`LabelScope.reads_labels`)
@@ -1307,10 +1328,9 @@ reads the hidden row's entries whatever it serves. So each decides under the sco
 renders, before it reads (`request_work.withhold_store_parts_under`). `memory.list` decides
 for its page and counts (`reads.list_by_namespace` with its preview, `count_by_namespace`
 for the total, the today count, a prefix's hidden count and the left-out count), for its
-change watermark (`namespace_version` and `readable_shadow_version`), for the newest
-version of the whole shadow its counts are kept under (`query._shadow_version`, which holds
-on its own), for the ended sessions and branches that `applies: "ended"` reads first
-(`scope_ended.scoped_lines`), and for a list by score with its total and left-out count.
+change watermark (`namespace_version` and `readable_shadow_version`), for the ended
+sessions and branches that `applies: "ended"` reads first (`scope_ended.scoped_lines`), and
+for a list by score with its total and left-out count.
 The counts decide in `live_tally`, `identity_tally`, `live_row_count`,
 `live_row_counts_by_writer` and `set_row_counts`, the kept count's. Every vector leg of a
 search, the main one of each namespace, a sub-query's, a set phrase's and the reads of
