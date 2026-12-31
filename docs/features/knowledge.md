@@ -4666,7 +4666,9 @@ Connected accounts page for its kind, never an item of it or a count
 ([source notes](../reference/read-envelope.md#source-notes-and-rechecks)); a search
 that names sources gets the notes of those alone. Only a
 person's own sign-in session, or a token that reads as the person who minted it, gets the
-note; a bot, a service token, a delegated call and one acting for someone else get none.
+note, and only in its own org; a bot, a service token, a delegated call, one acting for
+someone else and an operator reading another org's namespace through a
+[platform grant](../guides/tokens-and-grants.md#platform-grants) get none.
 In Settings → Connected accounts, **Present to** offers each source with the opt-in for
 items only the person can open, where the source offers it; for a kind not connected
 yet, **Connect and present** connects the account and then presents under the notice the

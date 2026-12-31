@@ -35,6 +35,17 @@ the text of a version, and what this module scrubs:
     value of the key (a superseded or deleted row, or one the worker has not
     relinked yet) may hold `suggestion`, a rewrite of that value's text; it is
     blanked. The links made from the live head's value keep theirs.
+  loom.derived_facts, the operands a `memory.bulk_set` entry states beside a version's
+    value (`derived`), each stamped with the content hash of the memory row it was
+    stated beside. The facts of the key stamped with the redacted version's hash are
+    deleted, under whichever memory of the key and whichever version they were stated,
+    and those stamped with none, as a build that does not name the column stores them:
+    such a fact goes with any redaction of its key, one written from the live head too,
+    and only an entry that writes a version of the key stores it again. The facts stated
+    beside any other text of the key stay. No fact goes while the key's live head still
+    holds the redacted text; a redaction of the copy that is left deletes them. Nothing
+    is rebuilt, since no column tells a stated operand from an extracted one
+    (`derived_fact_scrub`).
   loom.shared and loom.shared_versions, a copy promoted from the key: every version
     whose `value` is the redacted text is scrubbed in both tables and the key's search
     rows (scope 'shared') below the next shared version after the copy, or all of them
@@ -183,6 +194,8 @@ _PROPOSALS_OF_KEY = (
     "AND base_record_id IN {ids:Array(String)}"
 )
 _LINKS_SCRUB = "ALTER TABLE loom.memory_code_links UPDATE suggestion = '', judged_hash = ''"
+# A fact is deleted whole, as the key's search rows are.
+_FACTS_PURGE = "DELETE FROM loom.derived_facts"
 _SHARED_SCRUB = """ALTER TABLE loom.shared UPDATE value = '"[REDACTED]"'"""
 # The history of shared copies holds each version too: `loom.shared_versions_mv` copies
 # an insert, never a mutation.
@@ -907,6 +920,52 @@ async def key_derivative_scrubs(
     ]
 
 
+def derived_fact_scrub(key: IdentityKey, sha: str) -> Scrub:
+    """The purge of the derived facts stated beside the redacted text on `key`: the rows
+    of `loom.derived_facts` at the key stamped with `sha`, the redacted version's content
+    hash, under whichever memory of the key and whichever version they were stated, and
+    those stamped with none, as a build that does not name the column stores them. A fact
+    stated beside any other text of the key stays, the live head's among them. A `sha`
+    that is not a real content hash (`is_content_hash`) names no text: it is not bound,
+    and only the facts stamped with none go. The table sorts by (org, namespace, subject,
+    predicate, category), so the count and the delete each read every row of the
+    namespace in the columns they name; the delete is sent only when the count finds a
+    fact (`run_scrubs`)."""
+    org, namespace, agent, user_id, session_id, memory_key = key
+    stated = "content_sha256 = ''"
+    params = {
+        "org": org,
+        "ns": namespace,
+        "a": agent,
+        "u": user_id,
+        "s": session_id,
+        "k": memory_key,
+    }
+    if is_content_hash(sha):
+        stated = "content_sha256 IN ('', {sha:String})"
+        params["sha"] = sha
+    return Scrub(
+        "loom.derived_facts",
+        _FACTS_PURGE,
+        "org = {org:String} AND namespace = {ns:String} AND agent = {a:String} "
+        "AND user_id = {u:String} AND session_id = {s:String} AND memory_key = {k:String} "
+        f"AND {stated}",
+        params,
+    )
+
+
+async def purge_derived_facts(key: IdentityKey, sha: str, *, ch: _CHClient | None = None) -> int:
+    """Delete the derived facts stated beside the text of content hash `sha` on `key` and
+    those of the key stored with no hash (`derived_fact_scrub`); returns how many the
+    count found. The count, which decides whether the delete runs, reads sequentially, as
+    `delete_code_answers_by_key` does. It finds the facts the table holds on the replica
+    it reads: `write_derived_facts` does not wait for its rows to reach the table, and a
+    repeat of the redaction deletes a fact stored later."""
+    with sequential_reads():
+        counts = await run_scrubs([derived_fact_scrub(key, sha)], apply=True, ch=ch)
+    return counts["loom.derived_facts"]
+
+
 class SharedCopy(NamedTuple):
     """A loom.shared version promoted from the redacted key: its key and version, the
     key's next shared version from any source (0 when it is the newest), and its stored
@@ -1046,6 +1105,7 @@ __all__ = [
     "REDACTED_VALUE",
     "Scrub",
     "SharedCopy",
+    "derived_fact_scrub",
     "key_derivative_scrubs",
     "key_versions",
     "kind_record_scrubs",
@@ -1053,6 +1113,7 @@ __all__ = [
     "purge_kind_records",
     "set_chunk_count",
     "profile_keys_built_from",
+    "purge_derived_facts",
     "redact_versions",
     "redacted_since",
     "run_scrubs",

@@ -1220,6 +1220,46 @@ of a neighbouring namespace (`team-eu` beside `team`), which the caller may not 
 org that may hold a labelled row the org check holds the read's figures back anyway; in an
 org that holds none, nothing holds them back for those rows.
 
+The scans of `memory.list`, of the counts of a namespace's rows and of `memory.search`,
+which have no key or id to find, read by the names alone too: the label condition sits in
+the statement's `WHERE` after the merge, and no label column is in the table's sort key, so
+the rows and bytes each reads grow with each row the condition leaves out. A namespace with
+one hidden row reads one more row than the same namespace without it, and a statement that
+reads a table with no label column (a vector index, the term statistics, a derived table)
+reads the hidden row's entries whatever it serves. So each decides under the scope it
+renders, before it reads (`request_work.withhold_store_parts_under`). `memory.list` decides
+for its page and counts (`reads.list_by_namespace` with its preview, `count_by_namespace`
+for the total, the today count, a prefix's hidden count and the left-out count), for its
+change watermark (`namespace_version` and `readable_shadow_version`), for the newest
+version of the whole shadow its counts are kept under (`query._shadow_version`, which holds
+on its own), for the ended sessions and branches that `applies: "ended"` reads first
+(`scope_ended.scoped_lines`), and for a list by score with its total and left-out count.
+The counts decide in `live_tally`, `identity_tally`, `live_row_count`,
+`live_row_counts_by_writer` and `set_row_counts`, the kept count's. Every vector leg of a
+search, the main one of each namespace, a sub-query's, a set phrase's and the reads of
+other namespaces, loads its scope through `retrieval.label.labelled`, which decides for
+each statement of the leg: the fact, chunk, lexical, record and recency reads and the
+index, statistics and count reads beside them. The legs that load their own scope decide
+where they load it: the anchor pool, the key match, the digest descent, the query's
+spelling, the session and entity summaries and the summaries' entity list, the
+current-state observation, a date difference's operand, the derived aggregate, the recent
+graph seeds, the tiers that list the namespace first, a search at a past time with its
+shared vector leg. Two reads take namespaces the legs may never reach and decide under
+their scope: the read of the spellings a search's names add, over every namespace of the
+search (`entities.held_entity_spellings`), and, under an audience, the read of whether a
+namespace of the search or one the audience cut holds a row of one user
+(`audience_count._reads`). The entity-vector boost, the graph stages and the identity maps
+skip a namespace whose rows the scope leaves out (`graph_support.withheld`). Two reads take
+every namespace they are given by its name with no label condition and load no scope, and
+a search can end after either without a leg: the overlay's gap read under the Postgres
+memory authority (`overlay.admit`) and, under `entity_type`, the read of each namespace's
+entity names of the type (`type_check.settle`, and `widen` for the namespaces read beside
+the search). Each holds the figures back where the org may hold a labelled row
+(`request_work.withhold_store_parts_in`). A scan under the plain filter of its target holds
+them back there too, as a read at keys does: the granule that holds the target's last rows
+holds its shadow's first rows once their parts merge. In an org that holds no labelled row
+it keeps its figures.
+
 The org-wide read of an id's holders takes every namespace's heads of the id, a kept
 version's and those of a namespace the caller cannot reach too: `reads.live_heads` with no
 namespace, which `id_namespace.namespace_for_id` and `namespaces_for_ids` resolve an op
@@ -3592,31 +3632,23 @@ not the caller's: `correct`, `incorrect`, `labels` and `unlabelled` count every 
 the version, those whose owner or end the caller may not read included, so a waiting
 sample the caller may not read still moves `unlabelled`.
 
-`knowledge.links.audit` checks each sample's owner and ends as a links read checks them,
-a labelled end in its target's shadow by the caller's label scope and an owner that
-carries a removal the caller does not hold left out (`item_links_read.visible`). A sample
-it leaves out is not answered, and `label` refuses it as a missing one. The walk over the
-samples, the checks and the read of the label counts run as private work, so no `ch` or
-`pg` part of the request's `Server-Timing` and none of its ledger row's statement figures
-move whether or not such a sample lies on the walk
-([extractor audits](links.md#extractor-audits)). The answer's counts are the version's,
-not the caller's: `correct`, `incorrect`, `labels` and `unlabelled` count every sample of
-the version, those whose owner or end the caller may not read included, so a waiting
-sample the caller may not read still moves `unlabelled`.
-
 A source profile's dry run (`knowledge.source.update` with `dry_run`) samples the stored
 items the caller reads, checking each head as a links read checks it
 (`item_links_read.visible`): an item whose head carries a removal the caller does not
 hold, that a read of the namespace withholds or whose namespace the caller does not reach
-is neither listed nor counted. The sample and its checks run as private work, so no `ch`
-or `pg` part of the request's `Server-Timing` and none of its ledger row's statement
-figures move whether or not such an item is sampled, beside the backfill count, which
-counts every live copy. The caller's link scope and the home's withhold state are read
-whether or not the sample holds an item, so the reply's `mirrored` flag and the
-`degraded` entries they note do not tell whether it held one. The tags reads of a native
-withhold, the sample's and the visibility check's, still run over the sample, so the
-`source_withhold_unread` entry a failed one notes follows it
-([profiles and trust](links.md#profiles-and-trust)).
+is neither listed nor counted. Of a source whose items live in its namespace, one draw
+holds the first 2,000 addresses in hash order and the checks read on past such items, 400
+addresses at a time, until they keep 400 items the caller reads or the draw ends, so such
+an item takes no place in the sample and the items listed and counted do not follow how
+many hash ahead of them, unless more than 1,600 do. The draw and its checks run as
+private work, so within that bound no `ch` or `pg` part of the request's `Server-Timing`
+and none of its ledger row's statement figures move whether or not such an item is
+drawn, beside the backfill count, which counts every live copy. The caller's link scope
+and the home's withhold state are read whether or not the sample holds an item, so the
+reply's `mirrored` flag and the `degraded` entries they note do not tell whether it held
+one. The tags reads of a native withhold, the draw's and each slice's visibility
+check's, still run over the draw, so the `source_withhold_unread` entry a failed one
+notes follows it ([profiles and trust](links.md#profiles-and-trust)).
 
 A read that adds a served row's trust, review or date fields from its key's current head
 reads that head under the request's condition (`reads.guidance_heads` and

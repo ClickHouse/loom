@@ -3690,7 +3690,8 @@ async def list_by_namespace(
 
     Bounded by `limit` (default 200) — not unbounded. Every order ends in
     (memory_key, agent, user_id, session_id), so OFFSET pages neither skip
-    nor repeat a row.
+    nor repeat a row. The scan holds the request's store figures back under its label
+    scope (`request_work.scope_and_withhold`).
     """
     ch = ch or _default_client()
     # Wildcard `"*"` on any identity-tuple axis drops that axis from WHERE
@@ -3702,7 +3703,7 @@ async def list_by_namespace(
         "limit": int(limit),
         "offset": int(offset),
     }
-    label = await label_scope.scope(identity.org, [identity.namespace])
+    label = await request_work.scope_and_withhold(identity.org, [identity.namespace])
     where = [
         "org = {org:String}",
         label_scope.namespaces_sql(label, params, table="loom.memory"),
@@ -4083,9 +4084,12 @@ async def readable_shadow_version(
     watermark that a write stored in the shadow alone moves, for the readers of that write
     and for no one else. No FINAL, as `namespace_version`: the statement serves no row, and
     each version is judged by its own label columns, so a version the request may not read
-    never raises the answer. One statement on the sort key's prefix, the shadow's rows. 0
-    when the request reads no row of the shadow."""
+    never raises the answer. One statement on the sort key's prefix, the shadow's rows, so
+    it reads the versions of every set there and holds the request's store figures back
+    (`request_work.withhold_store_parts_under`). 0 when the request reads no row of the
+    shadow."""
     ch = ch or _default_client()
+    await request_work.withhold_store_parts_under(org, label)
     params: dict[str, Any] = {"org": org}
     where = [
         "org = {org:String}",
@@ -4134,14 +4138,16 @@ async def count_by_namespace(
     """Total rows matching the same scope as `list_by_namespace` — the true
     count behind a (possibly truncated) list page, so the UI can show
     "N of TOTAL" rather than "N of <page cap>". WHERE mirrors
-    `list_by_namespace` exactly; keep the two in sync.
+    `list_by_namespace` exactly; keep the two in sync, the store figures it holds back
+    under a scope that can leave a row out among them
+    (`request_work.withhold_store_parts_under`).
     """
     ch = ch or _default_client()
     params: dict[str, Any] = {
         "org": identity.org,
         "ns": identity.namespace,
     }
-    label = await label_scope.scope(identity.org, [identity.namespace])
+    label = await request_work.scope_and_withhold(identity.org, [identity.namespace])
     where = [
         "org = {org:String}",
         label_scope.namespaces_sql(label, params, table="loom.memory"),
@@ -4257,15 +4263,19 @@ async def live_tally(
     ch: _CHClient | None = None,
 ) -> tuple[int, datetime | None]:
     """The namespace's memory rows inside `scope` (`SERVED_ROWS`), and the newest write
-    among them; `stored_only`, its own rows without the shadow rows the request reads."""
+    among them; `stored_only`, its own rows without the shadow rows the request reads. A
+    count reads every row at the names it binds, so a scope that can leave one out holds
+    the request's store figures back (`request_work.withhold_store_parts_under`), as
+    `live_row_count`, `live_row_counts_by_writer`, `set_row_counts` and `identity_tally`
+    do."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org}
     label = await label_scope.scope(org, [namespace])
     if stored_only:
         label = label_scope.without_shadows(label)
-    names = label_scope.namespaces_sql(
-        label_scope.without_requested(label), params, table="loom.memory"
-    )
+    label = label_scope.without_requested(label)
+    await request_work.withhold_store_parts_under(org, label)
+    names = label_scope.namespaces_sql(label, params, table="loom.memory")
     row = await ch.query_one(
         "SELECT count() AS n, if(n = 0, NULL, max(updated_at)) AS latest FROM loom.memory FINAL "
         f"WHERE org = {{org:String}} AND {names} AND {SERVED_ROWS}" + scope_and(scope, params),
@@ -4278,9 +4288,9 @@ async def _live_rows_where(org: str, namespace: str, params: dict[str, Any]) -> 
     """The condition of the rows `live_row_count` counts, under the request's label scope,
     its values bound into `params`."""
     params["org"] = org
-    names = await label_scope.where(
-        params, org=org, targets=[namespace], table="loom.memory", requested=False
-    )
+    label = label_scope.without_requested(await label_scope.scope(org, [namespace]))
+    await request_work.withhold_store_parts_under(org, label)
+    names = label_scope.namespaces_sql(label, params, table="loom.memory")
     return f"org = {{org:String}} AND {names} AND tombstoned_at IS NULL"
 
 
@@ -4358,6 +4368,7 @@ async def set_row_counts(
     pairs = sorted((shadow, i) for shadow, ids in sets.items() for i in ids)
     if not pairs or cap <= 0:
         return {}
+    await request_work.withhold_store_parts_under(org, label)
     if pg.enabled():
         return await pg_memory.set_head_counts(org, pairs, label, cap=cap)
     ch = ch or _default_client()
@@ -4422,9 +4433,9 @@ async def identity_tally(
     ch = ch or _default_client()
     # The total rides on the listed rows, so at least one is read.
     params: dict[str, Any] = {"org": org, "lim": max(1, limit)}
-    names = await label_scope.where(
-        params, org=org, targets=[namespace], table="loom.memory", requested=False
-    )
+    label = label_scope.without_requested(await label_scope.scope(org, [namespace]))
+    await request_work.withhold_store_parts_under(org, label)
+    names = label_scope.namespaces_sql(label, params, table="loom.memory")
     rows = await ch.query_all(
         f"SELECT {column} AS name, count() AS n, count() OVER () AS total "
         "FROM loom.memory FINAL "
