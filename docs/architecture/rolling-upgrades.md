@@ -31552,7 +31552,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_replacers_the_writer_reads.py` checks N's side; the mixed-version
       gate does not check this rule.
 
-1199. **`memory.record.query` serves its records in the order its page is bounded by**
+1201. **`memory.record.query` serves its records in the order its page is bounded by**
       (no migration, no setting, no wire field, no stored form; `records._served_page`).
       Both builds pick the same page: the live records newest update first, records
       updated in the same second by id, `limit` of them. N serves that page in that
