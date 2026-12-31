@@ -31466,6 +31466,42 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_report_reads_work.py` checks N's side; the mixed-version gate does
       not check this rule.
 
+1197. **A document read or search at a past time holds the request's store figures back
+      from its start** (no migration, no setting, no wire field, no stored form;
+      `past_time._hold_store_figures`). N's `knowledge.get` with `known_as_of` or
+      `revision`, `knowledge.search` with `known_as_of` and the knowledge section of a
+      `search.query` with `known_as_of`, which calls `knowledge.search`
+      (`fanout._knowledge_at`), decide the hold before their first statement, under the
+      request's label scope of the namespace and the org
+      (`request_work.withhold_store_parts_under`), whatever they find. N-1 decides it only
+      at the head reads (`source_claims.served_document`, `served_heads`), which a search
+      whose legs find no hit and a read of an address whose copy is withheld never reach.
+      So for those requests, and for a `search.query` whose knowledge section finds no hit
+      and whose memory section held nothing back, N-1 reports the statement count, rows
+      and bytes read in `Server-Timing` and the ledger row's `out_ch_*` and `out_pg_*`
+      columns, and they grow with a restore record or a chunk the caller cannot read, such
+      as those of a document that carries a removal it does not hold, or with rows of a
+      derived shadow that sorts beside the namespace in a granule a read takes. N's ledger
+      row of such a request carries the `STORE_PARTS_WITHHELD` mark, which N-1's does not,
+      and `cost.summary` leaves the compute of a call so marked out for every reader but
+      an org admin (`insights.store.usage_measures`). While both serve, such a request's
+      figures, its ledger row's mark and the compute `cost.summary` counts for it follow
+      the build that served it; both answer the same body. A rollback needs no step.
+      `tests/unit/test_past_document_store_figures.py` checks N's side; the mixed-version
+      gate does not check this rule.
+
+1198. **A `memory.record.write` with no key takes an identity value that is an integer
+      past a float's range** (no migration, setting or wire field; the answer differs by
+      build). N answers the 400 its coercion answers for the value (`BAD_FIELD_VALUE`,
+      naming the field) when the identity field is a number, an integer or a boolean, and
+      stores the record of a text identity field under the key of the integer's digits,
+      the key the same digits sent as text have; N-1 answers an error and stores nothing.
+      The key of every other value is the same on both builds. A record N stores this way
+      is an ordinary record to N-1, which reads it and writes over it by its key or by the
+      digits sent as text. `tests/unit/test_memory_record_write_validation.py` and
+      `tests/unit/test_record_identity.py` check N's side; the mixed-version gate does not
+      check this rule.
+
 1197. **A release or a purge of a held value judges the value's document by the caller's
       label scope** (no migration, no setting, no stored form, no wire field;
       `held_items._admitted_item` calls `documents.label_hidden`, and it and the list call

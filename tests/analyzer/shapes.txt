@@ -3320,7 +3320,6 @@
 5cbb55e5e195	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, e.content_sha256 AS content_sha256, cosineDistance(e.em
 5cbf476bdde2	SELECT c.namespace AS namespace, c.agent AS agent, c.user_id AS user_id, c.session_id AS session_id, c.chunk_index AS chunk_index, c.parent_memory_key AS parent_memory_key, cosineDistance(c.embedding,
 5cbfec70e132	DELETE FROM loom.chunk_ivf WHERE org = {org:String} AND namespace = {ns:String} AND embedding_model = {model:String} AND cid = {from:UInt32} AND (set_id, source_uri, chunk_idx, doc_version) IN {keys:A
-5cc6815b5903	WITH trigger != ? AS supervised, supervised AND startsWith(process, {host:String}) AS on_host SELECT argMaxIf(pass_finished, pass_started, on_host) AS host_finished, argMaxIf(status, pass_started, on_
 5cc94fbea1de	SELECT toString(memory_id) AS id, version, namespace, agent, user_id, session_id, memory_key, lengthUTF8(if(JSONType(value) = ?, JSONExtractString(value), value)) AS chars FROM loom.memory WHERE org =
 5ccc2fe19e57	SELECT sum(p.bytes) AS waiting FROM loom.code_paths_batches AS b FINAL INNER JOIN ( SELECT namespace, batch_id, sum(payload_bytes) AS bytes, toUInt32(countDistinct(seq)) AS received, max(created_at) A
 5cd3c26ce15c	SELECT namespace, session_id, said, sha, n, turn_text FROM ( SELECT namespace, session_id, said, sha, ts, writer, turn_text, row_number() OVER (PARTITION BY namespace, session_id ORDER BY created_at,
@@ -6712,6 +6711,7 @@ bc4d445cd3c1	SELECT count() AS n FROM loom.document_mark_events WHERE (org = {or
 bc60b234dcec	SELECT agent, user_id, session_id, memory_key, sha, score FROM ( SELECT agent, user_id, session_id, memory_key, sha, (greatest( arraySum(arrayMap( t -> if(positionCaseInsensitive(e.content_excerpt, t)
 bc633d6cef0e	SELECT count() AS n FROM loom.document_facets WHERE org = {org:String} AND namespace = {ns:String}
 bc645686b580	SELECT toString(record_id) AS rid, org, namespace, identity_agent AS agent, user_id, session_id, memory_key FROM loom.memory_records FINAL WHERE org = {org:String} AND (((namespace = {ls_t0:String}) A
+bc670004583c	WITH trigger != ? AS supervised, supervised AND startsWith(process, {host:String}) AS on_host SELECT argMaxIf(pass_finished, pass_started, on_host) AS host_finished, argMaxIf(status, pass_started, on_
 bc6be9650402	ALTER TABLE loom.conversation_embeddings UPDATE is_saved = false, saved_at = NULL, tombstoned_at = {when:DateTime} WHERE org = {org:String} AND namespace = {ns:String} AND agent = {agent:String} AND t
 bc719f965c6b	SELECT source_uri, count() AS n FROM loom.dataset_rows WHERE org = {org:String} AND namespace = {ns:String} AND source_uri IN {uris:Array(String)} AND doc_version < transform(source_uri, {uris:Array(S
 bc850aac9916	SELECT owner_uri AS owner, (alias_key, namespace, canonical_address, owner_uri) AS k, max(version) AS top FROM loom.address_alias_owners WHERE org = {org:String} AND namespace = {ns:String} AND owner_

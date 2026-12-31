@@ -1559,6 +1559,18 @@ that tell such a row from none. Two channels still grow with the reads a hidden 
 the request's time (`app` and `handler` in `Server-Timing`, `latency_ms` on the ledger
 row) and the ledger row's `out_ch_share_wait_ms` and `out_ch_share_peak`.
 
+A document read or search at a past time decides by the same rule at its start, before its
+first statement, under the request's scope of the namespace (`past_time.get_past`,
+`search_past`, which the knowledge section of a `search.query` at a past time reaches too).
+Its statements read rows in their ranges that the condition then leaves out: the restore
+records filed under the names it reads, those of a document that carries a removal its
+caller does not hold among them (`restores_after`), that document's chunks, which the legs,
+the ingestion and retirement reads and the start of retained history pass over, and rows of
+a derived shadow sorted beside the namespace in a granule a read takes. A search whose legs
+find no hit, and a read of an address whose copy is withheld, reach no head read, so they
+still hold the figures back where the scope or the org decides. In an org with no labelled
+row, under the plain filter, those reads keep their figures.
+
 An evidence export (`memory.export_evidence`) reads the whole namespace, and refuses a
 request bound below it, as `memory.backlinks` does. It serves a typed link or a chunk only
 beside the rows it names, with nothing that says it left one out, and `memory.backlinks`

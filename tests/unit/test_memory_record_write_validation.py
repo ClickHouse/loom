@@ -34,6 +34,7 @@ from fastapi import HTTPException
 
 from server.memory.api.models_records import MemoryRecordWriteInput
 from server.memory.app import records
+from server.memory.domain.record_identity import canonical_record_key
 from server.memory.domain.record_values import _coerce_bool, _coerce_number, coerce_record_value
 from server.memory.store.records import ActiveRecord
 from tests.unit.ch_fake import RecordingCH
@@ -446,6 +447,7 @@ def test_a_text_utf8_cannot_encode_is_refused_and_stores_nothing(through: str) -
 
 # How a refusal names an integer of more digits than Python writes as text.
 _NO_TEXT = f"(an integer of more than {sys.get_int_max_str_digits()} digits)"
+_PAST_DECIMAL_TEXT = 10 ** (sys.get_int_max_str_digits() + 700)
 
 
 @pytest.mark.parametrize("sign", [1, -1], ids=["positive", "negative"])
@@ -466,7 +468,7 @@ def test_an_integer_python_writes_no_text_of_is_refused_and_stores_nothing(
     raises where it converts it: the write then answers an error that is no refusal. A
     field of each type refuses it as a value of the field, named by that count of digits,
     and the write sends no statement that changes a row."""
-    value = sign * 10 ** (sys.get_int_max_str_digits() + 700)
+    value = sign * _PAST_DECIMAL_TEXT
     refusal, ch = _attempt({"f": {"value": value}}, declared=[{"field_name": "f"} | declared])
     assert refusal is not None, "the write was stored"
     assert refusal.status_code == 400
@@ -476,6 +478,55 @@ def test_an_integer_python_writes_no_text_of_is_refused_and_stores_nothing(
         "field": "f",
     }
     assert _changes(ch) == []
+
+
+_PAST_A_FLOAT = 10**400
+
+
+@pytest.mark.parametrize(
+    ("declared", "value"),
+    [
+        pytest.param(_NUMBER, _PAST_A_FLOAT, id="number"),
+        pytest.param(_INTEGER, _PAST_A_FLOAT, id="integer"),
+        pytest.param(_BOOLEAN, _PAST_A_FLOAT, id="boolean"),
+        pytest.param(_NUMBER, _PAST_DECIMAL_TEXT, id="number-past-decimal-text"),
+        pytest.param(_INTEGER, _PAST_DECIMAL_TEXT, id="integer-past-decimal-text"),
+        pytest.param(_BOOLEAN, _PAST_DECIMAL_TEXT, id="boolean-past-decimal-text"),
+        pytest.param(_TEXT, _PAST_DECIMAL_TEXT, id="text-past-decimal-text"),
+    ],
+)
+def test_an_identity_value_no_float_holds_is_refused_as_a_keyed_write_refuses_it(
+    declared: dict[str, Any], value: int
+) -> None:
+    """Fails when a write with no key raises where it derives the key from an identity
+    value past a float's range, before the value is judged: the write then answers an
+    error that is no refusal. It answers the refusal the same write answers with a key,
+    for the same field, and sends no statement that changes a row."""
+    held = [{"field_name": "f", "identity": True} | declared]
+    keyed, _ch = _attempt({"f": {"value": value}}, declared=held, key="k1")
+    refusal, ch = _attempt({"f": {"value": value}}, declared=held)
+    assert keyed is not None and refusal is not None, "the write was stored"
+    assert (refusal.status_code, refusal.detail) == (keyed.status_code, keyed.detail)
+    assert (refusal.status_code, refusal.detail["code"]) == (400, "BAD_FIELD_VALUE")
+    assert refusal.detail["field"] == "f"
+    assert _changes(ch) == []
+
+
+def test_a_text_identity_field_keys_an_integer_past_a_float_by_its_digits() -> None:
+    """Fails when a text identity field, which stores an integer past a float's range as
+    its digits, has no key for it, or a key other than the one of those digits sent as
+    text: the two writes are one record."""
+    held = [{"field_name": "f", "identity": True} | _TEXT]
+    digits = str(_PAST_A_FLOAT)
+    keys = []
+    for value in (_PAST_A_FLOAT, digits):
+        refusal, ch = _attempt({"f": {"value": value}}, declared=held)
+        assert refusal is None
+        (record,) = ch.inserted("loom.memory_records")
+        (row,) = ch.inserted("loom.memory_record_fields")
+        assert row["value_string"] == digits
+        keys.append(record["memory_key"])
+    assert keys == [canonical_record_key("invoice", {"f": digits})] * 2
 
 
 @pytest.mark.parametrize("through", list(_WRITES))
