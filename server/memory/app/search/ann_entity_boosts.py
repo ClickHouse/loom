@@ -12,6 +12,7 @@ from server.core.vectors.index.classes import BASES
 from server.core.vectors.private_first import each
 from server.core.vectors.search_settings import vector_search_settings
 from server.embedding.bound import bounded_embed
+from server.llm.embedding_route import Reads
 from server.memory.app import graph_support
 from server.observability import degradations
 from server.observability.otel import traced
@@ -137,7 +138,7 @@ async def _ann_entity_boosts(
         # The boost runs as a task beside the vector legs, so it is charged to no `stage_ms`
         # stage; this span is the only place its wall is attributable.
         try:
-            emb = await bounded_embed(embedder, entity, actual_work)
+            emb = await bounded_embed(embedder, entity, actual_work, reads=Reads.of(org, scoped))
             with traced(
                 "ch.query.entity_vectors",
                 op="entity_boost",

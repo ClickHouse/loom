@@ -38,7 +38,7 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
-from server.core import audit_label, label_scope
+from server.core import audit_label, label_scope, request_work
 from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain.live_chunks import SUPERSESSIONS_TABLE, live_chunk_at_sql
 from server.knowledge.store import lexical
@@ -440,8 +440,10 @@ async def retained_from(org: str, namespace: str, *, ch: _CHClient | None = None
     the namespace and the derived shadows it may read, the chunks a read at a past time
     takes; 0 when the condition admits no stored chunk there, the namespace storing none
     or none the caller may read. Its chunks carry the label columns, so a chunk the
-    condition leaves out is not counted."""
+    condition leaves out is not counted, but its rows are read: the request's store
+    figures are held back by the scope first (`request_work.withhold_store_parts_under`)."""
     params: dict[str, Any] = {"org": org}
+    await request_work.withhold_store_parts_under(org, await label_scope.scope(org, [namespace]))
     names = await label_scope.where(params, org=org, targets=[namespace])
     row = await (ch or _default_client()).query_one(
         f"SELECT min(doc_version) AS v, count() AS n FROM loom.chunks"

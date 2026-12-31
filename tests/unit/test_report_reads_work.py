@@ -344,3 +344,16 @@ async def test_a_scope_check_that_cannot_be_verified_marks_the_answer(
     world.rows[OTHERS] = _report(OTHERS, "alice")
     *_, unverified = await _counted(world, _READS[read])
     assert unverified is True
+
+
+@pytest.mark.parametrize("postgres", _AUTHORITIES)
+async def test_links_that_name_no_new_report_ask_no_role_and_read_nothing(
+    world: _World, monkeypatch: pytest.MonkeyPatch, postgres: bool
+) -> None:
+    """Fails when a submit or an update whose `related` names no report the links lack
+    asks the caller's role or reads a report: every filing runs the links, and a role
+    check that cannot be verified would mark an answer that cannot depend on it."""
+    monkeypatch.setattr(pg, "enabled", lambda: postgres)
+    assert await reports_app._linked(ORG, NS, OWN, [OTHERS], [OTHERS, ""], "bob") == [OTHERS]
+    assert await reports_app._linked(ORG, NS, OWN, [], [], "bob") == []
+    assert world.sent == []
