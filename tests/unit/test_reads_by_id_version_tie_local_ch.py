@@ -158,8 +158,8 @@ def _reader(monkeypatch: pytest.MonkeyPatch) -> None:
 async def test_a_conflicts_target_is_the_namespaces_own_row(db: KeptCH) -> None:
     """Fails when the rows of an id under the two names are ordered by version alone: with
     the shadow's rows stored after the namespace's, the shadow's row is the target of
-    `TIED`. Fails when the pick comes before the label condition: the shadow's row is then
-    the target of `UNREAD`."""
+    `TIED`. Fails when the pick comes before the label condition: the condition then leaves
+    out the shadow's row, and `UNREAD` has no target."""
     targets = {
         mid: await conflicts.lookup_target(
             ORG,
@@ -181,7 +181,8 @@ async def test_the_conflict_advice_compares_the_namespaces_own_row(db: KeptCH) -
     """Fails when the advice's pick of one row an id orders the rows under the two names by
     version alone: with the shadow's rows stored after the namespace's, the shadow's row is
     the one the advice of `TIED` compares. Fails when the pick comes before the label
-    condition: the shadow's row is then the one the advice of `UNREAD` compares."""
+    condition: the condition then leaves out the shadow's row, and the advice of `UNREAD`
+    compares none."""
     advised = {
         mid: await conflicts.revision_rows(
             ORG,
@@ -203,8 +204,8 @@ async def test_the_conflict_advice_compares_the_namespaces_own_row(db: KeptCH) -
 async def test_a_duplicate_pages_reference_names_the_namespaces_own_row(db: KeptCH) -> None:
     """Fails when the rows of an id under the two names are ordered by version alone: with
     the shadow's rows stored after the namespace's, the shadow's row is the reference of
-    `TIED`. Fails when the pick comes before the label condition: the shadow's row is then
-    the reference of `UNREAD`."""
+    `TIED`. Fails when the pick comes before the label condition: the condition then leaves
+    out the shadow's row, and `UNREAD` has no reference."""
     refs = await dedup.canonical_refs(
         ORG,
         TARGET,
@@ -246,8 +247,8 @@ async def test_the_live_revision_of_an_id_is_the_namespaces_own(db: KeptCH) -> N
     """An id under two keys, one in each name: each key keeps its row through the pick by
     key, and the pick by id chooses between them. Fails when that pick orders by version
     alone: with the shadow's rows stored after the namespace's, the shadow's key is cited
-    for `TIED`. Fails when the pick comes before the label condition: the shadow's key is
-    then cited for `UNREAD`."""
+    for `TIED`. Fails when the pick comes before the label condition: the condition then
+    leaves out the shadow's key, and none is cited for `UNREAD`."""
     rows = await reads.live_revisions(
         ORG,
         TARGET,
@@ -305,8 +306,8 @@ async def test_the_newest_live_version_is_that_of_the_row_a_read_by_id_picks(db:
     to nobody, so the id is absent, and the live row of `GONE` is its shadow's. Fails when
     the statement names no order for the two names' rows of an id: where the shadow's row
     comes back first it is the one kept, and answers for that id of `LAPSED`. Fails when
-    the pick comes before the label condition: the shadow's version then answers for
-    `UNREAD`."""
+    the pick comes before the label condition: the condition then leaves out the shadow's
+    version, and `UNREAD` is absent."""
     found = await reads.versions_by_ids(
         ORG,
         TARGET,

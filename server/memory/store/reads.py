@@ -470,11 +470,10 @@ async def live_heads_of_key(
     return [_hydrate(r) for r in await ch.query_all(sql, params=params)]
 
 
-# The order that puts first, of the entries a namespace and its derived shadow hold for
-# one id, the one a read by id that serves no deleted row picks between the two names'
-# rows (`_row_by_id`): an undeleted one, then the newer, then the namespace's own, whose
-# name sorts first.
-_PICKED_FIRST = "ORDER BY deleted, max(version) DESC, namespace"
+# How a read by id that serves no deleted row picks between a namespace's row of an id
+# and its derived shadow's (`_row_by_id`), as an order: undeleted, then newer, then the
+# namespace's own, whose name sorts first.
+_PICKED_FIRST = "deleted, max(version) DESC, namespace"
 
 # Each id's newest version, without FINAL: memory_id is found by its bloom-filter skip
 # index, which FINAL re-expands to every granule of the key range. The namespace names
@@ -496,7 +495,7 @@ _STATUSES_SQL = (
         WHERE memory_id IN {ids:Array(UUID)}/*scope*/
         GROUP BY namespace, memory_id
         HAVING /*label*/
-        """
+        ORDER BY """
     + _PICKED_FIRST
     + """
         LIMIT 1 BY memory_id
@@ -561,7 +560,7 @@ _LIVE_VERSIONS_SQL = (
         WHERE memory_id IN {ids:Array(UUID)}/*scope*/
         GROUP BY namespace, memory_id
         HAVING /*label*/
-        """
+        ORDER BY """
     + _PICKED_FIRST
     + """
         SETTINGS select_sequential_consistency = 1
