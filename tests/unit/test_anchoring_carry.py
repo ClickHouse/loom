@@ -208,6 +208,7 @@ def _record(tombstoned_at: datetime | None) -> dict[str, Any]:
         "source_uri": URI,
         "doc_version": 9,
         "content_sha256": TEXT,
+        "explicit_anchors": 0,
         "repo_ids": ["0123456789"],
         "tombstoned_at": tombstoned_at,
         "version": 200,
@@ -238,9 +239,11 @@ def _held(
     read, filled as they are."""
     marks_read: list[tuple[str, str]] = []
 
-    async def held(org: str, ns: str, uri: str, *, with_tombstones: bool) -> Any:
-        kept = [r for r in rows if with_tombstones or r["tombstoned_at"] is None]
-        return rec, kept
+    async def records(org: str, ns: str, uris: Sequence[str]) -> dict[str, Any]:
+        return {URI: rec} if rec is not None and ns == rec["namespace"] and URI in uris else {}
+
+    async def anchor_rows(record: Any, *, with_tombstones: bool) -> list[AnchorRow]:
+        return [r for r in rows if with_tombstones or r["tombstoned_at"] is None]
 
     async def open_of(org: str, docs: Sequence[tuple[str, str]]) -> dict[Any, list[Mark]]:
         marks_read.extend(docs)
@@ -265,7 +268,8 @@ def _held(
             e for e in edges if e["kind"] in kinds and (include_ended or e["tombstoned_at"] is None)
         ]
 
-    monkeypatch.setattr(anchoring, "_held_record", held)
+    monkeypatch.setattr(document_parses, "records", records)
+    monkeypatch.setattr(anchoring, "_anchor_rows", anchor_rows)
     monkeypatch.setattr(document_marks, "open_of_documents", open_of)
     monkeypatch.setattr(document_marks, "closed_by_delete", closed_by_delete)
     monkeypatch.setattr(document_links, "of_documents", of_documents)
@@ -463,7 +467,7 @@ async def test_a_carry_out_of_a_shadow_copies_only_the_open_marks_its_readers_ar
         anchor_row(_row(k, None, mark_id=m), version=100, namespace=SHADOW)
         for k, m in (("k1", "e1"), ("k2", "e2"))
     ]
-    _held(monkeypatch, _record(None), rows, open_marks=[own, other])
+    _held(monkeypatch, _record(None) | {"namespace": SHADOW}, rows, open_marks=[own, other])
     asked: list[list[EpisodeKey]] = []
 
     async def episode_labels(keys: Sequence[EpisodeKey], **_: Any) -> dict[EpisodeKey, Any]:

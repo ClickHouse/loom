@@ -215,7 +215,14 @@ async def test_a_wave_reads_its_parse_records_once_and_hands_each_plan_its_own(
 ) -> None:
     """Fails when a plan reads its own record or open marks (a statement per document),
     or a wave's read hands a document another one's record."""
-    record = {"source_uri": "doc://d1.md", "sections": [], "fm_links": [], "md_links": []}
+    record = {
+        "source_uri": "doc://d1.md",
+        "doc_version": 1,
+        "tombstoned_at": None,
+        "sections": [],
+        "fm_links": [],
+        "md_links": [],
+    }
     ch = _ch(monkeypatch, [dict(record)])
     seen: dict[str, ParseRow | None] = {}
 
@@ -652,7 +659,7 @@ async def test_a_wave_that_answers_no_one_plans_over_every_open_mark_and_reads_n
         monkeypatch.setattr(anchoring, "write_plans", write_plans)
         assert ctx.prior is not None
         with _set_7_writer():
-            await document_effects.end_left_behind(ctx.prior, actor="ada")
+            await document_effects.end_left_behind([ctx.prior], actor="ada")
         (plan,) = written
         out = plan.outcome
     assert shadow.planned == [EVERY]

@@ -41,7 +41,7 @@ from typing import Any
 
 import numpy as np
 
-from server.core import background, ch, content_directory, leases, rmt_carry
+from server.core import background, ch, content_directory, leases, rmt_carry, tenant_pool
 from server.core.content_directory import Entry
 from server.core.ttl_cache import TtlCache
 from server.core.vectors.index import ivf
@@ -207,8 +207,11 @@ def start_check(entry: Entry) -> None:
 
 async def run(org: str, org_id: int) -> None:
     """One check of the org under its lease, logged when it fails: the next check tries
-    again."""
+    again. It counts under the org's key in the pools' tenant reserve and sends no quota
+    key, as a writer's batch sends none: a content shard meters a select with one as that
+    org's search CPU."""
     ch.set_query_tag("content_org_lists")
+    tenant_pool.set_key(org)
     try:
         lease = await leases.take(
             lease_name(org_id), ttl_s=settings.content_writer_lease_ttl_seconds, renew=True

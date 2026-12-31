@@ -1839,14 +1839,28 @@ every process runs the build that switches sources, a switch answers `OVERLOADED
   cannot split, because a writer's own edit through `memory.update_by_id` would be lost,
   its copy's key holds another decision or the extractor holds no record of its
   versions, does not hold the copies: the answer's `decisions_left` note names it, by
-  reason (`edited: <key>; refused: <key>; unread: <key>`). Once nothing a rerun may
-  split is left, or after a day, the copies go. A split still owed
-  then is run again by the worker that retires copies until it leaves nothing, once an
-  hour while all it leaves waits for a person, and a decision left for a person stays
-  readable to the whole collection until a run splits it: that worker's status counts
-  those its passes leave (`narrowed_for_a_person` in the `counts` of
-  `GET /v1/admin/workers.status`, which `loom workers status` and the
-  dashboard's Health page show). The Review queue lists a decision whose
+  reason (`edited: <key>; unread: <key>`), when the namespace's own rows leave it. It
+  names no decision whose copy's key in the mirror holds another decision, nor one left
+  waiting on a record at that key, which a rerun splits once the record lands, and
+  neither does any later answer: which decisions those are turns on rows of the mirror
+  the admin may not read, so the note reads for them as for a decision the store was
+  busy for. A bare `decisions_left` can therefore mean a decision that stays readable to
+  the whole collection until the mirror's row changes or the source is switched back,
+  which no answer names. Once nothing a rerun may split is left, or after a day, the
+  copies go. A split still owed then is run again by the worker that retires copies until
+  it leaves nothing, once an hour while all it leaves waits for a person, and a decision
+  left for a person stays readable to the whole collection until a run splits it: that
+  worker's status counts those its passes leave (`narrowed_for_a_person` in the `counts`
+  of `GET /v1/admin/workers.status`, which `loom workers status` and the dashboard's
+  Health page show), and counts apart those left waiting on a row of the mirror whose
+  record has not landed (`narrowed_unrecorded`). Most such waits end once a pending record
+  send or the mirror's next mining lands. Some never do: a mining whose record never
+  lands, a row of a copy that is not whole stating none of the decision's versions, and
+  the first copy, whose record write failed, of a decision a widening moved into the
+  collection. Such a decision stays readable to the whole collection until a mining of the
+  mirror records a decision at its key. Switching the source back to be read by the whole
+  collection ends the split and its count, but leaves the row standing in the mirror, so a
+  later narrowing of the source waits on it again. The Review queue lists a decision whose
   kept version was stated again as `returned` until a person confirms it, naming who had
   confirmed that version
   ([narrowing a source](../architecture/decision-lineage.md#narrowing-a-source)).
@@ -7895,8 +7909,9 @@ read the channel's members: `ok`, `unread` (the read failed) or `members_over_li
 nobody; an admin shown the channel by name does not get it. The counts are the
 catalogue's, as its last refresh counted them; a count that cannot be read admits nobody.
 The follow item's patterns and the follow block's channel names go to the admins alone,
-and the audit row of an add or an update names that item only by its type. A public source
-shows every channel to every reader, with `documents` counted over every copy.
+and the audit row of an add or an update names that item, and each channel item of a
+source with member access, only by its type. A public source shows every channel to every
+reader, with `documents` counted over every copy.
 
 ### Boards
 
@@ -8136,7 +8151,10 @@ loom knowledge source update --namespace eng --name tracker --item team:ENG --in
   attestation or change who reads private teams, remove the source and add a new one.
   Edit items shows the choice without a control to change it. The source's details list
   each team with its status, a private team with a lock: in full, with how its members
-  were read, to its members, by its name and state to a namespace admin.
+  were read, to its members, by its name and state to a namespace admin. The audit row
+  of an add or an update names each team item of a source with members access only by
+  its type, as it does the team items an update removes from a source it leaves with
+  projects alone.
 
 - **Archived and trashed issues.** A trashed issue is removed at the next sync, and comes
   back if it is restored. An archived issue stays by default; `"archived": "retire"`
@@ -8469,10 +8487,12 @@ benchmarks](../benchmarks/running.md#document-search)).
   alone (`search_mode: "semantic"`, or a hybrid query with no word to rank by, when no
   exact-key, literal or rewrite leg runs beside it). Such a ranking serves `recent` off
   and names it in `applied` (`reason: "unfused"`).
-- `current` adds a prior to a hit whose document no live document replaces and whose
-  source and namespace are not archived. When the replaces links or the replacing
-  documents cannot be read, `degraded` names `knowledge: links_unread` or
-  `knowledge: replacers_unread`, and no document counts as replaced.
+- `current` adds a prior to a hit whose document no live document replaces and
+  whose source and namespace are not archived. When the replaces links cannot be
+  read, `degraded` names `knowledge: links_unread`. When the replacing documents
+  cannot be read, the answer looks as usual and has no `degraded` entry, since
+  a replacer no read judged may be one a label hides; only the request's ledger
+  row counts it as a server failure. Either way no document counts as replaced.
 - `authoritative` adds a prior by the grade of the hit's source: all of it for `primary`,
   three quarters for `authoritative`, a quarter for `corroborating`, none unrated.
 
@@ -13359,6 +13379,9 @@ cancels the job (`knowledge.ingest_cancel`), as the dashboard does.
   person, such as a service account's (403 `person_required`). Each thread is written as
   the uploader's document, class `imported`, labelled `user:<handle>` with their login
   handle so only they read it, whichever address they sign in with, and erased with them.
+  Where the directory's read of that handle ends at its bound with no handle that is the
+  uploader's name, the handle may be stored past the bound: no thread is written, and the
+  job is tried again, then fails `retries_exhausted`.
 
 The steps, the dashboard's mailbox picker and a person's live mail are in [mail
 sources](../guides/mail-sources.md#uploading-mail).

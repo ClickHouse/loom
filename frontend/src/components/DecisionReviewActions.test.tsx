@@ -19,6 +19,7 @@ import {
   EDIT_DRAWN_FROM_ITEMS_NOTICE,
   LINKED,
   MARKED_WRONG,
+  MARK_WITHDRAWN,
   NOT_LINKED,
   PERSON_HELP,
   REASON_DRAWN_FROM_ITEMS_LINE,
@@ -27,6 +28,7 @@ import {
   RECORD_UNREAD,
   WITHDRAWN_EDIT_STAYS,
   WITHDRAW_EDIT_STAYS,
+  WITHDRAW_MARK,
   changedFields,
   confirmFlagsLine,
   decisionLink,
@@ -859,6 +861,17 @@ describe("DecisionReviewActions", () => {
     show({ review_actions: ["withdraw"] }, "chat", () => {}, "rejected");
     await userEvent.click(screen.getByRole("button", { name: "Reopen" }));
     await waitFor(() => expect(toast).toHaveBeenLastCalledWith(REOPENED_AS_ADMIN, "ok"));
+  });
+
+  // A person's edit after a mark leaves the decision active with the mark standing: the
+  // withdraw offered takes the mark back and reopens nothing.
+  it("names the withdraw of the caller's mark on an active decision and says it was withdrawn", async () => {
+    vi.mocked(reviewDecision).mockResolvedValue(result(false));
+    show({ review_actions: ["withdraw"], caller_review: "reject" });
+    expect(screen.queryByRole("button", { name: "Withdraw my confirmation" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: WITHDRAW_MARK }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(MARK_WITHDRAWN, "ok"));
+    expect(toast).not.toHaveBeenCalledWith(REOPENED, "ok");
   });
 
   it("gives a viewer who may not edit the served sentence and a link for someone who can", async () => {

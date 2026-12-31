@@ -1,5 +1,7 @@
 """Document embeddings for writes, including single-item and recovery paths, and the
-explicit cut of an input that is not a document window to its embedder's limit."""
+explicit cut of an input that is not a document window to its embedder's limit. Each
+document helper takes where its text is stored (`embedding_route.Stored`), which an org's
+embedding route judges the call by."""
 
 from __future__ import annotations
 
@@ -16,6 +18,8 @@ from server.embedding._provider import (
     looks_too_long,
     vector,
 )
+from server.llm import embedding_route
+from server.llm.embedding_route import Stored
 from server.observability.metrics import record_embed_input_cut
 
 if TYPE_CHECKING:
@@ -32,25 +36,33 @@ async def fit_inputs(embedder: Embedder, texts: Sequence[str], *, path: CutPath)
 
 
 async def document_vectors(
-    embedder: Embedder, texts: list[str], *, path: CutPath
+    embedder: Embedder, texts: list[str], *, path: CutPath, stored: Stored
 ) -> list[list[float]]:
-    """Embed raw document text, each cut to the embedder's limit, with one validated
-    vector per input."""
-    values = await embedder.embed_many(await fit_inputs(embedder, texts, path=path))
-    if len(values) != len(texts):
+    """Embed raw document text stored where `stored` names, each cut to the embedder's
+    limit, with one validated vector per input."""
+    with embedding_route.storing(*stored):
+        values = await embedder.embed_many(await fit_inputs(embedder, texts, path=path))
+    return checked_vectors(values, len(texts), embedder.dim)
+
+
+def checked_vectors(values: Sequence[Sequence[float]], count: int, dim: int) -> list[list[float]]:
+    """One validated vector of width `dim` for each of `count` inputs."""
+    if len(values) != count:
         raise MalformedEmbedding(
-            f"provider returned {len(values)} document vectors for {len(texts)} inputs"
+            f"provider returned {len(values)} document vectors for {count} inputs"
         )
-    return [vector(value, embedder.dim) for value in values]
+    return [vector(value, dim) for value in values]
 
 
-async def document_vector(embedder: Embedder, text: str, *, path: CutPath) -> list[float]:
+async def document_vector(
+    embedder: Embedder, text: str, *, path: CutPath, stored: Stored
+) -> list[float]:
     """A single stored document uses the same provider purpose as a batch."""
-    return (await document_vectors(embedder, [text], path=path))[0]
+    return (await document_vectors(embedder, [text], path=path, stored=stored))[0]
 
 
 async def embed_shrinking(
-    embedder: Any, text: str, *, path: CutPath, attempts: int = 5
+    embedder: Any, text: str, *, path: CutPath, stored: Stored, attempts: int = 5
 ) -> list[float]:
     """One stored vector for `text` (`embed_many`: the raw text, as ingest
     stores it; `embed` is the query path and normalises), halving the input on
@@ -58,7 +70,13 @@ async def embed_shrinking(
     Provider-driven on purpose: the local token counter degrades to
     len//4 without tiktoken and undercounts hex-heavy SQL threefold, so only
     the provider knows the true length. The first try is the text cut to the
-    embedder's own limit (`fit_inputs`). Non-length errors propagate at once."""
+    embedder's own limit (`fit_inputs`). Non-length errors propagate at once. `stored`:
+    where the text is stored."""
+    with embedding_route.storing(*stored):
+        return await _shrinking(embedder, text, path=path, attempts=attempts)
+
+
+async def _shrinking(embedder: Any, text: str, *, path: CutPath, attempts: int) -> list[float]:
     (text,) = await fit_inputs(embedder, [text], path=path)
     last: BaseException | None = None
     for _ in range(attempts):
