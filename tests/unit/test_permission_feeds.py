@@ -1084,8 +1084,8 @@ async def test_a_source_with_more_corpora_than_the_setting_keeps_the_settings_pa
     monkeypatch: pytest.MonkeyPatch, stored: _Store
 ) -> None:
     """With more corpora than `knowledge_source_feed_changes_per_page`, every page asks each
-    corpus for one change already: a cut leaves the row at the setting's, and the note
-    names the setting's size."""
+    corpus for one change already: a cut leaves the row at the setting's, and the note names
+    the setting's size."""
     monkeypatch.setattr(settings, "knowledge_source_feed_changes_per_page", 10)
     turn, asked = _cut_drive(monkeypatch, 10)
     resize = AsyncMock(side_effect=AssertionError("the size is unchanged"))
