@@ -32394,7 +32394,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_reads_at_keys_store_figures.py` check N's side; the mixed-version
       gate does not check this rule.
 
-1158. **`memory.ask`'s deep pass opens a link only while its latest row names the memory a
+1232. **`memory.ask`'s deep pass opens a link only while its latest row names the memory a
       hit names** (no migration, no setting, no wire field; no stored row changes shape;
       `deep_evidence._links_sql`). The link table keeps one row per key and turn. N picks
       the latest row of each key and turn before it keeps the links of the hits' memories,
