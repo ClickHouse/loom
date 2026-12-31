@@ -32049,9 +32049,6 @@ class SourceExtractor(TypedDict, total=False):
     dropped: NotRequired[dict[str, int]]
     read_in_part: NotRequired[int]
     serving: NotRequired[Optional[Literal["strong", "lead"]]]
-    labels: NotRequired[Optional[int]]
-    lower_bound: NotRequired[Optional[float]]
-    labels_to_promote: NotRequired[Optional[int]]
 
 
 class KnowledgeSourceUnresolved(TypedDict, total=False):

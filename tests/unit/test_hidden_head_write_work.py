@@ -1098,20 +1098,31 @@ async def _their_code_state(docs: DocumentWrites, seam: _Seam, *, effects_ran: b
     return gone
 
 
-async def _stored_nothing(monkeypatch: pytest.MonkeyPatch, seam: _Seam, *, sent: bool) -> None:
+async def _stored_nothing(
+    monkeypatch: pytest.MonkeyPatch, seam: _Seam, *, sent: bool, found_absent: bool = False
+) -> None:
     """The labelled write at the address, its row's insert cut off once the end of the
     hidden document ran: refused before the client sent it, so the row is known not to
-    have landed, or sent and answered by a failure (`ch.write_attempts`), so it may have
-    landed, and did not."""
+    have landed, or sent and answered by a failure (`ch.write_attempts`). The write then
+    reads the row back (`writes.RowSent.unlanded`): `found_absent`, the read finds none,
+    so the row is known not to have landed; else the read fails, so it may have, and did
+    not."""
     stored = writes.documents_repo.insert_one
+    live_versions = writes._live_versions
+
+    async def unread(*_: Any) -> Any:
+        raise RuntimeError("the row was not read back")
 
     async def fails(row: Any, **_: Any) -> None:
         with write_attempt() if sent else nullcontext():
             raise RuntimeError("the insert was cut off")
 
     monkeypatch.setattr(writes.documents_repo, "insert_one", fails)
+    if not found_absent:
+        monkeypatch.setattr(writes, "_live_versions", unread)
     with pytest.raises(RuntimeError, match="cut off"):
         await _write(seam)
+    monkeypatch.setattr(writes, "_live_versions", live_versions)
     monkeypatch.setattr(writes.documents_repo, "insert_one", stored)
 
 
@@ -1239,6 +1250,7 @@ async def test_a_restore_after_a_write_that_did_not_land_finds_what_the_delete_l
     "cut",
     [
         "known-not-landed",
+        "found-absent",
         "may-have-landed",
         "end-cut-before-its-record",
         "end-cut-after-its-record",
@@ -1251,12 +1263,13 @@ async def test_the_owners_next_write_after_a_write_that_stored_nothing_keys_as_i
     writer, once a write over the deleted document that stored nothing ended it, keys its
     text other than the record that end left says. The record of this document, whose
     delete's effects never ran, is live. A write whose row is known not to have landed
-    puts back the record the end stored as one no parse carries on from, a tombstone once
-    the end ran the delete's effects (`EndedLineage.take_back`), and an end cut before
-    that record leaves it live, so the owner's write carries its section keys. A row that
-    may have landed, or an end whose record insert may have landed, leaves it as one no
-    parse carries on from (`document_parses.left_behind`), so the owner's write keys its
-    text as a first write does. Its record is current, at its version."""
+    (never sent, or found absent when read back) puts back the record the end stored as
+    one no parse carries on from, a tombstone once the end ran the delete's effects
+    (`EndedLineage.take_back`), and an end cut before that record leaves it live, so the
+    owner's write carries its section keys. A row that may have landed, or an end whose
+    record insert may have landed, leaves it as one no parse carries on from
+    (`document_parses.left_behind`), so the owner's write keys its text as a first write
+    does. Its record is current, at its version."""
     docs, seam = _world(monkeypatch)
     await _counting(docs, seam, monkeypatch)
     first = await _first_keys(docs, seam)
@@ -1264,7 +1277,12 @@ async def test_the_owners_next_write_after_a_write_that_stored_nothing_keys_as_i
     if cut.startswith("end-cut-"):
         await _end_cut(monkeypatch, seam, marker=cut == "end-cut-after-its-record")
     else:
-        await _stored_nothing(monkeypatch, seam, sent=cut == "may-have-landed")
+        await _stored_nothing(
+            monkeypatch,
+            seam,
+            sent=cut != "known-not-landed",
+            found_absent=cut == "found-absent",
+        )
     left = _record(seam)
     await writes.handle_knowledge_upsert(_body(THEIRS))
     record = _record(seam)

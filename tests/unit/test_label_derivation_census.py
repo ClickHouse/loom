@@ -464,7 +464,7 @@ UNLABELLED: dict[str, str] = {
     ),
     "requirement.record": "stores a requirement's record and memory in the namespace",
     "session.brief_save": "stores a session brief in the namespace",
-    "skill.decide": "rewrites a skill with the decision note it sends, under its row's label",
+    "skill.decide": "stores the decision note it sends on a skill, as a new act with no label",
     "skill.fork": (
         "copies a skill of another namespace into the namespace with no label; a source with a default label is refused"
     ),
