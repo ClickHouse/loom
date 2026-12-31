@@ -1136,12 +1136,30 @@ hidden decisions), the review records of decisions stored in a derived shadow
 the table holds no label, so every record of such a decision is read and a record made on a
 version the scope does not read is dropped after), the status of the version a withdraw was
 made on, which `decision.review` reads after the decision's head
-(`history.status_at_version`, and under Postgres the journal's read before it), and a render
-of working-memory blocks (`working_memory._render_rows`). A write that passes one of these
+(`history.status_at_version`, and under Postgres the journal's read before it), the record
+plane's reads at keys and record ids (`records.kind_record_history`, which
+`knowledge.source.worker_assign_preview` reads of a source's mined decisions;
+`decision_record_versions`, which `question.ask` and `run.get` read of the versions that
+answered a question, and `knowledge.links.audit` of a decision at a link's end;
+`record_query.record_heads` and `record_field_states`, which `memory.record.query` reads at a
+past time; `history_audience_cost`, which `memory.record.history` reads for an audience; and
+the records by id that `memory.record.query` and `memory.record.history` serve,
+`server.memory.app.records._records_by_ids`, with their Postgres heads), and a render of
+working-memory blocks (`working_memory._render_rows`). A write that passes one of these
 reads the plain filter of the names it decides on has the figures held back where labels may
 be, as a read does. The two review reads render the condition for the history
 (`loom.memory_versions`), so a version of the reader's own rows of a set read on those rows
-alone counts, as it does in the head read. The namespaces a decision part's bare key is
+alone counts, as it does in the head read. A finding's record read
+(`records.scoped_record_rows`, which `knowledge.links.confirm` and the record ends of
+`knowledge.links.audit` read) renders the condition over the namespaces' own records alone
+(`label_scope.without_shadows`), so it decides by that condition: it holds the figures back
+where the scope leaves removed records of the namespace out, and otherwise where the org may
+hold a labelled row, as the plain filter does, the record write's read with `for_write`
+among them. A record read under a scope that leaves removed rows out judges each record by
+its writer's row (`record_query.hidden_records`: under ClickHouse through
+`label_heads_by_identity_keys`, under Postgres inside the one statement of
+`pg_records.hidden_heads`), so it holds them back before its first statement, whatever it
+finds; under any other scope it reads nothing. The namespaces a decision part's bare key is
 hinted in are found by an org-wide lookup (`records.namespaces_holding`) that holds nothing
 back: its statement counts, and the rows and bytes it reads grow with the active decision
 records at the key that the caller's labels admit in namespaces the caller does not read. By
@@ -1259,14 +1277,10 @@ under the destination and its shadow (`copy_rules.copies`) reads them whatever i
 reads, and runs for an empty list of keys, where `rows_at_keys` reads nothing. A user
 correction's team row (`user_corrections_ops._write_team`) and a move's read of the source's
 move markers (`move._keeps_chain`) pass the plain filter to `rows_at_keys` and to the rule's
-ladder (`upstream_reads._ladder`), which hold them back. Under ClickHouse a record read
-under a scope that leaves removed rows out judges each record by its writer's row through
-`label_heads_by_identity_keys` (`record_query.hidden_records`), so it holds them back as
-well; under Postgres `pg_records.hidden_heads` judges the records inside its one statement,
-which runs whether or not it hides one, and holds nothing back. In an org with no label set
-and no removal entry no row is hidden from any reader, and those requests keep their
-figures. Whether a write's answer carries them then tells one fact of the org, that it has
-held a labelled row, which does not clear, as a keyed call's ledger row arguments tell it
+ladder (`upstream_reads._ladder`), which hold them back. In an org with no label set and no
+removal entry no row is hidden from any reader, and those requests keep their figures.
+Whether a write's answer carries them then tells one fact of the org, that it has held a
+labelled row, which does not clear, as a keyed call's ledger row arguments tell it
 (`gates.note_key_org`). Another replica learns of the org's first label set or removal entry
 when it sees the org's watermark move, up to `acl_watermark_poll_seconds` after the write
 that stored it (`grant_cache.org_value`); until then that replica's answers keep their

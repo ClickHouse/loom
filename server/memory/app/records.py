@@ -1982,8 +1982,17 @@ async def _records_by_ids(
     memory_keys: Sequence[str] = (),
     shared: bool = False,
 ) -> list[MemoryRecordRow]:
+    """The records of `record_ids` the request reads, with their field states: each
+    record's current row, or with `history` every version it serves. Under Postgres the
+    current rows are the heads (`_heads_by_ids`). Every read here takes the ids under the
+    namespace's names and judges what it reads after, the records the request's label
+    scope leaves out among them, so the request's store figures are held back by that
+    scope before the first statement (`request_work.withhold_store_parts_under`), whatever
+    is found. No id, no statement and no hold."""
     if not record_ids:
         return []
+    label = await label_scope.scope(org, [namespace])
+    await request_work.withhold_store_parts_under(org, label)
     if pg.enabled() and not history:
         return await _heads_by_ids(org, namespace, record_ids, schema_name)
     # No version of the key's active record whose writer's row the request may not read.
@@ -2019,7 +2028,7 @@ async def _records_by_ids(
     # the history, so a hidden version is absent from it. The field rows are looked up for
     # the served records alone, by the namespace's names.
     params: dict[str, Any] = {"org": org, "ids": record_ids}
-    names, key = await label_scope.terms(params, org=org, targets=[namespace])
+    names, key = label_scope.namespaces_sql(label, params), label_scope.key_sql(label, params)
     rec_rows = await get_client().query_all(
         f"""
         SELECT toString(record_id) AS rid, schema_name, memory_key,

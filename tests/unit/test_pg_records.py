@@ -1638,6 +1638,12 @@ async def test_the_reconcile_relabels_a_version_published_with_the_defaults(
     assert await h._records_by_ids("acme", "team", [PRIOR], history=True) == []
 
 
+async def _hides_removed(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+    """A reader's scope that leaves out the rows of `team` carrying `_REMOVAL`: the scope
+    under which a head can be hidden, and the records judged by their heads."""
+    return LabelScope(targets=targets, unheld={"team": (_REMOVAL,)})
+
+
 async def test_a_history_under_postgres_serves_no_version_of_a_record_its_head_hides(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1656,6 +1662,7 @@ async def test_a_history_under_postgres_serves_no_version_of_a_record_its_head_h
         raise AssertionError("no version is read")
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(label_scope, "_loader", _hides_removed)
     monkeypatch.setattr(pg_records, "hidden_heads", hidden_heads)
     monkeypatch.setattr(h, "get_client", no_client)
     assert await h._records_by_ids("acme", "team", [PRIOR], history=True) == []
@@ -1683,6 +1690,7 @@ async def test_a_history_under_postgres_drops_only_the_records_whose_heads_hide_
             return [version] if "memory_record_versions" in sql else []
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(label_scope, "_loader", _hides_removed)
     monkeypatch.setattr(pg_records, "hidden_heads", hidden_heads)
     monkeypatch.setattr(h, "get_client", _CH)
     rows = await h._records_by_ids("acme", "team", [PRIOR, NEW], history=True)
@@ -1755,6 +1763,7 @@ async def test_a_past_time_record_query_under_postgres_drops_a_record_its_head_h
         return set(ids) if hidden else set()
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(label_scope, "_loader", _hides_removed)
     monkeypatch.setattr(past_time_records, "get_client", _CH)
     monkeypatch.setattr(past_time, "_fence", fence)
     monkeypatch.setattr(past_time_records, "record_heads", heads)

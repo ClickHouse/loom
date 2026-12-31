@@ -14,7 +14,7 @@ from uuid import UUID
 
 from fastapi import HTTPException
 
-from server.core import label_scope, pg
+from server.core import label_scope, pg, request_work
 from server.core.ch import caller_shaped, decision_reads
 from server.core.listed_names import quoted_name
 from server.core.repo_base import _CHClient, _default_client
@@ -547,10 +547,14 @@ async def record_heads(
     """The current row of each of `records`, a `(memory_key, record_id)` each, by record
     id: whether it is tombstoned. A record with no current row is absent. The pairs
     complete the table's sort key, so the read is a keyed one. A current row the
-    request's label scope leaves out reads as absent."""
+    request's label scope leaves out reads as absent: it is read and dropped after the
+    merge, so the read holds the request's store figures back by that scope before its
+    statement (`request_work.withhold_store_parts_under`)."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "schema": schema_name, "pairs": list(records)}
-    names = await label_scope.where(params, org=org, targets=[namespace])
+    label = await label_scope.scope(org, [namespace])
+    await request_work.withhold_store_parts_under(org, label)
+    names = label_scope.namespaces_sql(label, params)
     rows = await ch.query_all(
         "SELECT toString(record_id) AS rid, tombstoned_at IS NOT NULL AS retired "
         f"FROM loom.memory_records FINAL WHERE org = {{org:String}} AND {names} "
@@ -591,14 +595,18 @@ async def hidden_records(
     (`label_heads_by_identity_keys`); a record with no key, or whose writer has no row
     there, by its own label alone. A caller that knows the records' schema, and their
     keys, passes them so the read is a keyed one. Nothing is read when the scope leaves
-    out no row of the namespace."""
-    if pg.enabled():
-        return await pg_records.hidden_heads(org, namespace, record_ids)
+    out no row of the namespace. A scope that leaves one out reads a label column, and
+    what either authority reads grows with a record or a writer's row it leaves out, so
+    the read holds the request's store figures back by it before its first statement
+    (`request_work.withhold_store_parts_under`), whatever it finds."""
     if not record_ids:
         return set()
     label = await label_scope.scope(org, [namespace])
     if not label.narrows:
         return set()
+    await request_work.withhold_store_parts_under(org, label)
+    if pg.enabled():
+        return await pg_records.hidden_heads(org, namespace, record_ids)
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "ids": list(record_ids)}
     records: list[str] = []
@@ -642,7 +650,11 @@ async def history_audience_cost(
     its version and writer's user, among those memory.record.history serves
     (`SERVED_VERSIONS`): those of the label sets the request's caller reads and its
     audience does not (`label_scope.withheld_scope`), and those written for one user under
-    `label`, the request's label scope of the record's namespace."""
+    `label`, the request's label scope of the record's namespace. The record's versions
+    are read by its id and judged after the merge, so the read holds the request's store
+    figures back by `label` before its statement
+    (`request_work.withhold_store_parts_under`)."""
+    await request_work.withhold_store_parts_under(org, label)
     params: dict[str, Any] = {"org": org, "ids": [record_id]}
     served = label_scope.namespaces_sql(label, params)
     held = label_scope.namespaces_sql(label_scope.withheld_scope(label), params, prefix="lw")
@@ -695,10 +707,13 @@ async def record_field_states(
 ) -> dict[str, dict[str, str]]:
     """The state of each field of each of `record_ids`, records of `schema_name`, by
     record id then field name. The records were served under the request's label scope,
-    so their field rows are read by the namespace's names alone."""
+    so their field rows are read by the namespace's names alone, those of a record it
+    leaves out beside them, and the read holds the request's store figures back by that
+    scope before its statement (`request_work.withhold_store_parts_under`)."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "schema": schema_name, "ids": record_ids}
     label = await label_scope.scope(org, [namespace])
+    await request_work.withhold_store_parts_under(org, label)
     rows = await ch.query_all(
         "SELECT toString(record_id) AS rid, field_name, value_state "
         "FROM loom.memory_record_fields FINAL "

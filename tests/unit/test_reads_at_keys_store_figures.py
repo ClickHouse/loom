@@ -7,8 +7,13 @@ below), its history (`history.list_history`, `versions_by_hashes`, `key_versions
 (`upstream_reads._ladder`, `pg_head_versions`, `changed_upstreams`), decision rows, records,
 record histories and run records (`records._in_scope`, `active_decision_records`,
 `_record_history`, `_run_records`), a decision's review records
-(`decision_reviews.records_of`), working memory (`working_memory._block_rows`,
-`_render_rows`, `_pg_write`) and a knowledge write's pair (`source_claims.document_pair`).
+(`decision_reviews.records_of`), the record plane's reads at keys and record ids
+(`records.scoped_record_rows`, `kind_record_history`, `decision_record_versions`,
+`record_query.record_heads`, `hidden_records`, `record_field_states`,
+`history_audience_cost`, and `memory.record.query`'s and `memory.record.history`'s read of
+records by id, `server.memory.app.records._records_by_ids`), working memory
+(`working_memory._block_rows`, `_render_rows`, `_pg_write`) and a knowledge write's pair
+(`source_claims.document_pair`).
 The rows and bytes such a read takes grow with a row at the key its caller is not served, so
 a request whose label scope reads a label column holds its store figures back
 (`request_work.withhold_store_parts_under`). Under the plain filter the request holds them
@@ -30,7 +35,10 @@ holds them back only after a statement, ClickHouse's or Postgres's, has run
 `working_memory.get` whose `Server-Timing` tells a hidden block from no block; a
 `memory.history` whose `Server-Timing` tells a key whose every version is hidden from a key
 never written; and a `decision.pr_block` whose `Server-Timing` tells runs whose every
-decision is hidden from runs that recorded none.
+decision is hidden from runs that recorded none; and a request through one of the record
+plane's reads (`knowledge.links.confirm`, `knowledge.links.audit`, `question.ask`, `run.get`,
+`knowledge.source.worker_assign_preview`, `memory.record.query`, `memory.record.history`)
+whose `Server-Timing` or ledger row tells a record hidden at the key from none there.
 """
 
 from __future__ import annotations
@@ -47,19 +55,25 @@ from typing import Any
 import pytest
 
 from server.core import label_scope, pg, request_work
+from server.core.errors import NotFoundError
 from server.core.label_scope import LabelScope, RequestedRow
 from server.core.naming import shadow_of
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
-from server.knowledge.app import decision_mark_reads, source_claims
+from server.knowledge.api.models_findings import KnowledgeLinksConfirmInput
+from server.knowledge.app import decision_mark_reads, document_rules, findings, source_claims
+from server.knowledge.domain.findings import finding_address
 from server.memory import store as memory_repo
+from server.memory.api.models_records import MemoryRecordHistoryInput, MemoryRecordQueryInput
 from server.memory.api.models_working_memory import WorkingMemoryGetInput
 from server.memory.app import (
     copy_rules,
     decision,
+    decision_current,
     move,
     pr_block,
     working_memory,
 )
+from server.memory.app import records as records_app
 from server.memory.domain.copy_rules import CopyRuleConditions
 from server.memory.domain.decision_schema import SCHEMA_NAME
 from server.memory.domain.record_identity import KEY_HEX
@@ -73,10 +87,12 @@ from server.memory.store import (
     pg_records,
     pg_working_memory,
     reads,
+    record_query,
     records,
     upstream_reads,
 )
 from server.memory.store.reads import WriterKey
+from server.observability.event_args import request_work_columns
 from server.transport.http import server_timing_header
 from tests.unit.ch_fake import HoldSeeingCH, RecordingCH, holds_figures, pg_statement
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, rows_read
@@ -87,6 +103,9 @@ SHADOW = shadow_of(NS)
 MID = "00000000-0000-0000-0000-000000000001"
 KEY = ("a", "-", "-", "k")
 DECISION_KEY = f"{SCHEMA_NAME}:" + "0" * KEY_HEX
+# One writer's decision at DECISION_KEY, as the record reads name it, and a record schema.
+WRITER = (DECISION_KEY, "a", "-", "-")
+RECORD_SCHEMA = "contact"
 IDENTITY = memory_repo.Identity(org=ORG, namespace=NS, agent="a")
 HEAD_KEYS = [(ORG, NS, *KEY), (ORG, SHADOW, *KEY)]
 BLOCK = SimpleNamespace(
@@ -131,6 +150,12 @@ async def _holds(ch: RecordingCH) -> Any:
 async def _rows_at_keys(ch: RecordingCH) -> Any:
     label = await label_scope.scope(ORG, [NS])
     return await reads.rows_at_keys(ORG, NS, ["k"], label=label, ch=ch)
+
+
+async def _history_audience_cost(ch: RecordingCH) -> Any:
+    """memory.record.history for an audience: the versions of the record it left out."""
+    label = await label_scope.scope(ORG, [NS])
+    return await record_query.history_audience_cost(ORG, MID, label, ch=ch)
 
 
 async def _departed_states(ch: RecordingCH) -> Any:
@@ -197,6 +222,25 @@ SERVED: dict[str, Read] = {
     ),
     "records decision_record_history": lambda ch: records.decision_record_history(
         ORG, NS, [DECISION_KEY], ch=ch
+    ),
+    "records kind_record_history": lambda ch: records.kind_record_history(
+        ORG, NS, SCHEMA_NAME, [WRITER], ch=ch
+    ),
+    "records decision_record_versions": lambda ch: records.decision_record_versions(
+        ORG, NS, [(DECISION_KEY, MID)], ch=ch
+    ),
+    "record_query record_heads": lambda ch: record_query.record_heads(
+        ORG, NS, RECORD_SCHEMA, [("k", MID)], ch=ch
+    ),
+    "record_query record_field_states": lambda ch: record_query.record_field_states(
+        ORG, NS, RECORD_SCHEMA, [MID], ch=ch
+    ),
+    "record_query history_audience_cost": _history_audience_cost,
+    "memory.record records by id": lambda ch: records_app._records_by_ids(
+        ORG, NS, [MID], schema_name=RECORD_SCHEMA, memory_keys=["k"]
+    ),
+    "memory.record history by id": lambda ch: records_app._records_by_ids(
+        ORG, NS, [MID], history=True
     ),
     "decision.pr_block rows at keys": lambda ch: pr_block._at_keys(
         ORG, NS, [DECISION_KEY], WHOLE_NAMESPACE
@@ -272,6 +316,9 @@ WHATEVER: dict[str, Read] = {
     "records held_decision_record_history": lambda ch: records.held_decision_record_history(
         ORG, NS, [DECISION_KEY], ch=ch
     ),
+    "records scoped_record_rows for a write": lambda ch: records.scoped_record_rows(
+        ORG, [(NS, RECORD_SCHEMA, "k")], for_write=True, ch=ch
+    ),
 }
 
 
@@ -322,6 +369,8 @@ def clickhouse(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setattr(upstream_reads, "_default_client", client)
     monkeypatch.setattr(decision, "get_client", client)
     monkeypatch.setattr(decision_reviews, "_default_client", client)
+    monkeypatch.setattr(record_query, "_default_client", client)
+    monkeypatch.setattr(records_app, "get_client", client)
     yield
 
 
@@ -384,6 +433,15 @@ NO_KEY: dict[str, Read] = {
     "records held_decision_record_history": lambda ch: records.held_decision_record_history(
         ORG, NS, [], ch=ch
     ),
+    "records kind_record_history": lambda ch: records.kind_record_history(
+        ORG, NS, SCHEMA_NAME, [], ch=ch
+    ),
+    "records decision_record_versions": lambda ch: records.decision_record_versions(
+        ORG, NS, [], ch=ch
+    ),
+    "records scoped_record_rows": lambda ch: records.scoped_record_rows(ORG, [], ch=ch),
+    "record_query hidden_records": lambda ch: record_query.hidden_records(ORG, NS, [], ch=ch),
+    "memory.record records by id": lambda ch: records_app._records_by_ids(ORG, NS, []),
 }
 
 
@@ -400,6 +458,82 @@ async def test_a_read_of_no_key_sends_nothing_and_holds_nothing_back(
     org_labels(True)
     ch = HoldSeeingCH(strict=False)
     assert not await holds_figures(NO_KEY[name], ch)
+    assert ch.calls == []
+
+
+@pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
+@pytest.mark.parametrize(
+    ("scope", "possible", "held"),
+    [
+        (LEAVES_REMOVED_OUT, False, True),
+        (READS_A_SET, True, True),
+        (READS_A_SET, False, False),
+        (PLAIN, True, True),
+        (PLAIN, False, False),
+    ],
+    ids=[
+        "leaves removed rows out",
+        "reads a set, org may hold labels",
+        "reads a set, org holds none",
+        "plain, org may hold labels",
+        "plain, org holds none",
+    ],
+)
+async def test_a_record_head_read_of_a_namespaces_own_records_holds_its_figures_back_by_its_scope(
+    authority: str,
+    scope: LabelScope,
+    possible: bool,
+    held: bool,
+    scope_of: Callable[[LabelScope], None],
+    org_labels: Callable[[bool], list[str]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`records.scoped_record_rows`, which `knowledge.links.confirm` and the record ends of
+    `knowledge.links.audit` read, names no shadow (`label_scope.without_shadows`): a scope
+    that leaves removed records of the namespace out holds the figures back, and one whose
+    only rows to leave out are a shadow's holds them where the org may hold a labelled row,
+    as the plain filter does, since a merged granule at the edge of the namespace's records
+    can hold records of a shadow sorted beside it. The Postgres heads decide alike."""
+    monkeypatch.setattr(pg, "enabled", lambda: authority == "postgres")
+    monkeypatch.setattr(pg_records, "scoped_heads", pg_statement(list))
+    scope_of(scope)
+    org_labels(possible)
+    assert (
+        await holds_figures(
+            lambda ch: records.scoped_record_rows(ORG, [(NS, RECORD_SCHEMA, "k")], ch=ch)
+        )
+        is held
+    )
+
+
+@pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
+async def test_the_records_a_writers_row_hides_hold_the_figures_back_before_their_first_statement(
+    authority: str,
+    scope_of: Callable[[LabelScope], None],
+    org_labels: Callable[[bool], list[str]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`record_query.hidden_records` reads only under a scope that leaves removed rows of the
+    namespace out, which reads a label column: it holds the figures back before its first
+    statement, whatever it finds, though no writer's row it then judges by is read."""
+    monkeypatch.setattr(pg, "enabled", lambda: authority == "postgres")
+    monkeypatch.setattr(pg_records, "hidden_heads", pg_statement(set))
+    scope_of(LEAVES_REMOVED_OUT)
+    org_labels(False)
+    assert await holds_figures(lambda ch: record_query.hidden_records(ORG, NS, [MID], ch=ch))
+
+
+@pytest.mark.parametrize("scope", [READS_A_SET, PLAIN], ids=["reads a set", "plain"])
+async def test_a_scope_that_leaves_no_row_of_the_namespace_out_judges_no_record_by_its_writer(
+    scope: LabelScope,
+    scope_of: Callable[[LabelScope], None],
+    org_labels: Callable[[bool], list[str]],
+) -> None:
+    """Nothing is read, so nothing is held back."""
+    scope_of(scope)
+    org_labels(True)
+    ch = HoldSeeingCH(strict=False)
+    assert not await holds_figures(lambda c: record_query.hidden_records(ORG, NS, [MID], ch=c), ch)
     assert ch.calls == []
 
 
@@ -567,6 +701,8 @@ async def test_the_postgres_authority_holds_served_reads_back_by_the_scope(
     monkeypatch.setattr(pg_memory, "head_versions_at_keys", nothing)
     monkeypatch.setattr(pg_working_memory, "blocks", nothing)
     monkeypatch.setattr(pg_records, "kind_heads", nothing)
+    monkeypatch.setattr(pg_records, "heads_of_pairs", nothing)
+    monkeypatch.setattr(pg_records, "heads_by_ids", pg_statement(lambda: ([], {})))
     # The journal answers the version's status, so no ClickHouse statement follows it.
     monkeypatch.setattr(pg_memory, "status_at_version", pg_statement(lambda: "active"))
     scope_of(scope)
@@ -581,18 +717,22 @@ async def test_the_postgres_authority_holds_served_reads_back_by_the_scope(
                 "working memory render",
                 "records active_decision_records",
                 "history status_at_version",
+                "records decision_record_versions",
             )
         },
         **PG_SERVED,
+        # The records of a schema with no key are no heads: these ids have one each.
+        "memory.record heads by id": lambda ch: records_app._records_by_ids(ORG, NS, [MID]),
     }
     for name, read in reads_at_keys.items():
         assert await holds_figures(read) is (scope is not PLAIN or possible), name
 
 
 class _VersionsCH:
-    """A ClickHouse client over a key whose `hidden` versions the request may not read: a
-    statement reads 4 kB a version and 4 kB more and answers none, folded into the request
-    as the client folds a statement's summary."""
+    """A ClickHouse client over a key beside which `hidden` rows the request may not read
+    sit (versions at the key, or a shadow's rows in a merged granule at the edge of the
+    namespace's): a statement reads 4 kB a row and 4 kB more and answers none, folded into
+    the request as the client folds a statement's summary."""
 
     def __init__(self, hidden: int) -> None:
         self.hidden = hidden
@@ -603,6 +743,9 @@ class _VersionsCH:
             {"read_rows": read, "read_bytes": 4096 * read, "elapsed_ns": 1_000_000}
         )
         return []
+
+    async def query_one(self, sql: str, params: Any = None, **kw: Any) -> None:
+        await self.query_all(sql, params, **kw)
 
 
 @pytest.mark.parametrize(
@@ -622,6 +765,128 @@ async def test_the_history_of_a_key_whose_every_version_is_hidden_tells_none(
             assert await history.list_history(IDENTITY, "k", scope=WHOLE_NAMESPACE, ch=ch) == []
             timing[case] = server_timing_header(1, narrowed=False)
     assert timing["never written"] == timing["every version hidden"] == "app;dur=1"
+
+
+FINDING = finding_address(NS, RECORD_SCHEMA, "k")
+
+
+async def _links_confirm(ch: RecordingCH) -> Any:
+    """`knowledge.links.confirm` of a finding whose record the caller is not served, or
+    that has none: 404 either way."""
+    asked = KnowledgeLinksConfirmInput(
+        org=ORG, namespace=NS, finding=FINDING, from_address="doc://a"
+    )
+    with pytest.raises(NotFoundError):
+        await findings.handle_knowledge_links_confirm(asked)
+
+
+# The request paths into a record read at keys or record ids that no earlier read held the
+# figures back for, each named by its op and the read it reaches.
+RECORD_PATHS: dict[str, Read] = {
+    "knowledge.links.confirm (scoped_record_rows)": _links_confirm,
+    "knowledge.links.audit's record ends (scoped_record_rows)": (
+        lambda ch: findings.resolve_records(ORG, [NS], [FINDING])
+    ),
+    "question.ask and run.get (decision_record_versions)": lambda ch: decision.decision_versions(
+        ORG, NS, [(DECISION_KEY, MID)]
+    ),
+    "knowledge.source.worker_assign_preview (kind_record_history)": (
+        lambda ch: decision_current.held_versions_by_key(ORG, NS, [DECISION_KEY])
+    ),
+    "memory.record.query (records by id)": lambda ch: records_app._served_page(
+        MemoryRecordQueryInput(org=ORG, namespace=NS, schema_name=RECORD_SCHEMA),
+        [{"record_id": MID, "memory_key": "k"}],
+    ),
+    "memory.record.history (records by id)": lambda ch: records_app.handle_memory_record_history(
+        MemoryRecordHistoryInput(org=ORG, namespace=NS, record_id=MID)
+    ),
+    "memory.record.query at a past time (record_heads)": SERVED["record_query record_heads"],
+    "memory.record.query at a past time (record_field_states)": SERVED[
+        "record_query record_field_states"
+    ],
+    "memory.record.history for an audience (history_audience_cost)": SERVED[
+        "record_query history_audience_cost"
+    ],
+}
+
+
+@pytest.fixture
+def record_world(monkeypatch: pytest.MonkeyPatch) -> Callable[[int], Any]:
+    """The ClickHouse authority, a finding schema that declares a link and a request that
+    reads whole namespaces; each call makes the client of a world with `hidden` rows the
+    request is not served beside the keys every record read reads."""
+
+    async def schema(*_: Any) -> dict[str, Any]:
+        return {"status": "active", "link_json": "{}"}
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(document_rules, "require_person", lambda *_: None)
+    monkeypatch.setattr(records_app, "schema_row", schema)
+    monkeypatch.setattr(findings, "loads_link", lambda raw: object())
+    monkeypatch.setattr(findings, "request_narrowed", lambda: False)
+
+    def world(hidden: int) -> _VersionsCH:
+        ch = _VersionsCH(hidden)
+        monkeypatch.setattr(records, "_default_client", lambda: ch)
+        monkeypatch.setattr(record_query, "_default_client", lambda: ch)
+        monkeypatch.setattr(records_app, "get_client", lambda: ch)
+        return ch
+
+    return world
+
+
+async def _figures(path: Read, ch: Any) -> tuple[str, dict[str, str]]:
+    """`Server-Timing` and the ledger row's columns of a request that takes `path`."""
+    with _request() as work:
+        await path(ch)
+        timing = server_timing_header(1, narrowed=False)
+    return timing, request_work_columns(work)
+
+
+@pytest.mark.parametrize("name", sorted(RECORD_PATHS))
+@pytest.mark.parametrize(
+    "scope",
+    [READS_A_SET, LEAVES_REMOVED_OUT, PLAIN],
+    ids=["reads a set", "leaves removed rows out", "plain"],
+)
+async def test_a_record_read_beside_a_hidden_row_tells_none(
+    name: str,
+    scope: LabelScope,
+    record_world: Callable[[int], Any],
+    scope_of: Callable[[LabelScope], None],
+    org_labels: Callable[[bool], list[str]],
+) -> None:
+    """In an org that may hold a labelled row, the request's `Server-Timing` and its ledger
+    row read the same with and without a row it is not served beside the keys the record
+    read takes: a record of another label set at the key, one of the namespace that
+    carries a removal the caller does not hold, or a shadow's row in a merged granule at
+    the edge of the namespace's rows, which the plain filter reads too."""
+    scope_of(scope)
+    org_labels(True)
+    seen = {
+        case: await _figures(RECORD_PATHS[name], record_world(hidden))
+        for case, hidden in {"alone": 0, "beside a hidden row": 1}.items()
+    }
+    assert seen["alone"] == seen["beside a hidden row"], seen
+    timing, columns = seen["alone"]
+    assert timing == "app;dur=1"
+    assert not any(c.startswith(("out_ch_", "out_pg_")) for c in columns), columns
+
+
+@pytest.mark.parametrize("name", sorted(RECORD_PATHS))
+async def test_a_record_read_in_an_org_with_no_labelled_row_keeps_its_figures(
+    name: str,
+    record_world: Callable[[int], Any],
+    scope_of: Callable[[LabelScope], None],
+    org_labels: Callable[[bool], list[str]],
+) -> None:
+    """No shadow holds a row and no reader is left out of one, so the request's figures
+    tell nothing hidden and it keeps them."""
+    scope_of(PLAIN)
+    org_labels(False)
+    timing, columns = await _figures(RECORD_PATHS[name], record_world(0))
+    assert "ch;" in timing
+    assert columns["out_ch_statements"] != "0"
 
 
 class _RunsCH:
@@ -773,6 +1038,19 @@ def _block(namespace: str, label_set: int, content: str, version: int) -> str:
     )
 
 
+def _record(
+    namespace: str, label_set: int, value: str, version: int, *, schema: str, key: str
+) -> str:
+    """An active record of `schema` at `key` by the writer `WRITER` names, holding `value`."""
+    entries = f"['{NS}#0']" if label_set else "[]"
+    return (
+        "INSERT INTO loom.memory_records (record_id, org, namespace, schema_name, memory_key, "
+        "identity_agent, record_json, version, label_set_id, input_namespaces) VALUES "
+        f"('{MID}', '{ORG}', '{namespace}', '{schema}', '{key}', 'a', '{value}', {version}, "
+        f"{label_set}, {entries})"
+    )
+
+
 HIDDEN = "hidden " + "h" * 4000
 # Each statement, the tables it reads, and the row its caller is served beside the
 # shadow's row of another label set at the same key.
@@ -803,6 +1081,16 @@ STATEMENTS: dict[str, tuple[Read, tuple[str, ...], Callable[[str, int, str, int]
         lambda *a: _memory("memory", *a, key=DECISION_KEY, kind=SCHEMA_NAME),
     ),
     "working memory block": (WHATEVER["working memory block"], ("working_memory",), _block),
+    "records kind_record_history": (
+        SERVED["records kind_record_history"],
+        ("memory_records",),
+        lambda *a: _record(*a, schema=SCHEMA_NAME, key=DECISION_KEY),
+    ),
+    "record_query record_heads": (
+        SERVED["record_query record_heads"],
+        ("memory_records",),
+        lambda *a: _record(*a, schema=RECORD_SCHEMA, key="k"),
+    ),
 }
 
 
