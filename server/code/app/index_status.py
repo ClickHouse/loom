@@ -340,8 +340,8 @@ async def _compute_repo_status(cfg: Any, began: float, *, state: IndexState | No
     (`_status_slot`) and kept with the notes of its reads. It runs as the task its callers
     share (`_status_computing`), in a context of its own: its notes are each caller's to
     list, and its reads are the org's work (`set_org_keys`), charged to the org's quota
-    bucket and counted under its key in the pools' tenant reserve, whichever caller started
-    it, one of another org's included."""
+    bucket and counted under its key in the pools' tenant reserve, whichever caller, of any
+    org, started it."""
     set_org_keys(cfg.org)
     async with _status_slot((cfg.org, cfg.namespace), began):
         # its own notes: a listing computes the other repositories' statuses alongside

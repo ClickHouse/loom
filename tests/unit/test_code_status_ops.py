@@ -423,8 +423,9 @@ async def test_a_status_is_the_repository_org_s_work_whoever_starts_it(
     """Every caller of the repository shares its status, so the computation sends the
     repository's org's quota key and counts under that org's key in the pools' tenant
     reserve, also when a caller of another org starts it, and the caller keeps its own
-    keys. Fails when the computation keeps the starting caller's tenant key: another org's
-    calls would then take the slots the tenant reserve keeps for this one."""
+    keys. Fails when the computation keeps the starting caller's tenant key: the
+    repository's org's reads would then count against the caller's org in the tenant
+    reserve."""
     import asyncio
 
     from server.code.api.models_status import CodeIndexStatusInput

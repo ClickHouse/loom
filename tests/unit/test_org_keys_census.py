@@ -176,6 +176,7 @@ def _by_hand() -> dict[tuple[str, str], frozenset[str]]:
 
 _FORMS = """
 import server.core.ch
+import server.core.tenant_pool as tp
 from server import core
 from server.core import ch as ch_mod
 from server.core.ch import quota_key_var, set_quota_key as quota
@@ -185,6 +186,7 @@ from .tenant_pool import set_key
 
 def plain(org): set_key(org)
 def relative(org): pool.set_key(org)
+def aliased(org): tp.set_key(org)
 def package(org): core.tenant_pool.set_key(org)
 def renamed(key): quota(key)
 def full(key): server.core.ch.set_quota_key(key)
@@ -199,6 +201,7 @@ def test_a_setter_is_found_through_every_import_form() -> None:
     assert _keys_set_in(_FORMS, rel) == {
         (rel, "plain"): {TENANT},
         (rel, "relative"): {TENANT},
+        (rel, "aliased"): {TENANT},
         (rel, "package"): {TENANT},
         (rel, "renamed"): {QUOTA},
         (rel, "full"): {QUOTA},
