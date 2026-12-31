@@ -1121,9 +1121,9 @@ def scope_reduction(
     `label` admits (`_reduced`), so a hidden row that shares the head's version changes
     neither which keys the statement names nor whether their heads differ. A key it
     leaves out because under a name the version that decides is hidden, where no other
-    name passes, which a namespace without the hidden versions names, and whose head
-    today under that name the head check answers for before the label check, counts in
-    the page's gaps through `heads_behind`."""
+    name passes, which a namespace without the hidden versions names, and where the head
+    check answers before the label check for the head a read by key serves today, under
+    any name, counts in the page's gaps through `heads_behind`."""
     params = _reduction_params(query, record_ns, since_s, margin_s)
     params["page"] = int(limit)
     where = _key_filters(query, scope, params)
@@ -1204,8 +1204,10 @@ async def keys_at(
     ]
 
 
-# The most heads with no history one read names; a scope that holds more counts this
-# many keys in its `pending` gap.
+# The most heads one read of `heads_behind` returns, but for the rest of its last key's
+# in a list's form (`WITH TIES`): the heads the history lacks, and the heads of the keys
+# a list reads for a hidden version. A scope that holds more counts the keys of this
+# many in its gaps.
 # not a setting: bounds what one request holds of the heads the history lacks
 HEADS_BEHIND_MAX = 1000
 
@@ -1284,8 +1286,11 @@ async def heads_behind(
     at the bound, which `created_at` finds in the partitions written by the settle window
     after it, as the naming statement does: only such a key can have its deciding version
     hidden. It reads the history's range three times, the third time only those
-    partitions, and holds one row a grouped name and key and one a grouped key beside the
-    set of the history's keys, and the heads of the keys it returns. Its limit counts
+    partitions, and the heads twice: the heads of the grouped keys, which it judges by
+    key in the join's right side, and every head of the range, of which the heads the
+    history holds no readable row of reach only the limit. It holds the set of the
+    history's keys, one row a grouped name and key and one a grouped key, the heads of the
+    grouped keys, and the first `page` heads it returns in key order. Its limit counts
     heads and takes every head of the last key (`WITH TIES`), so no key comes with part of
     its heads. It runs with the query condition cache off (`ch.decision_settings`). A
     head the request may not read is left out. The history's rows are those the request
@@ -1311,8 +1316,9 @@ async def heads_behind(
     label = label_scope.without_requested(
         await request_work.scope_and_withhold(query.org, [query.namespace])
     )
-    # The heads of the range the request may read: the live ones alone, but for the
-    # list's form.
+    # The heads of the range the request may read, under the whole condition
+    # (`/*label*/`): the live ones alone, but for the list's form under a scope that
+    # reads label columns, which reads every one.
     alive = "" if listed is not None and label.reads_labels else "tombstoned_at IS NULL AND "
     heads = f"""
             SELECT {_KEY_COLS}, version AS newest, created_at AS first_write,
@@ -1352,50 +1358,60 @@ async def heads_behind(
         answers = f"({answers}) OR {_WINDOW_DUE}"
     # The keys no name passes where a name's readable versions alone pass, of those
     # holding a hidden counted version, with each name's readable newest version and
-    # newest delete, and `Head.consolidated`. The settle window bounds only the heads the
-    # history holds no readable row of: a key named for its life at the bound counts
-    # whenever its head today was first written.
+    # newest delete, and `Head.consolidated`: those one of whose heads answers, judged
+    # over the heads of those keys alone, so the heads the history holds no readable row
+    # of reach only the limit, which keeps the first `page` of them in key order. The
+    # settle window bounds only the heads the history holds no readable row of: a key
+    # named for its life at the bound counts whenever its head today was first written.
     sql = f"""
         SELECT {_KEY_COLS}, newest, first_write, head_tombstoned_at, head_expires_at,
                newest_state, namespace, label_set_id, actor, plain, hidden, held,
                held_delete, consolidated
         FROM (
-            SELECT *, max(hidden AND ({answers})) OVER (PARTITION BY {_KEY_COLS}) AS answered
-            FROM (
-                SELECT *, held_by[namespace] AS held, deleted_by[namespace] AS held_delete,
-                       head_tombstoned_at IS NULL
-                         AND first_write <= toDateTime({{k_settle:UInt32}}, 'UTC')
-                         AND {unread} AS plain
-                FROM ({heads})
-                LEFT ANY JOIN (
-                    SELECT {_KEY_COLS}, 1 AS hidden,
-                           mapFromArrays(groupArray(namespace), groupArray(held)) AS held_by,
-                           mapFromArrays(groupArray(namespace), groupArray(held_delete))
-                               AS deleted_by,
-                           max(consolidated_here) AS consolidated
-                    FROM (
-                        SELECT namespace, {_KEY_COLS},
-                               {reduced.columns},
-                               {reduced.named} AS named,
-                               {reduced.admitted} AS admitted{unhidden},
-                               maxIf(version, /*label*/) AS held,
-                               maxIf(version, tombstoned_at IS NOT NULL AND /*label*/)
-                                   AS held_delete,
-                               maxIf(has(tags, 'consolidated'), version <= {{k:UInt64}}{unkept})
-                                   AS consolidated_here
-                        FROM loom.memory_versions
-                        WHERE org = {{org:String}} AND /*key*/{where}
-                          AND ({_KEY_COLS}) IN (
-                              SELECT {_KEY_COLS}
-                              FROM loom.memory_versions
-                              WHERE org = {{org:String}} AND /*key*/{where}
-                                AND {settled} AND {_COUNTED} AND NOT /*label*/)
-                        GROUP BY namespace, {_KEY_COLS})
-                    GROUP BY {_KEY_COLS}
-                    HAVING max(named{tested}) AND NOT max(named AND admitted)
-                ) USING ({_KEY_COLS})
-                WHERE plain OR hidden))
-        WHERE plain OR answered
+            SELECT *, held_by[namespace] AS held, deleted_by[namespace] AS held_delete,
+                   head_tombstoned_at IS NULL
+                     AND first_write <= toDateTime({{k_settle:UInt32}}, 'UTC')
+                     AND {unread} AS plain
+            FROM ({heads})
+            LEFT ANY JOIN (
+                SELECT {_KEY_COLS}, 1 AS hidden, any(held_by) AS held_by,
+                       any(deleted_by) AS deleted_by, any(consolidated) AS consolidated
+                FROM (
+                    SELECT *, held_by[namespace] AS held
+                    FROM ({heads})
+                    INNER JOIN (
+                        SELECT {_KEY_COLS},
+                               mapFromArrays(groupArray(namespace), groupArray(held))
+                                   AS held_by,
+                               mapFromArrays(groupArray(namespace), groupArray(held_delete))
+                                   AS deleted_by,
+                               max(consolidated_here) AS consolidated
+                        FROM (
+                            SELECT namespace, {_KEY_COLS},
+                                   {reduced.columns},
+                                   {reduced.named} AS named,
+                                   {reduced.admitted} AS admitted{unhidden},
+                                   maxIf(version, /*label*/) AS held,
+                                   maxIf(version, tombstoned_at IS NOT NULL AND /*label*/)
+                                       AS held_delete,
+                                   maxIf(has(tags, 'consolidated'),
+                                         version <= {{k:UInt64}}{unkept})
+                                       AS consolidated_here
+                            FROM loom.memory_versions
+                            WHERE org = {{org:String}} AND /*key*/{where}
+                              AND ({_KEY_COLS}) IN (
+                                  SELECT {_KEY_COLS}
+                                  FROM loom.memory_versions
+                                  WHERE org = {{org:String}} AND /*key*/{where}
+                                    AND {settled} AND {_COUNTED} AND NOT /*label*/)
+                            GROUP BY namespace, {_KEY_COLS})
+                        GROUP BY {_KEY_COLS}
+                        HAVING max(named{tested}) AND NOT max(named AND admitted)
+                    ) USING ({_KEY_COLS}))
+                GROUP BY {_KEY_COLS}
+                HAVING max({answers})
+            ) USING ({_KEY_COLS}))
+        WHERE plain OR hidden
         ORDER BY {_KEY_COLS}
         LIMIT {{page:UInt32}} WITH TIES
         SETTINGS join_use_nulls = 0, use_index_for_in_with_subqueries = 0
@@ -1914,11 +1930,11 @@ def _changes(
     (the history is behind, or holds no row of the name it may read: every readable head
     is joined, with no such history it reads the name's newest version as 0), as
     `bounds_and_heads` reads those two, and it is not past its own expiry where any
-    version of the key under a name whose head the request may read is `high`. A window in force
-    is judged by each head's own expiry and first write, and by the first write of the
-    version that counts at `until_ns`, which the aggregate reads. The heads are read for
-    the keys the window touches alone: those the narrow pass names. The name of the head
-    a read by key serves (`app.past_time.served_head`: a live head first, neither
+    version of the key under a name whose head the request may read is `high`. A window in
+    force is judged by each head's own expiry and first write, and by the first write of
+    the version that counts at `until_ns`, which the aggregate reads. The heads are read
+    for the keys the window touches alone: those the narrow pass names. The name of the
+    head a read by key serves (`app.past_time.served_head`: a live head first, neither
     deleted nor past its own expiry, then a served one, then the newest) decides for the
     whole key: where its head fails the check, the key is not returned, as a read by key
     answers with that name's `pending`, `not_retained` or drop. So a page and the counts

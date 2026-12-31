@@ -31482,14 +31482,14 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       columns, the heads statement of a list on N binds parameters N-1's does not (the
       head filter's `served`, `mt`, `st` and tag parameters, the `uk_` parameters of
       another person's kept sets, `w_s`, `w_days` and `now_s`), runs with the query
-      condition cache off, reads the history's range up to three times, groups by name and
-      key the keys holding a hidden version counted at the record time and returns every
-      readable head of the keys it reads for one, with more rows, bytes and memory than on
-      N-1 (measured in the change). `memory.history` on N checks a version below a hidden
-      delete alone against every refusal, as a version of the key's live history, where
-      N-1 checks it against erasures alone, so N can withhold a text a writer's deletion
-      matches that N-1 serves. The change stores nothing, so a rollback needs no step.
-      `tests/unit/test_past_time_list_hidden_keys.py` and
+      condition cache off, reads the history's range up to three times and the heads twice,
+      groups by name and key the keys holding a hidden version counted at the record time
+      and returns every readable head of the keys it reads for one, with more rows, bytes
+      and memory than on N-1 (measured in the change). `memory.history` on N checks a
+      version below a hidden delete alone against every refusal, as a version of the key's
+      live history, where N-1 checks it against erasures alone, so N can withhold a text a
+      writer's deletion matches that N-1 serves. The change stores nothing, so a rollback
+      needs no step. `tests/unit/test_past_time_list_hidden_keys.py` and
       `tests/unit/test_memory_changes.py` check N's side; the mixed-version gate does not
       check this rule.
 

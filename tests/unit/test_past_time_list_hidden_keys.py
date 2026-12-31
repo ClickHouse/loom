@@ -1046,8 +1046,7 @@ async def test_a_key_left_out_for_a_hidden_version_counts_a_deleted_head_the_win
     check tests the window before the delete. A delete within its expiry counts in no
     gap: a read by key serves it as the delete it is, and the hidden version decides at
     the time asked, so the key answers as one that never existed. Fails when the heads
-    statement passes over a deleted head: no gap counts the key the window removes; or
-    when it counts every deleted head of such a key."""
+    statement passes over a deleted head: no gap counts the key the window removes."""
     monkeypatch.setattr(settings, "retention_memory_days", 3650)
     readable, hidden = _readable(way), _hidden(way, at=_BETWEEN)
     expires = {"expires_at": _LATER} if due else {}
@@ -1076,6 +1075,89 @@ async def test_a_key_left_out_for_a_hidden_version_counts_a_deleted_head_the_win
     )
     assert _behind(pages_without) == [("retention_window", 1)]
     assert pages == pages_without
+
+
+async def _both_worlds(
+    clickhouse: Any,
+    history: tuple[str, ...],
+    hidden: str,
+    heads: tuple[str, ...],
+    *,
+    world_time: bool,
+) -> tuple[list[tuple[Any, Any]], list[tuple[Any, Any]]]:
+    """Every page of the list over a namespace whose history holds the readable keys,
+    `history` and `hidden`, and over one without `hidden`, each with the readable keys
+    and `heads` as its heads."""
+    held = (*_READABLE, *heads)
+    pages = [
+        (
+            await _list(
+                clickhouse,
+                _setup(*_READABLE, *versions, heads=held),
+                world_time=world_time,
+                limit=10,
+            )
+        )[0]
+        for versions in ((*history, hidden), history)
+    ]
+    return pages[0], pages[1]
+
+
+@pytest.mark.parametrize("world_time", [False, True])
+@pytest.mark.parametrize("way", _HIDDEN)
+async def test_a_key_left_out_for_a_hidden_version_counts_a_head_the_history_lacks_beside_it(
+    clickhouse: Any, way: str, world_time: bool
+) -> None:
+    """A key with a version the reader reads and a hidden one above it under one name, the
+    head there at the time asked, below a head today the reader reads there and the
+    history holds, and under the other name a head the reader reads, first written before
+    that time and older than the first name's head, of which the history holds no row,
+    counts once as `pending`, as in the namespace without the hidden version: a read by
+    key serves the first name's head today, which the head check serves, and the other
+    name's head counts as a head the history lacks does for every key. That namespace
+    lists the key for its readable version, where the hidden version decides at the time
+    asked and the key answers as one that never existed. Fails when the page judges a key
+    read for a hidden version by the head served today alone (`HiddenKey.behind`): no gap
+    counts the other name's head."""
+    today = _readable(way, at=_LATER)
+    history = (_readable(way), today)
+    heads = (today, _readable(way, across=True, at=_ASKED + timedelta(hours=1)))
+    pages, pages_without = await _both_worlds(
+        clickhouse, history, _hidden(way, at=_BETWEEN), heads, world_time=world_time
+    )
+    assert _listed(pages) == ["a", "z"]
+    assert _listed(pages_without) == ["a", "m", "z"]
+    assert _behind(pages_without) == [("pending", 1)]
+    assert _behind(pages) == _behind(pages_without)
+
+
+@pytest.mark.parametrize("world_time", [False, True])
+@pytest.mark.parametrize("way", _HIDDEN)
+async def test_a_key_left_out_for_a_hidden_version_counts_no_gap_when_its_head_today_serves(
+    clickhouse: Any, way: str, world_time: bool
+) -> None:
+    """A key with a version the reader reads and a hidden one above it under one name, the
+    head there at the time asked, below a head today the reader reads there and the
+    history holds, and under the other name a version the reader reads written after that
+    time, below a head today the reader reads and the history lacks, older than the first
+    name's head, counts in no gap, as in the namespace without the hidden version: a read
+    by key serves the first name's head today, which the head check serves, so the other
+    name's `pending` does not answer for the key. That namespace lists the key for its
+    readable version, where the hidden version decides at the time asked and the key
+    answers as one that never existed. Fails when the page counts a key read for a hidden
+    version by any of its heads the head check answers for, rather than the head a read
+    by key serves today (`served_head`): the other name's head counts as `pending`."""
+    today = _readable(way, at=_LATER)
+    other_then = _readable(way, across=True, at=_ASKED + timedelta(hours=1))
+    history = (_readable(way), today, other_then)
+    heads = (today, _readable(way, across=True, at=_ASKED + timedelta(hours=2)))
+    pages, pages_without = await _both_worlds(
+        clickhouse, history, _hidden(way, at=_BETWEEN), heads, world_time=world_time
+    )
+    assert _listed(pages) == ["a", "z"]
+    assert _listed(pages_without) == ["a", "m", "z"]
+    assert _behind(pages_without) == []
+    assert _behind(pages) == _behind(pages_without)
 
 
 @pytest.mark.parametrize("way", _HIDDEN)
