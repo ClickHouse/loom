@@ -308,7 +308,7 @@ def test_a_user_erasure_deletes_the_orgs_cached_responses_that_list_no_key_after
     assert ch.queries == [(count + no_key, {"org": "org-a"})]
     (only,) = ch.commands
     sent_for_no_key(*only)
-    # keys that fill two slices: a delete by key for each slice, then the one statement
+    # keys that take two slices: a delete by key for each slice, then the one statement
     long_keys = ["k" * (FIELD_BYTES // 2), "m" * (FIELD_BYTES // 2)]
     ch = _RecCH(count=2, keys=long_keys)
     assert asyncio.run(graph_steps.delete_llm_response_cache_by_user("org-a", "u1", ch=ch)) == 6

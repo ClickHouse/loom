@@ -469,9 +469,9 @@ async def test_a_user_erasure_deletes_the_orgs_cached_responses_that_list_no_key
 ) -> None:
     """`erasure.request` for the user `u1`, sent to the server: the saga's cache step
     deletes the org's cached responses that list no key with a mutation on the server's
-    own table, and the saga's census runs there. Fails when a cached response of
-    the org that lists no key stays, in either namespace, or when one that lists a key of
-    another user or one of another org is deleted."""
+    own table, and the saga's census runs there. Fails when a cached response of the org
+    that lists no key stays, in either namespace, or when one that lists a key of another
+    user or one of another org is deleted."""
     org, other = unique_org("ernokey"), unique_org("ernokey")
     ch_client.insert(
         "loom.llm_response_cache",
