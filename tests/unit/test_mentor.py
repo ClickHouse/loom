@@ -1553,7 +1553,7 @@ def test_a_reader_is_never_told_a_read_stored_under_another_scope(
 def test_a_read_the_earlier_build_stored_under_its_kind_is_never_served(
     monkeypatch: pytest.MonkeyPatch, stored_reads: StoredAdvice
 ) -> None:
-    """Fails while `m.KIND` stays `mentor_read/2`, the kind of a build that counts an active
+    """Fails when `m.KIND` is `mentor_read/2`, the kind of a build that counts an active
     record by its own label alone, so a record whose writer's row a hidden reader does not
     read: the reader would be told that build's stored count under the same scope digest
     for up to two TTLs. This build reads the agent itself and stores its own read under its

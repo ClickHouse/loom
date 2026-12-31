@@ -61,7 +61,8 @@ ngram filter cost seconds for tens of thousands of keys.
 
 Both statements apply the request's label condition after they read, so the rows and bytes
 they read grow with a row the request is not served: each holds the request's store figures
-back under its scope before it is sent (`request_work.scope_and_withhold`).
+back under its scope before it is sent, S-Q1 through `request_work.decided_scope`, whose
+scope its writer term reads, and S-Q2 through `request_work.decided_terms`.
 """
 
 from __future__ import annotations
@@ -591,7 +592,7 @@ async def queue_keys(
     departed owners' tags the `owner_inactive` kind matches, and `unadmitted` the ids of
     the decisions the `owner_unadmitted` kind lists. The statement applies the request's
     label scope after it reads, so the request's store figures are held back under that
-    scope before it (`request_work.scope_and_withhold`)."""
+    scope before it (`request_work.decided_scope`)."""
     params = queue_keys_params(
         org,
         namespace,
@@ -605,7 +606,7 @@ async def queue_keys(
     )
     if "owner_unadmitted" in f.kinds:
         params["unadmitted"] = list(unadmitted) or [""]
-    scope = await request_work.scope_and_withhold(org, [namespace])
+    scope = await request_work.decided_scope(org, [namespace])
     names = label_scope.namespaces_sql(scope, params)
     key_names = label_scope.key_sql(scope, params)
     # The writers' rows of the records the page reads, at its one key when it names one.
