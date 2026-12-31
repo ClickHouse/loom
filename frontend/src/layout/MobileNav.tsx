@@ -17,6 +17,8 @@ const PRIMARY: NavItem[] = MAIN.filter(isPrimaryTab);
 
 // One tab of the bar: its icon over its word.
 const TAB = "relative flex flex-col items-center justify-center gap-0.5 flex-1 min-w-0 min-h-14";
+// The bar on the current tab, and on More when the open page lives in that sheet.
+const CURRENT_MARK = "absolute inset-x-3 top-0 h-0.5 rounded-b bg-accent";
 
 export function MobileNav() {
   const view = useStore((s) => s.view);
@@ -49,7 +51,7 @@ export function MobileNav() {
               aria-current={active ? "page" : undefined}
             >
               {/* The current tab carries the selected fill and a bar, not only a text colour. */}
-              {active && <span aria-hidden="true" className="absolute inset-x-3 top-0 h-0.5 rounded-b bg-accent" />}
+              {active && <span aria-hidden="true" className={CURRENT_MARK} />}
               <Icon name={p.icon} size="md" aria-hidden="true" />
               <span className="text-xs font-medium">{p.label}</span>
               {/* Pinned beside the icon, so the word stays centred under it. */}
@@ -68,7 +70,7 @@ export function MobileNav() {
           aria-expanded={open}
           className={`${TAB} ${moreActive ? `${ACTIVE} text-text` : "text-text-muted"}`}
         >
-          {moreActive && <span aria-hidden="true" className="absolute inset-x-3 top-0 h-0.5 rounded-b bg-accent" />}
+          {moreActive && <span aria-hidden="true" className={CURRENT_MARK} />}
           <Icon name="dots-horizontal" size="md" aria-hidden="true" />
           <span className="text-xs font-medium">More</span>
         </button>
