@@ -1197,17 +1197,17 @@ Audit one extractor version of a source: read its label counts and Wilson interv
 | `extractor` | `str` |  |
 | `version` | `int` |  |
 | `origin` | `Literal['default', 'deployment'] \| None` | default: a rule Loom ships; deployment: one the profile holds inline. |
-| `serving` | `Literal['strong', 'lead']` | What its links are read as: strong, or lead wherever links are read. |
-| `verdict` | `Literal['passing', 'undecided', 'below_floor']` |  |
-| `labels` | `int` |  |
-| `correct` | `int` |  |
-| `incorrect` | `int` |  |
-| `unlabelled` | `int` |  |
-| `lower_bound` | `float \| None` | The interval's bounds; null with no label yet. |
+| `serving` | `Literal['strong', 'lead']` | What its links are read as, from every label of the version, those of samples the caller may not read too: strong, or lead wherever links are read. |
+| `verdict` | `Literal['passing', 'undecided', 'below_floor']` | The verdict against the floor, from every label of the version, as `serving` is. |
+| `labels` | `int` | The labelled samples the caller may read, each with its owner and both ends readable; `serving` and `verdict` may count more. |
+| `correct` | `int` | The samples the caller may read labelled correct, counted as `labels` counts. |
+| `incorrect` | `int` | The samples the caller may read labelled incorrect, counted as `labels` counts. |
+| `unlabelled` | `int` | The samples the caller may read that wait for a label, counted as `labels` counts. |
+| `lower_bound` | `float \| None` | The interval's bounds over the labels the caller may read; null with none. |
 | `upper_bound` | `float \| None` |  |
 | `floor` | `float` |  |
 | `min_labels` | `int` |  |
-| `labels_to_promote` | `int \| None` | More correct labels after which the version's links serve strong: those that pass an inline rule, those that lift a shipped rule's share of correct labels to the floor. |
+| `labels_to_promote` | `int \| None` | More correct labels the samples the caller may read would need to pass: an inline rule's verdict, or a shipped rule's share of correct labels at the floor. |
 | `samples` | `list[LinkAuditSample]` | The samples the caller may read: every owner and end readable. |
 
 ## `knowledge.links.confirm`
@@ -1665,8 +1665,8 @@ Undo a `knowledge.delete` or `knowledge.bulk_delete` of one document.
 | `revision` | `int \| None` | That document's revision; None when no document was found. |
 | `chunks_restored` | `int` | Chunks searchable again after the restore. |
 | `original` | `Literal['kept', 'gone', 'none']` | The stored original: `kept` (downloadable again), `gone` (the sweep had removed it, so the restored document has none) or `none` (it never had one). |
-| `decisions_restored` | `int` | Decisions mined from this document that the cascade had retired and this call restored (at most 200; the lineage worker restores the rest within 15 minutes). |
-| `decisions_not_restored` | `DecisionsNotRestored` | Retired decisions not restored: `replaced` (a newer row or another writer's took the key, or a person deleted it since) and `expired` (retired more than 14 days ago). |
+| `decisions_restored` | `int` | Decisions mined from this document that the cascade had retired and this call restored, at most 200, each one whose row the caller is served: in a namespace it may read, and not left out by its label scope. |
+| `decisions_not_restored` | `DecisionsNotRestored` | Retired decisions whose row the caller is served that this call did not restore: `replaced` (a newer row or another writer's took the key, or a person deleted it since) and `expired` (retired more than 14 days ago). |
 
 ## `knowledge.schema_checks.get`
 
@@ -2696,11 +2696,11 @@ Add items to a registered document source or remove them, change a gdrive source
 | `reader_count` | `int \| None` |  |
 | `ack_hash` | `str` |  |
 | `name` | `str` | The source updated. |
-| `items` | `list[dict[str, Any]]` | The source's items as now stored; a Slack source's channel items as its channels are shown. |
+| `items` | `list[dict[str, Any]]` | The source's items as now stored; a Slack source's channel items as its channels are shown; on a request narrowed to an audience no team item of a mirrored tracker source. |
 | `include` | `list[str]` | The file kinds a gdrive source reads; [] for another kind. |
 | `config` | `dict[str, Any]` | The config in the form that names ids per kind, or {} when an item has no place in it. |
-| `added` | `list[dict[str, Any]]` | The items this call added, a Slack source's channel items as its channels are shown. |
-| `removed` | `list[dict[str, Any]]` | The items this call removed, as the source held them, a Slack source's channel items as its channels are shown. |
+| `added` | `list[dict[str, Any]]` | The items this call added, a Slack source's channel items as its channels are shown; on a request narrowed to an audience no team item of a mirrored tracker source. |
+| `removed` | `list[dict[str, Any]]` | The items this call removed, as the source held them, a Slack source's channel items as its channels are shown; on a request narrowed to an audience no team item of a mirrored tracker source. |
 | `confirmed` | `list[str]` | Slack only, [] otherwise: the channels confirm_channels confirmed, on a request narrowed to an audience those of them its view shows. |
 | `proposed_channels` | `list[str]` | Slack only: the channels of `confirmed` the propose item offered; [] otherwise. |
 | `repo` | `str` | The repository id the source's documents are tagged `repo:<id>` with; '' none. |

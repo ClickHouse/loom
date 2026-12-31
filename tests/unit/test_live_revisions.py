@@ -524,3 +524,38 @@ async def test_each_row_carries_its_status_and_the_rule_that_withheld_its_hash(
         "old": ("", "superseded", served_content_sha256("Old text.")),
     }
     assert all({"sensitivity", "value_len", "redacted"}.isdisjoint(r) for r in rows)
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+@pytest.mark.parametrize("shadow", [True, False])
+async def test_an_id_read_by_id_is_ambiguous_only_at_several_keys(
+    tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch, shadow: bool
+) -> None:
+    """A person's kept version in the shadow holds the shared row's identity and id, so
+    a reader of both names reads one fact. A restored copy under another user's key is
+    a second fact, whichever names the reader reads."""
+    from server.core import label_scope, pg
+
+    db = KeptCH(tmp_path_factory.mktemp("ambiguous-ids"), ddl("memory"))
+    db.create(
+        _memory(A1, "n", "u1", "k1", version=1),
+        _memory(A1, "n~derived", "u1", "k1", version=2, label=7),
+        _memory(A2, "n", "u1", "k2"),
+        _memory(A2, "n", "u2", "k2", version=2),
+    )
+
+    async def labels(org: str, targets: list[str]) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=("n",), shadows={"n~derived": (7,)} if shadow else {})
+
+    monkeypatch.setattr(label_scope, "scope", labels)
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    rows = await live_revisions(
+        "o",
+        "n",
+        scope=WHOLE_NAMESPACE,
+        memory_ids=[A1, A2],
+        identities=[],
+        hash_max_bytes=0,
+        ch=db,  # type: ignore[arg-type]
+    )
+    assert {r["memory_id"]: bool(r["ambiguous_id"]) for r in rows} == {A1: False, A2: True}

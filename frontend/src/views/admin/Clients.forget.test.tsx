@@ -6,12 +6,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useStore } from "../../lib/state";
 import { ClientsPanel } from "./Clients";
 import { toast } from "../../components/Toast";
+import type { MemoryClearResult } from "../../api";
 
-const clearAgentMemories = vi.fn(async (_id: unknown, _agent: string, _signal?: AbortSignal) => ({
-  rows_affected: { "loom.memory": 7, "loom.memory_embeddings": 7 },
-  total: 14,
-  locked_skipped: 1,
-}));
+const clearAgentMemories = vi.fn(
+  async (_id: unknown, _agent: string, _signal?: AbortSignal): Promise<MemoryClearResult> => ({
+    rows_affected: { "loom.memory": 7, "loom.memory_embeddings": 7 },
+    total: 14,
+    locked_skipped: 1,
+  }),
+);
 vi.mock("../../components/Toast", () => ({ toast: vi.fn(), toastError: vi.fn(), ToastViewport: () => null }));
 vi.mock("../../api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../api")>();
@@ -97,6 +100,21 @@ describe("Clients: forget an agent's memories", () => {
     );
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Forget memories" })).toBeNull());
     expect(toast).toHaveBeenCalledWith("Forgot 7 memories of claude-code; 1 locked kept", "ok");
+  });
+
+  it("says no count where the server withholds the clear's counts", async () => {
+    // Fails when a clear whose caller's label scope leaves out a row of the namespace, which
+    // answers `rows_affected` {} and zeros, toasts "Forgot 0 memories": the zeros count nothing.
+    signIn("admin");
+    clearAgentMemories.mockResolvedValueOnce({ rows_affected: {}, total: 0, locked_skipped: 0 });
+    render(<ClientsPanel />);
+    await userEvent.click(await screen.findByRole("button", { name: "Actions for claude-code" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: /Forget its memories in team/ }));
+    const dialog = await screen.findByRole("dialog", { name: "Forget memories" });
+    await userEvent.type(within(dialog).getByLabelText("Type claude-code to confirm"), "claude-code");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Forget memories" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Forget memories" })).toBeNull());
+    expect(toast).toHaveBeenCalledWith("Forgot the memories of claude-code", "ok");
   });
 
   it("says how many memories rest on the rows it retires", async () => {

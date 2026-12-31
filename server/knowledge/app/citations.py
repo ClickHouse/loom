@@ -26,7 +26,7 @@ from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 from server.auth.context import current_auth
 from server.auth.gateway import personal_namespace
-from server.core import label_scope, quotes
+from server.core import label_scope, quotes, request_work
 from server.core.errors import ValidationError
 from server.core.naming import is_reserved_name, key_names, target_of
 from server.identity.app.restricted_access import reads_named_namespace
@@ -298,12 +298,18 @@ async def first_unshared(org: str, namespace: str, citations: Sequence[Citation]
     """The place of the first citation that names another namespace's document, or a
     document of `namespace` written for one user (`_for_one_user`); None when every
     citation names the namespace's own shared documents or an address that holds none.
-    What a row every reader of the namespace reads may cite."""
+    What a row every reader of the namespace reads may cite. The withheld-copies read and
+    the target's head read take each address's rows whatever their label columns, and a
+    head the writer does not read answers as no document after the read, so the request
+    holds its store figures back by the writer's scope and the org before either read
+    (`request_work.withhold_store_parts_under`), since a refusal for another citation
+    answers before any later hold would."""
     named = cited_namespaces(org, namespace, citations)
+    scope = await label_scope.scope(org, [target_of(namespace)])
+    await request_work.withhold_store_parts_under(org, scope)
     keys = list(dict.fromkeys(c.ref.key for c in citations))
     served = await copy_freshness.served(org, namespace, keys)
     names = key_names(namespace)
-    scope = await label_scope.scope(org, [target_of(namespace)])
     # Each name's live head whatever the writer may read: `_for_one_user` judges a head
     # under the namespace on its user alone, and one under the shadow on whether the
     # writer is served it.

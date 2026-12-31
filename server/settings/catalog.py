@@ -2457,7 +2457,7 @@ class CodeSettings(BaseModel):
     code_reconcile_interval_seconds: int = 3600
     # Missing and stale paths ingested per run, the missing ones first; also the rows a
     # retirement scan reads a page and the refused paths a pass retires, with reconciliation
-    # on or off.
+    # on or off, and the orphan and oversize paths a scan retires.
     code_reconcile_heal_per_pass: int = 200
     # Max distinct chunk commits a run compares; past it the stale set is a floor
     # (`truncated`).
@@ -2698,8 +2698,8 @@ class CodeSettings(BaseModel):
     # Token target for MCP search places when the request omits token_budget.
     # A lone place or cursor page can exceed it. 0 = unlimited.
     code_search_places_token_budget: int = Field(default=600, ge=0)
-    # Maximum lines in the full body of the leading search place.
-    # 0 = omit the full body.
+    # Maximum lines of extra source in an MCP search place: a full body, or the excerpt
+    # around a statement of a named function. 0 = no extra source.
     code_search_places_source_max_lines: int = Field(default=30, ge=0)
     # Maximum distinct query words used to select matching lines in search places.
     code_search_places_query_max_words: int = Field(default=32, ge=1)
@@ -3499,9 +3499,9 @@ DERIVED_PATH_CEILING: Final = 4
 @dataclass(frozen=True)
 class ProbeTable:
     """`content_probe_table` as read: the lists a lone slice probes by its list count, the
-    slope its probes grow at past those counts, the factor on them by the caller's readable
-    share and by the slices in scope, and the coarse lists each slice probes
-    (docs/architecture/content-shards.md#the-vector-leg)."""
+    slope its probes grow at past the last of those counts, the factor on them by the
+    caller's readable share and by the slices in scope, and the coarse lists each slice
+    probes (docs/architecture/content-shards.md#the-vector-leg)."""
 
     lists: tuple[tuple[float, float], ...]
     slope: float
@@ -4245,10 +4245,11 @@ class KnowledgeSettings(BaseModel):
     content_cutover_page_members: Annotated[int, LIVE] = Field(default=10_000, ge=1, le=100_000)
     # JSON: the IVF lists a search probes in a slice
     # (docs/architecture/content-shards.md#the-vector-leg). `lists`: [lists, probes] for a
-    # lone slice read whole, interpolated in log space and grown at `slope` past its ends;
-    # `shares` and `slices`: [x, factor] on them by the caller's readable share and by the
-    # slices in scope, held at their ends; `coarse`: the coarse lists probed. Measured at
-    # shares down to 0.1; the factors below it are estimates.
+    # lone slice read whole, interpolated in log space, held at the first point's probes
+    # below it and grown at `slope` past the last; `shares` and `slices`: [x, factor] on
+    # them by the caller's readable share and by the slices in scope, held at their ends;
+    # `coarse`: the coarse lists probed. Measured at shares down to 0.1; the factors below
+    # it are estimates.
     content_probe_table: Annotated[str, ProbeTableMap, LIVE] = (
         '{"lists": [[64, 21], [128, 31], [256, 53], [512, 85], [1023, 123]], "slope": 0.75, '
         '"shares": [[1, 1.0], [0.3, 1.08], [0.1, 1.26], [0.01, 1.7], [0.001, 4.0]], '
@@ -4908,8 +4909,11 @@ class KnowledgeSettings(BaseModel):
     )
     # A page of a mirrored Drive source's permission feed in a content namespace gives each
     # corpus the source reads (each shared drive item's, and the account's own for its other
-    # items) an even share of this many changes, at least 1, and reads it up to the request
-    # that passes the share: at most the share and one request's 1,000 from each corpus.
+    # items) an even share of this many changes, at least 1. Each request asks for one more
+    # than the share, at most 1,000, so a corpus gives at most twice its share and one more.
+    # A drain whose first page's own list reads do not fit its time halves the feed's page
+    # size, down to one change for each corpus, and one that applies pages with none cut
+    # doubles it back toward this.
     knowledge_source_feed_changes_per_page: Annotated[int, LIVE] = Field(default=1000, ge=10)
     # Most seconds a source assigned to a worker with mirrored access may trust a copy's
     # access list after the worker read it. A larger permission_lag_bound_s is refused,
@@ -13000,8 +13004,8 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # "period": the two blocks and the counts pass of memory.changes over the whole
     # window, held to that op's budget.
     "namespace.history_coverage": {"period": 1500},
-    # "mail": the request read its admins' mail limits and sent any email they allowed, a
-    # mail server's round trip. grants.invite's figure, not a measured p99.
+    # "mail": the request read its admins' addresses and mail limits and sent any email they
+    # allowed, a mail server's round trip. grants.invite's figure, not a measured p99.
     "namespace.join": {"mail": 3000},
     # "mail": the call mailed the owner claim to `owner_email`, a mail server's round trip.
     # grants.invite's figure, not a measured p99.

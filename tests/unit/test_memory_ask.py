@@ -648,6 +648,131 @@ async def test_a_past_time_answer_reads_the_recount_and_personalize_of_its_own_r
     assert "RECOMMENDATION question" in llm.calls[-1][0]
 
 
+async def test_a_past_time_answer_reports_its_synthesis_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A synthesized answer of memory.ask at another time reports its one synthesis call:
+    the model the call's response names, one call, the blocks of its prompt, the request's
+    token tally under that model and whether the server rewrote the count. It says how it
+    was made: one client, from the hits' excerpts, from memory alone, over the hits the
+    model was given. Each ask reports its own call, after any other ask of the task, and
+    an answer made without a model call reports none. Fails when the answer names the
+    client's nominal model where the response names another, leaves a field of the call
+    at its default, reads the tally under the nominal model, reports the calls or the
+    count of an earlier ask, or reports a call on an answer made without one."""
+    import server.memory.app.ask.handler as handler
+    from server.core.past_time import Instants
+    from server.memory.app.ask import past_time
+    from server.memory.domain.ask_budget import window_tokens
+    from server.observability import cost_accumulator
+
+    class _Answering(_FakeLLM):
+        """Answers as `answering-model` and reports 400 input tokens under that name."""
+
+        async def complete(self, system: str, user: str, max_tokens: int = 0, **kw: Any) -> Any:
+            self.calls.append((system, user))
+            cost_accumulator.report_llm("answering-model", 400, 20)
+            return SimpleNamespace(text=self._text, model="answering-model")
+
+    hit = _hit("m0", excerpt="a vase, a clock and a lamp")
+    found = SimpleNamespace(results=[hit], abstain_reason="", coverage=None)
+    # The model lists three items that qualify and counts two.
+    items = ["- vase [m0] — qualifies", "- clock [m0] — qualifies", "- lamp [m0] — qualifies"]
+    llm = _Answering("\n".join(["ITEMS:", *items, "ANSWER: 2 antiques [m0]"]))
+
+    async def search_at(*_a: Any, **_k: Any) -> Any:
+        return found
+
+    async def clients(*_a: Any, **_k: Any) -> tuple[Any, ...]:
+        return llm, None, None, None, False, 0.0
+
+    async def ask(**request: Any) -> Any:
+        cost_accumulator.begin_op()  # each request tallies its own model calls
+        return await past_time.ask_at(_input(**request), instants)
+
+    monkeypatch.setattr(past_time, "search_at", search_at)
+    monkeypatch.setattr(handler, "_ask_clients", clients)
+    instants = Instants(clock="record", record_ns=1_767_571_200_000_000_000)
+    count = "what is the total number of antiques I own"
+    out = await ask(query=count)
+    assert out.answer.splitlines()[0] == "3 antiques [m0] (recounted from the listed items)"
+    assert out.count_recomputed is True
+    assert (out.synth_model, out.synth_calls) == ("answering-model", 1)
+    assert {"system", "notes", "window", "question"} <= set(out.prompt_blocks)
+    assert out.synth_input_tokens == 400
+    assert (out.route_tier, out.route_reason) == ("strong", "single_tier")
+    assert (out.depth, out.grounding) == ("excerpt", "memory")
+    assert (out.pool_facts, out.pool_chunks) == (1, 0)
+    assert out.context_tokens_est == sum(window_tokens([hit])) > 0
+    own = await ask(query=count, recount=False)
+    assert (own.answer.splitlines()[0], own.count_recomputed) == ("2 antiques [m0]", False)
+    llm._text = "Blue [m0]."
+    plain = await ask()
+    assert (plain.count_recomputed, plain.synth_calls) == (False, 1)
+    unread = await ask(query=count, allow_synthesis=False)
+    assert unread.source == "retrieval_only"
+    assert (unread.synth_model, unread.synth_calls, unread.prompt_blocks) == ("", 0, {})
+    assert (unread.route_tier, unread.depth, unread.grounding) == ("", "", "")
+
+
+async def test_a_past_time_answer_hands_the_synthesizer_the_intent_of_its_question(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """memory.ask at another time hands its synthesizer the intent the grammar reads from
+    the text it searched and the request's `observation_date`. A question the grammar
+    reads as a count gets the count instructions and the recount, also when an answer
+    format follows it on a second line, and the answer then names the text searched in
+    `retrieval_query`, as an answer made without a model call does. A question it reads
+    as a latest value is no count and is given its hits newest first. A relative date is
+    named to the model against `observation_date` alone. Fails when the synthesizer is
+    handed no intent, the intent of the whole query with its answer format, a count read
+    from the question's words alone, or a date resolved with no `observation_date`, and
+    when `retrieval_query` is left empty over a split query."""
+    import server.memory.app.ask.handler as handler
+    from server.core.past_time import Instants
+    from server.memory.app.ask import past_time
+
+    hit = _hit("m0", excerpt="a vase, a clock and a lamp")
+    found = SimpleNamespace(results=[hit], abstain_reason="", coverage=None)
+    # The model lists three items that qualify and counts two.
+    items = ["- vase [m0] — qualifies", "- clock [m0] — qualifies", "- lamp [m0] — qualifies"]
+    reply = "\n".join(["ITEMS:", *items, "ANSWER: 2 antiques [m0]"])
+    llm = _FakeLLM(reply)
+
+    async def search_at(*_a: Any, **_k: Any) -> Any:
+        return found
+
+    async def clients(*_a: Any, **_k: Any) -> tuple[Any, ...]:
+        return llm, None, None, None, False, 0.0
+
+    async def ask(**request: Any) -> tuple[Any, str]:
+        out = await past_time.ask_at(_input(**request), instants)
+        return out, llm.calls[-1][0]
+
+    monkeypatch.setattr(past_time, "search_at", search_at)
+    monkeypatch.setattr(handler, "_ask_clients", clients)
+    instants = Instants(clock="record", record_ns=1_767_571_200_000_000_000)
+    recounted = "3 antiques [m0] (recounted from the listed items)"
+    out, told = await ask(query="how many antiques did I inherit from my family")
+    assert "This is a COUNT question" in told and "CHRONOLOGICAL" in told
+    assert (out.answer.splitlines()[0], out.count_recomputed) == (recounted, True)
+    assert out.retrieval_query == ""
+    stem = "How many antiques did I inherit from my family?"
+    out, told = await ask(query=f"{stem}\nAnswer with a number only.")
+    assert "This is a COUNT question" in told
+    assert (out.answer.splitlines()[0], out.retrieval_query) == (recounted, stem)
+    unread, _ = await ask(query=f"{stem}\nAnswer with a number only.", allow_synthesis=False)
+    assert (unread.source, unread.retrieval_query) == ("retrieval_only", stem)
+    out, told = await ask(query="how many antiques do I own")
+    assert "This is a COUNT question" not in told and "NEWEST FIRST" in told
+    assert (out.answer, out.count_recomputed) == (reply, False)
+    llm._text = "A vase [m0]."
+    _, told = await ask(query="what did I buy yesterday", observation_date="2026-01-04")
+    assert "resolves to about 2026-01-03" in told
+    _, told = await ask(query="what did I buy yesterday")
+    assert "resolves to about" not in told
+
+
 async def test_synthesis_without_markers_cites_all_grounding(ask_env) -> None:
     ask_env.llm = _FakeLLM("Blue, and sushi.")  # no [key] markers emitted
     ask_env.search_output = _search_output(

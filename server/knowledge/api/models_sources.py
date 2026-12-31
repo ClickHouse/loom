@@ -3163,16 +3163,10 @@ class SourceExtractor(BaseModel):
     # The items its scan stopped short in since then, at the item's scan budget or reads,
     # so the rest of each went unread.
     read_in_part: int = 0
-    # Its audit, to a namespace admin; null to any other caller and while it cannot be
-    # read. What its links are read as: strong, or lead wherever links are read.
+    # What its links are read as, to a namespace admin: strong, or lead wherever links are
+    # read; null to any other caller and while its audit cannot be read. Its labels and
+    # interval are knowledge.links.audit's, over the samples the caller may read.
     serving: Literal["strong", "lead"] | None = None
-    # Its labelled samples.
-    labels: int | None = None
-    # The Wilson lower bound of its precision; null also with no label yet.
-    lower_bound: float | None = None
-    # More correct labels after which its links serve strong (as the audit op answers
-    # it); null when they serve strong already or no number does.
-    labels_to_promote: int | None = None
 
 
 class ExtractorDefault(BaseModel):
@@ -5040,16 +5034,18 @@ class KnowledgeSourceUpdateOutput(AudienceEcho):
     # The source updated.
     name: str
     # The source's items as now stored; a Slack source's channel items as its channels are
-    # shown.
+    # shown; on a request narrowed to an audience no team item of a mirrored tracker source.
     items: list[dict[str, Any]] = Field(default_factory=list)
     # The file kinds a gdrive source reads; [] for another kind.
     include: list[str] = Field(default_factory=list)
     # The config in the form that names ids per kind, or {} when an item has no place in it.
     config: dict[str, Any] = Field(default_factory=dict)
-    # The items this call added, a Slack source's channel items as its channels are shown.
+    # The items this call added, a Slack source's channel items as its channels are shown;
+    # on a request narrowed to an audience no team item of a mirrored tracker source.
     added: list[dict[str, Any]] = Field(default_factory=list)
     # The items this call removed, as the source held them, a Slack source's channel items
-    # as its channels are shown.
+    # as its channels are shown; on a request narrowed to an audience no team item of a
+    # mirrored tracker source.
     removed: list[dict[str, Any]] = Field(default_factory=list)
     # Slack only, [] otherwise: the channels confirm_channels confirmed, on a request
     # narrowed to an audience those of them its view shows. Each waiting for its notice is

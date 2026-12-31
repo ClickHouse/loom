@@ -24,7 +24,7 @@ from contextvars import copy_context
 from datetime import datetime
 from typing import Any, Final, NamedTuple, Protocol
 
-from server.core import jobs, pg, pg_lease
+from server.core import jobs, pg, pg_lease, request_work
 from server.core.ch import sequential_reads, set_query_tag
 from server.core.ch_writes import partition_blocks
 from server.core.datetimes import naive_utc_now, naive_utc_now_seconds, to_naive_utc_second
@@ -1456,8 +1456,13 @@ async def bulk_tombstone_scope(
     then retires its older vectors. A final scoped cleanup removes orphan vectors. A
     locked row and a protected one (`protection_gate.skipper`) stay, with their vectors.
 
+    Every live head of the filter is read whatever the caller is served, under either
+    authority, so the bytes and pages read follow a row the caller is not served: in an org
+    that may hold a labelled row the request's store figures are held back first.
+
     Returns {table_name: rows_tombstoned}, `locked_skipped` and `skipped_protected`.
     """
+    await request_work.withhold_store_parts_in(org)
     ch = ch or _default_client()
     at, written_by = naive_utc_now_seconds(), None
     if written_before is not None:
