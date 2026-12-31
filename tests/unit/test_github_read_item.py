@@ -9,7 +9,6 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import json
-import subprocess
 import sys
 import time
 from collections.abc import Mapping
@@ -34,6 +33,7 @@ from server.knowledge.domain.kinds.issues import default_event_fields
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import sources as source_store
 from server.live.app import fresh
+from tests._inner_run import run_inner
 from tests.fixtures.live.registrations import reach
 from tests.unit.clock_fake import ManualClock
 from tests.unit.github_issues_fake import FakeGitHub, at, credential, pem
@@ -652,13 +652,7 @@ def test_the_reader_is_registered_on_a_fresh_import() -> None:
         "assert entry is not None, 'no github reader'\n"
         "print(entry.reader.__name__)\n"
     )
-    done = subprocess.run(
-        [sys.executable, "-I", "-c", code],
-        capture_output=True,
-        text=True,
-        check=False,
-        cwd=Path(__file__).resolve().parents[2],
-    )
+    done = run_inner([sys.executable, "-I", "-c", code], cwd=Path(__file__).resolve().parents[2])
     assert done.returncode == 0, done.stderr
     assert done.stdout.strip() == "read_github_item"
 

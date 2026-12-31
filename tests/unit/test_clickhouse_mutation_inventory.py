@@ -1168,8 +1168,9 @@ _UNRESOLVED_LIGHTWEIGHT_DELETES = Counter(
         # table of the shard's database, which carries no projection: a re-list's or a
         # move's rows of versions that ended, the rows a cut re-list left, a training's
         # rows of every generation but those it keeps, an org's or a namespace's space
-        # under one model, and a move's old rows.
-        ("server/knowledge/store/org_lists.py", ""): 6,
+        # under one model, a move's old rows, and a restore's rows of the orgs it brought
+        # back on the restored shard and of their namespaces on their other shards.
+        ("server/knowledge/store/org_lists.py", ""): 8,
         # The masking pass's deletes on a content shard, tables of the shard's database,
         # none of which carries a projection: its one delete on each table, from the table
         # its caller passes (`mask_sql`), and, module constants, the `placement` rows below

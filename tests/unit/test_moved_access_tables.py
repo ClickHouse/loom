@@ -211,6 +211,7 @@ SITES = {
     "server/core/content_directory.py::_read_org": (
         "pg: the head, whether a name with no content directory row was created"
     ),
+    "server/core/embedding_routes.py::opted_in_of": "ch_only: pg_registry.select reads the head under Postgres",
     "server/core/governance_replay.py::version_column": "mention: the version column a replay writes for a table not versioned by `version` (VERSION_COLUMNS)",
     "server/core/grant_cache.py::_pg_read_sql": "pg: the heads joined",
     "server/core/grant_cache.py::_read": "ch_only: _read_in_postgres joins the heads under Postgres",
