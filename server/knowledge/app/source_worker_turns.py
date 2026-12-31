@@ -3485,7 +3485,10 @@ async def upload_label(
     derived shadow, so a label that names a namespace is refused: on a mirror, whose copies
     are read through their own access lists and drop no namespace either, 422
     `derived_from_mirror`; on a namespace source 422 `label_too_wide` with cause
-    `source_copy` and limit 0. `op`: the op that uploads it."""
+    `source_copy` and limit 0. A copy carries no item either: an upload that per-item
+    reads attribute is refused, 422 `derived_from_mirror` on every source
+    (`labels.COPY_FROM_ITEMS_TEXT`), and no label here carries items. `op`: the op that
+    uploads it."""
     ctx = write_labels.WriteContext.current(org, home, op)
     label = await write_labels.label_for_write(ctx, declared)
     if naming.is_mirror_name(home):

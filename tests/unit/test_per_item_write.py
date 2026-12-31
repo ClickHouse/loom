@@ -693,6 +693,43 @@ async def test_a_mirror_read_no_longer_refuses_a_write_that_stores_content(
         await _write(BOT, op="memory.copy_to")
 
 
+# The ops that upload a source's copy (`ingest`).
+UPLOADS = ("knowledge.source.worker.put", "knowledge.source.worker.put_batch")
+
+
+@pytest.mark.parametrize("op", UPLOADS)
+async def test_an_upload_drawn_from_items_is_refused(
+    world: World, monkeypatch: pytest.MonkeyPatch, op: str
+) -> None:
+    """Fails when a source's upload that per-item reads attribute is labelled without
+    their items: its copy is stored in its home, where no item's list is checked, so every
+    reader of the namespace would read text drawn from documents their lists refuse them.
+    The items here came through a labelled row of the target's shadow, whose record holds
+    the target's entry and the items but no entry of the mirror, so no mirror read refuses
+    the upload. Refused under its writer's token run, under the run it cites, and for a
+    person; an upload whose reads hold no item keeps its implicit label."""
+    implicit = await labels.label_for_write(_ctx(BOT, op), labels.Declared.implicit_empty())
+    assert (implicit.entries, implicit.items, implicit.declaration) == ((), (), "implicit")
+    key = "tok:jti-b::"
+    world.records[key] = _record(key, _entry(1, "wid:bot:sa:helper", ""), entries=("team",))
+    with pytest.raises(DerivedFromMirrorError) as e:
+        await labels.label_for_write(_ctx(BOT, op), labels.Declared.implicit_empty())
+    assert e.value.to_detail()["message"] == labels.COPY_FROM_ITEMS_TEXT
+    del world.records[key]
+
+    async def cited(org: str, run_id: str, p: Any, *, marked: bool = False) -> RunReads:
+        return _record(f"run:{run_id}", _entry(1, f"run:{run_id}", ""), entries=("team",))
+
+    monkeypatch.setattr(run_reads, "cited", cited)
+    with pytest.raises(DerivedFromMirrorError):
+        await labels.label_for_write(_ctx(BOT, op), labels.Declared(derived_from_run="c1"))
+    key = "wid:ses:sid-1"
+    world.records[key] = _record(key, _entry(1, key))
+    with pytest.raises(DerivedFromMirrorError):
+        await labels.label_for_write(_ctx(PERSON, op), labels.Declared.implicit_empty())
+    assert world.counted == [("refused", "service_account")] * 2 + [("refused", "person")]
+
+
 async def test_a_record_takes_its_runs_reads_and_no_item(world: World, bot_read: Any) -> None:
     """Fails when memory.record.write's label leaves out a namespace its writer's token run
     read, or takes per-item reads into it: a record is stored in its namespace, where no

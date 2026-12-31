@@ -6,15 +6,16 @@ lock or retry (`label_for_write`), one entry at a time on a bulk op, where the r
 run evidence is read once for all entries (`one_call`). An ingest op declares an implicit
 `labels: []`, used only when neither the request's run nor its token's run recorded a
 read; a source that carries content built from Loom reads refuses an entry that declares
-nothing (`source_entry_declaration`). The evidence is the request's run and the runs it
-continues; for a bot, the run of its token for the write's delegator and audience, used
-only when the run recorded nothing; the run the write cites (`derived_from_run`), once the
-writer may cite it; the items `derived_from` names that the writer reads; and the
-namespaces `labels` declares, with `@me` read as the writer's personal collection. The
-pure rules (`server.memory.domain.labels.compute`) drop what every reader of the target
-reaches anyway, and refuse a label that names an access mirror or more namespaces than
-`write_label_max_namespaces`, and a bot's write that declares no derivation after reading
-nothing, on every op.
+nothing (`source_entry_declaration`), and an entry that per-item reads attribute is
+refused, since a source's copy carries no item (`_refuse_ingested_items`). The evidence is
+the request's run and the runs it continues; for a bot, the run of its token for the
+write's delegator and audience, used only when the run recorded nothing; the run the
+write cites (`derived_from_run`), once the writer may cite it; the items `derived_from`
+names that the writer reads; and the namespaces `labels` declares, with `@me` read as the
+writer's personal collection. The pure rules (`server.memory.domain.labels.compute`)
+drop what every reader of the target reaches anyway, and refuse a label that names an
+access mirror or more namespaces than `write_label_max_namespaces`, and a bot's write that
+declares no derivation after reading nothing, on every op.
 
 A write whose label names a namespace is stored in its target's derived shadow
 (`store_namespace`) with the label columns (`label_columns`), once every live build stores
@@ -219,6 +220,15 @@ DECISION_FROM_ITEMS_TEXT: Final = (
     "was written. Save it with memory.set, which serves it only to readers those documents "
     "admit, or send it from a run that read none once this writer's reads of them have left "
     "labels_token_run_window_s."
+)
+# A source's copy drawn from per-item reads (`_refuse_ingested_items`): a copy is stored
+# in its home alone and carries no item.
+COPY_FROM_ITEMS_TEXT: Final = (
+    "This upload draws on restricted documents this writer read, each served through its "
+    "own access list, and a source's copy is stored with no label of them; nothing was "
+    "stored. Write content derived from Loom reads with knowledge.upsert, which serves it "
+    "only to readers those documents admit, or upload from a run that read none once this "
+    "writer's reads of them have left labels_token_run_window_s."
 )
 # The same for a decision stored in an access mirror (`refuse_drawn_from_other_items`),
 # read through its own document's list alone: refused for text drawn from any other.
@@ -638,7 +648,8 @@ def held_to_width(label: LabelSet, *over: RowLabel) -> LabelSet:
 async def _computed(ctx: WriteContext, declared: Declared) -> LabelSet:
     """`label_for_write`'s label from the write's own evidence and declarations; for an op
     whose rows take no label from its writer's reads (`per_item_only`), from the per-item
-    reads that attribute the write alone."""
+    reads that attribute the write alone. An ingest op's write that per-item reads
+    attribute is refused (`_refuse_ingested_items`)."""
     p = ctx.principal
     if p is None:
         # Auth off: the one user reads every namespace, so no write is labelled.
@@ -647,19 +658,32 @@ async def _computed(ctx: WriteContext, declared: Declared) -> LabelSet:
         return await _items_label(ctx, p)
     per_item = ctx.op.stores_content
     label, found = await _read_label(ctx, p, declared, per_item=per_item)
-    return await _attributed(ctx, label, found) if per_item else label
+    if per_item:
+        return await _attributed(ctx, label, found)
+    if ctx.op.ingest:
+        await _refuse_ingested_items(ctx, found)
+    return label
+
+
+async def _refuse_ingested_items(ctx: WriteContext, found: rules.ItemEvidence) -> None:
+    """Refuse an ingest op's write that the per-item reads `found` attribute: a source's
+    copy is stored in its home alone, never in a derived shadow, and carries no item, so no
+    item's list would decide who reads it. Checked as `item_reads_for_write` checks them
+    (`_checked_item_reads`), then 422 `derived_from_mirror` (`_refuse_drawn`)."""
+    if (await _checked_item_reads(ctx, found)).entries:
+        _refuse_drawn(ctx, COPY_FROM_ITEMS_TEXT)
 
 
 async def _read_label(
     ctx: WriteContext, p: Principal, declared: Declared, *, per_item: bool
 ) -> tuple[LabelSet, rules.ItemEvidence]:
     """`_computed`'s label before the per-item reads that attribute the write settle it,
-    and those reads, for a write that stores content (`per_item`)."""
+    and those reads, for a write that stores content (`per_item`) or ingests it."""
     declared = _named(ctx, declared, p.rule)
     if declared.complete and not await declares_derivation(ctx, p):
         raise ValidationError(DECLARES_DERIVATION_TEXT, reason="declares_derivation_required")
     try:
-        ev, facts, found = await _evidence(ctx, p, declared, items=per_item)
+        ev, facts, found = await _evidence(ctx, p, declared, items=per_item or ctx.op.ingest)
     except LabelSetsPastBound:
         raise  # the same write meets it again: no derivation is pending
     except (run_reads.RunReadsUnavailable, LabelStateUnavailable) as e:
@@ -1428,13 +1452,18 @@ async def _item_reads(ctx: WriteContext, p: Principal) -> rules.ItemEvidence:
 async def item_reads_for_write(ctx: WriteContext) -> rules.ItemEvidence:
     """The per-item reads that attribute the bound request's write, read as for a write
     that takes no label from its writer's reads (`_item_reads`, which raises as it does),
-    refused or held as that write's label is (`_attributed`): 422 `label_too_wide` (cause
-    `reads`) for more reads than one read holds, then 503 `derivation_pending` as
-    `resolve_outcome` holds the write (`_hold`); none with auth off."""
+    refused or held as that write's label is (`_checked_item_reads`); none with auth off."""
     p = ctx.principal
     if p is None:
         return rules.ItemEvidence()
-    found = await _item_reads(ctx, p)
+    return await _checked_item_reads(ctx, await _item_reads(ctx, p))
+
+
+async def _checked_item_reads(ctx: WriteContext, found: rules.ItemEvidence) -> rules.ItemEvidence:
+    """`found`, the per-item reads that attribute a write, refused or held as that write's
+    label is (`_attributed`): 422 `label_too_wide` (cause `reads`) for more reads than one
+    read holds, then 503 `derivation_pending` as `resolve_outcome` holds the write
+    (`_hold`)."""
     if found.truncated:
         raise _too_many_reads()
     await _hold(ctx, found)

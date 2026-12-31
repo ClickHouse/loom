@@ -31003,6 +31003,23 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_schema_baseline.py` check N's side; the mixed-version gate does
       not check this rule.
 
+1180. **A source's upload that per-item reads attribute is refused** (no migration, no
+      setting, no stored form, no wire field; `labels._refuse_ingested_items`). On N,
+      `knowledge.source.worker.put` and each entry of `knowledge.source.worker.put_batch`
+      take the writer's per-item reads into the upload's label, with their markers, as a
+      content write does: an upload they attribute answers 422 `derived_from_mirror` with
+      `labels.COPY_FROM_ITEMS_TEXT`, and one whose item reads were lost 503
+      `derivation_pending`, and neither stores a copy. N-1 takes no per-item reads into an
+      upload's label, so it stores such an upload in the source's home with no label of
+      its items, served to every reader of the namespace, or of the copy's own access list
+      on a mirror. While both serve, the same upload can be stored or refused by the
+      replica that answers it; a copy N-1 stored stays as it is until the source uploads
+      or retires it. N sends one more statement per upload call from a bot with a token
+      (the marker read of its token run and writer identity), and for a person writer the
+      read of its run's or writer identity's item reads and their markers. No operator
+      step is needed and a rollback needs none. `tests/unit/test_per_item_write.py` checks N's
+      side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
