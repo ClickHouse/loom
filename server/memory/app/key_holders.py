@@ -173,7 +173,7 @@ async def trace_hits_read(
       hit, a memory or current-state hit whose row's head the search did not find or could
       not read, one a build before rows were named logged, a key a run's row stores), only
       while the scope hides no row of the namespace and its shadow
-      (`LabelScope.hides_none_of`), so whether a request is served one follows its own
+      (`label_scope.keeps_every_row`), so whether a request is served one follows its own
       scope, never which rows are stored at the key. To such a
       request, by every row its name could mean, under the namespace the trace names for
       it, else under the namespace and its shadow, live or deleted: a memory key, or the
@@ -226,7 +226,7 @@ async def trace_hits_read(
     by_row = {h for h in ours if h.memory_id and h.namespace and _row_key(h.memory_key)}
     # A hit that names no row may have come from any row at its name: a scope that may
     # hide one is served none, whichever rows are stored there.
-    by_name = ours - by_row if label.hides_none_of(namespace) else set()
+    by_name = ours - by_row if label_scope.keeps_every_row(label, namespace) else set()
     keys = {h.memory_key for h in by_name}
     chunk_at = {k: split_chunk_key(k) for k in keys if k.startswith("chunk:")}
     entity_of = {
@@ -271,7 +271,7 @@ async def trace_hits_read(
                 live_sets = await namespace_labels.live_set_ids(org, shadow)
                 if (
                     live_sets is None
-                    or not label.hides_none_of(namespace, live_sets)
+                    or not label_scope.keeps_every_row(label, namespace, live_sets)
                     or await memory_repo.shadow_holds_other_sets(
                         org, shadow, live_sets, _judged_tables(keys, chunk_at, entity_of)
                     )

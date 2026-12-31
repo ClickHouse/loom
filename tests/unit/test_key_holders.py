@@ -277,10 +277,11 @@ _SH = shadow_of(NS)
         (LabelScope(targets=(NS,), shadows={_SH: (7, 9)}, loaded={_SH: frozenset({7, 9})}), True),
         # A set of the shadow it does not read.
         (LabelScope(targets=(NS,), shadows={_SH: (7,)}, loaded={_SH: frozenset({7, 9})}), False),
-        # A removal it does not hold, or removals it could not read or verify.
+        # A removal it does not hold, or removals it could not read or verify: the loader
+        # holds no entry whose grant it could not verify (`namespace_labels._scope`).
         (LabelScope(targets=(NS,), unheld={NS: ("ns:x",)}), False),
         (LabelScope(targets=(NS,), summary_unread=True), False),
-        (LabelScope(targets=(NS,), removals_unverified=True), False),
+        (LabelScope(targets=(NS,), unheld={NS: ("ns:x",)}, removals_unverified=True), False),
         # The shadow's sets unread, or read short.
         (LabelScope(targets=(NS,), shadows_unread=True), False),
         (LabelScope(targets=(NS,), capped=frozenset({_SH})), False),
@@ -343,7 +344,7 @@ def test_a_hit_that_names_no_row_is_served_only_to_a_scope_that_hides_none(
     monkeypatch.setattr(memory_repo, "rows_read", rows_read)
     monkeypatch.setattr(namespace_labels, "live_set_ids", live_set_ids)
     monkeypatch.setattr(memory_repo, "shadow_holds_other_sets", other_sets)
-    assert scope.hides_none_of(NS) is open_
+    assert label_scope.keeps_every_row(scope, NS) is open_
     named = TraceHit("k", NS, "id-1")
     served = asyncio.run(key_holders.trace_hits_read(ORG, NS, {TraceHit("k"), named}))
     assert served == ({TraceHit("k"), named} if open_ and not hidden else {named})

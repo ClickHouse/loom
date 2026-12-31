@@ -946,13 +946,11 @@ async def _recalled_rows(
     by the name alone and judges the rows after the merge, so the rows and bytes it reads
     grow with a row at a key the caller is not served: the request holds its store figures
     back under that scope (`request_work.withhold_store_parts_under`), decided before the
-    read. `ids` that name no memory, no statement."""
+    read."""
     params: dict[str, Any] = {"org": input.org, "keys": keys}
     of_ids = ""
     if ids is not None:
         params["ids"] = sorted({str(u) for i in ids if (u := as_uuid(i)) is not None})
-        if not params["ids"]:
-            return []
         # The stored id, named by its table: a bare `memory_id` reads the alias selected.
         of_ids = " AND memory.memory_id IN {ids:Array(UUID)}"
     own = label_scope.without_shadows(await label_scope.scope(input.org, [input.namespace]))

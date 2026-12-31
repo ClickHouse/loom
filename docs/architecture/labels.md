@@ -5080,7 +5080,7 @@ and `memory.outcome_run` share:
   `returned_rows` existed or whose rows do not match its keys one for one
   ([rolling upgrades](rolling-upgrades.md)), and each recalled key a run's row stores. Such
   a hit is served only to a request whose scope hides no row of the namespace and its
-  shadow (`LabelScope.hides_none_of`): no removal it does not hold, or could not read or
+  shadow (`label_scope.keeps_every_row`): no removal it does not hold, or could not read or
   verify, applies; the shadow's label sets were read whole; and it reads each of them on
   every writer's rows under any mode, none carrying items and none read on its own rows
   alone. A scope with no caller (a worker, auth off) reads no shadow row, so the checks
@@ -5137,11 +5137,11 @@ the reader reads would be left out because a hidden row is stored there. So whet
 hit is served follows the reader's own scope alone. The trace names the row of a memory hit
 by the id the search's head read found, before the answer. A current-state hit's leg reads
 `loom.memory_embeddings`, which holds no id: the search names the row it quotes by the id
-of that row's live head, read by its identity in one statement for all such hits of the
-search, after the answer and before the trace row is stored
-(`telemetry._name_current_state`), so the read adds nothing to the answer's latency. A
-memory or current-state hit whose head neither read found, or whose read failed, names no
-row. Nor do the other kinds, only the namespace the leg read each in: a chunk's row is told
+of that row's live head, read by the row's identity and the one key the hit quotes
+(`derived_from`) in one statement for all such hits of the search, after the answer and
+before the trace row is stored (`telemetry._name_current_state`), so the read adds nothing
+to the answer's latency. A memory or current-state hit whose head neither read found, or
+whose read failed, names no row. Nor do the other kinds, only the namespace the leg read each in: a chunk's row is told
 apart by its content hash and import user, and an entity summary's by its writer and user,
 which `returned_rows` does not hold; a digest is served by the rows it repeats; and a
 computed hit is figured from several rows.
