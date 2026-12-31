@@ -29904,6 +29904,31 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_erasure_repo.py` and `tests/unit/test_erasure_step_order.py` check
       N's side; the mixed-version gate does not check this rule.
 
+1146. **An erasure preview's document heads, a namespace-wide citation's heads, a
+      declassification and the labelled lists hold the request's store figures back
+      before they read** (no migration, no setting, no stored form, no wire field;
+      `speaker_documents.served_heads` and `citations.first_unshared` call
+      `request_work.withhold_store_parts_under`, `governance.declassify` and
+      `governance.labelled_list` call `request_work.withhold_store_parts_in`). N holds back
+      the statement count, rows and bytes read of a request whose `served_heads` or
+      `first_unshared` reads under a scope whose condition reads a label column, or under
+      the plain filter in an org that may hold a labelled row: `erasure.speaker_preview`
+      that adds rows or lists them, a speaker `erasure.request`'s check of the record's
+      added rows, `erasure.export`, a `memory.set` whose proposal for the whole namespace
+      cites documents, and a `knowledge.corrections.close` whose plan cites documents in
+      an item for the whole namespace. It holds them back on every `governance.declassify`
+      and `governance.labelled_list` in an org that may hold a labelled row. Its
+      `Server-Timing` carries no `ch` or `pg` part and its ledger row no `out_ch_*`,
+      `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms`. N-1 counts them, so
+      while both builds serve, the figures N-1 reports for such a request still grow with
+      a head at the address that carries a removal the caller does not hold, and for a
+      declassification or a labelled list with the shadow rows of label sets it neither
+      lists nor counts. A citation refused for another citation answers before any later
+      read holds, so on N-1 its ledger row carries those figures. Both builds answer the
+      same body and write the same rows. A rollback needs no step.
+      `tests/unit/test_label_checked_reads_held.py` checks N's side; the mixed-version gate
+      does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
