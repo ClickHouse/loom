@@ -308,6 +308,16 @@ def test_a_user_erasure_deletes_the_orgs_cached_responses_that_list_no_key_after
     assert ch.queries == [(count + no_key, {"org": "org-a"})]
     (only,) = ch.commands
     sent_for_no_key(*only)
+    # keys that fill two slices: a delete by key for each slice, then the one statement
+    long_keys = ["k" * (FIELD_BYTES // 2), "m" * (FIELD_BYTES // 2)]
+    ch = _RecCH(count=2, keys=long_keys)
+    assert asyncio.run(graph_steps.delete_llm_response_cache_by_user("org-a", "u1", ch=ch)) == 6
+    assert [sql for sql, _ in ch.queries] == [count + by_key, count + by_key, count + no_key]
+    assert [p.get("keys") for _, p in ch.queries] == [[long_keys[0]], [long_keys[1]], None]
+    *keyed, last = ch.commands
+    assert all(sql.startswith(f"{delete}{by_key})") for sql, _ in keyed)
+    assert [p["keys"] for _, p in keyed] == [[long_keys[0]], [long_keys[1]]]
+    sent_for_no_key(*last)
 
 
 def test_communities_leave_when_only_the_users_memories_linked_the_entity() -> None:

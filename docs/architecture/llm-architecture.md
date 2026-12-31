@@ -967,12 +967,12 @@ changed or went) while no hit of the window has that memory's key.
 
 A response cached outside a settled window lists no key (`window_keys` is empty): a call of
 `memory.ask` that prints no memory row and is sent before its window is settled (the
-question's decomposition), the extraction's calls and those of its fact verifier, and the
-calls `code.ask` makes before its synthesis. Such a row names no user and no memory. A
-`user_id` erasure deletes every one of the org, in `llm_response_cache.delete` after the
-rows it deletes by key and again inside `memory.retire`; a `namespace` erasure deletes a
-row by the namespace it was asked in, whatever it lists; a delete by one memory's key
-(`memory.redact`) finds none.
+question's decomposition), the calls of an extraction, of its user corrections and of its
+fact verifier, and the calls `code.ask` makes before its synthesis. Such a row names no
+user and no memory. A `user_id` erasure deletes every one of the org, in
+`llm_response_cache.delete` after the rows it deletes by key and again inside
+`memory.retire`; a `namespace` erasure deletes a row by the namespace it was asked in,
+whatever it lists; a delete by one memory's key (`memory.redact`) finds none.
 
 | User         | Switch                                                                                                    |
 | ------------ | --------------------------------------------------------------------------------------------------------- |
