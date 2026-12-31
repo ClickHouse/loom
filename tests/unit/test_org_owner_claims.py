@@ -2915,7 +2915,7 @@ async def test_with_no_router_the_org_directory_takes_the_lease_the_admin_rows_t
             return None
 
     monkeypatch.setattr(local_orgs, "get_client", lambda: _NoRow())
-    async with local_orgs._changing("acme") as row:
+    async with local_orgs._changing("acme") as (row, _):
         assert row is None and admin_table.claims.held == {org_admins.lease_name("acme")}
     monkeypatch.setattr(org_admins, "LEASE_WAIT_S", 0.0)
     admin_table.claims.held.add(org_admins.lease_name("acme"))

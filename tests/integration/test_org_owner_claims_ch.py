@@ -512,10 +512,10 @@ async def test_an_org_update_holding_the_orgs_lease_refuses_the_absorb_that_clai
     write = local_orgs._write
     holding, go_on = asyncio.Event(), asyncio.Event()
 
-    async def held_write(row: dict[str, Any], *args: Any, **kwargs: Any) -> Any:
+    async def held_write(*args: Any, **kwargs: Any) -> Any:
         holding.set()
         await go_on.wait()
-        return await write(row, *args, **kwargs)
+        return await write(*args, **kwargs)
 
     monkeypatch.setattr(local_orgs, "_write", held_write)
     with acting_as(ADMIN):

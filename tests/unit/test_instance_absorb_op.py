@@ -2398,6 +2398,14 @@ def test_a_pass_whose_step_under_the_orgs_leases_fails_puts_its_claim_back(
         assert runner.steps == ["take org-directory:acme", "release org-directory:acme"]
 
 
+def test_the_leased_steps_refusal_lists_its_orgs_together_or_counts_them() -> None:
+    """A refusal lists names together or not at all (`quoted_names`): orgs past the bound
+    on a listed name are counted, never cut to the leading ones."""
+    assert ia._orgs_named(["acme"]) == "org 'acme'"
+    assert ia._orgs_named(["acme", "it's"]) == "orgs 'acme', 'it\\x27s'"
+    assert ia._orgs_named([f"org-{i:03d}-{'x' * 40}" for i in range(100)]) == "100 orgs"
+
+
 def test_a_pass_outside_the_absorbs_lease_fails_before_it_claims(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -46,7 +46,7 @@ from server.cli._apply import add_apply_flags
 from server.cli.instance_wait import add_erasure_wait
 from server.core import absorbs_here
 from server.core.datetimes import as_aware_utc, iso_utc_ms
-from server.core.listed_names import leading_names, quoted_name
+from server.core.listed_names import quoted_name, quoted_names
 from server.core.lite_command import lite_flags
 from server.erasure.domain.ledger_sql import LIVE_SESSION_ROWS
 from server.identity.domain import deployment_versions as rules
@@ -1869,11 +1869,11 @@ def _drop_started(
 
 
 def _orgs_named(orgs: Sequence[str]) -> str:
-    """`orgs` as a refusal names them: quoted, the leading ones and how many follow."""
-    listed, more = leading_names([quoted_name(o) for o in orgs])
-    if more:
-        listed += f" and {more} more"
-    return f"org {listed}" if len(orgs) == 1 else f"orgs {listed}"
+    """`orgs` as a refusal names them: all of them, quoted, or how many (`quoted_names`)."""
+    if len(orgs) == 1:
+        return f"org {quoted_name(orgs[0])}"
+    listed = quoted_names(orgs)
+    return f"orgs {listed}" if listed else f"{len(orgs)} orgs"
 
 
 def _changed_since_copy(before: Sequence[str], now: Sequence[str]) -> AbsorbRefused:
