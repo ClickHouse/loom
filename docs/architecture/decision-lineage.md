@@ -767,9 +767,11 @@ there. A decision a move stored in a shadow set the caller does not read, or who
 carries a removal it does not hold, counts nowhere. An earlier incarnation's edge has no
 head to judge, and counts there for no reader. Nor has a purged decision, so `deleted` is
 null there: not counted, rather than counted as none. Only the heads of keys with an
-edge in a counted state are judged: up to 1,000 such keys prune the heads read by the sort
-key's `memory_key`, and more filter them unpruned, since past that the index set costs
-more than the heads it skips. Elsewhere no reader is left out of a row, and every edge
+edge in a counted state are judged. Up to 1,000 such keys prune the heads read by the sort
+key's `memory_key`; past that the keys filter every head of the namespace and its readable
+shadows unpruned, since under `FINAL` each key's heads are a range of their own: over
+1,000,000 decisions, 2,000 keys handed to the index took 2.6 times the CPU of the unpruned
+filter, and 5,000 six times. Elsewhere no reader is left out of a row, and every edge
 counts as stored. These reads,
 and `kept_edges` behind the curator's citing check, judge the heads after their merge, so
 each holds the request's store figures back by the caller's scope

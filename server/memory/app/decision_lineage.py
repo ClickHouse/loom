@@ -434,10 +434,10 @@ class RestorableCounts:
     ids: tuple[str, ...] = ()
 
 
-def _tally(counts: Mapping[str, int], purged: bool) -> CascadeTally:
+def _tally(counts: Mapping[str, int], counts_purged: bool) -> CascadeTally:
     return CascadeTally(
         retired=counts.get("retired", 0),
-        deleted=counts.get("deleted", 0) if purged else None,
+        deleted=counts.get("deleted", 0) if counts_purged else None,
         kept=counts.get("kept", 0),
     )
 
@@ -458,8 +458,8 @@ async def cascade_by_sources(
 ) -> dict[str, CascadeTally]:
     """`cascade_by_source` for several sources at once; a name with no edge counted
     answers zeros, with `deleted` None where purged decisions go uncounted."""
-    found, purged = await store.cascade_by_sources(org, namespace, names)
-    return {name: _tally(found.get(name, {}), purged) for name in names}
+    found, counts_purged = await store.cascade_by_sources(org, namespace, names)
+    return {name: _tally(found.get(name, {}), counts_purged) for name in names}
 
 
 async def source_decisions(org: str, namespace: str, source_name: str) -> SourceTally:

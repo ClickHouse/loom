@@ -30289,10 +30289,11 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `deleted` is null, since a purged decision has no head (`CascadeCounts.deleted` is
       nullable). N-1 counts every edge of the namespace and answers `deleted` with a
       number. While both serve, one caller can get either answer. N's dashboard shows a
-      null `deleted` as not counted; N-1's reads it as a number, so its decision line on
-      the source page and the namespace inspection fails to render an answer N gave in
-      such an org until the tab reloads onto N's build. N also
-      holds back the store figures of a request that reads those counts, `decisions` or
+      null `deleted` as not counted. N-1's decision line throws on a null, whatever the
+      other counts: on a source's details page it renders under the dashboard's root
+      boundary alone, so in such an org every source's page shows the whole dashboard's
+      error, and the namespace inspection card shows its own card error, until the tab
+      reloads onto N's build. N also holds back the store figures of a request that reads those counts, `decisions` or
       the curator's citing check under such a scope or in such an org, so its
       `Server-Timing` carries no `ch` part and its ledger row no `out_ch_*`; N-1 reports
       them. In an org that holds no labelled row both builds count every edge and keep

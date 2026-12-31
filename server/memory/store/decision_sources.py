@@ -1259,7 +1259,9 @@ _JUDGED_STATES: Final = ("retired", "kept")
 # The tombstone a move leaves under the other name (`labels.SUPERSEDED_TRACE`) carries no
 # label whatever label the moved row carries, so it admits nothing: the key lives on under
 # the name the move stored, judged there. The edges' prefix is spelled out beside their
-# table, which holds no label column, so its namespace term reads as the edges' own.
+# table, which holds no label column: `_PREFIX` alone names no table, so the label-read
+# check (`test_a_converted_read_keeps_no_namespace_term_of_its_own`) would read its
+# namespace term as one of the labelled heads'.
 _ADMITTED_HEADS: Final = f"""(memory_key, memory_id) IN (
               SELECT memory_key, memory_id FROM loom.memory FINAL
               WHERE {_SERVED_PREFIX}
@@ -1268,11 +1270,12 @@ _ADMITTED_HEADS: Final = f"""(memory_key, memory_id) IN (
                                      AND {EXTRACTOR_ROWS_SQL}
                                      AND state IN {{states:Array(String)}})
                 AND NOT (tombstoned_at IS NOT NULL AND source_trace = {{moved:String}}))"""
-# The cascade's keys a judged count hands the primary index. A few prune the heads to
-# their granules; past this many the index set costs more than the heads it skips (at
-# 10,000 keys of 50,000 decisions: 50 MB and 0.2 s, against 5 MB and 0.05 s unpruned), and
-# the keys filter the heads unpruned.
-# not a setting: follows the cost of ClickHouse's index set, not a deployment's load
+# The most keys a judged count hands the primary index, lower than `sql.INDEX_SET_CAP`:
+# under FINAL each key's heads are a range of their own. Over 1,000,000 decisions, 1,000
+# keys pruned the heads to a fifth of the bytes of an unpruned filter for 1.6 times its
+# CPU, while 2,000 keys took 2.6 times its CPU and 5,000 six times. Past the cap the keys
+# filter the heads unpruned.
+# not a setting: follows the cost of ClickHouse's ranges under FINAL, not a deployment's load
 _JUDGED_INDEX_KEYS: Final = 1_000
 _JUDGED_CAP: Final = (
     f"\n        SETTINGS use_index_for_in_with_subqueries_max_values = {_JUDGED_INDEX_KEYS}"
@@ -1312,15 +1315,15 @@ async def cascade_counts(
         else ""
     )
     params: dict[str, Any] = {"org": org, "ns": namespace, "name": source_name}
-    counted, purged = await _counted(org, namespace, params)
+    counted, counts_purged = await _counted(org, namespace, params)
     rows = await (ch or _default_client()).query_all(
         f"""SELECT state, count() AS n FROM loom.decision_sources FINAL
         WHERE {_PREFIX}{by_source} AND state IN {{states:Array(String)}}{counted}
         GROUP BY state
-        LIMIT 3{"" if purged else _JUDGED_CAP}""",
+        LIMIT 3{"" if counts_purged else _JUDGED_CAP}""",
         params,
     )
-    return {str(r["state"]): int(r["n"]) for r in rows}, purged
+    return {str(r["state"]): int(r["n"]) for r in rows}, counts_purged
 
 
 async def cascade_by_sources(
@@ -1335,7 +1338,7 @@ async def cascade_by_sources(
         return out, True
     client = ch or _default_client()
     base: dict[str, Any] = {"org": org, "ns": namespace}
-    counted, purged = await _counted(org, namespace, base)
+    counted, counts_purged = await _counted(org, namespace, base)
     for part in ch_params.chunks(sorted(set(names))):
         rows = await client.query_all(
             f"""SELECT source_name, state, count() AS n FROM loom.decision_sources FINAL
@@ -1343,12 +1346,12 @@ async def cascade_by_sources(
               AND source_name IN {{names:Array(String)}}
               AND state IN {{states:Array(String)}}{counted}
             GROUP BY source_name, state
-            LIMIT {{limit:UInt32}}{"" if purged else _JUDGED_CAP}""",
+            LIMIT {{limit:UInt32}}{"" if counts_purged else _JUDGED_CAP}""",
             {**base, "names": part, "limit": len(part) * len(base["states"])},
         )
         for r in rows:
             out.setdefault(str(r["source_name"]), {})[str(r["state"])] = int(r["n"])
-    return out, purged
+    return out, counts_purged
 
 
 async def source_decisions(
