@@ -19,6 +19,7 @@ _LOOKUP = re.compile(
 )
 _QUALIFIED_CALL = re.compile(r"(?<![\w.:])(?:\w+(?:\.|::))+(\w+)\s*\(")
 _PATH_ARGUMENT = re.compile(r"""\s*(['"])([\w./-]+\.\w+)\1\s*\)""")
+_LOCATION = re.compile(r"\b(?:director(?:y|ies)|locations?|folders?)\b", re.I)
 _TEST_CONTEXT = re.compile(r"\b(?:test|testing)\b", re.I)
 _TEST_REQUEST = re.compile(
     r"\b(?:write|writing|list|show|find|locate|add|create|update|provide|generate)\s+"
@@ -27,18 +28,34 @@ _TEST_REQUEST = re.compile(
 )
 
 
-def _path_input(query: str) -> tuple[str, str] | None:
-    """A path inside a method call can describe the input to a behavior question."""
+def excerpt_question(query: str) -> str | None:
+    """Keep a literal path from supplying an owner when selecting source after ranking."""
     call = _QUALIFIED_CALL.search(query)
     if not call or not (argument := _PATH_ARGUMENT.match(query, call.end())):
-        return None
-    if _QUALIFIED_CALL.search(query, argument.end()):
-        return None
-    # Keep file and test requests outside the argument visible to the intent checks.
+        return query
+    # Another target need not appear among the results. An option assignment
+    # in the question can still describe the conditions of this call.
+    outside = query[: call.start()] + " " + query[argument.end() :]
+    other = re.sub(r"\b\w+\s*=(?!=)", "", outside)
     rest = query[: argument.start(2)] + query[argument.end(2) :]
-    if _LOOKUP.search(rest) or not asks_for_implementation(rest):
+    owner, _ = spelled_names(call[0], 1)
+    if (
+        not owner
+        or len(owner[0]) < 2
+        or owner[0][-1] != call[1]
+        or called_names(outside)
+        or spelled_names(other, 1)[0]
+        or _LOOKUP.search(other)
+        or any(
+            _LOCATION.search(part)
+            for part in re.split(r"(?<=[.?!])\s+", other)
+            if "?" in part or re.search(r"\b(?:list|show|give|name|identify|tell)\b", part, re.I)
+        )
+        or _asks_for_its_callers(outside)
+        or not asks_for_implementation(rest)
+    ):
         return None
-    return rest, call[1]
+    return rest
 
 
 def _asks_for_its_callers(text: str) -> bool:
@@ -88,7 +105,7 @@ def named_function(symbols: list[str], query: str) -> int | None:
         return None
     question, tested = query, ""
     if not asks_for_implementation(query):
-        if not (scenario := _test_scenario(query) or _path_input(query)):
+        if not (scenario := _test_scenario(query)):
             return None
         question, tested = scenario
     if not asks_about_behavior(question) and (

@@ -819,13 +819,20 @@ def test_a_clipped_match_keeps_its_indentation_inside_a_branch() -> None:
     assert "13:     return True" in lines
 
 
-@pytest.mark.parametrize("literal", ["'/static/logo.png'", '"rules.py"'])
-def test_a_quoted_path_can_supply_an_input_to_a_method(literal: str) -> None:
+@pytest.mark.parametrize(
+    "setup,literal",
+    [
+        ("", "'/static/logo.png'"),
+        ("", '"rules.py"'),
+        ("I changed the download folder. ", "'a.csv'"),
+    ],
+)
+def test_a_quoted_path_can_supply_an_input_to_a_method(setup: str, literal: str) -> None:
     rows = _quota_places(
         "def apply_quota(self, path):\n    if not path:\n        return False\n    return True\n"
     )
     rows[0]["symbol"] = "rate::Bucket::apply_quota"
-    query = f"What does Bucket.apply_quota({literal}) return when the quota is empty?"
+    query = f"{setup}What does Bucket.apply_quota({literal}) return when the quota is empty?"
     old = _served({"query": query, "token_budget": 0}, rows)["results"]
     new = _served({"query": query}, rows)["results"]
     assert new[0]["body"] == rows[0]["body"] and "body" not in old[0]
@@ -841,11 +848,28 @@ def test_a_quoted_path_can_supply_an_input_to_a_method(literal: str) -> None:
         "How does Bucket.apply_quota('notes.txt') handle the quota in quota.py?",
         "What does Bucket.apply_quota(path) return for a quota in 'rules.py'?",
         "Which tests cover Bucket.apply_quota('notes.txt') and its quota?",
+        "I call Bucket.apply_quota('rules.py'). What does reset() return?",
+        "I call Bucket.apply_quota('rules.py'). What does Bucket.reset return?",
+        "I call Bucket.apply_quota('rules.py'). List call sites. What does it return?",
+        "Which directory contains the config passed into Bucket.apply_quota('config.json')?",
+        "What is the location of the config passed to Bucket.apply_quota('config.json')?",
+        "List the folders for Bucket.apply_quota('config.json'). What does it return?",
     ],
 )
 def test_a_file_request_keeps_ordinary_places_even_with_a_literal_argument(query: str) -> None:
     rows = _quota_places("def apply_quota(self, path):\n    return bool(path)\n")
     rows[0]["symbol"] = "rate::Bucket::apply_quota"
+    assert (
+        _served({"query": query}, rows)["results"]
+        == _served({"query": query, "token_budget": 0}, rows)["results"]
+    )
+
+
+@pytest.mark.parametrize("receiver", ["self", "this", "cls"])
+def test_a_literal_argument_cannot_supply_a_missing_owner(receiver: str) -> None:
+    rows = _quota_places("def go(self, path):\n    return bool(path)\n")
+    rows[0]["symbol"] = "rate::Other::go"
+    query = f'What does {receiver}.go("Other.go") return when the quota is empty?'
     assert (
         _served({"query": query}, rows)["results"]
         == _served({"query": query, "token_budget": 0}, rows)["results"]
@@ -889,6 +913,8 @@ def test_a_default_and_the_later_guard_on_its_inputs_share_the_excerpt() -> None
     "guard",
     [
         _QUOTA_ERROR.replace("_policy", "_other"),
+        _QUOTA_ERROR.replace("_policy is not None", "any(_policy for _policy in options)"),
+        _QUOTA_ERROR.replace("_policy is not None", "(lambda _policy: _policy)(other)"),
         _QUOTA_ERROR.replace("ValueError(", "ValueError(\n            "),
         _QUOTA_ERROR.replace('ValueError("policy")', 'ValueError("' + "policy" * 40 + '")'),
         _QUOTA_ERROR + _QUOTA_ERROR,
