@@ -3460,11 +3460,13 @@ async def test_a_candidate_matched_on_another_text_is_not_served(
 
 
 async def test_named_versions_are_read_whole_in_the_one_read_of_their_keys() -> None:
-    """A read of named versions sends one statement for the versions at or below the
-    bound: the named ones keep their text and the others have none. Fails when the text
-    is read by a second statement, when a version that is not named keeps its text, or
-    when a slice of a long list parts a key from the versions named of it: the key's
-    list would then come back twice, or a named version without its text."""
+    """A read of named versions sends one statement, which reads each version asked at
+    itself: a key's rows once for each version asked of it at or above them, each name's
+    `LIMIT` taken for each version apart. A version asked whole keeps its text in its own
+    list and every other row has none. Fails when the text is read by a second
+    statement, when a version that is not asked whole keeps its text, when the versions
+    are read at one bound, or when a slice of a long list parts a key from the versions
+    asked of it: the key's lists would then come back twice."""
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
     from server.memory.store import past_time as store
     from server.memory.store.sql import SERVED_VALUE
@@ -3472,31 +3474,84 @@ async def test_named_versions_are_read_whole_in_the_one_read_of_their_keys() -> 
 
     other = ("a", "-", "-", "k2")
     ch = RecordingCH(strict=False)
+    asked = [(KEY, 7), (other, 3), (KEY, 5)]
     await store.versions_naming(
-        "o", "ns", [(KEY, 7), (other, 3), (KEY, 5)], 9, scope=WHOLE_NAMESPACE, ch=ch
+        "o", "ns", asked, whole={(KEY, 7), (other, 3)}, scope=WHOLE_NAMESPACE, ch=ch
     )
     [call] = ch.calls
     sql = " ".join(call.sql.split())
     named = "IN {named:Array(Tuple(String, String, String, String, UInt64))}"
-    only = f"if((agent, user_id, session_id, memory_key, version) {named}, "
+    only = f"if(bound = version AND (agent, user_id, session_id, memory_key, version) {named}, "
     assert f"{only}{SERVED_VALUE}, '') AS value," in sql
     assert f"{only}memory_versions.value, '') AS value_text" in sql
     assert f"{only}toString(value_json), '') AS value_json" in sql
     assert sql.count(named) == 3
+    assert "arrayJoin(arrayFilter(b -> b >= version, arrayMap(t -> t.5," in sql
+    assert "{asked:Array(Tuple(String, String, String, String, UInt64))})))) AS bound" in sql
     assert "version <= {k:UInt64}" in sql
-    assert "LIMIT {per_key:UInt32} BY namespace, agent, user_id, session_id, memory_key" in sql
+    assert "LIMIT {per_key:UInt32} BY bound, namespace, agent, user_id, session_id," in sql
     assert call.params["ids"] == [KEY, other]
-    assert call.params["named"] == [(*KEY, 7), (*KEY, 5), (*other, 3)]
-    assert (call.params["k"], call.params["per_key"]) == (9, store.VERSIONS_PER_KEY)
+    assert call.params["asked"] == [(*KEY, 7), (*KEY, 5), (*other, 3)]
+    assert call.params["named"] == [(*KEY, 7), (*other, 3)]
+    assert (call.params["k"], call.params["per_key"]) == (7, store.VERSIONS_PER_KEY)
 
-    # More keys than one bound list carries: every slice names its own keys' versions.
+    # More keys than one bound list carries: every slice asks its own keys' versions.
     long = [(("a", "-", "-", f"key-{i}-" + "x" * 500), v) for i in range(300) for v in (1, 2)]
     ch = RecordingCH(strict=False)
-    await store.versions_naming("o", "ns", long, 9, scope=WHOLE_NAMESPACE, ch=ch)
+    await store.versions_naming("o", "ns", long, whole=set(long), scope=WHOLE_NAMESPACE, ch=ch)
     assert len(ch.calls) > 1
     for call in ch.calls:
-        assert [n[:4] for n in call.params["named"][::2]] == call.params["ids"]
+        assert [n[:4] for n in call.params["asked"][::2]] == call.params["ids"]
+        assert call.params["named"] == call.params["asked"]
     assert [key for call in ch.calls for key in call.params["ids"]] == [k for k, _ in long[::2]]
+
+
+async def test_the_bounds_of_named_versions_are_one_statement_read_at_each() -> None:
+    """The bounds of named versions, the heads and the directory row are one statement,
+    whose bounds leg reads a key's history once for each version asked of it and takes
+    that version as the record bound (`bound`): a version's bounds are those a read of it
+    alone reads, whatever else is asked. Fails when the bounds are read at one bound for
+    every version asked, or in a statement of their own."""
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.store import past_time as store
+
+    created = NOW - timedelta(days=1)
+    key_cols = dict(zip(("agent", "user_id", "session_id", "memory_key"), KEY, strict=True))
+    blank = {"last_delete": 0, "next_above": 0, "high": 0, "anonymized_through": 0,
+             "anonymized_at": None, "first_write": created, "head_tombstoned_at": None,
+             "head_expires_at": None}  # fmt: skip
+    rows = [
+        {**key_cols, "head": 0, "bound": 5, "newest": 7, **blank, "next_above": 6,
+         "newest_state": ("abc", "active")},
+        {**key_cols, "head": 0, "bound": 7, "newest": 7, **blank,
+         "newest_state": ("abc", "active")},
+        {**key_cols, "head": 1, "bound": 0, "newest": 7, **blank, "newest_state": ("", "")},
+        {**dict.fromkeys(key_cols, ""), "head": 2, "bound": 0, "newest": 45, **blank,
+         "newest_state": ("", "")},
+    ]  # fmt: skip
+    sent: list[tuple[str, dict[str, Any]]] = []
+
+    class _CH:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            sent.append((" ".join(sql.split()), params))
+            return rows
+
+    bounds, heads, registration = await store.version_bounds_and_heads(
+        "o", "ns", [(KEY, 7), (KEY, 5)], scope=WHOLE_NAMESPACE, ch=_CH()  # type: ignore[arg-type]
+    )  # fmt: skip
+    [(sql, params)] = sent
+    assert params["ids"] == [KEY] and params["asked"] == [(*KEY, 7), (*KEY, 5)]
+    assert "k" not in params and "{k:UInt64}" not in sql
+    assert "FROM loom.memory_versions ARRAY JOIN arrayMap(t -> t.5, arrayFilter(" in sql
+    assert "GROUP BY agent, user_id, session_id, memory_key, bound" in sql
+    assert "minIf(" in sql and "version > bound" in sql
+    assert "FROM loom.memory FINAL" in sql and "FROM loom.namespaces FINAL" in sql
+    assert bounds == {
+        (KEY, 5): _bounds(7, next_above=6, first_write=created),
+        (KEY, 7): _bounds(7, first_write=created),
+    }
+    assert heads == {KEY: Head(7, None, None, created)}
+    assert registration == Registration(retention_days=45, created_at=created)
 
 
 async def test_a_cut_ladder_names_the_lowest_version_it_lists(

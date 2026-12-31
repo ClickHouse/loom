@@ -1142,7 +1142,12 @@ The other labelled tables follow the same placement:
   history serves none of its versions. A read at a bound reads a key's versions by the
   names alone, with their label columns, and judges the version at the bound
   (`app.past_time.judge`); a holder's version at the bound is judged where it is resolved,
-  so another identity's version answers. The change feed judges the two versions a change
+  so another identity's version answers. A read of named versions, a run's revisions or
+  the versions the marks of a replaced decision compare, reads each version at its own
+  bound, in one statement for the versions and one for the bounds
+  (`app.past_time.read_versions`): a hidden version takes a place in a page as any other,
+  and still decides nothing about which statements the read sends. The change feed judges
+  the two versions a change
   compares and counts only the versions the condition admits. It compares the versions
   that stand at each bound, so a delete under one name stamped while the other name held a
   version the request may read that is no delete changes nothing and restores nothing

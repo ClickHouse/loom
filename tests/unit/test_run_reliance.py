@@ -465,7 +465,7 @@ def _memory_content(monkeypatch: pytest.MonkeyPatch, admit: Any) -> tuple[Any, l
     monkeypatch.setattr(store, "ladder", statement("ladder", (held, {})))
     monkeypatch.setattr(store, "shared_ladder", statement("shared ladder", ({}, {})))
     monkeypatch.setattr(store, "versions_naming", statement("versions", {}))
-    monkeypatch.setattr(store, "bounds_and_heads", statement("heads", ({}, {}, None)))
+    monkeypatch.setattr(store, "version_bounds_and_heads", statement("heads", ({}, {}, None)))
     monkeypatch.setattr(past_time, "_fence_and_sizes", statement("ledger", (past_time.Fence(), {})))
     monkeypatch.setattr(past_time, "_refused", statement("probe", set()))
     monkeypatch.setattr(store, "rows_today", statement("today", {}))
@@ -510,7 +510,7 @@ async def test_a_fenced_shared_copy_is_not_answered_by_another_version(
     monkeypatch.setattr(store, "shared_rows", statement("shared text", []))
     monkeypatch.setattr(past_time, "shared_fenced", statement("ledger", True))
     monkeypatch.setattr(store, "versions_naming", statement("the writer's text", {}))
-    monkeypatch.setattr(store, "bounds_and_heads", statement("heads", ({}, {}, None)))
+    monkeypatch.setattr(store, "version_bounds_and_heads", statement("heads", ({}, {}, None)))
     monkeypatch.setattr(past_time, "_fence_and_sizes", statement("ledger", (past_time.Fence(), {})))
     monkeypatch.setattr(past_time, "_refused", statement("probe", set()))
 
@@ -553,10 +553,10 @@ async def test_a_version_below_a_cut_list_is_not_answered_by_a_neighbour(
     async def admitted(*_a: Any, **_k: Any) -> None:
         return None
 
-    named: list[tuple[Any, int]] = []
+    whole: list[tuple[Any, int]] = []
 
-    async def versions_naming(org: str, namespace: str, asked: Any, *_a: Any, **_k: Any) -> dict:
-        named.extend(asked)
+    async def versions_naming(org: str, namespace: str, asked: Any, **kw: Any) -> dict:
+        whole.extend(kw["whole"])
         return {}
 
     mine = (("writer-a", "-", "-", "k"), V1, H1)
@@ -573,7 +573,7 @@ async def test_a_version_below_a_cut_list_is_not_answered_by_a_neighbour(
     monkeypatch.setattr(store, "shared_ladder", statement(shared))
     monkeypatch.setattr(store, "shared_heads", statement({"k": (V3, False)}))
     monkeypatch.setattr(store, "versions_naming", versions_naming)
-    monkeypatch.setattr(store, "bounds_and_heads", statement(({}, {}, None)))
+    monkeypatch.setattr(store, "version_bounds_and_heads", statement(({}, {}, None)))
     monkeypatch.setattr(past_time, "_fence_and_sizes", statement((past_time.Fence(), {})))
     monkeypatch.setattr(past_time, "_refused", statement(set()))
     monkeypatch.setattr(store, "rows_today", statement({}))
@@ -585,8 +585,8 @@ async def test_a_version_below_a_cut_list_is_not_answered_by_a_neighbour(
     [revision] = content.revisions[(MEMORY, "k")]
     assert (revision.match, revision.served) == ("none", None)
     assert content.nearest is False and content.cut == {"memory"}
-    # No version is named for its text: a key read for its guards alone names none.
-    assert [(key[0], version) for key, version in named if version] == []
+    # No version is read for its text: a key read for its guards alone reads none.
+    assert whole == []
     assert content.not_recorded == {"memory": 1}
 
 
@@ -637,12 +637,12 @@ async def test_a_key_no_revision_matched_is_judged_over_its_versions(
         return read
 
     named: list[tuple[Any, int]] = []
+    whole: list[tuple[Any, int]] = []
 
-    async def versions_naming(
-        org: str, namespace: str, asked: Any, record_ns: int, **_: Any
-    ) -> dict:
+    async def versions_naming(org: str, namespace: str, asked: Any, **kw: Any) -> dict:
         named.extend(asked)
-        return {holder: [r for r in history if r.version <= record_ns]}
+        whole.extend(kw["whole"])
+        return {(key, v): [r for r in history if r.version <= v] for key, v in asked}
 
     bounds = store.KeyBounds(
         newest=V3,
@@ -665,7 +665,9 @@ async def test_a_key_no_revision_matched_is_judged_over_its_versions(
     )
     monkeypatch.setattr(store, "shared_ladder", statement(({}, {})))
     monkeypatch.setattr(store, "versions_naming", versions_naming)
-    monkeypatch.setattr(store, "bounds_and_heads", statement(({holder: bounds}, heads, None)))
+    monkeypatch.setattr(
+        store, "version_bounds_and_heads", statement(({(holder, V3): bounds}, heads, None))
+    )
     monkeypatch.setattr(past_time, "_fence_and_sizes", statement((fence, {})))
     monkeypatch.setattr(past_time, "_refused", statement(set()))
     monkeypatch.setattr(store, "rows_today", statement({holder: history[0]}))
@@ -679,8 +681,8 @@ async def test_a_key_no_revision_matched_is_judged_over_its_versions(
     assert (revision.match, revision.served) == ("none", None)
     today = content.now[(MEMORY, "k")]
     assert (today.found, today.version) == ((False, "") if erasure else (True, str(V3)))
-    # The key's versions are read with no version named for its text.
-    assert named == [(holder, 0)]
+    # The key's versions are read at its newest version, with no version read for its text.
+    assert (named, whole) == ([(holder, V3)], [])
 
 
 async def test_a_revision_of_a_key_under_two_names_is_superseded_as_its_lines_decide(
@@ -688,10 +690,10 @@ async def test_a_revision_of_a_key_under_two_names_is_superseded_as_its_lines_de
 ) -> None:
     """A run was served a holder's kept version of a key, in the namespace's derived
     shadow, beside a shared version stored as a duplicate above it in the namespace, and
-    a second key at a higher version, so the first key's versions are read up to it. The
-    kept version stands over the duplicate, which no read serves: the revision is current
-    and superseded by none, as a read by key of that version answers. Fails when the
-    revision is dated by the next version the key holds under either name."""
+    a second key at a higher version. Each version is read at itself, with its bounds.
+    The kept version stands over the duplicate, which no read serves: the revision is
+    current and superseded by none, as a read by key of that version answers. Fails when
+    the revision is dated by the next version the key holds under either name."""
     from server.core import label_scope, naming
     from server.core.label_scope import LabelScope
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
@@ -739,10 +741,8 @@ async def test_a_revision_of_a_key_under_two_names_is_superseded_as_its_lines_de
 
         return read
 
-    async def versions_naming(
-        org: str, namespace: str, asked: Any, record_ns: int, **_: Any
-    ) -> dict:
-        return {key: [r for r in rows if r.version <= record_ns] for key, rows in history.items()}
+    async def versions_naming(org: str, namespace: str, asked: Any, **_: Any) -> dict:
+        return {(key, v): [r for r in history[key] if r.version <= v] for key, v in asked}
 
     async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
         return LabelScope(targets=targets, shadows={shadow: (21,)}, kept={shadow: frozenset({21})})
@@ -774,8 +774,8 @@ async def test_a_revision_of_a_key_under_two_names_is_superseded_as_its_lines_de
     monkeypatch.setattr(store, "ladder", statement((ladder, {})))
     monkeypatch.setattr(store, "shared_ladder", statement(({}, {})))
     monkeypatch.setattr(store, "versions_naming", versions_naming)
-    both = {holder: bounds(V3, H1), other: bounds(v4, H2)}
-    monkeypatch.setattr(store, "bounds_and_heads", statement((both, heads, None)))
+    both = {(holder, V2): bounds(V3, H1), (other, v4): bounds(v4, H2)}
+    monkeypatch.setattr(store, "version_bounds_and_heads", statement((both, heads, None)))
     monkeypatch.setattr(past_time, "_fence_and_sizes", statement((past_time.Fence(), {})))
     monkeypatch.setattr(past_time, "_refused", statement(set()))
     today = {holder: history[holder][1], other: history[other][0]}

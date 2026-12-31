@@ -1093,6 +1093,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     "server.knowledge.domain.docset:facet_sql": _FACET_TERM,
     "server.memory.app.evidence_transfer:read_chunks": _BUILDER,
     "server.memory.store.past_time:_bounds_legs": _BUILDER,
+    "server.memory.store.past_time:_each_version_legs": _BUILDER,
     "server.tracker.domain.store_loom:_render_bound": _BUILDER,
     "server.tracker.store.source.items:located": (
         "runs `store_loom.located_sql` under the label condition of the request's read scope "

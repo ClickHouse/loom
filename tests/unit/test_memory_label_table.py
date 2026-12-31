@@ -137,11 +137,13 @@ HELPERS_NO_TABLE: dict[str, tuple[str, ...]] = {
         "server.memory.store.past_time:_changes",
         "server.memory.store.past_time:bounds_and_heads",
         "server.memory.store.past_time:key_bounds",
+        "server.memory.store.past_time:version_bounds_and_heads",
     ),
     "server.memory.store.past_time:scope_filled": (
         "server.memory.store.past_time:bounds_and_heads",
         "server.memory.store.past_time:key_bounds",
         "server.memory.store.past_time:rows_today",
+        "server.memory.store.past_time:version_bounds_and_heads",
         "server.memory.store.past_time:version_rows",
         "server.memory.store.past_time:versions_at",
         "server.memory.store.upstream_reads:holds_state_rows",
@@ -306,7 +308,10 @@ def _names_table(call: ast.Call, module: Module, index: dict[str, Module], reads
 # The statement builders whose callers read the builder's tables, as
 # `test_label_scope_reads.py` lists them (`_BUILDER`): the past-time bounds legs, which
 # their callers fill and send.
-BUILDERS = ("server.memory.store.past_time:_bounds_legs",)
+BUILDERS = (
+    "server.memory.store.past_time:_bounds_legs",
+    "server.memory.store.past_time:_each_version_legs",
+)
 
 
 def census(modules: Iterable[Module]) -> dict[str, list[tuple[str, bool]]]:

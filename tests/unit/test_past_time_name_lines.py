@@ -1444,9 +1444,10 @@ async def test_a_run_revision_below_another_is_superseded_by_the_versions_betwee
 async def test_a_run_revision_below_a_full_list_is_superseded_from_bounds_read_at_it(
     served_by: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """With two versions a name to a page, a run served the key at V1 and at V4, so the
-    versions read up to V4 leave out V2: the revision of V1 is superseded at V2, as a
-    read by key of V1 says. Fails when it is dated by the versions read alone, at V3."""
+    """With two versions a name to a page, a run served the key at V1 and at V4, and a
+    page of the versions up to V4 leaves out V2: the revision of V1 is superseded at V2,
+    as a read by key of V1 says. Fails when it is dated from the versions up to V4, at
+    V3."""
     monkeypatch.setattr(store, "VERSIONS_PER_KEY", 2)
     history = (SHARED, _row(NS, V2, "B"), _row(NS, V3, "C"), _row(NS, V4, "D"))
     by_key = _served(await _get_version(_store(history), PLAIN, served_by, V1))
@@ -1459,13 +1460,80 @@ async def test_a_run_revision_below_a_full_list_of_two_names_is_dated_from_bound
     served_by: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """With two versions a name to a page, the holder's kept version, its delete and two
-    shared revisions above them: a run served V2 and V5, so V2 is read a second time with
-    the bounds at it, and is superseded at V3, the delete, as a read by key of V2 says.
-    Fails when only `next_above` of the bounds read at V2 is taken, so the places above
-    V5 alone date it."""
+    shared revisions above them: a run served V2 and V5, and V2 is read with the bounds
+    at it, superseded at V3, the delete, as a read by key of V2 says. Fails when only
+    `next_above` of the bounds read at V2 is taken, or when the places above V5 alone
+    date it."""
     monkeypatch.setattr(store, "VERSIONS_PER_KEY", 2)
     history = (*KEPT_GONE, _row(NS, V4, "C"), _row(NS, V5, "D"))
     by_key = _served(await _get_version(_store(history), HOLDER, served_by, V2))
     assert by_key[2] == version_time(V3)
     revisions = await _revisions(_store(history), HOLDER, served_by, (V2, "B"), (V5, "D"))
     assert [at for version, _, at in revisions if version == V2] == [_aware(version_time(V3))]
+
+
+# The run's two revisions, both in the namespace, and the same history with versions of the
+# shadow between them in set 25, which the reader of set 23 may not read.
+UNHIDDEN = (SHARED, _row(NS, V4, "D"))
+HIDDEN_BETWEEN = (*UNHIDDEN, _row(SHADOW, V2, "X", label=OTHER), _row(SHADOW, V3, "Y", label=OTHER))
+
+
+async def test_a_run_reads_its_revisions_as_where_no_hidden_version_was_written(
+    served_by: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With three versions a name to a page, a run served the key at V1 and at V4, and the
+    shadow holds two versions between them in a set the reader may not read. The reader is
+    answered what a history without them answers, with the same statements. Fails when the
+    versions the reader may not read count toward a page the read takes as full, so the
+    revisions are read a second time only where such versions exist."""
+    monkeypatch.setattr(store, "VERSIONS_PER_KEY", 3)
+
+    async def run(history: tuple[str, ...]) -> tuple[Any, list[str]]:
+        ch = _store(history)
+        content = await _reliance(ch, READER, served_by, (V1, "A"), (V4, "D"))
+        return content, ch.sent
+
+    content, sent = await run(HIDDEN_BETWEEN)
+    revisions = [
+        (int(r.served.version), r.served.since, r.served.superseded_at)
+        for r in content.revisions[(MEMORY, KEY)]
+        if r.served is not None
+    ]
+    assert sorted(revisions) == [(V1, "changed", _aware(version_time(V4))), (V4, "current", None)]
+    assert (content, sent) == await run(UNHIDDEN)
+
+
+# The shadow's version in set 23, then more versions in set 25 than a page holds, the
+# first of which ends its line for the reader of set 23, then a version in the namespace.
+READ_BELOW_HIDDEN = (
+    _row(SHADOW, V1, "A", label=LABELLED),
+    _row(NS, V4, "D"),
+)
+HIDDEN_PAGE = (
+    *READ_BELOW_HIDDEN,
+    *(_row(SHADOW, V2 + i * HALF_HOUR // 2, "X", label=OTHER) for i in range(4)),
+)
+
+
+async def test_a_run_revision_below_more_hidden_versions_than_a_page_is_dated_as_by_key(
+    served_by: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With three versions a name to a page, a run served the key at V1 and at V4, and the
+    shadow holds four versions above V1 in a set the reader may not read, the first of
+    which ends V1's line. The revision of V1 is superseded there, at V2, as `memory.get`
+    of V1 says, and the run is read with the statements of a history without the hidden
+    versions. Fails when the versions above V1 are replayed from a page that left out the
+    first of them, which dates the revision later, or when their number decides a second
+    read of the key."""
+    monkeypatch.setattr(store, "VERSIONS_PER_KEY", 3)
+    by_key = _served(await _get_version(_store(HIDDEN_PAGE), READER, served_by, V1))
+    assert by_key[2] == version_time(V2)
+
+    async def run(history: tuple[str, ...]) -> tuple[list[Any], list[str]]:
+        ch = _store(history)
+        revisions = await _revisions(ch, READER, served_by, (V1, "A"), (V4, "D"))
+        return revisions, ch.sent
+
+    revisions, sent = await run(HIDDEN_PAGE)
+    assert [at for version, _, at in revisions if version == V1] == [_aware(version_time(V2))]
+    assert sent == (await run(READ_BELOW_HIDDEN))[1]

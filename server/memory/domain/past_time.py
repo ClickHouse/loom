@@ -225,40 +225,13 @@ def standing_lines[R: NamedVersion](
 Turn = tuple[int, int, int]
 
 
-def line_turns[R: NamedVersion](
-    rows: Iterable[R], after: int, through: int, readable: Callable[[R], bool]
-) -> list[Turn]:
-    """The places above `after`, and at or below `through`, at which the version a key's
-    lines decide changes, in order: of each name's newest version that counts, the one
-    that ranks first (`standing_lines`), then the newer. `rows` hold every version of the
-    key stamped at or below `through`. Each version takes its place from when it counts
-    (`counts_from`) and becomes its name's newest there only when it is newer by stamp
-    (`_line_heads`), as the bounds statement replays a key's rows (`_turns_above`)."""
-    heads: dict[str, R] = {}
-    decided = 0
-    turns: list[Turn] = []
-    for r in sorted(rows, key=lambda r: (counts_from(r), r.version)):
-        at = counts_from(r)
-        if at > through:
-            break
-        head = heads.get(r.namespace)
-        if head is not None and head.version >= r.version:
-            continue
-        heads[r.namespace] = r
-        now = max((_rank(h, readable), h.version) for h in heads.values())[1]
-        if at > after and now != decided:
-            turns.append((at, decided, now))
-        decided = now
-    return turns
-
-
 def superseded_from(version: int, turns: Iterable[Turn]) -> int | None:
     """When `version` of a key under two names stopped deciding, from the places above it
-    where the version its lines decide changes, in order (`line_turns`, then those the
-    bounds statement read above its bound, `KeyBounds.turns_above`): the first place whose
-    version before is `version`. A version that begins to decide at a later place, and
-    decides still, was superseded by none; a version that never decides, when a version
-    above it first decided. None for none."""
+    where the version its lines decide changes, in order (those the bounds statement read
+    above its bound, `KeyBounds.turns_above`): the first place whose version before is
+    `version`. A version that begins to decide at a later place, and decides still, was
+    superseded by none; a version that never decides, when a version above it first
+    decided. None for none."""
     held = list(turns)
     ended = next((at for at, before, _ in held if before == version), None)
     if ended is not None or any(now == version for _, _, now in held):

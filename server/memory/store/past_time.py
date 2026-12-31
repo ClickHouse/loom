@@ -73,8 +73,8 @@ that key to the statements above, which do read with `FINAL`.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, NamedTuple
 
@@ -117,6 +117,8 @@ NAMESPACES_PER_ID = 16
 
 # (agent, user_id, session_id, memory_key): one key of a namespace.
 KeyId = tuple[str, str, str, str]
+# One version of a key: the key, and the version stamp.
+VersionId = tuple[KeyId, int]
 _KEY_COLS = "agent, user_id, session_id, memory_key"
 # Where a statement takes the caller's read scope.
 _SCOPE = "/*scope*/"
@@ -166,18 +168,39 @@ _VERSIONS_NO_TEXT_SQL = _VERSIONS_SQL.replace(
     _TEXT_COLUMNS, "'' AS value, '' AS value_text, '' AS value_json,\n            "
 )
 
-# The same versions in one read for a caller that names the versions it serves: a row
-# of `named` keeps its text and every other row's three value columns are empty.
+# The versions asked of a caller that names versions of keys (`versions_naming`), each
+# as its own bound (`bound`): the versions stamped at or below it, as `_VERSIONS_SQL`
+# at that bound reads them. A row comes once for each version asked of its key at or
+# above it, and each name's `LIMIT` is taken for each version asked apart, so what one
+# version asked holds depends on no other version asked or held. A version asked whole
+# (`named`) keeps its text in its own list, and every other row's three value columns
+# are empty.
+_ASKED = "{asked:Array(Tuple(String, String, String, String, UInt64))}"
+_ASKED_OF_KEY = (
+    "arrayMap(t -> t.5, arrayFilter(t -> (t.1, t.2, t.3, t.4)"
+    f" = (agent, user_id, session_id, memory_key), {_ASKED}))"
+)
 _NAMED = (
-    "(agent, user_id, session_id, memory_key, version)"
+    "bound = version AND (agent, user_id, session_id, memory_key, version)"
     " IN {named:Array(Tuple(String, String, String, String, UInt64))}"
 )
-_VERSIONS_NAMED_TEXT_SQL = _VERSIONS_SQL.replace(
-    _TEXT_COLUMNS,
-    f"""if({_NAMED}, {SERVED_VALUE}, '') AS value,
+_VERSIONS_NAMED_TEXT_SQL = (
+    _VERSIONS_SQL.replace(
+        _TEXT_COLUMNS,
+        f"""if({_NAMED}, {SERVED_VALUE}, '') AS value,
             if({_NAMED}, {_STORED_TEXT}, '') AS value_text,
             if({_NAMED}, toString(value_json), '') AS value_json,
             """,
+    )
+    .replace(
+        "\n        FROM loom.memory_versions FINAL",
+        f",\n            arrayJoin(arrayFilter(b -> b >= version, {_ASKED_OF_KEY})) AS bound"
+        "\n        FROM loom.memory_versions FINAL",
+    )
+    .replace(
+        "LIMIT {per_key:UInt32} BY namespace,",
+        "LIMIT {per_key:UInt32} BY bound, namespace,",
+    )
 )
 
 # Whole versions by key and version: the text of the versions a page serves, which the
@@ -588,6 +611,32 @@ def _bounds_legs(two: bool, exact: bool) -> tuple[str, str, str]:
     return _BOUNDS_SQL, _HEADS_LEG_SQL, _DIRECTORY_LEG_SQL
 
 
+_KEY_GROUP = "GROUP BY agent, user_id, session_id, memory_key"
+
+
+def _each_version_legs(two: bool) -> tuple[str, str, str]:
+    """The legs of a read of exact versions (`_bounds_legs` with `exact`) for a caller that
+    names versions of keys (`version_bounds_and_heads`): the bounds leg reads each key's
+    rows once for each version asked of it and groups them by that version (`bound`),
+    which takes the place of the one record bound, so each version asked has the bounds a
+    read of that version alone reads; the heads and directory legs answer 0 there."""
+    bounds, heads, directory = _bounds_legs(two, exact=True)
+    each = (
+        bounds.replace("SELECT 0 AS head, ", "SELECT 0 AS head, bound, ")
+        .replace(
+            "FROM loom.memory_versions\n",
+            f"FROM loom.memory_versions\n        ARRAY JOIN {_ASKED_OF_KEY} AS bound\n",
+        )
+        .replace(_KEY_GROUP, f"{_KEY_GROUP}, bound")
+        .replace("{k:UInt64}", "bound")
+    )
+    return (
+        each,
+        heads.replace("SELECT 1 AS head, ", "SELECT 1 AS head, 0 AS bound, "),
+        directory.replace("SELECT 2 AS head, ", "SELECT 2 AS head, 0 AS bound, "),
+    )
+
+
 # The erasures that may reach the namespace, in the four columns of the refusal store's
 # sizes leg (`refusal_store.read_sizes_leg`): an empty `kind` marks a row of this leg.
 _LEDGER_LEG_SQL = f"""
@@ -637,11 +686,6 @@ class KeyBounds:
     # after is at or below it (`_turns_above`), in order; `next_above` is the first. None
     # for any other read.
     turns_above: tuple[Turn, ...] | None = None
-
-    def above_from(self, other: KeyBounds) -> KeyBounds:
-        """These bounds, with what `other`, the same key's bounds read at another record
-        bound, holds above that bound: the columns that depend on it."""
-        return replace(self, next_above=other.next_above, turns_above=other.turns_above)
 
     def retains(self, namespace: str, version: int) -> bool:
         """Whether a delete under `namespace`, the name a version of the key is stored
@@ -720,28 +764,13 @@ async def versions_at(
     return out
 
 
-async def versions_naming(
-    org: str,
-    namespace: str,
-    named: Sequence[tuple[KeyId, int]],
-    record_ns: int,
-    *,
-    scope: ReadFilters,
-    ch: _CHClient | None = None,
-) -> dict[KeyId, list[MemoryRow]]:
-    """The versions at or below `record_ns` of each key `named` names a version of,
-    newest first, at most `VERSIONS_PER_KEY` a key under each name, those the request may
-    not read too, in one read: a version of `named` is whole, with its text, and every
-    other has an empty value. A key named at version 0 alone has no version read whole.
-    A key with none is absent, and a named version the list does not reach is not in it."""
+def _asked_slices(asked: Sequence[VersionId]) -> Iterator[tuple[list[KeyId], list[Any]]]:
+    """`asked`, versions of keys, in slices whose keys and versions each fit one form field,
+    a key in one slice with every version asked of it, so no slice names a key twice: each
+    slice's keys and its versions as `(agent, user_id, session_id, memory_key, version)`."""
     of_key: dict[KeyId, list[int]] = {}
-    for key, version in named:
+    for key, version in asked:
         of_key.setdefault(key, []).append(int(version))
-    ch = ch or _default_client()
-    params: dict[str, Any] = {"org": org, "k": int(record_ns), "per_key": VERSIONS_PER_KEY}
-    sql = await scope_filled(_VERSIONS_NAMED_TEXT_SQL, scope, params, org=org, namespace=namespace)
-    out: dict[KeyId, list[MemoryRow]] = {}
-    # A key travels with the versions named of it, so no slice names a key twice.
     for keys in chunks_multi(
         list(of_key),
         widths=lambda key: (
@@ -749,9 +778,38 @@ async def versions_naming(
             sum(rendered_width((*key, v)) for v in of_key[key]),
         ),
     ):
-        named_here = [(*key, v) for key in keys for v in of_key[key]]
-        for r in await ch.query_all(sql, params | {"ids": keys, "named": named_here}):
-            out.setdefault(_key_id(r), []).append(_hydrate(r))
+        yield keys, [(*key, v) for key in keys for v in of_key[key]]
+
+
+async def versions_naming(
+    org: str,
+    namespace: str,
+    asked: Sequence[VersionId],
+    *,
+    whole: Collection[VersionId],
+    scope: ReadFilters,
+    ch: _CHClient | None = None,
+) -> dict[VersionId, list[MemoryRow]]:
+    """For each version asked, its key's versions at or below it, newest first, as
+    `versions_at` at that version reads them: at most `VERSIONS_PER_KEY` under each name,
+    those the request may not read too. One statement reads them all, each key's range
+    once, and each version asked holds what a read at it alone holds, whatever else is
+    asked. A version of `whole` has its text in its own list, and every other row an empty
+    value. A version whose key holds none at or below it is absent."""
+    named = {(*key, int(version)) for key, version in whole}
+    ch = ch or _default_client()
+    params: dict[str, Any] = {"org": org, "per_key": VERSIONS_PER_KEY}
+    sql = await scope_filled(_VERSIONS_NAMED_TEXT_SQL, scope, params, org=org, namespace=namespace)
+    out: dict[VersionId, list[MemoryRow]] = {}
+    for keys, here in _asked_slices(asked):
+        bound = {
+            "ids": keys,
+            "asked": here,
+            "named": [v for v in here if v in named],
+            "k": max(v[4] for v in here),
+        }
+        for r in await ch.query_all(sql, params | bound):
+            out.setdefault((_key_id(r), int(r["bound"])), []).append(_hydrate(r))
     return out
 
 
@@ -1038,6 +1096,53 @@ async def bounds_and_heads(
             heads[_key_id(r)] = _head(r)
         else:
             bounds[_key_id(r)] = _key_bounds(r, namespace, two, exact)
+    return bounds, heads, registration
+
+
+async def version_bounds_and_heads(
+    org: str,
+    namespace: str,
+    asked: Sequence[VersionId],
+    *,
+    scope: ReadFilters,
+    ch: _CHClient | None = None,
+) -> tuple[dict[VersionId, KeyBounds], dict[KeyId, Head], Registration | None]:
+    """For each version asked, a key and a version stamp, the `KeyBounds` a read of that
+    exact version reads at it (`bounds_and_heads` with `exact`), with each key's head and
+    the namespace's directory row, as `bounds_and_heads` answers them: one statement for
+    every version asked, which reads each key's history once for each version asked of
+    it. A version whose key the history holds no version of has no bounds. With no
+    version asked it is the directory leg alone. Under the Postgres authority the heads
+    are the authority's, read apart, and the directory is not read."""
+    ch = ch or _default_client()
+    if not asked:
+        if pg.enabled():
+            return {}, {}, None
+        rows = await ch.query_all(_DIRECTORY_LEG_SQL, {"org": org, "ns": namespace})
+        found = (Registration(int(r["newest"]), r["first_write"]) for r in rows)
+        return {}, {}, next(found, None)
+    params: dict[str, Any] = {"org": org, "ns": namespace, "anonymized": ANONYMIZED_REASON}
+    two = _two_names(await label_scope.scope(org, [namespace]), namespace, params)
+    bounds_leg, heads_leg, directory_leg = _each_version_legs(two)
+    authority = pg.enabled()
+    legs = bounds_leg if authority else bounds_leg + heads_leg + "UNION ALL" + directory_leg
+    sql = await scope_filled(legs, scope, params, org=org, namespace=namespace)
+    bounds: dict[VersionId, KeyBounds] = {}
+    heads: dict[KeyId, Head] = {}
+    registration: Registration | None = None
+    for keys, here in _asked_slices(asked):
+        for r in await ch.query_all(sql, params | {"ids": keys, "asked": here}):
+            leg = int(r["head"])
+            if leg == 2:
+                registration = Registration(int(r["newest"]), r["first_write"])
+            elif leg:
+                heads[_key_id(r)] = _head(r)
+            else:
+                bounds[(_key_id(r), int(r["bound"]))] = _key_bounds(r, namespace, two, True)
+    if authority:
+        heads = await _authority_heads(
+            org, namespace, list(dict.fromkeys(k for k, _ in asked)), scope
+        )
     return bounds, heads, registration
 
 

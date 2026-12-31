@@ -745,13 +745,13 @@ async def _past_time_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     # a list's page: the versions without their text, then the text of the ones it serves
     await past_time.versions_at(ORG, NS, ids, record_ns, scope=scope, text=False, ch=ch)
     await past_time.version_rows(ORG, NS, [(ids[0], 3), (ids[1], 1)], scope=scope, ch=ch)
-    # the versions held of the keys a run was served, the versions at or below the
-    # ones it names with the text of those alone, today's row of each identity judged,
-    # and the passages of its documents
+    # the versions held of the keys a run was served, the versions at or below each
+    # one it names with the text of those alone, their bounds, today's row of each
+    # identity judged, and the passages of its documents
     await past_time.ladder(ORG, NS, ["k1", "k2"], scope=scope, ch=ch)
-    await past_time.versions_naming(
-        ORG, NS, [(ids[0], 3), (ids[1], 1)], record_ns, scope=scope, ch=ch
-    )
+    named = [(ids[0], 3), (ids[1], 1), (ids[0], 5)]
+    await past_time.versions_naming(ORG, NS, named, whole=named[:2], scope=scope, ch=ch)
+    await past_time.version_bounds_and_heads(ORG, NS, named, scope=scope, ch=ch)
     await past_time.rows_today(ORG, NS, ids, scope=scope, ch=ch)
     from server.knowledge.store import past_time as documents_then
 
@@ -760,7 +760,7 @@ async def _past_time_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await documents_then.holds_imported(ORG, NS, ch=ch)
     await past_time.bounds_and_heads(ORG, NS, ids, record_ns, scope=scope, ch=ch)
     # for a read of one exact version, with where the version the lines decide changes,
-    # and the bounds leg alone, as a run's version below a full list is read again at it
+    # and the bounds leg alone, as the Postgres authority reads it beside its own heads
     await past_time.bounds_and_heads(ORG, NS, ids, record_ns, scope=scope, exact=True, ch=ch)
     await past_time.key_bounds(ORG, NS, ids, record_ns, scope=scope, exact=True, ch=ch)
     # with no key asked, the directory leg alone
