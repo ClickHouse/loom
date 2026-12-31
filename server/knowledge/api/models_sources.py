@@ -175,10 +175,10 @@ class RetentionByType(BaseModel):
 
 class StoreCheck(BaseModel):
     """A recording source's Zoom check: Loom asked Zoom about each transcript it holds, the
-    evidence follow-the-store is turned on against. Its counts are null in a
-    `knowledge.source.set_retention`, `knowledge.source.list` or `knowledge.source.inspect`
-    answer to a caller whose labels may hide a document of the namespace: they count every
-    transcript."""
+    evidence follow-the-store is turned on against. Its counts and times are null, and its
+    error '', in a `knowledge.source.set_retention`, `knowledge.source.list` or
+    `knowledge.source.inspect` answer to a caller whose labels may hide a document of the
+    namespace: they count every transcript, or move with how many there are."""
 
     state: Literal["none", "running", "done", "failed", "stale"] = Field(
         ...,
@@ -201,12 +201,18 @@ class StoreCheck(BaseModel):
         description="Transcripts Zoom answered it no longer has, while it still shows the "
         "meeting; null when withheld.",
     )
-    started_at: AwareDatetime | None = Field(None, description="When the check started, UTC.")
-    finished_at: AwareDatetime | None = Field(None, description="When it finished, UTC.")
-    usable_until: AwareDatetime | None = Field(
-        None, description="Until when a done check turns follow_store on, UTC."
+    started_at: AwareDatetime | None = Field(
+        None, description="When the check started, UTC; null when withheld."
     )
-    error: str = Field("", description="Why a failed check stopped; '' otherwise.")
+    finished_at: AwareDatetime | None = Field(
+        None, description="When it finished, UTC; null when withheld."
+    )
+    usable_until: AwareDatetime | None = Field(
+        None, description="Until when a done check turns follow_store on, UTC; null when withheld."
+    )
+    error: str = Field(
+        "", description="Why a failed check stopped; '' otherwise, and when withheld."
+    )
 
 
 class WouldDelete(BaseModel):
@@ -440,16 +446,17 @@ _FOLLOW_STORE = (
 )
 _STORE_CHECK = (
     "Recording sources, namespace admins only: the Zoom check follow_store is turned on "
-    "against, its counts null where counts_withheld is true; absent for everyone else and "
-    "for another kind."
+    "against, its counts and times null where counts_withheld is true; absent for everyone "
+    "else and for another kind."
 )
 _COUNTS_WITHHELD = (
-    "True when your labels may hide a document of the namespace, so the counts the "
-    "source's retention, store check and exclusion rules make over every document are not "
-    "answered: retention_pending and retention_unknown_time read 0, excluded_items {}, and "
-    "each pending change's documents and by_type, each rule's removed, excluded and "
-    "unchecked, the store check's counts and sync.store_deleted_held are null; absent "
-    "otherwise."
+    "True when your labels may hide a document of the namespace, or could not be read, so "
+    "the counts the source's retention, store check, exclusion rules and turn maps make "
+    "over every document are not answered: retention_pending and retention_unknown_time "
+    "read 0, excluded_items and an inspect's time_precision_counts {}, the store check's "
+    "error '', and each pending change's documents and by_type, each rule's removed, "
+    "excluded and unchecked, the store check's counts and times and "
+    "sync.store_deleted_held are null; absent otherwise."
 )
 _SECRET_POLICY = (
     "What the source's document writes do with a credential-shaped value: redact, hold or "
@@ -5768,8 +5775,8 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
         description="Meeting and chat documents of the source by the time precision of their "
         "turn map: turn, marker, section, and pending for those with no map (an older build's "
         "transcript the backfill has not reached, or a document whose map write failed); {} "
-        "for a source with none, for a caller not shown its details, and for a mirrored "
-        "source, whose documents are counted for nobody.",
+        "for a source with none, for a caller not shown its details, where counts_withheld "
+        "is true, and for a mirrored source, whose documents are counted for nobody.",
     )
     rule_counts: dict[str, int] = Field(
         default_factory=dict,

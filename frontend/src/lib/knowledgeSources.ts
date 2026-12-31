@@ -747,7 +747,9 @@ export interface PendingChange {
    *  server may send another. */
   cause: string;
   deletes_at: string;
-  /** Both null where the caller's labels may hide a document of the namespace. */
+  /** Both null where the caller's labels may hide a document of the namespace. 0 for a
+   *  change that found nothing when it was confirmed: in an org with labelled documents
+   *  every change that may delete waits its hour, and deletes what it reaches then. */
   documents: number | null;
   by_type: RetentionByType | null;
   previous?: Record<string, unknown> | null;
@@ -903,6 +905,12 @@ export interface KnowledgeSource {
   /** True when the admin's labels may hide a document of the namespace: the documents a
    *  hold preserves count only those they read, and `deferred_deletions` is left out. */
   hold_counts_withheld?: boolean | null;
+  /** True when the caller's labels may hide a document of the namespace, or could not be
+   *  read: the counts the source's retention, rules, store check and turn maps make over
+   *  every document were not made, so `retention_pending`, `retention_unknown_time`,
+   *  `excluded_items` and `time_precision_counts` read 0 or {} and the others null.
+   *  Absent otherwise and from an older server. */
+  counts_withheld?: boolean | null;
   /** Days after an item's own time its copy is deleted for good (0: none), and what that
    *  reaches: "discussions" or "all", "" for a source whose copies live elsewhere. Absent
    *  from an older server. */
@@ -3119,9 +3127,18 @@ export function storeProgressLine(check: StoreCheck): string {
  *  that it is on. */
 export function storeFollowToast(name: string, change: PendingChange | null | undefined, changed: boolean): string {
   if (!change || !changed) return `${name} now deletes the transcripts Zoom has deleted.`;
+  if (foundNothing(change))
+    return `${name} starts deleting the transcripts Zoom has deleted ${momentAhead(change.deletes_at)}.`;
   const what =
     change.documents === null ? "The transcripts Zoom deleted" : `${count(change.documents)} transcripts Zoom deleted`;
   return `${what} will be deleted from ${name} in 1 hour.`;
+}
+
+/** A failed Zoom check in words, with why it stopped; without, where the server withholds
+ *  its error from a caller whose labels may hide a transcript. */
+function stoppedLine(check: StoreCheck): string {
+  const why = check.error.replace(/\.$/, "");
+  return why ? `Zoom check stopped: ${why}.` : "Zoom check stopped.";
 }
 
 /** Until when a done check turns deletion on, as a sentence; "" without the date. */
@@ -3134,7 +3151,7 @@ export function storeUsableLine(check: StoreCheck): string {
  *  the last one is not usable. `held`: the transcripts Loom holds now. */
 export function storeCheckIntro(check: StoreCheck | null | undefined, held: number): string[] {
   const lines: string[] = [];
-  if (check?.state === "failed") lines.push(`Zoom check stopped: ${check.error.replace(/\.$/, "")}.`);
+  if (check?.state === "failed") lines.push(stoppedLine(check));
   if (check?.state === "stale") lines.push(STORE_WORDS.stale);
   const each = held > 0 ? `each of the ${count(held)} transcripts it holds` : "each transcript it holds";
   lines.push(
@@ -3166,7 +3183,7 @@ export function storeCheckRowLine(
         action: "review",
       };
     case "failed":
-      return { text: `Zoom check stopped: ${check.error.replace(/\.$/, "")}.`, action: "again" };
+      return { text: stoppedLine(check), action: "again" };
     case "stale":
       return { text: STORE_WORDS.stale, action: "again" };
     default:
@@ -3325,6 +3342,10 @@ export function previewSentences(
 /** Why a preview gives no count (`counts_withheld`). */
 export const PREVIEW_COUNTS_WITHHELD = "Your labels may hide documents of this namespace, so no count is shown.";
 
+/** Why a source's retention counts are not shown (its `counts_withheld`). */
+export const SOURCE_COUNTS_WITHHELD =
+  "Your labels may hide documents of this namespace, so the counts of its documents past retention or with no date are not shown.";
+
 /** Whether a preview asks for the typed confirm: it deletes at least one document, or
  *  older messages of a chat thread, held ones included, or its counts are withheld, which
  *  the server confirms whatever it deletes. */
@@ -3364,10 +3385,31 @@ function changeCounts(change: ChangeCounts, kind: string, threads = 0): string {
   return `older messages of ${threads > 0 ? plural(threads, "thread") : "chat threads past retention"}`;
 }
 
+/** Whether a pending change counted no document when it was confirmed. In an org with
+ *  labelled documents a change that may delete waits its hour whatever it found, so it
+ *  is worded by when it takes effect, never as "0 documents will be deleted". */
+export function foundNothing(change: Pick<PendingChange, "by_type" | "documents">): boolean {
+  return change.documents === 0 && !Object.values(change.by_type ?? {}).some((n) => (n ?? 0) > 0);
+}
+
+/** What a pending change is, by its cause: "The retention change". */
+function changeNoun(change: Pick<PendingChange, "cause">): string {
+  if (change.cause === "store_check") return "Deleting what Zoom deleted";
+  if (isRuleChange(change)) return "The rule";
+  return "The retention change";
+}
+
+/** A pending change that found nothing, as a sentence: "The retention change takes effect
+ *  at 14:00 UTC (in 58 min)." */
+function takesEffect(change: Pick<PendingChange, "cause" | "deletes_at">): string {
+  return `${changeNoun(change)} takes effect ${momentAhead(change.deletes_at)}.`;
+}
+
 /** What a pending change deletes, by type: "214 meeting transcripts"; what it reaches, by
- *  its cause, when the server withholds the counts: "the documents past retention". */
+ *  its cause, when the server withholds the counts or it found nothing when confirmed:
+ *  "the documents past retention". */
 export function pendingWhat(change: Pick<PendingChange, "cause" | "by_type" | "documents">): string {
-  if (change.documents === null && change.by_type === null) {
+  if ((change.documents === null && change.by_type === null) || foundNothing(change)) {
     if (change.cause === "store_check") return "the transcripts Zoom deleted";
     if (isRuleChange(change)) return "the stored items it matches";
     return "the documents past retention";
@@ -3377,6 +3419,8 @@ export function pendingWhat(change: Pick<PendingChange, "cause" | "by_type" | "d
 
 /** A retention change already waits: what it deletes, when, and what the person may do. */
 export function waitingLine(change: ChangeCounts, kind: string): string {
+  if (foundNothing(change) && kind !== "slack")
+    return `A change is pending: ${takesEffect(change).replace(/^\w/, (c) => c.toLowerCase())} Stop it, or wait until it applies.`;
   return `A deletion is pending: ${changeCounts(change, kind)} will be deleted ${momentAhead(change.deletes_at)}. Stop it, or wait until it applies.`;
 }
 
@@ -3390,6 +3434,8 @@ export function retentionSavedToast(
 ): string {
   const set = `Retention set to ${plural(days, "day")}.`;
   if (!change) return set;
+  if (foundNothing(change) && shortened === 0 && kind !== "slack")
+    return `${set} It takes effect ${momentAhead(change.deletes_at)}, and deletes what is older than ${plural(days, "day")} then. Until then, Cancel on the source's row stops it.`;
   return `${set} ${sentenceCase(changeCounts(change, kind, shortened))} will be deleted ${momentAhead(change.deletes_at)}. Until then, Cancel on the source's row stops it.`;
 }
 
@@ -3398,7 +3444,7 @@ export function retentionSavedToast(
 export function retireRetentionLines(days: number, changes: readonly PendingChange[]): string[] {
   const lines = days > 0 ? ["Its retention ends with it: the documents you keep stay until someone deletes them."] : [];
   if (!changes.length) return lines;
-  if (changes.some((c) => c.documents === null)) {
+  if (changes.some((c) => c.documents === null) || changes.every(foundNothing)) {
     lines.push("The pending deletion is cancelled; what it would delete stays with the documents you keep.");
     return lines;
   }
@@ -3518,6 +3564,7 @@ export function linksToast(name: string, on: boolean): string {
 /** A pending change as Source details lists it: "214 meeting transcripts will be deleted
  *  at 14:00 UTC (in 58 min)." */
 export function pendingChangeLine(change: ChangeCounts, kind: string): string {
+  if (foundNothing(change) && kind !== "slack") return takesEffect(change);
   return `${sentenceCase(changeCounts(change, kind))} will be deleted ${momentAhead(change.deletes_at)}.`;
 }
 
@@ -6798,12 +6845,18 @@ export function participantsUnavailableLine(scope: string): string {
   return `Participants: unavailable. Add the scope ${scope || "meeting:read:list_past_participants:admin"} to the Zoom app and rotate the credential.`;
 }
 
+/** The kinds whose meeting and chat documents get turn maps. */
+const TURN_MAPPED = new Set(["recording", "gdrive", "slack", "notion"]);
+
 /** The "Turn times" line of a source's details: how many of its transcripts (or chats)
- *  place each turn in time, from `time_precision_counts`. "" when the source has none. */
-export function turnTimesLine(kind: string, counts: Record<string, number> | undefined): string {
+ *  place each turn in time, from `time_precision_counts`; that they were not counted
+ *  where the server withholds them (`withheld`). "" when the source has none. */
+export function turnTimesLine(kind: string, counts: Record<string, number> | undefined, withheld = false): string {
   const n = (key: string) => Math.max(0, Math.trunc(Number(counts?.[key]) || 0));
   const [turn, marker, section, pending] = [n("turn"), n("marker"), n("section"), n("pending")];
   const total = turn + marker + section + pending;
+  if (!total && withheld && TURN_MAPPED.has(kind))
+    return "Not counted: your labels may hide documents of this namespace.";
   if (!total) return "";
   const count = (value: number) => value.toLocaleString("en-US");
   if (kind === "gdrive") {
@@ -7567,6 +7620,8 @@ export function heldDeletedToast(title: string): string {
 export function seriesRuleToast(source: string, meetingId: string, change: PendingChange | undefined): string {
   const never = `${source} never reads meeting ${meetingId} again.`;
   if (!change) return never;
+  if (foundNothing(change))
+    return `${never} The rule takes effect ${momentAhead(change.deletes_at)}. Until then, Cancel on the source's row stops it.`;
   const what = change.documents === null ? "stored transcripts" : typedCounts(change.by_type, change.documents);
   return `${never} Its ${what} will be deleted ${momentAhead(change.deletes_at)}. Until then, Cancel on the source's row stops it.`;
 }

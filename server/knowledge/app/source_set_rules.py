@@ -132,7 +132,9 @@ async def handle_knowledge_source_set_rules(
     # whether they are answered is decided before the first statement, by the label
     # state alone.
     await served_counts.held_back(input.org)
-    withheld = not await served_counts.counts_whole(input.org, input.namespace)
+    withheld = not await served_counts.counts_whole(
+        input.org, input.namespace, op="knowledge.source.set_rules"
+    )
     out = await _rules_call(input, name, withheld=withheld)
     return withheld_view(out) if withheld else out
 

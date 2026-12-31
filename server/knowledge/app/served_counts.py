@@ -15,19 +15,34 @@ from __future__ import annotations
 from contextvars import ContextVar
 
 from server.core import label_scope, request_work
+from server.observability import degradations
 
 # Whether the org holds no row some reader of its namespaces is not served
 # (`label_scope.may_hold_labelled_rows`), as `held_back` read it. Unset, it may hold one.
 _unlabelled: ContextVar[bool] = ContextVar("loom_served_counts_unlabelled", default=False)
 
 
-async def counts_whole(org: str, namespace: str) -> bool:
+async def counts_whole(org: str, namespace: str, *, op: str) -> bool:
     """Whether the request's caller is answered counts over every document of `namespace`:
     its label scope keeps every row there and in the derived shadow
-    (`label_scope.keeps_every_row`). A request with no caller (auth off) has no reader to
-    hide a row from, and is."""
-    scope = await label_scope.scope(org, [namespace])
-    return label_scope.keeps_every_row(scope, namespace)
+    (`label_scope.keeps_every_row`). An op asks once per request, before any count is read.
+    The scope is taken inside `request_work.uncollected()`: the decision serves no row, so
+    the run's record takes none of the sets the scope lets in. A scope that cannot be read
+    answers False, noted in `degraded` (`label_scope_unread`), and the op answers as to a
+    caller whose labels may hide a document. Where it answers False the request's store
+    figures are held back (`request_work.withhold_store_parts`): the rows the op reads are
+    the same for every caller, but their size moves with what they count. A request with no
+    caller (auth off) has no reader to hide a row from, and is answered them."""
+    try:
+        with request_work.uncollected():
+            scope = await label_scope.scope(org, [namespace])
+        whole = label_scope.keeps_every_row(scope, namespace)
+    except Exception as e:  # noqa: BLE001 — an unread scope withholds the counts, not the op
+        degradations.partial(op, "label_scope_unread", e)
+        whole = False
+    if not whole:
+        request_work.withhold_store_parts()
+    return whole
 
 
 async def held_back(org: str) -> None:

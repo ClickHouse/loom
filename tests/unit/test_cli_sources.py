@@ -2062,9 +2062,29 @@ def test_a_no_follow_store_dry_run_says_what_it_keeps_and_deletes_nothing(
         ),
         (
             False,
+            _check(
+                "done",
+                checked=None,
+                total=None,
+                missing_at_store=None,
+                started_at=None,
+                finished_at=None,
+                usable_until=None,
+            ),
+            "Zoom check finished. Turn on deletion from this check: loom sources retention "
+            "--namespace legal --name board-calls --follow-store --dry-run --org acme",
+        ),
+        (
+            False,
             _check("failed", error="Zoom refused the credential: rotate it."),
             "Zoom check stopped: Zoom refused the credential: rotate it. Check again: loom "
             "sources retention --namespace legal --name board-calls --check-store --org acme",
+        ),
+        (
+            False,
+            _check("failed", checked=None, total=None, missing_at_store=None, error=""),
+            "Zoom check stopped: no reason given. Check again: loom sources retention "
+            "--namespace legal --name board-calls --check-store --org acme",
         ),
         (
             False,
@@ -2076,7 +2096,17 @@ def test_a_no_follow_store_dry_run_says_what_it_keeps_and_deletes_nothing(
         (True, _check("failed", error="Zoom refused the credential: rotate it."), None),
         (True, _check("stale"), None),
     ],
-    ids=["running", "done", "failed", "stale", "following", "following-failed", "following-stale"],
+    ids=[
+        "running",
+        "done",
+        "done-withheld",
+        "failed",
+        "failed-withheld",
+        "stale",
+        "following",
+        "following-failed",
+        "following-stale",
+    ],
 )
 def test_show_prints_the_switch_and_the_store_check(
     wired: Wire,

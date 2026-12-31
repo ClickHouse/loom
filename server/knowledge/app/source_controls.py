@@ -753,7 +753,7 @@ async def governance_views(
         ns_days, ns_owner = await namespace_retention(org, namespace)
     except Exception as e:  # noqa: BLE001 — the list answers; the sources read unreadable
         degradations.partial("knowledge.source", "governance_unread", e)
-        return {s.name: _unread_view(s) for s in with_views}
+        return {s.name: _unread_view(s, counted=counted) for s in with_views}
     by_source: dict[str, list[Mapping[str, Any]]] = {}
     for r in changes:
         by_source.setdefault(str(r["source_name"]), []).append(r)
@@ -776,7 +776,7 @@ async def governance_views(
             ns_owner,
             admin=admin,
             counted=counted,
-            check_view=check_view(shown) if shown is not None and not counted else shown,
+            check=check_view(shown) if shown is not None and not counted else shown,
         )
         if domain.governed(s):  # an assigned source takes no exclusion rules
             sync = domain.json_object((syncs.get(s.name) or {}).get("detail", ""))
@@ -803,9 +803,9 @@ def _rules_view(
     admin: bool,
     counted: bool,
 ) -> None:
-    """The view's rule fields: the rules by kind and what they kept out for every reader,
-    the rules for an admin; what the rules kept out, and each rule's tallies, only for a
-    `counted` caller, since they count every item."""
+    """The view's rule fields: the rules by kind for every reader, and the rules themselves
+    for an admin. What the rules kept out, and each rule's tallies, count every item, so
+    they go only to a `counted` caller."""
     ruleset, bad = source_rules.decoded(src, rows)
     view.rules_unreadable = bool(bad)
     view.rule_counts = source_rules.rule_counts(ruleset, bad)
@@ -827,7 +827,9 @@ def _rules_view(
         view.rules = rules if counted else source_rules.untallied(rules)
 
 
-def _unread_view(src: KnowledgeSource) -> GovernanceView:
+def _unread_view(src: KnowledgeSource, *, counted: bool) -> GovernanceView:
+    """A source's view when its governance rows could not be read: the defaults, read
+    blocked, and `counts_withheld` for a caller not `counted`, whose zeros are not counts."""
     controls = defaults(src.kind, src.source_id)
     return GovernanceView(
         True,
@@ -840,6 +842,7 @@ def _unread_view(src: KnowledgeSource) -> GovernanceView:
         [],
         rules_unreadable=True,
         disclosure="off",
+        counts_withheld=not counted,
     )
 
 
@@ -853,7 +856,7 @@ def _view(
     *,
     admin: bool,
     counted: bool,
-    check_view: StoreCheck | None,
+    check: StoreCheck | None,
 ) -> GovernanceView:
     """A source's view; with no count of every document for a caller not `counted`."""
     controls_unreadable = False
@@ -898,7 +901,7 @@ def _view(
         recording_links=src.kind == "recording" and controls.recording_links,
         optout_reaction=controls.optout_reaction,
         follow_store=follows,
-        store_check=check_view,
+        store_check=check,
         store_deleted_held=counts["store_deleted_held"] if follows else 0,
         secret_policy=controls.secret_policy,
         secret_allow_pattern_count=len(controls.secret_allow_patterns),
@@ -945,7 +948,9 @@ async def handle_knowledge_source_set_retention(
     # Its counts are of every document it reaches, whatever the caller reads: whether
     # they are answered is decided before the first statement, by the label state alone.
     await served_counts.held_back(input.org)
-    withheld = not await served_counts.counts_whole(input.org, input.namespace)
+    withheld = not await served_counts.counts_whole(
+        input.org, input.namespace, op="knowledge.source.set_retention"
+    )
     out = await _retention_call(input, name, withheld=withheld)
     return withheld_view(out) if withheld else out
 
@@ -969,8 +974,20 @@ def withheld_view(out: KnowledgeSourceSetRetentionOutput) -> KnowledgeSourceSetR
 
 def check_view(shown: StoreCheck) -> StoreCheck:
     """A store check as a caller whose labels may hide a document reads it: its counts are
-    of every transcript, so none is answered."""
-    return shown.model_copy(update={"checked": None, "total": None, "missing_at_store": None})
+    of every transcript, and its times and its error move with them (a check asks the
+    store about each transcript, and may stop on one), so none is answered. Its state and
+    id are."""
+    return shown.model_copy(
+        update={
+            "checked": None,
+            "total": None,
+            "missing_at_store": None,
+            "started_at": None,
+            "finished_at": None,
+            "usable_until": None,
+            "error": "",
+        }
+    )
 
 
 async def _retention_call(
@@ -1212,10 +1229,9 @@ async def _checked(
 
 
 async def _takes_confirm(plan: Plan, as_of: datetime) -> tuple[bool, bool]:
-    """(deletes, confirms): a change that deletes documents or cuts messages from threads,
-    held ones included as they go once the hold ends, takes the typed confirm. Where the
-    plan decides (`served_counts.plan_decides`) it also takes the pending hour, and any
-    other change is in force at once; elsewhere the values do (`may_delete`)."""
+    """(deletes, confirms) of `plan`: a change that deletes documents or cuts messages
+    from threads, held ones included as they go once the hold ends, takes the typed
+    confirm. Whether it waits its hour is the caller's choice (`_retention_call`)."""
     deletes = bool(await asyncio.to_thread(plan.at, as_of))
     return deletes, deletes or bool(await asyncio.to_thread(plan.shortened, as_of))
 

@@ -3689,15 +3689,23 @@ caller counts every row.
   a caller can probe that bound by varying `retention_days`. The bound stays as the limit
   on one request's work.
 - `knowledge.source.list` and `knowledge.source.inspect` answer such a caller, a
-  namespace admin included, none of the counts a source's governance makes over every
-  document, decided from its label scope before any is read, and `counts_withheld: true`:
-  `retention_pending` and `retention_unknown_time` read 0 and `excluded_items` `{}`, and
-  each pending change's `documents` and `by_type`, each rule's `removed`, `excluded` and
-  `unchecked`, the store check's `checked`, `total` and `missing_at_store` and
-  `sync.store_deleted_held` are null. The rows they come from are read for every caller,
-  so the statements are the same, and the request holds its store figures back, since
-  the rows' size moves with those counts and with the address where a pass stopped.
-  `rule_counts` counts the rules, not documents, and is answered to every reader.
+  namespace admin included, none of the counts a source's governance or its turn maps
+  make over every document, decided once from its label scope before any is read
+  (`served_counts.counts_whole`, the scope taken inside `request_work.uncollected()`), and
+  `counts_withheld: true`: `retention_pending` and `retention_unknown_time` read 0,
+  `excluded_items` and inspect's `time_precision_counts` `{}`, and each pending change's
+  `documents` and `by_type`, each rule's `removed`, `excluded` and `unchecked`, the store
+  check's `checked`, `total` and `missing_at_store` and `sync.store_deleted_held` are
+  null. A scope that cannot be read answers the same, and `degraded` names
+  `label_scope_unread`. The store check's `started_at`, `finished_at` and `usable_until`
+  are null and its `error` `''` too: a check asks the store about every transcript, so
+  how long it ran, and where it stopped, move with how many there are. The governance
+  rows are read for every caller, so the statements are the same; the turn map count is
+  not read for such a caller. The request holds its store figures back, since the rows'
+  size moves with those counts and with the address where a pass stopped. `rule_counts`
+  counts the rules, not documents, and is answered to every reader. The compliance
+  export copies `counts_withheld` with the listing's counts, so its zeros are not read as
+  counts.
 - Every reader of the namespace lists a pending change: in list and inspect, in the
   `change_pending` refusal, in the `pending_change` of an answer that changed nothing,
   and in `rules[].pending_change`. So in an org that may hold a labelled row, or whose
@@ -3710,7 +3718,10 @@ caller counts every row.
   a document would tell a reader whose labels hide that document that it exists. Such a
   change that finds nothing waits its hour with no candidate. Only in an org that holds
   no labelled row does what a change finds decide, as there no reader is hidden a row.
-- Still open: a `document` rule's add still tells whether its document is stored.
+- Still open: a `document` rule's add still tells whether its document is stored, and a
+  store check's `state` still reaches such an admin: whether a check is still running,
+  stopped or done, and when a done one turns stale, can move with how many transcripts
+  it asks the store about, hidden ones included.
 - An audit row of these ops records its counts only in an org that may hold no labelled
   row (`served_counts.recorded`), and none for any caller elsewhere: every reader of the
   namespace's audit lists the row, and a reader's scope at read time cannot vouch for

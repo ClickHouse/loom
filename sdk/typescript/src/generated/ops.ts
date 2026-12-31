@@ -15992,13 +15992,13 @@ export interface StoreCheck {
   total?: number | null;
   /** Transcripts Zoom answered it no longer has, while it still shows the meeting; null when withheld. */
   missing_at_store?: number | null;
-  /** When the check started, UTC. */
+  /** When the check started, UTC; null when withheld. */
   started_at?: string | null;
-  /** When it finished, UTC. */
+  /** When it finished, UTC; null when withheld. */
   finished_at?: string | null;
-  /** Until when a done check turns follow_store on, UTC. */
+  /** Until when a done check turns follow_store on, UTC; null when withheld. */
   usable_until?: string | null;
-  /** Why a failed check stopped; '' otherwise. */
+  /** Why a failed check stopped; '' otherwise, and when withheld. */
   error?: string;
 }
 
@@ -16288,7 +16288,7 @@ export interface KnowledgeSourceInspectOutput {
   retention_unreadable?: boolean;
   /** Recording sources: whether Loom deletes its copies of transcripts Zoom deleted; false for every other kind, whose documents deleted at the store are always… */
   follow_store?: boolean;
-  /** Recording sources, namespace admins only: the Zoom check follow_store is turned on against, its counts null where counts_withheld is true; absent for everyone… */
+  /** Recording sources, namespace admins only: the Zoom check follow_store is turned on against, its counts and times null where counts_withheld is true; absent for… */
   store_check?: StoreCheck | null;
   /** Recording source only: whether citations of its transcripts carry the meeting's Zoom share link with no passcode; false for other kinds. */
   recording_links?: boolean;
@@ -16320,7 +16320,7 @@ export interface KnowledgeSourceInspectOutput {
   rules?: RuleOut[] | null;
   cascade?: CascadeCounts;
   decisions?: SourceDecisions;
-  /** True when your labels may hide a document of the namespace, so the counts the source's retention, store check and exclusion rules make over every document are… */
+  /** True when your labels may hide a document of the namespace, or could not be read, so the counts the source's retention, store check, exclusion rules and turn… */
   counts_withheld?: boolean | null;
   /** The source's card: the admin's description, tags and grade, and to a namespace admin its item descriptions, item tags and the lint findings on it; null when it… */
   card?: SourceCardSummary | null;
@@ -16468,7 +16468,7 @@ export interface KnowledgeSourceEntry {
   retention_unreadable?: boolean;
   /** Recording sources: whether Loom deletes its copies of transcripts Zoom deleted; false for every other kind, whose documents deleted at the store are always… */
   follow_store?: boolean;
-  /** Recording sources, namespace admins only: the Zoom check follow_store is turned on against, its counts null where counts_withheld is true; absent for everyone… */
+  /** Recording sources, namespace admins only: the Zoom check follow_store is turned on against, its counts and times null where counts_withheld is true; absent for… */
   store_check?: StoreCheck | null;
   /** Recording source only: whether citations of its transcripts carry the meeting's Zoom share link with no passcode; false for other kinds. */
   recording_links?: boolean;
@@ -16498,7 +16498,7 @@ export interface KnowledgeSourceEntry {
   rules?: RuleOut[] | null;
   /** Decisions mined from this source's documents that were retired, deleted for good or kept after their document was removed; null when the counts could not be… */
   cascade?: CascadeCounts | null;
-  /** True when your labels may hide a document of the namespace, so the counts the source's retention, store check and exclusion rules make over every document are… */
+  /** True when your labels may hide a document of the namespace, or could not be read, so the counts the source's retention, store check, exclusion rules and turn… */
   counts_withheld?: boolean | null;
   /** The source's card: the admin's description, tags and grade, and to a namespace admin the lint findings on its description; null when it could not be read. */
   card?: SourceCardSummary | null;

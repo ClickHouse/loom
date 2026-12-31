@@ -30370,24 +30370,36 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       document of the namespace, and in an org that may hold a labelled row a change waits
       its hour by its values alone** (no migration, no setting, no stored form; wire field
       `counts_withheld` on a `knowledge.source.list` entry and on `knowledge.source.inspect`;
-      `label_scope.keeps_every_row`, `label_scope.may_hold_labelled_rows`). For a caller
-      whose label scope may hide a row of the namespace or of its derived shadow, N answers
-      list and inspect with `retention_pending` and `retention_unknown_time` 0,
-      `excluded_items` `{}`, each pending change's `documents` and `by_type`, each rule's
-      `removed`, `excluded` and `unchecked`, the store check's counts and
-      `sync.store_deleted_held` null, and `counts_withheld: true`, and holds the request's
-      store figures back; N-1 counts them. In an org that may hold a labelled row, or whose
-      label state cannot be read, N opens a pending change for every retention change that
-      may delete, every turn-on of follow-the-store and every added rule but a `document`
-      rule, of every caller, whatever it finds; N-1 opens one for a caller who reads every
-      document only when its plan finds a document, and puts one that finds none in force
-      at once. While both serve, the same change can wait its hour on N and apply at once on
-      N-1, and a reader of either can tell from that whether such a change found a
-      document. No field's type changes: each null is in a field rule 1159 made nullable,
-      and the 0 and `{}` keep their types, so an N-1 client decodes the answer, renders the
-      nulls as it renders a withheld `knowledge.source.set_retention` answer, shows the 0
-      counts as none and ignores `counts_withheld`. A rollback needs no step: a pending
-      change N opened applies on N-1 as on N.
+      `served_counts.counts_whole`, `label_scope.may_hold_labelled_rows`). For a caller
+      whose label scope may hide a row of the namespace or of its derived shadow, or cannot
+      be read, N answers list and inspect with `retention_pending` and
+      `retention_unknown_time` 0, `excluded_items` and inspect's `time_precision_counts`
+      `{}`, each pending change's `documents` and `by_type`, each rule's `removed`,
+      `excluded` and `unchecked`, the store check's counts, `started_at`, `finished_at` and
+      `usable_until` and `sync.store_deleted_held` null, the store check's `error` `''`, and
+      `counts_withheld: true`, and holds the request's store figures back; an unread scope
+      is named in `degraded` (`label_scope_unread`). N-1 counts them. N's
+      `knowledge.source.set_retention` answers that caller the store check's times null and
+      its error `''` too. In an org that may hold a labelled row, or whose label state
+      cannot be read, N opens a pending change for every retention change that may delete,
+      every turn-on of follow-the-store and every added rule but a `document` rule, of
+      every caller, whatever it finds; N-1 opens one for a caller who reads every document
+      only when its plan finds a document, and puts one that finds none in force at once.
+      While both serve, the same change can wait its hour on N and apply at once on N-1,
+      and a reader of either can tell from that whether such a change found a document. No
+      field's type changes here: the store check's times and `sync.store_deleted_held` were
+      nullable already, the other nulls land in the fields the rule on source removal,
+      retention preview and rule preview counts made nullable, and the 0, `{}` and `''`
+      keep their types. A client built against those nullable fields decodes the answer,
+      renders the nulls as it renders a withheld `knowledge.source.set_retention` answer,
+      shows the 0 counts as none and ignores `counts_withheld`. A client from before them
+      reads a `knowledge.source.list` or `knowledge.source.inspect` answer to a withheld
+      caller as that rule says it reads a withheld answer, now whenever a pending change is
+      listed, since every reader lists one, and whenever a rule or a store check is shown
+      to an admin: a Rust SDK refuses the answer, since a count it reads as a number is
+      null, a Go SDK reads the counts as 0, and a Python or TypeScript client gets null
+      where its types say a number. A rollback needs no step: a pending change N opened
+      applies on N-1 as on N.
       `tests/unit/test_source_governance_counts_served.py` checks N's side; the
       mixed-version gate does not check this rule.
 

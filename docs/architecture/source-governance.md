@@ -67,10 +67,12 @@ sync state read finds them.
 
 `knowledge.source.list` and `knowledge.source.inspect` answer those counts, each pending
 change's count and types, each rule's tallies, what the rules kept out
-(`excluded_items`) and the store check's counts only to a caller whose labels hide no row
-of the namespace or of its derived shadow: they count every document. Any other caller,
-a namespace admin included, reads them as 0, `{}` or null, with `counts_withheld: true`
-([labels](labels.md#counts-over-every-document)).
+(`excluded_items`), the store check's counts and times, and inspect's
+`time_precision_counts` only to a caller whose labels hide no row of the namespace or of
+its derived shadow: they count every document, or move with how many there are. Any other
+caller, a namespace admin included, and one whose label scope cannot be read, reads them
+as 0, `{}`, `''` or null, with `counts_withheld: true`, decided once per request before
+any is read ([labels](labels.md#counts-over-every-document)).
 
 ## Retention and its scope
 
@@ -1687,7 +1689,9 @@ sweeps. A row of another source id reads as `none`; a row that does not decode r
 `failed` ("Loom couldn't read this check; check again."), never `done`. Every write is a
 read, merge and write under the sources lease, so a start and a worker slice never write
 over each other. The answer's `stale` is computed at read: a `done` check whose
-`usable_until` (7 days after it finished) has passed.
+`usable_until` (7 days after it finished) has passed. To a caller whose labels may hide a
+document of the namespace, an answer gives the check's state and id alone: its counts,
+`started_at`, `finished_at` and `usable_until` are null and its `error` `''`.
 
 ### Turning it on
 

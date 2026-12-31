@@ -5,10 +5,12 @@ namespace with a removal entry the caller does not hold.
 `knowledge.source.list` and `knowledge.source.inspect` answer what the source's last
 governance pass counted (documents past retention, documents with no item time, held store
 deletions), what each rule removed, kept out and could not check, each pending change's
-count and types, and the store check's counts. Each counts every document, those a caller
-is not served included, so it goes only to a caller whose label scope keeps every row of
-the namespace and of its shadow; any other caller, a namespace admin included, gets none of
-them and `counts_withheld`, decided before any is read.
+count and types, the store check's counts and times, and on inspect its documents by their
+turn maps' precision. Each counts every document, those a caller is not served included,
+or moves with how many there are, so it goes only to a caller whose label scope keeps every
+row of the namespace and of its shadow; any other caller, a namespace admin included, or
+one whose scope cannot be read, gets none of them and `counts_withheld`, decided once
+before any is read.
 
 Every reader of the namespace lists a pending change. So in an org that may hold a
 labelled row, whether a change waits its hour is decided by its values alone, for a
@@ -23,20 +25,30 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import json
-from datetime import UTC, datetime
+import time
+import types
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
 
-from server.core import request_work
+from server.core import label_scope, request_work
 from server.core.errors import PreconditionFailedError
 from server.knowledge.api.models_sources import (
     KnowledgeSourceInspectInput,
     KnowledgeSourceListInput,
 )
+from server.knowledge.app import served_counts
+from server.knowledge.app import source_governance as gov
 from server.knowledge.app import sources as app
+from server.knowledge.domain import source_controls as controls_domain
+from server.knowledge.domain import sources as sources_domain
+from server.knowledge.domain.source_controls import Change, decode_change
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import documents as documents_repo
+from server.knowledge.store import source_controls as controls_store
+from server.observability import degradations
+from server.workers import pass_context
 from tests.unit import test_source_set_retention as retention
 from tests.unit import test_source_set_rules as rules
 from tests.unit.source_governance_fake import GovWorld
@@ -55,7 +67,8 @@ AT = datetime(2026, 3, 2, 9, 0, tzinfo=UTC)
 
 
 def _recording(fake: _Store, monkeypatch: pytest.MonkeyPatch) -> KnowledgeSource:
-    """A recording source; inspect's list of its documents hides none."""
+    """A Zoom recording source, whose transcripts get turn maps; inspect's list of its
+    documents hides none."""
 
     async def none_hidden(*_: Any, **__: Any) -> set[str]:
         return set()
@@ -63,7 +76,9 @@ def _recording(fake: _Store, monkeypatch: pytest.MonkeyPatch) -> KnowledgeSource
     monkeypatch.setattr(documents_repo, "label_hidden", none_hidden)
     asyncio.run(app.handle_knowledge_source_add(_add()))
     key = (ORG, NS, SOURCE)
-    src = fake.rows[key] = dataclasses.replace(fake.rows[key], kind="recording")
+    src = fake.rows[key] = dataclasses.replace(
+        fake.rows[key], kind="recording", config={"provider": "zoom"}
+    )
     return src
 
 
@@ -71,9 +86,10 @@ def _counted_world(
     fake: _Store, governed: _Governed, src: KnowledgeSource, *, hidden: bool
 ) -> None:
     """A recording source that follows the store, with a 30-day retention, a title rule, a
-    pending retention change, its governance row, a done store check and what its listing
-    kept out. The hidden world counts one more document in each: the one the partial
-    reader is not served."""
+    pending retention change, its governance row, a done store check, what its listing
+    kept out and its transcripts by their turn maps. The hidden world counts one more
+    document in each, the one the partial reader is not served, and its check ran a
+    minute longer."""
     n = int(hidden)
     governed.controls_row(src, 30, follow_store=1)
     governed.pending(
@@ -95,18 +111,26 @@ def _counted_world(
     }
     governed.states[SOURCE] = (src.source_id, {"counts": counts, "rule_removed": {"r_1": 1 + n}})
     governed.checks[SOURCE] = _done_check(
-        src, "sc_1", checked=5 + n, total=5 + n, missing_at_store=1 + n, finished_at=AT
+        src,
+        "sc_1",
+        checked=5 + n,
+        total=5 + n,
+        missing_at_store=1 + n,
+        started_at=AT - timedelta(hours=1),
+        finished_at=AT + timedelta(minutes=n),
     )
+    fake.turn_counts = {"turn": 2 + n, "marker": 0, "section": 0, "pending": 1}
     kept = {f"zoom://rec/{i}": "2026-03-01T00:00:00Z" for i in range(1 + n)}
     detail = {"status": "ok", "kept_out": {"r_1": kept}, "kept_unchecked": {"r_1": 1 + n}}
     fake.states[SOURCE] = {"state_value": "", "detail": json.dumps(detail)}
 
 
-def _read(governed: _Governed, held: list[bool]) -> dict[str, Any]:
+def _read(fake: _Store, governed: _Governed, held: list[bool]) -> dict[str, Any]:
     """The list entry and inspect answer as one caller reads them, the governance
     statements each sent, and whether the store figures were held back."""
     governed.sent.clear()
     held.clear()
+    fake.turn_reads.clear()
     listed = asyncio.run(
         app.handle_knowledge_source_list(KnowledgeSourceListInput(org=ORG, namespace=NS))
     )
@@ -119,6 +143,7 @@ def _read(governed: _Governed, held: list[bool]) -> dict[str, Any]:
         "list": listed.sources[0].model_dump(mode="json"),
         "inspect": inspected.model_dump(mode="json"),
         "statements": [s for s, _ in governed.sent],
+        "turn_reads": [r[0] for r in fake.turn_reads],
         "held_back": bool(held),
     }
 
@@ -147,7 +172,8 @@ def test_list_and_inspect_answer_a_partial_reader_no_governance_count(
     """Fails when what list or inspect answers a caller whose labels hide a copy of the
     namespace differs with that copy: what the last governance pass counted, a pending
     change's count and types, a rule's tallies, what the rules kept out, the store check's
-    counts, the statements sent, or whether the store figures are shown."""
+    counts and times, the turn map counts, the statements sent, or whether the store
+    figures are shown."""
     _install(monkeypatch, partial=True)
     held: list[bool] = []
     monkeypatch.setattr(request_work, "withhold_store_parts", lambda: held.append(True))
@@ -156,7 +182,7 @@ def test_list_and_inspect_answer_a_partial_reader_no_governance_count(
     seen = []
     for hidden in (False, True):
         _counted_world(fake, governed, src, hidden=hidden)
-        seen.append(_read(governed, held))
+        seen.append(_read(fake, governed, held))
     assert _differs(seen[0], seen[1]) == []
     assert seen[0]["held_back"]
     for entry in (seen[0]["list"], seen[0]["inspect"]):
@@ -171,12 +197,21 @@ def test_list_and_inspect_answer_a_partial_reader_no_governance_count(
             [rule] = entry["rules"]
             assert (rule["removed"], rule["excluded"], rule["unchecked"]) == (None, None, None)
             check = entry["store_check"]
-            assert (check["checked"], check["total"], check["missing_at_store"]) == (
-                None,
-                None,
-                None,
-            )
-            assert check["check_id"] == "sc_1"
+            assert {k: check[k] for k in _CHECK_WITHHELD} == dict.fromkeys(_CHECK_WITHHELD)
+            assert (check["check_id"], check["error"]) == ("sc_1", "")
+    assert seen[0]["inspect"]["time_precision_counts"] == {}
+    assert "counts" not in seen[0]["turn_reads"]  # the count is not read
+
+
+# What a withheld caller reads as null of a store check.
+_CHECK_WITHHELD = (
+    "checked",
+    "total",
+    "missing_at_store",
+    "started_at",
+    "finished_at",
+    "usable_until",
+)
 
 
 def test_list_and_inspect_answer_a_whole_reader_every_governance_count(
@@ -187,7 +222,7 @@ def test_list_and_inspect_answer_a_whole_reader_every_governance_count(
     _install(monkeypatch, partial=False)
     src = _recording(fake, monkeypatch)
     _counted_world(fake, governed, src, hidden=True)
-    got = _read(governed, [])
+    got = _read(fake, governed, [])
     for entry in (got["list"], got["inspect"]):
         assert "counts_withheld" not in entry
         assert (entry["retention_pending"], entry["retention_unknown_time"]) == (3, 2)
@@ -199,6 +234,96 @@ def test_list_and_inspect_answer_a_whole_reader_every_governance_count(
         assert (rule["removed"], rule["excluded"], rule["unchecked"]) == (2, 2, 2)
         check = entry["store_check"]
         assert (check["checked"], check["total"], check["missing_at_store"]) == (6, 6, 2)
+        assert check["finished_at"] == "2026-03-02T09:01:00Z" and check["usable_until"]
+    assert got["inspect"]["time_precision_counts"] == {
+        "turn": 3,
+        "marker": 0,
+        "section": 0,
+        "pending": 1,
+    }
+
+
+def test_a_turn_mapped_source_with_no_governance_withholds_its_turn_times_alone(
+    fake: _Store, governed: _Governed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when inspect counts a source's transcripts by their turn maps for a caller
+    whose labels may hide one, where the source takes no retention: the decision is made
+    for the turn times too."""
+    _install(monkeypatch, partial=True)
+    src = _recording(fake, monkeypatch)
+    seen = []
+    for hidden in (False, True):
+        fake.turn_counts = {"turn": 2 + int(hidden), "marker": 0, "section": 0, "pending": 0}
+        fake.turn_reads.clear()
+        with monkeypatch.context() as m:
+            m.setattr(sources_domain, "retention_governed", lambda _: False)
+            out = asyncio.run(
+                app.handle_knowledge_source_inspect(
+                    KnowledgeSourceInspectInput(org=ORG, namespace=NS, name=src.name)
+                )
+            )
+        seen.append(
+            {"inspect": out.model_dump(mode="json"), "reads": [r[0] for r in fake.turn_reads]}
+        )
+    assert _differs(seen[0], seen[1]) == []
+    answer = seen[0]["inspect"]
+    assert answer["time_precision_counts"] == {} and answer["counts_withheld"] is True
+    assert seen[0]["reads"] == ["precisions"]
+
+
+@pytest.mark.parametrize("partial", [True, False])
+def test_an_unread_governance_view_says_whether_its_zeros_are_counts(
+    fake: _Store, governed: _Governed, monkeypatch: pytest.MonkeyPatch, partial: bool
+) -> None:
+    """Fails when a caller whose labels may hide a document reads the zeros of a source
+    whose governance rows could not be read with no `counts_withheld`, or a caller who
+    reads every row is told its counts were withheld."""
+    _install(monkeypatch, partial=partial)
+    src = _recording(fake, monkeypatch)
+    _counted_world(fake, governed, src, hidden=False)
+    governed.fail_reads = True
+    got = _read(fake, governed, [])
+    for entry in (got["list"], got["inspect"]):
+        assert entry["retention_unreadable"] is True
+        assert entry.get("counts_withheld") is (True if partial else None)
+
+
+def test_an_unreadable_label_scope_withholds_the_counts_and_answers_the_read(
+    fake: _Store, governed: _Governed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a caller whose label scope cannot be read is answered the counts over
+    every document, or is refused the source read: the scope's failure withholds them,
+    holds the store figures back and is named in `degraded`, once per request."""
+    _install(monkeypatch, partial=False)
+    held: list[bool] = []
+    monkeypatch.setattr(request_work, "withhold_store_parts", lambda: held.append(True))
+    src = _recording(fake, monkeypatch)
+    _counted_world(fake, governed, src, hidden=True)
+    loads: list[str] = []
+
+    async def unread(org: str, namespaces: Any, *_: Any, **__: Any) -> Any:
+        loads.append(org)
+        raise RuntimeError("the label state did not answer")
+
+    # The decision's scope alone: a hold's fill reads its own.
+    monkeypatch.setattr(
+        served_counts,
+        "label_scope",
+        types.SimpleNamespace(scope=unread, keeps_every_row=label_scope.keeps_every_row),
+    )
+
+    async def inspect_noted() -> tuple[Any, list[str]]:
+        degradations.begin()
+        out = await app.handle_knowledge_source_inspect(
+            KnowledgeSourceInspectInput(org=ORG, namespace=NS, name=src.name)
+        )
+        return out, degradations.current()
+
+    out, noted = asyncio.run(inspect_noted())
+    assert out.counts_withheld is True and held and len(loads) == 1
+    assert (out.retention_pending, out.time_precision_counts) == (0, {})
+    [note] = [n for n in noted if "label_scope_unread" in n]
+    assert note.startswith("knowledge.source.inspect: label_scope_unread")
 
 
 # ---- whether a change waits its hour ----
@@ -320,3 +445,77 @@ def test_a_whole_readers_rule_waits_its_hour_whatever_it_matches(
     assert all(len(m.pending_changes) == 1 for m in mine)
     [rule] = seen[0]["answer"]["rules"]
     assert rule["pending_change"] and rule["removed"] is None
+
+
+# ---- a change that found nothing, at its hour ----
+
+
+def _governance_pass() -> None:
+    """One pass of the governance worker's per-source legs."""
+    pass_context.begin(gov.WORKER)
+    try:
+        asyncio.run(gov.run_once(stop_at=time.monotonic() + 300, reads=gov.PassReads()))
+    finally:
+        pass_context.clear()
+
+
+def _due(w: GovWorld, change_id: str) -> None:
+    """The clock past `change_id`'s hour."""
+    [row] = [r for r in w.changes if r["change_id"] == change_id]
+    w.now = decode_change(row).deletes_at + timedelta(minutes=1)
+
+
+def test_a_retention_change_that_found_nothing_deletes_what_is_past_retention_at_its_hour(
+    w: GovWorld,
+) -> None:
+    """Fails when a pending retention change that counted no document when it was
+    confirmed deletes nothing at its hour: the pass applies its values, so what is past
+    the retention by then goes, whatever the change counted."""
+    src = w.source("board-calls")
+    found_nothing = Change(
+        change_id="pc_1",
+        source_id=src.source_id,
+        cause="retention",
+        rule_id="",
+        state="pending",
+        deletes_at=w.now + timedelta(hours=1),
+        documents=0,
+        by_type=controls_domain.by_type_of([]),
+        previous={"retention_days": 0, "retention_scope": "all"},
+        next={"retention_days": 30, "retention_scope": "all"},
+        confirmed_by="human:ana@acme.com",
+        created_at=w.now,
+        changed_at=w.now,
+    )
+    w.changes.append(controls_store.change_row(src, found_nothing, version=1))
+    _governance_pass()
+    assert w.change_state("pc_1") == "pending" and w.removals == []
+    w.doc(src, "zoom://young", 10)
+    _due(w, "pc_1")
+    w.docs_of(src, 2, days_old=40)  # past 30 days by its hour
+    _governance_pass()
+    assert w.change_state("pc_1") == "applied"
+    assert w.controls_of(src).retention_days == 30
+    assert w.live(src) == ["zoom://young"] and len(w.removed()) == 2
+
+
+def test_a_rule_change_that_matched_nothing_deletes_what_it_matches_at_its_hour(
+    w: GovWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a rule added in an org that may hold a labelled row, which matched no
+    stored copy and so waits its hour with a count of none, sweeps nothing at its hour:
+    what it matches by then, a copy a turn wrote since included, goes."""
+    _install(monkeypatch, partial=False)
+    _rules_world(w, hidden=False)
+    [src] = w.sources
+    added = _added(rules._title("budget"))
+    [change] = added.pending_changes
+    assert change.documents == 0 and len(w.live(src)) == 3
+    _governance_pass()
+    assert w.removals == []  # before its hour
+    w.doc(src, "https://drive/7", 3, item_type="other_document", title="Budget 2027")
+    _due(w, change.id)
+    _governance_pass()
+    assert w.change_state(change.id) == "applied"
+    assert w.removed() == ["https://drive/7"]
+    assert "https://drive/7" not in w.live(src) and len(w.live(src)) == 3

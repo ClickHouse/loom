@@ -413,9 +413,11 @@ def store_check_line(
         missing = _count(check.get("missing_at_store"))
         apply = command(namespace, name, args, "--follow-store", "--dry-run")
         found = f": Zoom no longer has {missing} of {total} transcripts" if counted else ""
+        # Null where the server withholds the check's times with its counts.
+        until = check.get("usable_until")
         return (
-            f"Zoom check finished{found}. Turn on deletion from this check until "
-            f"{_day(check.get('usable_until'))}: {apply}"
+            f"Zoom check finished{found}. Turn on deletion from this check"
+            f"{f' until {_day(until)}' if until else ''}: {apply}"
         )
     if state == "failed":
         reason = _line(check.get("error") or "no reason given").rstrip(".")

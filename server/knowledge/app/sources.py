@@ -2387,8 +2387,14 @@ async def handle_knowledge_source_list(
     now = utc_now()
     titles: dict[str, str | None] = {}
     # Before the entries: a Slack source's notice names its retention and reaction.
+    counted = await _counts_decided(
+        input.org,
+        input.namespace,
+        any(domain.retention_governed(s) for s in found),
+        op="knowledge.source.list",
+    )
     views, mining_raw = await _governed(
-        input.org, input.namespace, found, states, op="knowledge.source.list"
+        input.org, input.namespace, found, states, counted=counted, op="knowledge.source.list"
     )
     cards = await catalog_admin.cards_of(
         found, op="knowledge.source.list", admin=lambda: viewer.admin(found[0])
@@ -2885,18 +2891,27 @@ async def source_syncs(org: str, namespace: str) -> list[tuple[str, str, Knowled
     return out
 
 
+async def _counts_decided(org: str, namespace: str, makes: bool, *, op: str) -> bool:
+    """Whether the answer of `op`, a source read, carries the counts it makes over every
+    document of `namespace` (`served_counts.counts_whole`, which holds the request's store
+    figures back where it answers False): decided once per request, before any count is
+    read. True, reading no scope, for a read that makes none (`makes`)."""
+    return await served_counts.counts_whole(org, namespace, op=op) if makes else True
+
+
 async def _governed(
     org: str,
     namespace: str,
     found: list[KnowledgeSource],
     syncs: Mapping[str, Mapping[str, str]] | None,
     *,
+    counted: bool,
     op: str,
 ) -> tuple[dict[str, GovernanceView], dict[str, str]]:
     """The governance view of each source that takes retention (`_governance`), and each
     source's stored mining options as its switch reads them (`_mining_options`), for the
     answer of `op`."""
-    views = await _governance(org, namespace, found, syncs)
+    views = await _governance(org, namespace, found, syncs, counted=counted)
     return views, await _mining_options(org, namespace, found, views, op=op)
 
 
@@ -2904,26 +2919,22 @@ async def _governance(
     org: str,
     namespace: str,
     found: list[KnowledgeSource],
-    syncs: Mapping[str, Mapping[str, str]] | None = None,
+    syncs: Mapping[str, Mapping[str, str]] | None,
+    *,
+    counted: bool,
 ) -> dict[str, GovernanceView]:
     """The governance view of each source that takes retention
     (`domain.retention_governed`), from its controls, acting changes, governance row, rules
     and sync state (`syncs`, the caller's read; read here when None): four statements and
     the namespace's retention, whatever the count. One admin check: every pending change
     field and the rules show to an admin only. What the rows count is of every document,
-    so it goes only to a caller whose labels hide no row of the namespace
-    (`served_counts.counts_whole`), decided before they are read; to any other caller the
-    views answer none of it, and the rows' figures are held back too
-    (`request_work.withhold_store_parts`), since their size moves with those counts and
-    with the addresses where a pass stopped."""
+    so it goes only to a caller `counted` (`_counts_decided`); to any other caller the
+    views answer none of it."""
     from server.knowledge.app import source_controls  # it imports this module
 
     if not any(domain.retention_governed(s) for s in found):
         return {}
     admin = await source_controls.is_admin(org, namespace)
-    counted = await served_counts.counts_whole(org, namespace)
-    if not counted:
-        request_work.withhold_store_parts()
     return await source_controls.governance_views(
         org, namespace, found, admin=admin, counted=counted, syncs=syncs
     )
@@ -3160,12 +3171,21 @@ async def handle_knowledge_source_inspect(
         registration = await _worker_registration(src, viewer, states.get(src.name), resources=True)
         lists = await exclusion_store.read(src.org, src.namespace, [src.name])
         excluded = _exclusions(src, lists.get(src.name))
+        # One decision for every count of every document inspect makes: the governance
+        # view's and the turn times'.
+        counted = await _counts_decided(
+            src.org,
+            src.namespace,
+            domain.retention_governed(src) or (details and _turn_timed(src)),
+            op="knowledge.source.inspect",
+        )
         with sequential_reads():
             views, mining_raw = await _governed(
                 src.org,
                 src.namespace,
                 [src],
                 states if _inspect_reads_state(src, details) else None,
+                counted=counted,
                 op="knowledge.source.inspect",
             )
         seen = await source_items_view.read(
@@ -3295,7 +3315,7 @@ async def handle_knowledge_source_inspect(
             utc_now(),
             op="knowledge.source.inspect",
         )
-        await _fill_documents(plan, src, output, owned=owned, details=details)
+        await _fill_documents(plan, src, output, owned=owned, details=details, counted=counted)
         if (
             src.credential_mode in ("shared", "crawl")
             and output.access_rule is not None
@@ -3436,12 +3456,15 @@ async def _fill_documents(
     *,
     owned: bool,
     details: bool,
+    counted: bool,
 ) -> None:
     """`output.documents` of `knowledge.source.inspect`: a mirrored source's titles the
     caller may read, with its permission evidence for an owner of a connected one, or the
     stored documents of a served source a read serves the caller (`_served_documents`),
-    with their item times and holds. Each names the class its title is read by: a served
-    document the class its row is read by (`fenced_class`), a mirrored one `imported`."""
+    with their item times and holds, and to a caller shown its details its turn times
+    (`_fill_turn_times`, counted only for a caller `counted`). Each names the class its
+    title is read by: a served document the class its row is read by (`fenced_class`), a
+    mirrored one `imported`."""
     if src.access == domain.MIRRORED_ACCESS and details:
         titles = await source_titles.collect(
             plan, src.namespace, limit=200, source_id=src.source_id
@@ -3471,7 +3494,7 @@ async def _fill_documents(
         docs = await _served_documents(src)
         held = await legal_holds.fill_sources(src.org, src.namespace, [output])
         uris = [str(d.get("source_uri") or "") for d in docs]
-        precisions = await _fill_turn_times(src, output, uris) if details else {}
+        precisions = await _fill_turn_times(src, output, uris, counted=counted) if details else {}
         output.documents = [
             KnowledgeSourceDocument(
                 source_uri=uri,
@@ -3644,18 +3667,29 @@ async def _archive_imports(
     return await archive_import.jobs_for_inspect(src)
 
 
+def _turn_timed(src: KnowledgeSource) -> bool:
+    """Whether inspect counts `src`'s documents by their turn maps' precision
+    (`_fill_turn_times`): a served source whose documents get one."""
+    return domain.served(src) and domain.turn_mapped(src)
+
+
 async def _fill_turn_times(
-    src: KnowledgeSource, output: KnowledgeSourceInspectOutput, uris: list[str]
+    src: KnowledgeSource, output: KnowledgeSourceInspectOutput, uris: list[str], *, counted: bool
 ) -> dict[str, str]:
     """The source's meeting and chat documents by their turn maps' precision into
     `output` ({} when it holds none), and the precision of each of `uris`; nothing for a
     source whose documents get no turn map (`domain.turn_mapped`), so no count of
-    `pending` waits for a map nothing writes. A failed read leaves both empty."""
+    `pending` waits for a map nothing writes. The count takes every live document of the
+    source, so a caller not `counted` (`_counts_decided`) is answered {} with
+    `counts_withheld`, and it is not read; each of `uris` is a document the caller is
+    served. A failed read leaves both empty."""
     if not domain.turn_mapped(src):
         return {}
+    if not counted:
+        output.counts_withheld = True
     namespace, tag = domain.home(src)
     try:
-        counts = await discussion_turns.precision_counts(src.org, namespace, tag)
+        counts = await discussion_turns.precision_counts(src.org, namespace, tag) if counted else {}
         precisions = await discussion_turns.precisions_of(src.org, namespace, uris)
     except Exception as e:  # noqa: BLE001 — the turn times must not fail the source's inspect
         degradations.partial("knowledge.source.inspect", "turn_times_unread", e)
@@ -7507,7 +7541,9 @@ async def handle_knowledge_source_remove(
     # Its reads and its counts take every copy, whatever the caller reads: decided before
     # the first, by the label state alone.
     await served_counts.held_back(input.org)
-    whole = await served_counts.counts_whole(input.org, input.namespace)
+    whole = await served_counts.counts_whole(
+        input.org, input.namespace, op="knowledge.source.remove"
+    )
     if input.delete_documents:
         from server.knowledge.app import source_rules  # it imports this module
 
