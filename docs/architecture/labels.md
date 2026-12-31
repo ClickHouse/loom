@@ -1279,8 +1279,8 @@ first statement: `speaker_documents.served_heads`, the heads of the added docume
 checks and an `erasure.export` serves, where a head the scope leaves out answers as
 missing; and `citations.first_unshared`, whose withheld-copies read and head read come
 before any other hold of a `memory.set` or a correction plan that cites documents for the
-whole namespace, so a citation refused for another reason answers with them on its ledger
-row.
+whole namespace: they hold before their first read, since a citation refused for another
+reason answers before any later hold would.
 
 An evidence export (`memory.export_evidence`) reads the whole namespace, and refuses a
 request bound below it, as `memory.backlinks` does. It serves a typed link or a chunk only
@@ -5736,8 +5736,8 @@ statement where the org may hold a labelled row (`request_work.withhold_store_pa
 the label sets that name a namespace are read across the org's shadows before those of the
 targets the caller does not read are dropped, and a page or a count of waiting runs reads
 every row of each shadow it names, those of label sets it neither lists nor counts among
-them. Its `pending` counts what each role reviews: a label namespace's runs
-of labelled rows, a target's runs of Declared complete writes. A row's cited items are
+them. The `namespaces` view's `pending` counts what each role reviews: a label namespace's
+runs of labelled rows, a target's runs of Declared complete writes. A row's cited items are
 those its last `memory.set` or `knowledge.upsert` sent and its audit row keeps: a write
 whose label carries per-item items keeps no document, so such a row lists and counts none
 of the documents it cited, only the memory keys. They are read from the page's

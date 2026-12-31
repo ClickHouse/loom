@@ -29926,8 +29926,13 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       a head at the address that carries a removal the caller does not hold, and for a
       declassification or a labelled list with the shadow rows of label sets it neither
       lists nor counts. A citation refused for another citation answers before any later
-      read holds, so on N-1 its ledger row carries those figures. Both builds answer the
-      same body and write the same rows. A rollback needs no step.
+      read holds, so on N-1 its ledger row carries those figures. Both builds write the
+      same rows and answer the same body but in one case: while building the caller's
+      label scope raises `LabelStateUnavailable`, a `served_heads` page of document keys
+      that holds no head gets a retryable 503 from N, which builds the scope before the
+      head read, and from N-1, which returns before it builds the scope, the answer for
+      documents that are gone (`missing` for each key an `erasure.speaker_preview` adds).
+      A rollback needs no step.
       `tests/unit/test_label_checked_reads_held.py` checks N's side; the mixed-version gate
       does not check this rule.
 

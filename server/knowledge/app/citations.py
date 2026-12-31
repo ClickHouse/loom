@@ -300,8 +300,8 @@ async def first_unshared(org: str, namespace: str, citations: Sequence[Citation]
     the target's head read take each address's rows whatever their label columns, and a
     head the writer does not read answers as no document after the read, so the request
     holds its store figures back by the writer's scope and the org before either read
-    (`request_work.withhold_store_parts_under`): a refusal for another citation answers
-    before any later hold, and its ledger row carries the request's work."""
+    (`request_work.withhold_store_parts_under`), since a refusal for another citation
+    answers before any later hold would."""
     named = cited_namespaces(org, namespace, citations)
     scope = await label_scope.scope(org, [target_of(namespace)])
     await request_work.withhold_store_parts_under(org, scope)
