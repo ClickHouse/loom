@@ -76,9 +76,8 @@ from server.memory.api.models_crud import (
 )
 from server.memory.api.models_move import CarriedEdge, MemoryMoveInput
 from server.memory.api.models_temporal import MemoryHistoryInput
-from server.memory.app import amend as amend_mod
-from server.memory.app import apply_everywhere as apply_mod
 from server.memory.app import (
+    after_write,
     change_requests,
     conflicts,
     curation,
@@ -94,6 +93,8 @@ from server.memory.app import (
     webhooks,
     write,
 )
+from server.memory.app import amend as amend_mod
+from server.memory.app import apply_everywhere as apply_mod
 from server.memory.app import move as mv
 from server.memory.app import update as update_mod
 from server.memory.app.key_supersession import same_key_victims
@@ -2737,16 +2738,41 @@ async def test_a_kind_rows_move_beside_a_kept_version_is_refused_as_a_kind_row_a
     assert _live(store, OLD) == {NS: source, SHADOW: kept}
 
 
-# What a held move's refusal says to do: write from a call that reads none of the label
-# when only what the call read stores the row apart, and move the row to another key when
-# the moved row's own label does, which the move keeps whatever the call reads.
-HELD_REMEDY = (
-    "Nothing was written. Write the key from a call that reads none of the label and is "
-    "served no labelled version of the key."
+async def test_a_move_stored_apart_over_a_decision_at_the_new_key_is_refused(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A decision of the namespace holds the new key. A move of a semantic row with a value
+    written after a read of `s` would store its row in the shadow and supersede the
+    decision (`labels.retires_kind_row`), so it is refused 422 `label_too_wide`, cause
+    `record`, naming `s`, with nothing stored. Fails when the row lands in the shadow under
+    `s` and the decision is tombstoned, apart from its record in the namespace."""
+    await _set("we chose the queue", key=NEW, label=None, memory_type="decision")
+    await _set("Deploys freeze on Friday.", key=OLD, label=None)
+    live = {key: _live(store, key) for key in (OLD, NEW)}
+    _signed_in(monkeypatch, BOT)
+    _run_read(monkeypatch, READ_S)
+    before = list(store.versions)
+    with pytest.raises(LabelTooWideError) as refused:
+        await mv.handle_memory_move(_move(value=REWRITTEN))
+    detail = refused.value.to_detail()
+    assert (detail["cause"], detail["limit"], detail["namespaces"]) == ("record", 0, ["s"])
+    assert store.versions == before
+    assert {key: _live(store, key) for key in (OLD, NEW)} == live
+
+
+# What a move's refusal over a kind's row of the namespace says to do: write from a call
+# that reads none of the label when only what the call read stores the row apart, and
+# move the row to another key when the moved row's own label does, which the move keeps
+# whatever the call reads.
+KEY_REMEDY = (
+    "Nothing was written. Write the key from a call that reads none of it and is served no "
+    "labelled version of the key, or save the content with memory.set under a type of no "
+    "kind and without the `decision` tag, at a key that holds no such row."
 )
-HELD_MOVE_REMEDY = (
+MOVE_OVER_REMEDY = (
     "Nothing was written. The row you move is stored apart under its own label, which a "
-    "move keeps whatever the call reads, so move it to another key."
+    "move keeps whatever the call reads, so move it to another key, one that holds no such "
+    "row."
 )
 ELSEWHERE = "deploy/elsewhere"
 # What a restatement changes of the row it reinforces.
@@ -2764,16 +2790,17 @@ async def test_a_moves_value_restating_a_held_decision_apart_is_refused_as_a_kin
     store: MemoryStore, monkeypatch: pytest.MonkeyPatch, apart_by: str
 ) -> None:
     """A person stands behind a decision of the namespace at the new key. A move of a
-    semantic row whose value restates it keeps the held head's type (`write._as_held`),
-    after the write was judged by its own: it is judged again (`write._judge_kind_again`)
-    and refused 422 `label_too_wide`, cause `record`, with nothing stored. Where only what
-    the call read (`s`) stores it apart, the refusal says to write from a call that reads
-    none of the label, and such a move restates the decision at the new key and leaves a
-    redirect at the old one. Where the source's own label (`r1`) does, which the move
-    keeps from a call that reads nothing, it says to move the row to another key, and the
-    move there stores the row in the shadow under its label. Fails when the decision is
-    stored in the shadow, apart from its record in the namespace, or when the text gives a
-    remedy that is refused again."""
+    semantic row whose value restates it would store its row in the shadow and supersede
+    the decision (`labels.retires_kind_row`): refused 422 `label_too_wide`, cause
+    `record`, with nothing stored, before the guards that keep the held head's type. Where
+    only what the call read (`s`) stores it apart, the refusal says to write from a call
+    that reads none of the label, and such a move restates the decision at the new key and
+    leaves a redirect at the old one. Where the source's own label (`r1`) does, which the
+    move keeps from a call that reads nothing, it says to move the row to another key that
+    holds no such row (`write._KIND_ROW_MOVE_OVER`), and the move there stores the row in
+    the shadow under its label. Fails when the decision is stored in the shadow, apart
+    from its record in the namespace, or when the text gives a remedy that is refused
+    again."""
     from server.memory.store import protection_gate
 
     value = "we chose the queue"
@@ -2792,7 +2819,7 @@ async def test_a_moves_value_restating_a_held_decision_apart_is_refused_as_a_kin
     detail = refused.value.to_detail()
     names = ["s"] if apart_by == "read" else ["r1"]
     assert (detail["cause"], detail["limit"], detail["namespaces"]) == ("record", 0, names)
-    remedy = HELD_REMEDY if apart_by == "read" else HELD_MOVE_REMEDY
+    remedy = KEY_REMEDY if apart_by == "read" else MOVE_OVER_REMEDY
     assert detail["message"].endswith(remedy)
     assert store.versions == before
     assert {key: _live(store, key) for key in (OLD, NEW)} == live
@@ -2817,6 +2844,98 @@ async def test_a_moves_value_restating_a_held_decision_apart_is_refused_as_a_kin
         assert _live(store, NEW) == live[NEW]
     redirect = _live(store, OLD)[name]
     assert (redirect["status"], redirect["duplicate_of"]) == ("duplicate", out.memory_id)
+
+
+@pytest.mark.parametrize("held", [True, False], ids=["read", "hidden"])
+async def test_a_fact_stored_apart_over_a_kind_row_is_judged_only_where_its_caller_reads_it(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch, held: bool
+) -> None:
+    """A decision of the namespace carries the removal of a namespace granted to the
+    public. A caller who holds that removal reads the decision, so a fact written over its
+    key under a label stored apart is refused 422 `label_too_wide`, cause `record`, with
+    nothing stored. A caller who does not hold it is not served the decision: the decision
+    is not judged, so the answer says nothing of it, and the fact is stored in the shadow
+    and supersedes it, as a write supersedes any version under the other name. Fails when
+    the hidden decision refuses the write, or the read one does not."""
+    await _set("we chose the queue", key=OLD, label=REMOVED_PUBLIC, memory_type="decision")
+    (decision,) = _live(store, OLD).values()
+    assert (decision["namespace"], decision["reach_removed"]) == (NS, [PUBLIC_REMOVED])
+    _reads(monkeypatch, lapsed=() if held else (PUBLIC_REMOVED,))
+    before = list(store.versions)
+    if held:
+        with pytest.raises(LabelTooWideError) as refused:
+            await _set("we chose the log", key=OLD, label=LABELLED)
+        detail = refused.value.to_detail()
+        assert (detail["cause"], detail["limit"], detail["namespaces"]) == ("record", 0, ["r1"])
+        assert store.versions == before
+        return
+    await _set("we chose the log", key=OLD, label=LABELLED)
+    # The hidden version under the other name goes after the answer.
+    await after_write.drain()
+    live = _live(store, OLD)
+    assert {ns: r["memory_type"] for ns, r in live.items()} == {SHADOW: "semantic"}
+    (tomb,) = [r for r in store.history(str(decision["memory_id"])) if r["tombstoned_at"]]
+    assert (tomb["namespace"], tomb["source_trace"]) == (NS, SUPERSEDED_TRACE)
+
+
+async def test_a_kept_write_beside_a_kind_row_is_not_refused(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """x's kept version of a key whose shared version is a decision of the namespace is
+    stored beside it in the shadow and supersedes nothing (`Pair.others`), so the decision
+    stays live beside its record and the write is not refused. Fails when the kept write
+    is refused as a write over a kind row, or the decision is tombstoned."""
+    monkeypatch.setattr(labels, "_reader", lambda: (X, Rows.ADMITTED))
+    await _set("we chose the queue", key=OLD, label=None, user_id=X, memory_type="decision")
+    await _set("x keeps the log", key=OLD, label=KEPT, user_id=X)
+    live = _live(store, OLD)
+    assert {ns: (r["memory_type"], r["user_id"]) for ns, r in live.items()} == {
+        NS: ("decision", X),
+        SHADOW: ("semantic", X),
+    }
+    assert live[SHADOW]["label_set_id"] == KEPT.label_set_id
+
+
+# What the refusal of a kept restatement of a held kind row of the namespace says to do.
+HELD_REMEDY = (
+    "Nothing was written. Write the key from a call that reads none of the label and is "
+    "served no labelled version of the key."
+)
+
+
+async def test_a_kept_restatement_of_a_held_kind_row_is_told_to_write_from_a_call_that_reads_none(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A person stands behind a decision of the namespace. x's kept write of its own text
+    supersedes no shared version, so the key's check passes it (`Pair.others`), but it
+    keeps the held head's type (`write._as_held`) and is judged again
+    (`write._judge_kind_again`): refused 422 `label_too_wide`, cause `record`, with
+    nothing stored, in the text that says to write from a call that reads none of the
+    label (`write._KIND_ROW_HELD`). Such a call reinforces the decision in the namespace.
+    Fails when the kept restatement is stored in the shadow under the kind's type, or the
+    text gives a remedy that is refused again."""
+    from server.memory.store import protection_gate
+
+    value = "we chose the queue"
+    monkeypatch.setattr(labels, "_reader", lambda: (X, Rows.ADMITTED))
+    await _set(value, key=OLD, label=None, user_id=X, memory_type="decision")
+    (held,) = _live(store, OLD).values()
+    monkeypatch.setattr(protection_gate, "holds", lambda head: head.memory_key == OLD)
+    before = list(store.versions)
+    with pytest.raises(LabelTooWideError) as refused:
+        await _set(value, key=OLD, label=KEPT, user_id=X)
+    detail = refused.value.to_detail()
+    assert (detail["cause"], detail["limit"]) == ("record", 0)
+    assert detail["namespaces"] == ["r1", label_scope.kept_entry(X)]
+    assert detail["message"].endswith(HELD_REMEDY)
+    assert store.versions == before
+    # The way out the text gives: a call that reads none of the label.
+    await _set(value, key=OLD, label=LabelSet((), (), "person", "person"), user_id=X)
+    (head,) = _live(store, OLD).values()
+    assert (head["namespace"], head["memory_id"]) == (NS, held["memory_id"])
+    assert head["memory_type"] == "decision"
+    assert head["reinforcement_count"] == 2
+    assert _changed(held, head) == RESTATED_CHANGES
 
 
 async def test_under_postgres_a_moves_value_for_one_person_is_refused_before_its_commit(

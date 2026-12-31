@@ -43,7 +43,14 @@ from server.memory.api.models_records import (
 from server.memory.app import past_time
 from server.memory.app import records as h
 from server.memory.domain.lineage import EXTRACTOR_AGENT
-from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, run, view
+from tests.unit.clickhouse_local import (
+    CLICKHOUSE,
+    NEWER_CAPITAL,
+    KeptCH,
+    assert_folds_apart,
+    ddl,
+    view,
+)
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
@@ -79,7 +86,7 @@ HOW = {
 # and a Python whose Unicode data lacks it keeps. Then the users of the hidden key's
 # earlier and later record when one or both are such a user's, with nothing else kept
 # from any reader.
-ERASED, ERASED_NEWER = "Émile", "\ua7dcmile"
+ERASED, ERASED_NEWER = "Émile", f"{NEWER_CAPITAL}mile"
 FENCE = past_time.Fence(users=frozenset({ERASED.lower(), ERASED_NEWER.lower()}))
 ERASED_SIDES = {
     "earlier record": (ERASED, "-"),
@@ -99,14 +106,6 @@ UNDER_EXTRACTORS_AGENT = {
     "extractor's agent for a session": ("-", "s1"),
 }
 SPEAKER = past_time.Fence(extractor=True)
-
-
-def _folds_apart() -> None:
-    """Holds while the U+A7DC side catches a fold of the stored id alone: Python keeps the
-    capital and the binary's `lowerUTF8` lowers it to U+019B. Once both lower it, or both
-    keep it, that side passes with either fold."""
-    assert "\ua7dc".lower() == "\ua7dc"
-    assert run([], "SELECT lowerUTF8({c:String}) AS low", {"c": "\ua7dc"}) == [{"low": "\u019b"}]
 
 
 def _writer_row(agent: str, key: str, version: int, removals: tuple[str, ...] = ()) -> dict:
@@ -411,7 +410,7 @@ async def test_a_conflict_of_a_record_whose_user_an_erasure_fences_answers_as_ne
     stored id alone is folded, which turns U+A7DC into U+019B there and not in the
     name."""
     if ERASED_NEWER in ERASED_SIDES[side]:
-        _folds_apart()
+        assert_folds_apart()
     answers: dict[str, list[Any]] = {}
     statements: dict[str, list[Any]] = {}
     for hidden in (side, ""):
