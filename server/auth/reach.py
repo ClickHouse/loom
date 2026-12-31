@@ -484,6 +484,19 @@ _WITHHELD_HELD: ContextVar[dict[str, WithheldReason] | None] = ContextVar(
 )
 
 
+@dataclass(slots=True)
+class Cuts:
+    """The cuts a `cuts_seen` block noted for the bound request: each namespace cut, with
+    the withheld count it is noted under, and whether a scope cut namespaces unnamed."""
+
+    withheld: dict[str, WithheldReason] = field(default_factory=dict)
+    unlisted: bool = False
+
+
+# The innermost `cuts_seen` block; None outside one.
+_CUTS_SEEN: ContextVar[Cuts | None] = ContextVar("loom_reach_cuts_seen", default=None)
+
+
 @contextmanager
 def bound(reach: Reach, *, delegation: str | None = None, metered: bool = True) -> Iterator[None]:
     """`reach` for the request inside the block: `current` answers it, and the gate
@@ -528,7 +541,8 @@ def noted_apart(*, reads_apart: bool = False) -> Iterator[None]:
     the block too, which takes those the request read: for work whose reads the rows a
     caller may not read decide (a write's citation, `namespace_labels.citing`), so a later
     read of the request reads what it would have had the block not run. Nothing changes
-    outside a bound request. A `withheld_held` block around it holds none of its cuts."""
+    outside a bound request. A `withheld_held` or `cuts_seen` block around it holds none
+    of its cuts."""
     held = _BOUND.get()
     if held is None:
         yield
@@ -536,12 +550,13 @@ def noted_apart(*, reads_apart: bool = False) -> Iterator[None]:
     handles = dict(held.login_handles) if reads_apart else held.login_handles
     apart = _Bound(held.reach, held.delegation, held.namespaces, login_handles=handles)
     token = _BOUND.set(apart)
-    unheld = _WITHHELD_HELD.set(None)
+    unheld, unseen = _WITHHELD_HELD.set(None), _CUTS_SEEN.set(None)
     quiet = _METERED.set(False)
     try:
         yield
     finally:
         _METERED.reset(quiet)
+        _CUTS_SEEN.reset(unseen)
         _WITHHELD_HELD.reset(unheld)
         _BOUND.reset(token)
 
@@ -774,13 +789,17 @@ async def _person_reach(org: str, handle: str) -> set[str]:
 def note_withheld(namespace: str, reason: WithheldReason = "audience") -> None:
     """Note a namespace the caller reads and the audience cut: `audience` when the audience
     does not read it, `labelled_namespace` when it does not read a namespace of its default
-    label. Inside `withheld_held`, kept in that block's dict instead; nothing outside a
-    bound request."""
+    label. Inside `withheld_held`, kept in that block's dict instead; inside `cuts_seen`,
+    in that block's `Cuts` too; nothing outside a bound request."""
     held = _BOUND.get()
     if held is None:
         return
-    kept = _WITHHELD_HELD.get()
-    (held.withheld if kept is None else kept)[namespace] = reason
+    if (kept := _WITHHELD_HELD.get()) is not None:
+        kept[namespace] = reason
+        return
+    held.withheld[namespace] = reason
+    if (seen := _CUTS_SEEN.get()) is not None:
+        seen.withheld[namespace] = reason
 
 
 @contextmanager
@@ -800,10 +819,38 @@ def withheld_held() -> Iterator[dict[str, WithheldReason]]:
 
 def note_unlisted() -> None:
     """Note that a read's scope cut namespaces the audience does not read without
-    naming them (an org-wide read's inclusion term)."""
+    naming them (an org-wide read's inclusion term); inside `cuts_seen`, in that block's
+    `Cuts` too."""
     held = _BOUND.get()
     if held is not None:
         held.unlisted = True
+        if (seen := _CUTS_SEEN.get()) is not None:
+            seen.unlisted = True
+
+
+@contextmanager
+def cuts_seen() -> Iterator[Cuts]:
+    """The cuts the block notes for the bound request (`note_withheld`, `note_unlisted`),
+    in this task and the tasks it starts, kept in what it yields as well as noted for the
+    request, so what the block decides from them stands: for a read whose answer other
+    calls of the same caller and reach take, each of which notes them for itself
+    (`note_cuts`). A cut a `withheld_held` or `noted_apart` block keeps is not the
+    request's, and not seen."""
+    seen = Cuts()
+    token = _CUTS_SEEN.set(seen)
+    try:
+        yield seen
+    finally:
+        _CUTS_SEEN.reset(token)
+
+
+def note_cuts(cuts: Cuts) -> None:
+    """Note `cuts`, which a `cuts_seen` block saw, for the bound request, as its own reads
+    would have noted them."""
+    for namespace, reason in cuts.withheld.items():
+        note_withheld(namespace, reason)
+    if cuts.unlisted:
+        note_unlisted()
 
 
 @dataclass(frozen=True)

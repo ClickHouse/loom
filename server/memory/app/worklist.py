@@ -34,11 +34,16 @@ A lister's read runs once at a time for one kind, namespace, limit, upstream key
 scope and label scope, and for whether the call reads sequentially (`_shared`): the calls
 that ask for it while it runs share the read after it, whoever makes them (`ANY_CALLER`),
 so forty of them at once cost two reads of each kind and not forty. The read of any other
-kind is shared only by the calls of one caller under one principal, token, per-item scope
-and reach. The rows the read served are noted for each call it answers, as the call's own
-read would note them, whether the read answers or fails: on the run's record of reads, and
-with their labels for the request's audit rows. So are the degradations of a read that
-answers. Nothing is kept once they are answered.
+kind is shared only by the calls of one caller under one principal, token, org host,
+per-item scope and reach. The rows the read served are noted for each call it answers, as
+the call's own read would note them, whether the read answers or fails: on the run's record
+of reads, with their labels for the request's audit rows, and with the mark that a read of
+a mirror served the answer. So are the degradations of a read that answers. What the
+read's checks noted (the platform grants that admitted the caller, the namespaces the
+audience cut, a check that could not be verified) is noted for each call of a kind read
+per caller, whose checks are that call's own; a read every caller shares ran its checks as
+another caller, and they stay with the request it ran under. Nothing is kept once they are
+answered.
 """
 
 from __future__ import annotations
@@ -53,7 +58,7 @@ from datetime import date, datetime, time, timedelta
 from typing import Any, NamedTuple
 
 from server.assistant.app.feedback import answer_reports_waiting
-from server.auth import namespace_labels, reach
+from server.auth import fail_closed, namespace_labels, org_host, reach
 from server.auth.context import current_auth
 from server.auth.jwt import AuthInfo
 from server.core import label_scope, request_work
@@ -756,17 +761,17 @@ async def _with_runs(
 
 
 # What one read of a lister answers for: the kind, the arguments the lister's answer
-# depends on (the caller, with the request's principal, its token, the per-item scope its
-# item checks run under and the reach it reads for, only for a kind outside `ANY_CALLER`,
-# and the upstream key), the request's read scope, its label scope over the namespace
-# (`LabelScope.cache_key`) and whether the request reads sequentially. Two calls with the
-# same key are answered the same.
+# depends on (the caller, with the request's principal, its token, its org host, the
+# per-item scope its item checks run under and the reach it reads for, only for a kind
+# outside `ANY_CALLER`, and the upstream key), the request's read scope, its label scope
+# over the namespace (`LabelScope.cache_key`) and whether the request reads sequentially.
+# Two calls with the same key are answered the same.
 _ReadKey = tuple[
     str,
     str,
     str,
     int,
-    tuple[Caller, str, AuthInfo | None, Hashable, reach.Reach | None] | None,
+    tuple[Caller, str, AuthInfo | None, str, Hashable, reach.Reach | None] | None,
     str | None,
     ReadFilters,
     tuple[Any, ...],
@@ -778,12 +783,19 @@ class _Noted(NamedTuple):
     """What one read answers the calls that share it: the lister's answer, or the error
     its read raised, and what the read noted, which each call notes for its own request
     (`_note`): the degradations of an answer (a failed read keeps none: its kind is
-    unavailable), and the rows it read and served (`request_work.rows_apart`), which a
-    failed read keeps, as a call's own read would have left them noted."""
+    unavailable), the rows it read and served (`request_work.rows_apart`), and what its
+    checks noted for the request it ran under: the platform grants that admitted the
+    caller (`request_work.platform_access_seen`), the namespaces the audience cut
+    (`reach.cuts_seen`) and whether a check could not be verified
+    (`fail_closed.noting_unverified`). A failed read keeps all but its degradations, as a
+    call's own read would have left them noted."""
 
     answer: _Read | Exception
     degraded: list[degradations.Entry]
     rows: request_work.RowsNoted
+    platform: set[tuple[str, str]]
+    cuts: reach.Cuts
+    unverified: bool
 
 
 # The read of a key that has not started: the calls that ask for it are answered by it.
@@ -843,20 +855,42 @@ def _turn_ended(key: _ReadKey, ended: asyncio.Task[_Noted]) -> None:
 
 async def _noted(lister: Lister, org: str, namespace: str, limit: int, caller: Caller) -> _Noted:
     """A lister's answer, or the error its read raised, with what the read noted. The read
-    runs under the request of one of the calls it answers, so its notes are kept out of
-    that request: each call notes them for its own when it takes the answer (`_note`)."""
-    with degradations.scoped() as degraded, request_work.rows_apart() as rows:
+    runs under the request of one of the calls it answers, so the rows it served are kept
+    out of that request, and each call notes them for its own when it takes the answer
+    (`_note`). What its checks noted is noted for that request as well as kept, so what
+    the read decides from it stands."""
+
+    async def read() -> _Read | Exception:
         try:
-            answer = await lister(org, namespace, limit, caller)
-        except Exception as e:  # noqa: BLE001 — a failed read's rows are still noted in each call
-            return _Noted(e, [], rows)
-    return _Noted(answer, degraded, rows)
+            return await lister(org, namespace, limit, caller)
+        except Exception as e:  # noqa: BLE001 — a failed read's notes still reach each call
+            return e
+
+    with (
+        degradations.scoped() as degraded,
+        request_work.rows_apart() as rows,
+        request_work.platform_access_seen() as platform,
+        reach.cuts_seen() as cuts,
+    ):
+        answer, unverified = await fail_closed.noting_unverified(read())
+    failed = isinstance(answer, Exception)
+    return _Noted(answer, [] if failed else degraded, rows, platform, cuts, unverified)
 
 
-def _note(noted: _Noted) -> _Read:
+def _note(noted: _Noted, *, own_checks: bool) -> _Read:
     """The answer of a read another call may share, once what the read noted is noted for
-    this call's request, as its own read would have noted it; the read's error raised."""
+    this call's request, as its own read would have noted it; the read's error raised.
+    With `own_checks`, for a read only calls of one caller under one token and reach
+    share, what its checks noted is noted too: the read's checks are the call's. A read
+    every caller shares ran its checks as the caller of another call, whose grants and
+    cuts are not this call's."""
     request_work.note_rows(noted.rows)
+    if own_checks:
+        for org, namespace in noted.platform:
+            request_work.note_platform_access(org, namespace)
+        reach.note_cuts(noted.cuts)
+        if noted.unverified:
+            fail_closed.note_answered_unverified()
     if isinstance(noted.answer, Exception):
         raise noted.answer
     degradations.restore(noted.degraded)
@@ -874,6 +908,7 @@ async def _entries(
     """One lister's answer, once what its read noted is noted for this call's request
     (`_note`), or the kind as unavailable when its read fails. `upstream_key` narrows the
     `UPSTREAM_CHANGED` kind to the rows resting on that key."""
+    own_checks = kind.kind not in ANY_CALLER
     try:
         lister: Lister = (
             LISTERS[kind.kind]
@@ -888,16 +923,20 @@ async def _entries(
             # A lister that reads its caller may read the request's principal: one
             # subject is two principals under a person's token and an agent's. It reads
             # under the request's token, whose claims bound what it reads past the
-            # namespace, and for its audience, which moves the label scope of every
-            # other namespace it reads. It may check items' lists too
-            # (`decision_mirror.admit`), whose answer the request's per-item scope and
-            # audience move: a call without `include_per_item` is served no item.
+            # namespace, on the request's org host, off which alone a token's
+            # `platform_admin` counts and its checks act across orgs
+            # (`AuthorizationClaims.wielded_roles`, `authz.may_act_in_org`), and for its
+            # audience, which moves the label scope of every other namespace it reads.
+            # It may check items' lists too (`decision_mirror.admit`), whose answer the
+            # request's per-item scope and audience move: a call without
+            # `include_per_item` is served no item.
             None
-            if kind.kind in ANY_CALLER
+            if not own_checks
             else (
                 caller,
                 acting_actor(),
                 current_auth(),
+                org_host.current(),
                 namespace_labels.item_view(),
                 reach.current(),
             ),
@@ -911,7 +950,8 @@ async def _entries(
             # shares no read with a call that reads plain.
             sequential_reads_active(),
         )
-        return _note(await _shared(key, lambda: _noted(lister, org, namespace, limit, caller)))
+        noted = await _shared(key, lambda: _noted(lister, org, namespace, limit, caller))
+        return _note(noted, own_checks=own_checks)
     except Exception as e:  # noqa: BLE001 — one kind's read must not hide the others
         return _unavailable(kind, e)
 

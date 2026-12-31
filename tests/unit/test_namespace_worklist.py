@@ -3455,18 +3455,19 @@ def test_two_callers_of_the_skill_evidence_kind_share_no_read(
         assert bool(work.row_labels) is (who == "ann"), who
 
 
-@pytest.mark.parametrize("moved", ["audience", "token"])
+@pytest.mark.parametrize("moved", ["audience", "token", "org_host"])
 def test_calls_of_one_caller_that_read_for_two_scopes_share_no_read(
     monkeypatch: pytest.MonkeyPatch, moved: str
 ) -> None:
     """Fails when the read of a kind outside `ANY_CALLER` is shared by two calls of one
     caller, with one role, principal and label scope of the worklist's namespace, whose
-    reads differ elsewhere: one for `group:a` beside one for `group:b`, both narrowed, or
-    one under a token whose `namespaces` claim names `x` beside one under a token that
-    names `n` alone. The skill evidence kind judges a memory cited in `x` under the label
-    scope of `x`, which only the first of each pair reads: the second would be told that
-    the cited memory lives."""
-    from server.auth import reach
+    reads differ elsewhere: one for `group:a` beside one for `group:b`, both narrowed; one
+    under a token whose `namespaces` claim names `x` beside one under a token that names
+    `n` alone; or one off an org host beside one on the org's host, where a token's
+    `platform_admin` counts for nothing. The skill evidence kind judges a memory cited in
+    `x` under the label scope of `x`, which only the first of each pair reads: the second
+    would be told that the cited memory lives."""
+    from server.auth import org_host, reach
     from server.auth.context import current_auth, set_current_auth
     from server.auth.jwt import AuthInfo
     from server.core import label_scope
@@ -3479,6 +3480,8 @@ def test_calls_of_one_caller_that_read_for_two_scopes_share_no_read(
         if moved == "audience":
             bound = reach.current()
             return bound is not None and bound.audience.name == "a"
+        if moved == "org_host":
+            return not org_host.current()
         auth = current_auth()
         return auth is not None and "x" in auth.namespaces
 
@@ -3491,6 +3494,10 @@ def test_calls_of_one_caller_that_read_for_two_scopes_share_no_read(
     kind = worklist_rules.SKILL_EVIDENCE_CHANGED
 
     async def call(reads: bool) -> NamespaceWorklistOutput:
+        if moved == "org_host":
+            if not reads:
+                org_host.bind("o")
+            return await _call()
         if moved == "token":
             names = ("n", "x") if reads else ("n",)
             set_current_auth(
@@ -3527,17 +3534,24 @@ def test_calls_of_one_caller_that_read_for_two_scopes_share_no_read(
 
 class _RowsNoted(_Numbered):
     """A numbered lister whose every read notes, for the request it runs under, what a
-    read that serves `_CITED` notes there: the row's label for the audit rows that name
-    it, and the row on the run's record of its reads. Then it answers, or fails as its
-    `fails` says."""
+    read that serves `_CITED` through a mirror's check notes there: the row's label for
+    the audit rows that name it, the row on the run's record of its reads and the mark
+    that it read a mirror; and what its checks note: the platform grant that admitted the
+    caller on `x`, the cut of `y` the audience made and a check it could not verify. Then
+    it answers, or fails as its `fails` says."""
 
     async def __call__(
         self, org: str, namespace: str, limit: int, caller: Caller
     ) -> tuple[int, bool, list[Entry]]:
+        from server.auth import fail_closed, reach
         from server.core import audit_label, request_work
 
         audit_label.note(_CITED)
         request_work.note_served_row("x~derived", label_set_id=7, reach_removed=[])
+        assert request_work.mark_mirrored()
+        request_work.note_platform_access("o", "x")
+        reach.note_withheld("y")
+        fail_closed.note_answered_unverified()
         return await super().__call__(org, namespace, limit, caller)
 
 
@@ -3546,13 +3560,19 @@ class _RowsNoted(_Numbered):
 def test_every_call_a_shared_read_answers_notes_what_the_read_noted(
     monkeypatch: pytest.MonkeyPatch, any_caller: bool, fails: bool
 ) -> None:
-    """Fails when what a lister's read notes of the rows it reads stays with the request
-    of the call the read runs under: each other call it answers would leave its audit rows
-    without the label of a row they name, its ledger row with the call's arguments, and
-    its run's record of reads without the row, so a write drawn from the answer would
-    carry none of the row's labels. A read that fails leaves its notes in each call too,
-    as the call's own read would: it touched the rows."""
-    from server.core import audit_label, request_work
+    """Fails when what a lister's read notes stays with the request of the call the read
+    runs under. Each other call it answers would leave its audit rows without the label of
+    a row they name, its ledger row with the call's arguments, its run's record of reads
+    without the row, so a write drawn from the answer would carry none of the row's labels,
+    and its answer without `mirrored: true`. A call of the same caller, token and reach
+    would also leave no `namespace.platform_access` audit row, no audience cut on its
+    coverage and its `loom.read.audience` tick, and a ledger row counted as the client's.
+    A read every caller shares ran its checks as another caller: a call that joined it
+    notes the rows and the mark alone. A read that fails leaves its notes in each call
+    too, as the call's own read would: it touched the rows."""
+    from server.auth import reach
+    from server.core import audit_label, label_scope, request_work
+    from server.observability import metrics
 
     _ch([]).install(monkeypatch)
     subjects = iter(["ann", "ann", "bob"] if any_caller else ["ann"] * 3)
@@ -3560,19 +3580,26 @@ def test_every_call_a_shared_read_answers_notes_what_the_read_noted(
     async def caller(org: str, namespace: str) -> Caller:
         return Caller("writer", next(subjects))
 
+    async def loader(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets)
+
     monkeypatch.setattr(namespace_worklist, "caller_on", caller)
+    monkeypatch.setattr(label_scope, "_loader", loader)
     monkeypatch.setattr(worklist_app, "ANY_CALLER", frozenset({"report"} if any_caller else ()))
+    ticks: list[str] = []
+    monkeypatch.setattr(metrics, "record_read_audience", ticks.append)
+    group = reach.Reach(org="o", audience=reach.Audience("group", "g", "group:g"))
 
-    async def call() -> NamespaceWorklistOutput:
-        with request_work.collect_served():
-            return await _call()
+    async def call() -> tuple[NamespaceWorklistOutput, frozenset[str]]:
+        with reach.bound(group), request_work.collect_served():
+            return await _call(), reach.withheld_namespaces()
 
-    def started() -> tuple[asyncio.Task[NamespaceWorklistOutput], Any]:
+    def started() -> tuple[asyncio.Task[tuple[NamespaceWorklistOutput, frozenset[str]]], Any]:
         work = request_work.RequestWork()
         with request_work.bind(work):
             return asyncio.create_task(call()), work
 
-    async def scenario() -> list[tuple[NamespaceWorklistOutput, Any]]:
+    async def scenario() -> list[tuple[tuple[NamespaceWorklistOutput, frozenset[str]], Any]]:
         lister = _RowsNoted("report", fails=(2,) if fails else ())
         _table(monkeypatch, _kind("report"), report=lister)
         calls = [started()]
@@ -3587,7 +3614,7 @@ def test_every_call_a_shared_read_answers_notes_what_the_read_noted(
         return answers
 
     label = audit_label.label_of(_CITED)
-    for n, (out, work) in enumerate(asyncio.run(scenario())):
+    for n, ((out, withheld), work) in enumerate(asyncio.run(scenario())):
         if fails and n:
             assert [(k.kind, k.cause) for k in out.not_listed] == [("report", "unavailable")]
         else:
@@ -3601,6 +3628,15 @@ def test_every_call_a_shared_read_answers_notes_what_the_read_noted(
             {"x"},
             {("x~derived", 7)},
         ), n
+        assert work.mirror_marked, n
+        # The checks' notes: in each call of one caller, and in a call that joined a read
+        # every caller shares only when it started the read.
+        checks = not any_caller or n < 2
+        assert work.platform_access == ({("o", "x")} if checks else set()), n
+        assert withheld == ({"y"} if checks else frozenset()), n
+        assert work.answered_unverified is checks, n
+    # Each call whose coverage names the cut ticks `withheld` as its block ends.
+    assert ticks == ["withheld"] * (2 if any_caller else 3)
 
 
 class _Unread:

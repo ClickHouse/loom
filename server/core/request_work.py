@@ -851,6 +851,28 @@ _platform_held: contextvars.ContextVar[set[tuple[str, str]] | None] = contextvar
 )
 
 
+# Inside `platform_access_seen`: the set that keeps the platform grants' admissions noted
+# for the call there as well, for the task and those it starts.
+_platform_seen: contextvars.ContextVar[set[tuple[str, str]] | None] = contextvars.ContextVar(
+    "platform_access_seen", default=None
+)
+
+
+@contextmanager
+def platform_access_seen() -> Iterator[set[tuple[str, str]]]:
+    """Keep the platform grants' admissions noted for the call inside
+    (`note_platform_access`) in the set it yields as well, in this task and the tasks it
+    starts: for a read whose answer other calls of the same principal take, each of which
+    notes them for itself. An admission a `platform_access_held` block keeps is not the
+    call's, and not seen."""
+    seen: set[tuple[str, str]] = set()
+    token = _platform_seen.set(seen)
+    try:
+        yield seen
+    finally:
+        _platform_seen.reset(token)
+
+
 @contextmanager
 def platform_access_held() -> Iterator[set[tuple[str, str]]]:
     """Keep the platform grants' admissions made inside (`note_platform_access`) in the set
@@ -869,12 +891,14 @@ def note_platform_access(org: str, namespace: str) -> None:
     """Keep that a platform grant admitted the caller on (org, namespace)
     (`authz._check_other_org`): the call leaves one `namespace.platform_access` audit row
     per pair, however many checks admitted it. Kept also while diagnostics hide the bag;
-    inside `platform_access_held`, kept in that block's set instead; nothing outside a
-    request."""
+    inside `platform_access_held`, kept in that block's set instead; inside
+    `platform_access_seen`, in that block's set too; nothing outside a request."""
     held = _platform_held.get()
     if held is not None:
         held.add((org, namespace))
         return
+    if (seen := _platform_seen.get()) is not None:
+        seen.add((org, namespace))
     bag = _current.get()
     if bag is not None:
         bag.platform_access.add((org, namespace))
@@ -1229,12 +1253,15 @@ def audit_notes() -> dict[str, Any]:
 @dataclass
 class RowsNoted:
     """What a read inside `rows_apart` noted of the rows it read: the run's record of
-    what it served (`Served`), and the labels of its labelled rows by (org, target,
-    identifier) with whether it noted one (`audit_label.note`)."""
+    what it served (`Served`), the labels of its labelled rows by (org, target,
+    identifier) with whether it noted one (`audit_label.note`), and whether it read a
+    mirror (`mark_mirrored`)."""
 
     served: Served = field(default_factory=Served)
     labels: dict[tuple[str, str, str], list[dict[str, Any]]] = field(default_factory=dict)
     labelled: bool = False
+    # A leg of the read marked its request as one that read a mirror (`mark_mirrored`).
+    mirrored: bool = False
 
 
 # The innermost `rows_apart` block; None outside one.
@@ -1249,7 +1276,8 @@ def rows_apart() -> Iterator[RowsNoted]:
     the other notes `Served` holds, `audit_label.note`) in what it yields rather than for
     the request, in this task and the tasks it starts, whether or not a request is bound:
     for a read whose answer several requests take, each of which notes the rows for
-    itself (`note_rows`)."""
+    itself (`note_rows`). A mark of a read of a mirror (`mark_mirrored`) is kept there as
+    well as made on the request, whose later reads turn private on it."""
     kept = RowsNoted()
     served, apart = _served.set(kept.served), _rows_apart.set(kept)
     try:
@@ -1262,10 +1290,12 @@ def rows_apart() -> Iterator[RowsNoted]:
 def note_rows(kept: RowsNoted) -> None:
     """Note for the running request what a `rows_apart` block kept, as if its read had
     run here: the served rows on the content read's record (nothing outside
-    `collect_served`), and the rows' labels for the request's audit rows (nothing outside
-    a request or pass)."""
+    `collect_served`), the mark that it read a mirror, and the rows' labels for the
+    request's audit rows (nothing outside a request or pass)."""
     if (served := _served.get()) is not None:
         served.add(kept.served)
+    if kept.mirrored:
+        mark_mirrored()
     noted = row_labels()
     if noted is None:
         return
@@ -1380,7 +1410,9 @@ def bound() -> bool:
 
 def mark_mirrored() -> bool:
     """Mark a leg; False means no outer request bag exists and it must serve no mirror.
-    Inside `mirror_marks_unnoted` the leg may serve, and nothing is marked."""
+    Inside `mirror_marks_unnoted` the leg may serve, and nothing is marked. Inside
+    `rows_apart` the mark is kept in that block's notes too, for each request that takes
+    them (`note_rows`)."""
     bag = _current.get()
     if bag is None:
         return False
@@ -1392,6 +1424,8 @@ def mark_mirrored() -> bool:
     if owner is not None:
         owner.mirror_marked = True
         owner.mirror_marks += 1
+    if (kept := _rows_apart.get()) is not None:
+        kept.mirrored = True
     return True
 
 

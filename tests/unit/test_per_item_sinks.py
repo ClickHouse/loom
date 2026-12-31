@@ -121,11 +121,12 @@ def test_no_export_op_marks_its_request(op: str) -> None:
     that does: an export that read a mirror would store or hand on per-item content no
     one checked, so a new read of one fails here first. An audit row listed under a
     per-item item marks the request too, once the item's list admits the caller
-    (`audit_label.served`)."""
+    (`audit_label.served`). `request_work.note_rows` marks one only with the mark a read
+    through a marking module made inside `rows_apart`, so it reads no mirror itself."""
     module = importlib.import_module(OPERATIONS_BY_NAME[op].handler.__module__)
     tree = ast.parse(inspect.getsource(module))
     assert not _calls_mark_mirrored(tree), f"{op} marks its request"
-    marking = _marking_modules() - {"server.core.audit_label"}
+    marking = _marking_modules() - {"server.core.audit_label", "server.core.request_work"}
     assert not (_imported(tree) & marking), f"{op} reads through a mirror reader"
 
 

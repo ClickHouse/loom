@@ -2007,8 +2007,10 @@ def test_a_model_row_records_only_the_label_columns_its_read_selected() -> None:
 def test_a_read_kept_apart_notes_its_rows_for_each_request_that_takes_them() -> None:
     """Fails when a note made inside `rows_apart` reaches the request the block runs
     under, or when a request that takes the block's notes (`note_rows`) misses one: a
-    field of the run's record, a label of a labelled row or the mark that the request
-    touched one. A shared read runs under one request and answers others."""
+    field of the run's record, a label of a labelled row, the mark that the request
+    touched one or the mark that it read a mirror. That mark is made on the request the
+    block runs under too, whose later reads turn private on it. A shared read runs under
+    one request and answers others."""
     from server.core import audit_label
 
     row = {
@@ -2032,7 +2034,9 @@ def test_a_read_kept_apart_notes_its_rows_for_each_request_that_takes_them() -> 
             request_work.note_admitted({"team~derived": [41]}, {"team~derived": ["e1"]})
             request_work.note_served_unknown()
             audit_label.note(row)
+            assert request_work.mark_mirrored()
     assert (ran_served, ran.row_labels, ran.labelled_noted) == (Served(), {}, False)
+    assert (ran.mirror_marked, kept.mirrored) == (True, True)
     # Every field of the record holds a note, so a take that leaves one out shows.
     assert all(getattr(kept.served, f.name) for f in dataclasses.fields(Served))
     with request_work.bind(took), request_work.collect_served() as took_served:
@@ -2040,7 +2044,24 @@ def test_a_read_kept_apart_notes_its_rows_for_each_request_that_takes_them() -> 
         request_work.note_rows(kept)
     assert took_served == dataclasses.replace(kept.served, admitted={"team~derived": {40, 41}})
     assert took.row_labels == {("acme", "team", "k"): [audit_label.label_of(row)]}
-    assert took.labelled_noted
+    assert took.labelled_noted and took.mirror_marked
+
+
+def test_a_platform_admission_seen_is_noted_for_the_call_too_and_one_held_is_not_seen() -> None:
+    """Fails when an admission noted inside `platform_access_seen` is not noted for the
+    call, so its `namespace.platform_access` audit row goes unwritten, or is not kept for
+    another call of the same principal that takes the read's answer; or when one a
+    `platform_access_held` block keeps for its own check is seen."""
+    work = request_work.RequestWork()
+    with request_work.bind(work), request_work.platform_access_seen() as seen:
+        request_work.note_platform_access("acme", "team")
+        with request_work.platform_access_held() as held:
+            request_work.note_platform_access("acme", "built")
+    assert (work.platform_access, seen, held) == (
+        {("acme", "team")},
+        {("acme", "team")},
+        {("acme", "built")},
+    )
 
 
 _MEMORY_ROW: dict[str, Any] = {
