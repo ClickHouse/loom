@@ -1265,7 +1265,8 @@ jobs:
           else
             TAG="release-${VERSION%.*}"
           fi
-          npm publish "dist/clickhouse-loom-lite-$VERSION.tgz" --provenance --access public --tag "$TAG"
+          # Without ./ npm reads dist/name.tgz as a GitHub repository.
+          npm publish "./dist/clickhouse-loom-lite-$VERSION.tgz" --provenance --access public --tag "$TAG"
 
   npm-n8n:
     name: n8n community nodes
