@@ -2,7 +2,9 @@
 started and fed by `bounded_parse`. Each request on stdin is a header (`HEADER`: the
 grammar's name length, the source length, CPU seconds, address-space bytes), the grammar
 (`module:function`) and the source; the address space is what the parse may take past
-the process's own when it starts. The process parses it, reading the source in chunks
+the process's own when it starts. On macOS the child first sends the absolute resident
+limit (`RESIDENT_LIMIT`) so the parent can enforce it between input reads.
+The process parses it, reading the source in chunks
 until the CPU seconds are spent, and answers one byte: `DONE` (read in full and finished
 within the CPU seconds, a tenth of them at most between reads or after the last) or
 `STOPPED` (past them), uppercase when the process then exits (it grew, or nears an
@@ -30,6 +32,7 @@ if sys.platform != "win32":
     import resource
 
 HEADER = struct.Struct("<IIdQ")
+RESIDENT_LIMIT = struct.Struct("<Q")
 DONE, STOPPED = b"d", b"s"
 CHUNK = 256
 _PR_SET_DUMPABLE = 4
@@ -41,7 +44,8 @@ class _ProcTaskInfo(ctypes.Structure):
     # libproc fills the whole proc_taskinfo record defined in sys/proc_info.h.
     _fields_ = [
         ("virtual_size", ctypes.c_uint64),
-        ("timings_and_resident", ctypes.c_uint64 * 5),
+        ("resident_size", ctypes.c_uint64),
+        ("timings", ctypes.c_uint64 * 4),
         ("counters", ctypes.c_int32 * 12),
     ]
 
@@ -120,15 +124,20 @@ def _cpu() -> float:
     return usage.ru_utime + usage.ru_stime
 
 
+def task_info(pid: int) -> _ProcTaskInfo:
+    """The parser process's virtual and resident sizes on macOS, in bytes."""
+    info = _ProcTaskInfo()
+    size = ctypes.sizeof(info)
+    received = _proc_pidinfo()(pid, _PROC_PIDTASKINFO, 0, ctypes.byref(info), size)
+    if received != size or not info.virtual_size:
+        raise OSError(ctypes.get_errno() or errno.EIO, "Cannot read parser memory usage")
+    return info
+
+
 def _address_space() -> int:
     """Current virtual size in bytes, as counted by the kernel's address-space limit."""
     if sys.platform == "darwin":
-        info = _ProcTaskInfo()
-        size = ctypes.sizeof(info)
-        received = _proc_pidinfo()(os.getpid(), _PROC_PIDTASKINFO, 0, ctypes.byref(info), size)
-        if received != size or not info.virtual_size:
-            raise OSError(ctypes.get_errno() or errno.EIO, "Cannot read parser virtual size")
-        return int(info.virtual_size)
+        return int(task_info(os.getpid()).virtual_size)
     try:
         pages = int(Path("/proc/self/statm").read_text().split()[0])
     except OSError:
@@ -164,8 +173,13 @@ def main() -> int:
         space = _within(_address_space() + memory, inherited_as)
         resource.setrlimit(resource.RLIMIT_CPU, (cpu, inherited_cpu[1]))
         resource.setrlimit(resource.RLIMIT_AS, (space, inherited_as[1]))
+        peak_limit = 0
+        if sys.platform == "darwin":
+            # Charge this parse from its live footprint, even after a larger parse.
+            peak_limit = task_info(os.getpid()).resident_size + memory
+            stdout.write(RESIDENT_LIMIT.pack(peak_limit))
+            stdout.flush()
         try:
-            peak_limit = _peak_bytes() + memory if sys.platform == "darwin" else 0
             answer = _parse(parsers[grammar], source, budget, peak_limit=peak_limit)
         except Exception:  # noqa: BLE001 — any error mid-parse ends it, as a limit hit does
             os.abort()
