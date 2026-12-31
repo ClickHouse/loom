@@ -29801,11 +29801,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_bisect_causes.py` and `tests/unit/test_code_closing.py` check N's
       side; the mixed-version gate does not check this rule.
 
-1142. **The other reads at keys, ids or a block's identity, and the worklist's reads of a
-      namespace, that can take a row their caller is not served hold the request's store
-      figures back too** (no migration, no setting, no stored form, no wire field;
-      `request_work.withhold_store_parts_under`, `request_work.withhold_store_parts_in`).
-      N holds back the statement count, rows and
+1142. **The other reads at keys, ids or a block's identity that can take a row their caller
+      is not served hold the request's store figures back too** (no migration, no setting,
+      no stored form, no wire field; `request_work.withhold_store_parts_under`,
+      `request_work.withhold_store_parts_in`). N holds back the statement count, rows and
       bytes read of a request whose `reads.kind_heads`, `heads_at_keys`, `actors_by_key`,
       `served_heads_holding`, `key_holds_established_fact`, `whole_rows`, `rows_at_keys`,
       `guidance_heads`, `row_dates`, `fetch_holds`, `high_memory_ids`, `evidence_marks`,
@@ -29823,28 +29822,21 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       key whatever its caller reads (`served_key_rows`, `pending_heads_by_keys`,
       `fact_ids_by_keys`, `key_heads_across_sessions`, `_judged`, `judged_heads`,
       `procedure_fields`, `working_memory._block_rows` and `_pg_write`,
-      `source_claims.document_pair`, a copy rule's, a user correction's or a move's read
-      of every row at a key, and capture expiry's read of the writer's waiting captures,
-      `proposals.capture_queue`). A `namespace.worklist`, whose statements read the
-      namespace's rows by its names (`worklist.ranked` and the reads beside it), decides
-      the same way once, before its first statement, under the request's scope of the
-      namespace. `memory.search`, `memory.get` and `memory.get_by_id` at a past time or
-      with their `upstream_changes`, `memory.history`, `memory.chain`, `memory.delete`,
-      `memory.backlinks`, `memory.provenance`, `memory.export_evidence`,
+      `source_claims.document_pair`, and a copy rule's, a user correction's or a move's read
+      of every row at a key): `memory.search`, `memory.get` and `memory.get_by_id` at a past
+      time or with their `upstream_changes`, `memory.history`, `memory.chain`,
+      `memory.delete`, `memory.backlinks`, `memory.provenance`, `memory.export_evidence`,
       `memory.proposal_decide`, `memory.copy_rule.run`, `memory.user_corrections.accept`,
       `memory.move`, `decision.pr_block`, `run.get`, the linked runs' decisions of
       `code.why`, `code.catch_up` and `code.review_brief`, the decision parts of knowledge
       reads but the org-wide lookup of a bare key's namespace hints
-      (`records.namespaces_holding`), the `working_memory.*` ops, the knowledge writes by
-      address, a `memory.set_from_messages` extracted in its request and
-      `namespace.worklist` are among them. Its `Server-Timing` carries no `ch` or `pg` part
-      and its ledger row no `out_ch_*`, `out_pg_statements`, `out_pg_elapsed_ms` or
-      `out_pg_wait_ms`. N-1 counts them, so while both builds serve, the figures N-1
-      reports for such a request still grow with a row at the key, or beside the
-      namespace's rows, that the caller is not served. Both builds answer the same body and
-      write the same rows. A rollback needs no step.
-      `tests/unit/test_reads_at_keys_store_figures.py` and
-      `tests/unit/test_worklist_scan_store_figures.py` check N's side; the mixed-version
+      (`records.namespaces_holding`), the `working_memory.*` ops and the knowledge writes by
+      address among them. Its `Server-Timing` carries no `ch` or `pg` part and its ledger
+      row no `out_ch_*`, `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms`. N-1
+      counts them, so while both builds serve, the figures N-1 reports for such a request
+      still grow with a row at the key that the caller is not served. Both builds answer the
+      same body and write the same rows. A rollback needs no step.
+      `tests/unit/test_reads_at_keys_store_figures.py` checks N's side; the mixed-version
       gate does not check this rule.
 
 1143. **`memory.search`'s evidence support counts the links of the memories its hits name**
@@ -30173,6 +30165,32 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       reads nor writes until a later N does. No operator step is needed.
       `tests/unit/test_embedding_route_opt_in.py` checks N's side; the mixed-version gate
       does not check this rule.
+
+1154. **The worklist's, the recall-echo check's and capture expiry's scans of a namespace
+      hold the request's store figures back, and a recall echo names only a key the
+      caller is served** (no migration, no setting, no stored form, no wire field;
+      `request_work.withhold_store_parts_under`, `request_work.withhold_store_parts_in`,
+      `pipeline._existing_keys_named`). Each scans the namespace by its names with no key,
+      or with a key whose writer it does not name. N decides before the first statement
+      that can read a row the caller is not served: a `namespace.worklist` once, before the
+      ranking statement (`worklist.ranked`) and the reads beside it, and the recall-echo
+      check of a `memory.set_from_messages` before its key lookup, each under the
+      request's scope of the namespace; and capture expiry's read of the writer's waiting
+      captures (`proposals.capture_queue`), which takes them whatever its caller reads,
+      by the org check. Such a request then carries no `ch` or `pg` part in
+      `Server-Timing` and no `out_ch_*`, `out_pg_statements`, `out_pg_elapsed_ms` or
+      `out_pg_wait_ms` in its ledger row, under a scope that reads a label column and,
+      under any other, in an org that may hold a labelled row. N-1 counts them, so while
+      both builds serve, the figures N-1 reports grow with a shadow row merged beside the
+      namespace's rows. N's recall-echo lookup takes the request's label condition: a fact
+      that names a key is dropped as an echo only where the caller is served a row at it,
+      a shadow row of a set they read included. N-1 looks the key up in the target alone
+      with no label condition, so it drops a fact for a target row that carries a removal
+      its caller does not hold, and keeps one whose key only a readable shadow row holds.
+      While both serve, whether such a fact is written follows the build that extracted
+      it. A queued extraction's replay runs with no caller, under the plain filter, on
+      both. A rollback needs no step. `tests/unit/test_worklist_scan_store_figures.py`
+      checks N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 

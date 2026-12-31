@@ -1137,17 +1137,6 @@ there of a neighbouring namespace (`team-eu` beside `team`), which the caller ma
 In an org that may hold a labelled row the org check holds the read's figures back anyway;
 in an org that holds none, nothing holds them back for those rows.
 
-`namespace.worklist` reads the namespace's rows by its names, with no key or id to find: the
-ranking statement (`worklist.ranked`), the curator's citing rows, the open-conflict count and
-the listers' reads of the other tables that store a shadow's rows beside its target's. By the
-same sort, once parts merge, the granule at the edge of the namespace's rows can hold its
-shadow's first rows, so what those statements read grows with a row the caller is not
-served. The handler decides once, before its first statement, under the request's scope of
-the namespace (`request_work.withhold_store_parts_under`): it holds the figures back when
-that scope reads a label column, and under the plain filter where the org may hold a
-labelled row, whichever kinds the call counts or lists. In an org that holds no labelled row
-it keeps them.
-
 The org-wide read of an id's holders takes every namespace's heads of the id, a kept
 version's and those of a namespace the caller cannot reach too: `reads.live_heads` with no
 namespace, which `id_namespace.namespace_for_id` and `namespaces_for_ids` resolve an op
@@ -1249,13 +1238,9 @@ transaction, `_pg_write`), a knowledge write's read of an address under both nam
 carries a removal its caller does not hold, the shadow's runs uncounted, and a copy rule's
 evaluation (`copy_rules._evaluate`), which holds them itself: its read of the rule's copies
 under the destination and its shadow (`copy_rules.copies`) reads them whatever its caller
-reads, and runs for an empty list of keys, where `rows_at_keys` reads nothing. So does
-capture expiry's read of the writer's waiting captures (`proposals.capture_queue`), which a
-`memory.set_from_messages` extracted in its request makes before the capture writes: it
-takes the namespace's proposals by their writer, no prefix of the sort key past the
-namespace, whatever its caller reads. A user correction's team row
-(`user_corrections_ops._write_team`) and a move's read of the source's move markers
-(`move._keeps_chain`) pass the plain filter to `rows_at_keys` and to the rule's
+reads, and runs for an empty list of keys, where `rows_at_keys` reads nothing. A user
+correction's team row (`user_corrections_ops._write_team`) and a move's read of the source's
+move markers (`move._keeps_chain`) pass the plain filter to `rows_at_keys` and to the rule's
 ladder (`upstream_reads._ladder`), which hold them back. Under ClickHouse a record read
 under a scope that leaves removed rows out judges each record by its writer's row through
 `label_heads_by_identity_keys` (`record_query.hidden_records`), so it holds them back as
@@ -1269,6 +1254,27 @@ when it sees the org's watermark move, up to `acl_watermark_poll_seconds` after 
 that stored it (`grant_cache.org_value`); until then that replica's answers keep their
 figures, as for an org with no labelled row. Private work counts no statement and holds
 nothing back.
+
+Three reads scan a namespace by its names, with no key, or with a key whose writer they do
+not name, which is no prefix of the sort key past the namespace. By the same sort as the
+reads at keys, once parts merge the granule at the edge of the namespace's rows can hold
+its shadow's first rows, so what each reads grows with a row the caller is not served.
+`namespace.worklist` reads the namespace's rows by its names: the ranking statement
+(`worklist.ranked`), the curator's citing rows, the open-conflict count and the listers'
+reads of the other tables that store a shadow's rows beside its target's. Its handler
+decides once, before its first statement, under the request's scope of the namespace
+(`request_work.withhold_store_parts_under`), whichever kinds the call counts or lists. The
+recall-echo check of an extraction (`pipeline._existing_keys_named`) looks up the keys a
+fact names across the namespace's writers, and decides under the request's scope before it
+reads. It takes the scope's condition too, so a fact is dropped as an echo only for a key
+the caller is served a row at: a target row that carries a removal they do not hold, or a
+shadow row of a set they do not read, keeps the fact, as no row at the key does. Capture
+expiry's read of the writer's waiting captures (`proposals.capture_queue`), which a
+`memory.set_from_messages` extracted in its request makes before the capture writes, takes
+the namespace's proposals by their writer whatever its caller reads, so it holds the
+figures back where the org may hold a labelled row (`request_work.withhold_store_parts_in`).
+In an org that holds no labelled row each keeps its figures. A queued extraction's replay
+runs in no request, so nothing of it is counted.
 
 A read of a document by address that serves the caller reads the target's head at each
 address whatever label columns it carries, counted in the request, and judges it by the
