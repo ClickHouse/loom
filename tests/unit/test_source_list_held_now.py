@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 
+from server.core.label_scope import LabelScope
 from server.knowledge.app import sources
 from server.knowledge.store import held_items
 from server.observability import degradations
@@ -28,7 +29,14 @@ class Client:
 async def test_one_grouped_statement_counts_every_source_capped() -> None:
     client = Client([{"source_name": "wiki", "n": 201}])
     names = [f"s{n}" for n in range(300)] + ["wiki"]
-    counts = await held_items.held_counts("acme", "docs", names, cap=201, ch=client)  # type: ignore[arg-type]
+    counts = await held_items.held_counts(
+        "acme",
+        "docs",
+        names,
+        cap=201,
+        scope=LabelScope(targets=("docs",)),
+        ch=client,  # type: ignore[arg-type]
+    )
     assert counts == {"wiki": 201}
     ((sql, params),) = client.statements
     assert "GROUP BY source_name" in sql and "least(count(), {cap:UInt32})" in sql

@@ -916,6 +916,10 @@ TABLE_MODULES: dict[str, str] = {
     # A facets dataset's statement reads the chunks under the count set's terms, which
     # `facet_reads.count_set` takes from a search's scope.
     "server/knowledge/store/facet_query.py": "through: knowledge.app.search._where",
+    # The held list's page and the held values' count read the held rows' documents only
+    # to keep the rows the label condition admits: the list leaves a withheld copy's rows
+    # out after the read, and the count names no document.
+    "server/knowledge/store/held_items.py": "through: knowledge.app.held_items._listable, count",
     "server/knowledge/store/inspect.py": "store",
     "server/knowledge/store/item_links.py": "through: knowledge.app.link_filters._not_linked",
     "server/knowledge/store/near_duplicates.py": "count, "

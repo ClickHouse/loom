@@ -15,10 +15,11 @@ from datetime import datetime
 from itertools import accumulate
 from typing import Any, Final
 
-from server.core import ch_params
+from server.core import ch_params, label_scope
 from server.core.ch import decision_settings, query_tag, sequential_reads
 from server.core.ch_writes import encodable_row
 from server.core.invisible_chars import escape_invisible
+from server.core.label_scope import LabelScope
 from server.core.repo_base import _CHClient, _default_client
 from server.core.versions import next_version
 from server.knowledge.domain.chunking import Chunk
@@ -388,30 +389,67 @@ async def listed(
     after: tuple[str, str],
     *,
     limit: int,
+    scope: LabelScope,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """Up to `limit` held rows of the source's documents in key order after `after`, a
-    (source_uri, match_hmac) position: what the held list shows of each, never the sealed
-    value."""
+    (source_uri, match_hmac) position, less the rows of a document the request's `scope`
+    of the namespace hides (`_readable`): what the held list shows of each, never the
+    sealed value."""
     client = ch or _default_client()
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "name": source_name,
+        "after_uri": after[0],
+        "after_key": after[1],
+        "limit": limit,
+    }
+    readable = _readable(
+        scope,
+        namespace,
+        params,
+        "source_name = {name:String} AND source_uri >= {after_uri:String}",
+    )
     with query_tag("knowledge.held.list"):
         rows = await client.query_all(
             "SELECT item_id, source_uri, match_hmac, kind, revision, chunk_idx, preview, held_at "
             f"FROM {TABLE} FINAL "
             "WHERE org = {org:String} AND namespace = {ns:String} AND source_name = {name:String} "
             "AND state = 'held' AND removed = 0 "
-            "AND (source_uri, match_hmac) > ({after_uri:String}, {after_key:String}) "
-            "ORDER BY source_uri, match_hmac LIMIT {limit:UInt32}",
-            params={
-                "org": org,
-                "ns": namespace,
-                "name": source_name,
-                "after_uri": after[0],
-                "after_key": after[1],
-                "limit": limit,
-            },
+            "AND (source_uri, match_hmac) > ({after_uri:String}, {after_key:String})"
+            f"{readable} ORDER BY source_uri, match_hmac LIMIT {{limit:UInt32}}",
+            params=params,
         )
     return [dict(r) for r in rows]
+
+
+def _readable(scope: LabelScope, namespace: str, params: dict[str, Any], candidates: str) -> str:
+    """A term that keeps a held row of `namespace` only where `scope` admits the newest
+    `loom.documents` row of its document there, a deleted one included, as
+    `documents.label_hidden` judges a document; '' while the condition leaves no row of
+    `namespace` out, as it then admits every one. Its values are bound in `params`, beside
+    `org` and `ns`. A held row carries no label column (`label_scope.UNLABELLED_TABLES`):
+    its document's row carries the label, which any write of the document may change, so
+    the statement that reads the held rows judges that row. It reads the documents by key
+    at the addresses the namespace's held rows that match `candidates` name, and at no
+    others: at most the granules of `loom.documents` that hold those documents' rows.
+    It reads past a hidden document's held rows and its row, and neither reaches the
+    statement's answer or how many rows it answers. An address with no row in
+    `loom.documents` keeps none of its held rows: under the Postgres authority a document
+    whose head is committed and not yet published there is left out until it is."""
+    if not scope.leaves_out(namespace):
+        return ""
+    names = label_scope.namespaces_sql(label_scope.without_shadows(scope), params, prefix="lh")
+    # Unmerged, the held rows' addresses are a superset of those of the merged rows the
+    # statement keeps: the version FINAL keeps is one of them.
+    return (
+        " AND source_uri IN (SELECT source_uri FROM loom.documents FINAL"
+        f" WHERE org = {{org:String}} AND {names} AND source_uri IN"
+        " (SELECT source_uri FROM loom.knowledge_held_items"
+        " WHERE org = {org:String} AND namespace = {ns:String} AND state = 'held'"
+        f" AND removed = 0 AND {candidates}))"
+    )
 
 
 async def item(
@@ -491,20 +529,30 @@ async def held_counts(
     source_names: Collection[str],
     *,
     cap: int,
+    scope: LabelScope,
     ch: _CHClient | None = None,
 ) -> dict[str, int]:
     """{source_name: held rows, at most `cap`} of the sources whose documents hold a held
-    value; one grouped statement for each list of names a parameter carries."""
+    value, less the rows of a document the request's `scope` of the namespace hides
+    (`_readable`); one grouped statement for each list of names a parameter carries."""
     client = ch or _default_client()
     out: dict[str, int] = {}
     for part in ch_params.chunks(sorted(set(source_names))):
+        params: dict[str, Any] = {
+            "org": org,
+            "ns": namespace,
+            "names": part,
+            "cap": cap,
+            "limit": len(part),
+        }
+        readable = _readable(scope, namespace, params, "source_name IN {names:Array(String)}")
         with query_tag("knowledge.held.count"):
             rows = await client.query_all(
                 f"SELECT source_name, least(count(), {{cap:UInt32}}) AS n FROM {TABLE} FINAL "
                 "WHERE org = {org:String} AND namespace = {ns:String} "
-                "AND source_name IN {names:Array(String)} AND state = 'held' AND removed = 0 "
-                "GROUP BY source_name LIMIT {limit:UInt32}",
-                params={"org": org, "ns": namespace, "names": part, "cap": cap, "limit": len(part)},
+                "AND source_name IN {names:Array(String)} AND state = 'held' AND removed = 0"
+                f"{readable} GROUP BY source_name LIMIT {{limit:UInt32}}",
+                params=params,
             )
         out |= {str(r["source_name"]): int(r["n"]) for r in rows}
     return out

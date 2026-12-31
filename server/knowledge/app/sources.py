@@ -2029,13 +2029,20 @@ async def _count_held(
 ) -> None:
     """Set `held_now` of every listed namespace source to the values its documents hold
     aside, counted to one past a held list's page: one grouped statement for the list.
-    A mirrored source's stays None: its held list leaves out the documents a reader may
-    not read, and a count would tell of them. A failed read leaves every one None."""
+    It counts no value of a document whose newest row the caller's labels hide, as the
+    held list lists none (`held_items.held_counts`). The statement reads past those
+    values, so the request's store figures are held back before it by the caller's scope
+    and the org (`documents.judged_scope`). A mirrored source's stays None: its held list
+    leaves out the documents a reader may not read, and a count would tell of them. A
+    failed read, the scope's included, leaves every one None."""
     names = [s.name for s in found if s.access == domain.NAMESPACE_ACCESS]
     if not names:
         return
     try:
-        counts = await held_store.held_counts(org, namespace, names, cap=HELD_LIST_MAX + 1)
+        scope = await documents_repo.judged_scope(org, namespace)
+        counts = await held_store.held_counts(
+            org, namespace, names, cap=HELD_LIST_MAX + 1, scope=scope
+        )
     except Exception as exc:  # noqa: BLE001 — the counts must not fail the source list
         degradations.partial("knowledge.source.list", "held_counts_unread", exc)
         return

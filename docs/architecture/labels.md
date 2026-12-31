@@ -1316,17 +1316,35 @@ its scope of the namespace the row lives in (`documents.judged_scope`), as below
 
 A source's held values (`knowledge.source.held`) are rows of `loom.knowledge_held_items`
 in the namespace the source's documents live in, which carry no label columns, so each
-item is judged by its document under the caller's scope of that namespace. The list
-leaves out an item whose document's head the condition hides (`documents.admitted_heads`).
-A release or a purge answers an item whose document's newest row, a deleted one included,
-the condition hides (`documents.label_hidden`) as an unknown id: the same 404, before its
-confirm, a legal hold's read or a decision, and with no audit row. Both take that scope,
-and hold the store figures back by it and the org (`documents.judged_scope`), before their
-first read of the held rows, which takes a hidden document's rows and then judges them. So
-neither `Server-Timing` nor the ledger row carries a statement count, rows or bytes read
-that tell such a row from none. Two channels still grow with the reads a hidden row adds:
-the request's time (`app` and `handler` in `Server-Timing`, `latency_ms` on the ledger
-row) and the ledger row's `out_ch_share_wait_ms` and `out_ch_share_peak`.
+item is judged by its document under the caller's scope of that namespace. The document's
+row carries the label, and any write of the document may change it, so no copy of it is
+kept on the held rows. The list leaves out an item whose document's head the condition
+hides (`documents.admitted_heads`). A release or a purge answers an item whose document's
+newest row, a deleted one included, the condition hides (`documents.label_hidden`) as an
+unknown id: the same 404, before its confirm, a legal hold's read or a decision, and with
+no audit row.
+
+Where the scope leaves rows of that namespace out, the statement that reads a page of the
+list (`held_items.listed`) keeps a held row only where the condition admits the newest
+`loom.documents` row of its document, a deleted one included, read by key at the
+addresses of the source's held rows past the page's position. So a hidden document's rows
+fill no page, end no run of the list's five pages and place no cursor: the items,
+`next_cursor` and the statements a list sends are those of a source that holds no such
+row. `held_now` on `knowledge.source.list` counts the same way (`held_items.held_counts`),
+so it counts no value of a hidden document. Under the Postgres authority those statements
+judge the row ClickHouse holds: the list judges a head committed above it after the read,
+and a document whose head is not yet published to ClickHouse lists and counts none of its
+values until it is. A scope that leaves no row of the namespace out sends the statements
+it would send with no label, which read no document.
+
+Each of these reads takes that scope, and holds the store figures back by it and the org
+(`documents.judged_scope`), before its first read of the held rows: a release or a purge
+reads a hidden document's held row by its id and then judges it, and the list's page and
+the count read past a hidden document's held rows and its row to leave them out. So neither
+`Server-Timing` nor the ledger row carries a statement count, rows or bytes read that tell
+such a row from none. Two channels still grow with the reads a hidden row adds: the
+request's time (`app` and `handler` in `Server-Timing`, `latency_ms` on the ledger row)
+and the ledger row's `out_ch_share_wait_ms` and `out_ch_share_peak`.
 
 An evidence export (`memory.export_evidence`) reads the whole namespace, and refuses a
 request bound below it, as `memory.backlinks` does. It serves a typed link or a chunk only
