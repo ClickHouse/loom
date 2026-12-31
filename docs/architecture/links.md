@@ -1078,23 +1078,33 @@ source whose turns compare none.
 
 **Preview.** A dry run (`source_profile.preview`) runs the writer's plan with the
 candidate profile (`preview_plan`) on up to 200 stored items of the source that the
-caller reads, writing nothing. Of a source that is not mirrored it samples up to 400 of
-the stored addresses that the caller's label scope admits, in a stable order
-(`cityHash64`), reads their heads as a links read does (`head_rows`) and keeps the first
-200 whose head that read's visibility check admits. Of a mirrored source it takes the
-copies the caller's listing of that source selects first (`source_listing.select`,
+caller reads, writing nothing. Of a source whose items live in its namespace it draws, in
+one statement, the first 2,000 stored addresses that the caller's label scope admits in a
+stable order (`cityHash64`), which reads the source's live rows as a draw of 400 would,
+since no index serves that order. It leaves out those a read of the source's home
+withholds, then reads the heads of the rest as a links read reads them (`head_rows`) and
+keeps those that read's visibility check admits, 400 addresses at a time
+(`PREVIEW_DRAW_SLICES` slices), until it keeps 400 items or the draw ends; it plans the
+first 200 kept. So an item the checks drop takes none of the places, and within the draw
+where the sample stops does not follow how many such items hash ahead of those the
+caller reads. The draw is the bound and the trade-off: a dry run reads the source's live
+rows once and checks at most 2,000 addresses, so a sample may stop short only where more
+than 1,600 items the checks drop hash ahead of the last item it would keep without them.
+Of a mirrored or observed source, whose copies live in the namespace's mirror, it takes
+the copies the caller's listing of that source selects first (`source_listing.select`,
 newest written first, at most 200): the selection's own admission decides, so a copy is
-in the sample when its access list admits the caller, search and listing show it to them
+in the sample when the plan's check admits the caller (a mirrored copy's access list, an
+observed copy the caller's own listing presents), search and listing show it to them
 ([who discovers a copy](access-lists.md#who-discovers-a-copy)) and its source confirms
 it where a recheck is due. It reads an item's text only at the version that check or
 selection read, so an item written again in between is left out. After each chunk's plan
 it reads the heads of the chunk's items once, and leaves out an item whose head is no
 longer the live row at that version, since the plan may have read link rows a derive of
 a newer row stored. The answer retains one proof over the selected copies of a mirrored
-source, so a copy written again, or access to one that ends, before the answer is sent
-refuses it. It answers the rule changes by key, the sums over the sample, and up to 50
-items with up to 20 links of each side: `added` (a key the item does not hold),
-`changed` (a key it holds whose authority, trust entry or attributes the change
+or observed source, so a copy written again, or access to one that ends, before the
+answer is sent refuses it. It answers the rule changes by key, the sums over the sample,
+and up to 50 items with up to 20 links of each side: `added` (a key the item does not
+hold), `changed` (a key it holds whose authority, trust entry or attributes the change
 rewrites, shown as it would be stored) and `removed`. With extractors, each listed item
 also holds its first 10 matches, each extractor's in the title, then in the body, in
 text order, each with its span, its text and up to 60 characters either side, the end it
@@ -1113,8 +1123,9 @@ carries the titles and match context of the items it lists, so the dry run is re
 as a read of each listed item at the revision it read ([read
 receipts](read-receipts.md#what-gets-a-receipt)).
 
-Of a source that is not mirrored, the sample, the head read and the visibility check read
-items the caller may not read before the check drops them. So the dry run first takes the
+Of a source whose items live in its namespace, the draw, the head reads and the
+visibility checks read items the caller may not read before the checks drop them, and
+where those fall decides how many slices the checks read. So the dry run first takes the
 caller's link scope and reads what a read of the source's home withholds
 (`copy_freshness.withheld`, its stamps included), whether or not the source holds an
 item, and runs the rest as private work (`source_profile._sampled`, through
@@ -1124,22 +1135,23 @@ of `Server-Timing` and in none of the ledger row's statement figures, and carry 
 request id in `log_comment`, so `cost.summary`'s compute CPU leaves them out; the
 request's time still includes them. The withhold state is read in a shared read of its
 own (`NamespaceReads`), which counts in no request. The link scope and the text and head
-reads of the items kept stay counted, so no `ch` or `pg` part of a dry run's
-`Server-Timing` and none of its ledger row's statement figures move whether or not an
-item the caller may not read is sampled, beside the backfill count, which counts every
-live copy. Since the link scope and the withhold state are read for every such dry run,
-the mark of a request whose plan binds a mirror (the reply's `mirrored` flag, which also
-leaves the `ch` and `pg` parts out of `Server-Timing`) and the `degraded` entries the
+reads of the items kept stay counted, so within the draw's bound no `ch` or `pg` part of
+a dry run's `Server-Timing` and none of its ledger row's statement figures move whether
+or not an item the caller may not read is drawn, beside the backfill count, which counts
+every live copy. Since the link scope and the withhold state are read for every such dry
+run, the mark of a request whose plan binds a mirror (the reply's `mirrored` flag, which
+also leaves the `ch` and `pg` parts out of `Server-Timing`) and the `degraded` entries the
 scope and the withhold state note (`mirror_unread`, `extractor_links_lead`,
 `copy_stamps_unread`, `source_withhold_unread`) never follow the sample, an empty one
-included. Two tags reads of a native withhold run inside: the sample's, and the
-visibility check's withheld-copies read over the items the label scope and the reach
-check admit (`link_targets.readable_rows`, through `copy_freshness.served`). Each runs
-only for addresses that are no copy address, and the second can fail after the first
-succeeded, so the `source_withhold_unread` entry either notes still follows the sample. A
-check inside that could not verify still marks the answer the server's, and what the
-visibility check notes reaches the request only for an item it keeps. A mirrored
-source's selection runs as private work already (`source_profile._listed`).
+included. Tags reads of a native withhold run inside: the draw's, once over the whole
+draw, and the visibility check's withheld-copies read over the items of each slice the
+label scope and the reach check admit (`link_targets.readable_rows`, through
+`copy_freshness.served`). Each runs only for addresses that are no copy address, and the
+second can fail after the first succeeded, so the `source_withhold_unread` entry either
+notes still follows the draw and the slices checked. A check inside that could not
+verify still marks the answer the server's, and what the visibility check notes reaches
+the request only for an item it keeps. A mirrored or observed source's selection runs as
+private work already (`source_profile._listed`).
 
 **Moves.** When a sync finds an item at a new address, `record_move` writes, before the
 fetch, `moved` aliases from the old address and from each address the old one had moved

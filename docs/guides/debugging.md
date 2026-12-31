@@ -57,13 +57,13 @@ the summary out. They are omitted too for a read by key, id or working-memory bl
 past time too, and for the read of the document `knowledge.get` serves at an address (in
 `knowledge.get`, `knowledge.outline`, `knowledge.synthesize`, `knowledge.bulk_add` or
 `knowledge.citations.check`, among others), under a label scope that can leave a row there
-out, for a list, a count or a search that scans a namespace under a label scope that can
-leave a row out, and, in an org that may hold a labelled row, for every such read and
-scan, a write's read of a key's head or versions and a change request's settling included,
-or a knowledge write by address: a namespace's rows share storage granules with the rows
-of the names sorted beside it, a labelled shadow's among them
-([reading labelled rows](../architecture/labels.md#reading-labelled-rows)). A missing run
-in a named namespace can still show counts.
+out, for a list, a count, a search or a namespace snapshot that scans a namespace under a
+label scope that can leave a row out, and, in an org that may hold a labelled row, for
+every such read and scan, a write's read of a key's head or versions and a change
+request's settling included, or a knowledge write by address: a namespace's rows share
+storage granules with the rows of the names sorted beside it, a labelled shadow's among
+them ([reading labelled rows](../architecture/labels.md#reading-labelled-rows)). A missing
+run in a named namespace can still show counts.
 
 `Server-Timing` often answers "why was it slow". A large `ch` duration or byte count points
 at the query. A large `pg` duration or statement count points at the Postgres statements: a
